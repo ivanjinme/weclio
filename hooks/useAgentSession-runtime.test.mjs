@@ -208,9 +208,9 @@ async function mountExistingSession(t, { apiFetch, sendAgentCommand, runEffects 
   });
   const { useAgentSession: runSessionHook } = await jiti.import("./useAgentSession.ts");
   const session = { id: "existing-session", cwd: process.cwd() };
-  const render = () => {
+  const render = (options) => {
     hooks.reset();
-    const result = runSessionHook({ session, newSessionCwd: null });
+    const result = runSessionHook({ session, newSessionCwd: null, ...options });
     hooks.flushEffects();
     return result;
   };
@@ -232,6 +232,110 @@ function stubRecoveryEvents(t) {
     else globalThis.document = previousDocument;
   });
 }
+
+test("sending from Trajectory defers the scroll until Chat has layout and only scrolls once", async (t) => {
+  const historyMessage = { role: "user", content: "history", timestamp: 1 };
+  const { render } = await mountExistingSession(t, {
+    async apiFetch(url) {
+      if (url.startsWith("/sessions/existing-session?")) {
+        return Response.json({ leafId: null, context: { messages: [historyMessage], entryIds: [] } });
+      }
+      return Response.json(url.endsWith("/state") ? { state: {} } : { models: [] });
+    },
+    async sendAgentCommand() { return null; },
+  });
+  stubRecoveryEvents(t);
+  let hasLayout = true;
+  const scrollTo = t.mock.fn();
+  const scrollIntoView = t.mock.fn();
+  let hook = render();
+  hook.scrollContainerRef.current = {
+    getClientRects: () => hasLayout ? [{}] : [],
+    getBoundingClientRect: () => ({ top: 20 }),
+    scrollTop: 40,
+    scrollTo,
+  };
+  hook.lastUserMsgRef.current = { getBoundingClientRect: () => ({ top: 100 }) };
+  hook.messagesEndRef.current = { scrollIntoView };
+  await settle();
+  render();
+  assert.deepEqual(scrollIntoView.mock.calls.map(({ arguments: args }) => args), [[{ behavior: "instant" }]]);
+
+  hook = render({ conversationHidden: true });
+  assert.equal(await hook.handleSend("sent from Trajectory"), true);
+  hook = render({ conversationHidden: true });
+  assert.equal(hook.pendingScrollToUserRef.current, true);
+  assert.equal(scrollTo.mock.callCount(), 0);
+
+  hasLayout = false;
+  hook = render({ conversationHidden: false });
+  assert.equal(hook.pendingScrollToUserRef.current, true);
+  assert.equal(scrollTo.mock.callCount(), 0);
+
+  render({ conversationHidden: true });
+  hasLayout = true;
+  hook = render({ conversationHidden: false });
+  assert.equal(hook.pendingScrollToUserRef.current, false);
+  assert.deepEqual(scrollTo.mock.calls.map(({ arguments: args }) => args), [[{ top: 104, behavior: "smooth" }]]);
+  render({ conversationHidden: true });
+  render({ conversationHidden: false });
+  assert.equal(scrollTo.mock.callCount(), 1);
+  assert.equal(scrollIntoView.mock.callCount(), 1);
+});
+
+test("parallel tool calls stay running in Trajectory until their result messages arrive", async (t) => {
+  const { buildTrajectory } = await createJiti(import.meta.url).import("../lib/trajectory.ts");
+  const history = [{ role: "assistant", content: [{ type: "toolCall", toolCallId: "historical", toolName: "read", input: {} }] }];
+  const { render, streams } = await mountExistingSession(t, {
+    async apiFetch(url) {
+      if (url.startsWith("/sessions/existing-session?")) {
+        return Response.json({ leafId: "historical", context: { messages: history, entryIds: ["historical"] } });
+      }
+      return Response.json(url === "/models" ? { models: {} } : { state: {} });
+    },
+    async sendAgentCommand() { return null; },
+  });
+  stubRecoveryEvents(t);
+  render();
+  await settle();
+  assert.equal(await render().handleSend("run both tools"), true);
+  const emit = (type, payload) => streams[0].emit({ type, ...payload });
+  const call = (id) => ({ type: "toolCall", id, name: "read", arguments: {} });
+  const execution = (id) => ({ toolCallId: id, toolName: "read" });
+  const result = (id) => ({ role: "toolResult", ...execution(id), content: [{ type: "text", text: id }], isError: false });
+  const statuses = ({ messages, entryIds, streamState, pendingToolResultIds }) => buildTrajectory({
+    messages, entryIds, streamState, runningToolCallIds: pendingToolResultIds,
+  }).flatMap((turn) => turn.rows.flatMap((row) => row.children?.map((child) => child.status) ?? []));
+
+  emit("agent_start");
+  emit("message_end", { message: { role: "assistant", content: [call("slow"), call("fast")] } });
+  emit("tool_execution_start", execution("slow"));
+  emit("tool_execution_start", execution("fast"));
+  emit("tool_execution_end", execution("fast"));
+  let hook = render();
+  assert.deepEqual(hook.agentPhase, { kind: "running_tools", tools: [{ id: "slow", name: "read" }] });
+  assert.deepEqual(statuses(hook), ["missing", "running", "running"]);
+
+  emit("tool_execution_end", execution("slow"));
+  emit("message_start", { message: result("slow") });
+  assert.deepEqual(statuses(render()), ["missing", "running", "running"]);
+  emit("message_end", { message: result("slow") });
+  hook = render();
+  assert.deepEqual(hook.agentPhase, { kind: "waiting_model" });
+  assert.deepEqual(statuses(hook), ["missing", "success", "running"]);
+  assert.deepEqual([...hook.pendingToolResultIds], ["fast"]);
+  emit("message_start", { message: result("fast") });
+  emit("message_end", { message: result("fast") });
+  assert.deepEqual(statuses(render()), ["missing", "success", "success"]);
+
+  emit("message_end", { message: { role: "assistant", content: [call("unsettled")] } });
+  emit("tool_execution_end", execution("unsettled")); // 已接入的流可能漏掉 start。
+  assert.deepEqual(statuses(render()), ["missing", "success", "success", "running"]);
+  emit("agent_end");
+  emit("tool_execution_end", execution("unsettled")); // 已结束的运行不接受积压事件。
+  assert.deepEqual(statuses(render()), ["missing", "success", "success", "missing"]);
+  await settle();
+});
 
 for (const completion of ["SSE", "polling"]) {
   test(`mounted manual compaction recovers via ${completion} without a prompt run`, async (t) => {
@@ -419,11 +523,13 @@ test("connected prompt rejects roll back the optimistic bubble, unlike transport
   let hook = render();
   assert.deepEqual(hook.messages, []);
   assert.equal(hook.agentRunning, false);
+  assert.equal(hook.pendingScrollToUserRef.current, false);
   assert.deepEqual(hook.notices.map(({ type, message }) => ({ type, message })), [{ type: "error", message: "Prompt rejected" }]);
 
   transportFailure = true;
   assert.equal(await hook.handleSend("possibly accepted input"), false);
   hook = render();
   assert.deepEqual(hook.messages.map(({ content }) => content), ["possibly accepted input"]);
+  assert.equal(hook.pendingScrollToUserRef.current, true);
   assert.equal(hook.notices.length, 1);
 });

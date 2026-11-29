@@ -50,6 +50,7 @@ const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_COLLAPSE_THRESHOLD = 180;
 const SIDEBAR_WIDTH_STORAGE_KEY = "weclio:sidebar-width";
 const RIGHT_PANEL_OPEN_STORAGE_KEY = "weclio:right-panel-open";
+const TRAJECTORY_STORAGE_KEY = "weclio:show-trajectory";
 const RIGHT_PANEL_WIDTH_STORAGE_KEY = "weclio:right-panel-width";
 const RIGHT_PANEL_MIN_WIDTH = 320;
 const EXPLORER_WIDTH_STORAGE_KEY = "weclio:explorer-width";
@@ -110,6 +111,17 @@ function ConfiguredAppShell() {
   const [explorerRefreshKey, setExplorerRefreshKey] = useState(0);
   const [fileDrafts] = useState(() => createFileDraftCoordinator(() => setExplorerRefreshKey((key) => key + 1)));
   const [settingsContext, setSettingsContext] = useState<SettingsContext | null>(null);
+  const [trajectoryEnabled, setTrajectoryEnabled] = useState(false);
+  const [trajectorySessionKey, setTrajectorySessionKey] = useState<number | null>(null);
+  const showTrajectory = trajectoryEnabled && trajectorySessionKey === sessionKey;
+  useEffect(() => {
+    setTrajectoryEnabled(window.localStorage.getItem(TRAJECTORY_STORAGE_KEY) === "true");
+  }, []);
+  function handleTrajectoryEnabledChange(enabled: boolean) {
+    setTrajectoryEnabled(enabled);
+    if (!enabled) setTrajectorySessionKey(null);
+    window.localStorage.setItem(TRAJECTORY_STORAGE_KEY, String(enabled));
+  }
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
   const [sessionReload, setSessionReload] = useState<{ sessionId: string } | null>(null);
   const handlePluginsReloaded = useCallback((sessionId: string) => setSessionReload({ sessionId }), []);
@@ -821,6 +833,12 @@ function ConfiguredAppShell() {
               </svg>
             </button>
           )}
+          {trajectoryEnabled && showChat && (
+            <div className="conversation-view-switch" role="group" aria-label={translate("chat.viewMode")}>
+              <button type="button" aria-pressed={!showTrajectory} onClick={() => setTrajectorySessionKey(null)}>{translate("chat.conversationView")}</button>
+              <button type="button" aria-pressed={showTrajectory} onClick={() => setTrajectorySessionKey(sessionKey)}>{translate("chat.trajectoryView")}</button>
+            </div>
+          )}
         </div>
 
         {/* Chat content */}
@@ -829,6 +847,7 @@ function ConfiguredAppShell() {
             <ChatWindow
               key={sessionKey}
               session={selectedSession}
+              showTrajectory={showTrajectory}
               newSessionCwd={effectiveNewSessionCwd}
               newTaskDraftId={newTaskDraftId}
               showProjectPicker={newTaskShowsProjectPicker}
@@ -1047,6 +1066,8 @@ function ConfiguredAppShell() {
         projectTrusted={!settingsContext.cwd || projectTrust?.trusted === true}
         soundEnabled={soundEnabled}
         onSoundToggle={onSoundToggle}
+        trajectoryEnabled={trajectoryEnabled}
+        onTrajectoryEnabledChange={handleTrajectoryEnabledChange}
         onClose={() => {
           setSettingsContext(null);
           setProjectTrustDialogOpen(false);

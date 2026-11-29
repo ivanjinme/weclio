@@ -30,7 +30,7 @@ function nodes(tree) {
 }
 
 // 执行组件真实回调与 effect，只替换 React 提交、DOM 与网络边界。
-function mount(name, { exportsName = name, props = {}, mocks = {}, apiFetch, XMLHttpRequest } = {}) {
+function mount(name, { exportsName = name, props = {}, mocks = {}, apiFetch, XMLHttpRequest, storage = new Map() } = {}) {
   const slots = [];
   const layout = [];
   const passive = [];
@@ -77,7 +77,9 @@ function mount(name, { exportsName = name, props = {}, mocks = {}, apiFetch, XML
     ...mocks,
   };
   const window = Object.assign(new EventTarget(), {
-    innerWidth: 1200, localStorage: { getItem() { return null; }, setItem() {} }, requestAnimationFrame() {}, cancelAnimationFrame() {},
+    innerWidth: 1200,
+    localStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) },
+    requestAnimationFrame() {}, cancelAnimationFrame() {},
   });
   const exports = {};
   const expose = name === "AppShell" ? "\nexports.ConfiguredAppShell = ConfiguredAppShell;" : "";
@@ -86,7 +88,7 @@ function mount(name, { exportsName = name, props = {}, mocks = {}, apiFetch, XML
     AbortController, DOMException, FormData, XMLHttpRequest, URLSearchParams, console,
     MutationObserver: class { observe() {} disconnect() {} },
     window,
-    document: { documentElement: { style: { setProperty() {} } }, head: {} },
+    document: Object.assign(new EventTarget(), { documentElement: { style: { setProperty() {} } }, head: {} }),
   });
   function flush() {
     for (let count = 0; dirty; count++) {
@@ -107,10 +109,10 @@ function mount(name, { exportsName = name, props = {}, mocks = {}, apiFetch, XML
   };
 }
 
-function shell(apiFetch) {
+function shell(apiFetch, storage) {
   const urls = [];
   const router = { replace: (url) => urls.push(url) };
-  const app = mount("AppShell", { exportsName: "ConfiguredAppShell", apiFetch, mocks: {
+  const app = mount("AppShell", { exportsName: "ConfiguredAppShell", apiFetch, storage, mocks: {
     "@/lib/navigation": { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
     "@/lib/initial-navigation": { getInitialNavigation: () => ({ requestedCwd: null, sessionId: null }) },
     "@/hooks/useKeyboardShortcuts": { useGlobalKeyboardShortcuts() {} },
@@ -220,6 +222,81 @@ for (const callback of ["onSessionCreated", "onSessionForked"]) {
     assert.equal(app.urls.length, before);
   });
 }
+
+test("AppShell persists the trajectory opt-in without persisting the view or remounting chat", async () => {
+  const storage = new Map();
+  const viewButton = (app, name) => app.find((node) => node.type === "button" && node.props.children === `chat.${name}View`);
+  const settings = (app) => app.find((node) => node.type === "SettingsModal").props;
+  const openSettings = (app) => {
+    app.find((node) => node.props["aria-haspopup"] === "menu" && node.props["aria-label"] === "settings.title").props.onClick();
+    app.flush();
+    app.find((node) => node.props.role === "menuitem"
+      && Array.isArray(node.props.children) && node.props.children.includes("settings.title")).props.onClick();
+    app.flush();
+  };
+  const closeSettings = (app) => {
+    settings(app).onClose();
+    app.flush();
+  };
+  const mountSession = async () => {
+    const app = shell(async () => Response.json({}), storage);
+    app.select("a", "/a");
+    await app.settle();
+    openSettings(app);
+    return app;
+  };
+  const clickView = (app, name) => {
+    viewButton(app, name).props.onClick();
+    app.flush();
+  };
+  const setEnabled = (app, enabled) => {
+    settings(app).onTrajectoryEnabledChange(enabled);
+    app.flush();
+  };
+  const assertView = (app, chatKey, showTrajectory) => {
+    assert.equal(app.chat().key, chatKey, "changing the view must not remount ChatWindow");
+    assert.equal(app.chat().props.showTrajectory, showTrajectory);
+    assert.equal(viewButton(app, "conversation").props["aria-pressed"], !showTrajectory);
+    assert.equal(viewButton(app, "trajectory").props["aria-pressed"], showTrajectory);
+  };
+  const assertDisabled = (app, chatKey) => {
+    assert.equal(settings(app).trajectoryEnabled, false);
+    assert.equal(app.chat().key, chatKey, "disabling trajectory must not remount ChatWindow");
+    assert.equal(app.chat().props.showTrajectory, false);
+    assert.equal(viewButton(app, "trajectory"), undefined);
+    assert.equal(viewButton(app, "conversation"), undefined);
+  };
+
+  const app = await mountSession();
+  const chatKey = app.chat().key;
+  assertDisabled(app, chatKey);
+  setEnabled(app, true);
+  assert.equal(settings(app).trajectoryEnabled, true);
+  closeSettings(app);
+  assertView(app, chatKey, false);
+  clickView(app, "trajectory");
+  assertView(app, chatKey, true);
+  clickView(app, "conversation");
+  assertView(app, chatKey, false);
+  clickView(app, "trajectory");
+  assertView(app, chatKey, true);
+
+  const reloaded = await mountSession();
+  const reloadedChatKey = reloaded.chat().key;
+  assert.equal(settings(reloaded).trajectoryEnabled, true);
+  closeSettings(reloaded);
+  assertView(reloaded, reloadedChatKey, false);
+  clickView(reloaded, "trajectory");
+  assertView(reloaded, reloadedChatKey, true);
+  openSettings(reloaded);
+  setEnabled(reloaded, false);
+  assertDisabled(reloaded, reloadedChatKey);
+
+  const reloadedDisabled = await mountSession();
+  assertDisabled(reloadedDisabled, reloadedDisabled.chat().key);
+  setEnabled(reloaded, true);
+  assertView(reloaded, reloadedChatKey, false);
+});
 
 test("confirming the current project folder refreshes trust without resetting the chat or dialog", async () => {
   const refresh = deferred();

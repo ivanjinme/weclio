@@ -105,6 +105,7 @@ export interface UseAgentSessionOptions {
   modelsRefreshKey?: number;
   sessionReload?: { sessionId: string } | null;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
+  conversationHidden?: boolean;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
   setToolPreset?: (preset: "none" | "default" | "full") => void;
@@ -186,6 +187,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
     session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed,
     modelsRefreshKey, sessionReload, onBranchDataChange, onSystemPromptChange, resolveNewSessionCwd, chatInputRef,
+    conversationHidden = false,
   } = opts;
 
   const isNew = session === null;
@@ -194,6 +196,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [loading, setLoading] = useState(!isNew);
   const [error, setError] = useState<string | null>(null);
   const [activeLeafId, setActiveLeafId] = useState<string | null>(null);
+  const [branchRevision, setBranchRevision] = useState(0);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [entryIds, setEntryIds] = useState<string[]>([]);
   const [streamState, dispatch] = useReducer(streamReducer, INITIAL_STREAMING_STATE);
@@ -217,6 +220,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [isCompacting, setIsCompacting] = useState(false);
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(null);
+  const [pendingToolResultIds, setPendingToolResultIds] = useState<ReadonlySet<string>>();
   const [slashCommands, setSlashCommands] = useState<SlashCommandInfo[]>([]);
   const [slashCommandsLoading, setSlashCommandsLoading] = useState(false);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
@@ -378,6 +382,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const d = await res.json() as { context: { messages: AgentMessage[]; entryIds: string[] } };
       setMessages(d.context.messages);
       setEntryIds(d.context.entryIds ?? []);
+      // 常规快照会推进叶节点，只有主动换分支才重置轨迹视图。
+      setBranchRevision((revision) => revision + 1);
     } catch (e) {
       console.error("Failed to load context:", e);
     }
@@ -623,6 +629,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       agentRunningRef.current = false;
       setAgentRunning(false);
       setAgentPhase(null);
+      setPendingToolResultIds(undefined);
       setRetryInfo(null);
       dispatch({ type: "end" });
       onAgentEnd?.();
@@ -840,6 +847,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         agentRunningRef.current = false;
         setAgentRunning(false);
         setAgentPhase(null);
+        setPendingToolResultIds(undefined);
         setRetryInfo(null);
         dispatch({ type: "end" });
         if (sessionIdRef.current) {
@@ -909,26 +917,38 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setMessages((prev) => reconcileUserMessage(prev, optimistic, completed));
         } else if (completed) {
           setMessages((prev) => [...prev, normalizeToolCalls(completed)]);
+          if (completed.role === "toolResult") {
+            setPendingToolResultIds((prev) => {
+              if (!prev?.has(completed.toolCallId)) return prev;
+              const next = new Set(prev);
+              next.delete(completed.toolCallId);
+              return next.size ? next : undefined;
+            });
+          }
         }
         dispatch({ type: "end" });
         setAgentPhase({ kind: "waiting_model" });
         break;
       }
-      case "tool_execution_start": {
-        const id = event.toolCallId as string;
-        const name = event.toolName as string;
-        setAgentPhase((prev) => {
-          const tools = prev?.kind === "running_tools" ? [...prev.tools] : [];
-          if (!tools.some((t) => t.id === id)) tools.push({ id, name });
-          return { kind: "running_tools", tools };
-        });
-        break;
-      }
+      case "tool_execution_start":
       case "tool_execution_end": {
         const id = event.toolCallId as string;
+        // 并行执行先结束，工具结果等整批完成后才发布；轨迹在结果到达前继续显示运行中。
+        if (agentRunningRef.current) {
+          setPendingToolResultIds((prev) => prev?.has(id) ? prev : new Set(prev).add(id));
+        }
+        if (event.type === "tool_execution_start") {
+          const name = event.toolName as string;
+          setAgentPhase((prev) => {
+            const tools = prev?.kind === "running_tools" ? [...prev.tools] : [];
+            if (!tools.some((tool) => tool.id === id)) tools.push({ id, name });
+            return { kind: "running_tools", tools };
+          });
+          break;
+        }
         setAgentPhase((prev) => {
           if (prev?.kind !== "running_tools") return prev;
-          const tools = prev.tools.filter((t) => t.id !== id);
+          const tools = prev.tools.filter((tool) => tool.id !== id);
           if (tools.length === 0) return { kind: "waiting_model" };
           return { kind: "running_tools", tools };
         });
@@ -1084,6 +1104,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       agentRunningRef.current = false;
       setAgentRunning(false);
       setAgentPhase(null);
+      setPendingToolResultIds(undefined);
       dispatch({ type: "end" });
       return false;
     }
@@ -1501,21 +1522,22 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [data?.tree, activeLeafId, handleLeafChange, onBranchDataChange]);
 
   useEffect(() => {
-    if (messages.length === 0) return;
+    if (conversationHidden || messages.length === 0) return;
+    if (initialScrollDoneRef.current && !pendingScrollToUserRef.current) return;
+    const container = scrollContainerRef.current;
+    if (!container?.getClientRects().length) return;
     if (pendingScrollToUserRef.current) {
+      const userMessage = lastUserMsgRef.current;
+      if (!userMessage) return;
       pendingScrollToUserRef.current = false;
       initialScrollDoneRef.current = true;
-      const container = scrollContainerRef.current;
-      const userMessage = lastUserMsgRef.current;
-      if (!container || !userMessage) return;
       const top = userMessage.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
       container.scrollTo({ top: top - 16, behavior: "smooth" });
       return;
     }
-    if (initialScrollDoneRef.current) return;
     initialScrollDoneRef.current = true;
     messagesEndRef.current?.scrollIntoView({ behavior: "instant" });
-  }, [messages.length]);
+  }, [conversationHidden, messages.length]);
 
   // Load model list
   useEffect(() => {
@@ -1534,14 +1556,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, messages, entryIds, streamState,
+    data, loading, error, activeLeafId, branchRevision, messages, entryIds, streamState,
     agentRunning, modelNames, modelList, modelError, modelThinkingLevels, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactResult, currentModel, displayModel, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
-    agentPhase,
+    agentPhase, pendingToolResultIds,
     isNew,
     // Refs
     sessionIdRef, eventSourceRef, messagesEndRef, scrollContainerRef,

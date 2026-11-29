@@ -1914,6 +1914,38 @@ span.linenumber {
   container-type: inline-size;
 }
 
+.conversation-view-switch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: 8px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.conversation-view-switch button {
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.conversation-view-switch button:is(:hover, [aria-pressed="true"]) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.conversation-view-switch button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .chat-history-rail {
   position: absolute;
   top: 0;

@@ -1,6 +1,6 @@
 "use client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
@@ -9,6 +9,8 @@ import { MessageView } from "./MessageView";
 import { deriveTurnChanges, type TurnChange } from "@/lib/turn-changes";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
+import { TrajectoryView } from "./trajectory/TrajectoryView";
+import { updateTrajectory, findTrajectoryToolSchema, type BuildTrajectoryOptions, type TrajectoryRow } from "@/lib/trajectory";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { useI18n } from "@/hooks/useI18n";
 import { useAgentSession, type AgentPhase, type NoticeItem } from "@/hooks/useAgentSession";
@@ -35,6 +37,7 @@ interface RenderMessageOptions {
 
 interface Props {
   session: SessionInfo | null;
+  showTrajectory?: boolean;
   newSessionCwd: string | null;
   newTaskDraftId: string | null;
   showProjectPicker: boolean;
@@ -195,7 +198,7 @@ function ProcessDetailsGroup({ durationMs, toolCallCount, children, t }: { durat
   );
 }
 
-export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProjectPicker, onProjectSelect, onProjectClear, resolveNewSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed, onInitialContentReady, modelsRefreshKey, sessionReload, chatInputRef, onOpenProjectTrust, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onContextUsageChange, onOpenFile, onTurnChangesChange, onOpenChanges, playDoneSound, unlockAudio }: Props) {
+export function ChatWindow({ session, showTrajectory = false, newSessionCwd, newTaskDraftId, showProjectPicker, onProjectSelect, onProjectClear, resolveNewSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed, onInitialContentReady, modelsRefreshKey, sessionReload, chatInputRef, onOpenProjectTrust, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onContextUsageChange, onOpenFile, onTurnChangesChange, onOpenChanges, playDoneSound, unlockAudio }: Props) {
   const { t } = useI18n();
   const isMinimapHidden = useIsMobile(400);
   const wrappedOnAgentEnd = useCallback(() => {
@@ -204,14 +207,14 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
   }, [onAgentEnd, playDoneSound]);
 
   const {
-    loading, error, messages, entryIds, streamState,
+    loading, error, messages, entryIds, streamState, branchRevision,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelThinkingLevels, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactResult, displayModel: displayModelValue, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection,
-    agentPhase,
+    agentPhase, pendingToolResultIds,
     isNew,
     sessionIdRef, messagesEndRef, scrollContainerRef,
     lastUserMsgRef,
@@ -223,6 +226,7 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
   } = useAgentSession({
     session, newSessionCwd, onAgentEnd: wrappedOnAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed,
     modelsRefreshKey, sessionReload, chatInputRef, onBranchDataChange, onSystemPromptChange, resolveNewSessionCwd,
+    conversationHidden: showTrajectory,
   });
   // loading 结束包含成功和失败；错误界面也必须能结束开屏。
   useEffect(() => {
@@ -262,6 +266,7 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
   // IntersectionObserver on the sentinel div at the top of the message list.
   // When it becomes visible, load the next page of older messages.
   useEffect(() => {
+    if (showTrajectory) return;
     const sentinel = sentinelRef.current;
     const container = scrollContainerRef.current;
     if (!sentinel || !container) return;
@@ -277,20 +282,20 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [visibleCount, messages.length, scrollContainerRef]);
+  }, [visibleCount, messages.length, scrollContainerRef, showTrajectory]);
 
   // After visibleCount increases (more messages prepended), restore the
   // scroll position so the viewport doesn't jump.
   useEffect(() => {
-    if (prevScrollDistanceRef.current == null) return;
+    if (showTrajectory || prevScrollDistanceRef.current == null) return;
     const container = scrollContainerRef.current;
     if (!container) return;
     container.scrollTop = restoreScrollTop(container.scrollHeight, prevScrollDistanceRef.current);
     prevScrollDistanceRef.current = null;
-  }, [visibleCount, scrollContainerRef]);
+  }, [visibleCount, scrollContainerRef, showTrajectory]);
 
   useEffect(() => {
-    if (!agentRunning) return;
+    if (!agentRunning || showTrajectory) return;
     const container = scrollContainerRef.current;
     const latestTurn = latestTurnRef.current;
     if (!container || !latestTurn) return;
@@ -304,7 +309,7 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
     });
     observer.observe(latestTurn);
     return () => observer.disconnect();
-  }, [agentRunning, scrollContainerRef]);
+  }, [agentRunning, scrollContainerRef, showTrajectory]);
 
   // Push session stats up to AppShell for the top bar.
   // Compare scalar fields to avoid loops from new object identity each render.
@@ -367,6 +372,7 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
   const messageRefs = useMessageRefs(visibleMessages.length);
 
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
+  const showEmptyWelcome = isEmptyNew && !showTrajectory;
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
 
   const availableThinkingLevels = displayModelValue
@@ -493,8 +499,12 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
         />
       )}
 
+      {showTrajectory && (
+        <TrajectoryTranscript key={branchRevision} sessionId={session?.id ?? sessionIdRef.current ?? undefined}
+          messages={messages} entryIds={entryIds} streamState={streamState} runningToolCallIds={pendingToolResultIds} />
+      )}
       {!isEmptyNew && (
-      <div className="chat-conversation-region relative flex flex-1 overflow-hidden">
+      <div className="chat-conversation-region relative flex flex-1 overflow-hidden" style={showTrajectory ? { display: "none" } : undefined}>
         {isMinimapHidden ? null : (
           <ChatMinimap
             messages={messages}
@@ -786,9 +796,9 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
       )}
 
       {/* 首条消息只切换布局，不重挂载编辑器，以保留提交中状态和失败恢复。 */}
-      <div className={isEmptyNew ? "chat-content-gutter flex flex-1 flex-col items-center justify-center overflow-y-auto py-8" : "relative"}>
-        <div className={isEmptyNew ? "chat-content-column" : undefined}>
-          {isEmptyNew && (
+      <div className={showEmptyWelcome ? "chat-content-gutter flex flex-1 flex-col items-center justify-center overflow-y-auto py-8" : "relative"}>
+        <div className={showEmptyWelcome ? "chat-content-column" : undefined}>
+          {showEmptyWelcome && (
             <div
               className="mb-3"
               style={{ color: "var(--text)", fontFamily: "var(--font-mono)", fontSize: 22, fontWeight: 700, lineHeight: 1.4, textAlign: "center" }}
@@ -799,13 +809,14 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
           {!isEmptyNew && (
             <div className="chat-content-gutter">
               <div className="chat-content-column">
+                {showTrajectory && <ExtensionWidgets widgets={aboveEditorWidgets} />}
                 <ExtensionWidgets widgets={belowEditorWidgets} />
               </div>
             </div>
           )}
           <div style={{ position: "relative" }}>
             {chatInputElement}
-            {isEmptyNew && (
+            {(isEmptyNew || showTrajectory) && (
               <div style={{ position: "absolute", bottom: "calc(100% - 30px)", left: 24, right: 24, zIndex: 10, pointerEvents: "none" }}>
                 <NoticeShelf notices={notices} compact />
               </div>
@@ -816,6 +827,16 @@ export function ChatWindow({ session, newSessionCwd, newTaskDraftId, showProject
       </div>
     </div>
   );
+}
+
+function TrajectoryTranscript({ sessionId, messages, entryIds, streamState, runningToolCallIds }: BuildTrajectoryOptions & { sessionId?: string }) {
+  const committed = useRef<ReturnType<typeof updateTrajectory>>(undefined);
+  const projection = useMemo(() => updateTrajectory({ messages, entryIds, streamState, runningToolCallIds }, committed.current),
+    [messages, entryIds, streamState, runningToolCallIds]);
+  // 只继承已提交画面的显示 ID；中断的渲染不能消耗或替换它们。
+  useLayoutEffect(() => { committed.current = projection; }, [projection]);
+  const findToolSchema = useCallback((source: TrajectoryRow["schemaSource"]) => findTrajectoryToolSchema(messages, source), [messages]);
+  return <TrajectoryView turns={projection.turns} sessionId={sessionId} findToolSchema={findToolSchema} />;
 }
 
 function ExtensionWidgets({ widgets }: { widgets: Array<{ key: string; lines: string[] }> }) {

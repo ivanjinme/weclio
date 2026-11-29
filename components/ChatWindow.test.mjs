@@ -52,6 +52,7 @@ test("creates history elements only for the current page and reveals older rows 
   };
   const messageElements = [];
   const effects = [];
+  let conversationHidden;
   const refs = [];
   let refCursor = 0;
   let stateCursor = 0;
@@ -79,7 +80,10 @@ test("creates history elements only for the current page and reveals older rows 
     },
     "react/jsx-runtime": { ...jsxRuntime, jsx: trackElements(jsxRuntime.jsx), jsxs: trackElements(jsxRuntime.jsxs) },
     "@/hooks/useKeyboardShortcuts": { registerAbortHandler() {} },
-    "@/hooks/useAgentSession": { useAgentSession: () => sessionState },
+    "@/hooks/useAgentSession": { useAgentSession: (options) => {
+      conversationHidden = options.conversationHidden;
+      return sessionState;
+    } },
     "@/hooks/useI18n": { useI18n: () => ({ t: (key, params) => key === "chat.loadEarlier" ? `${key}:${params.count}` : key }) },
     "@/hooks/useDragDrop": { useDragDrop: () => ({}) },
     "@/hooks/useIsMobile": { useIsMobile: () => true },
@@ -107,11 +111,11 @@ test("creates history elements only for the current page and reveals older rows 
     : tree?.props ? [tree, ...nodes(tree.props.children)] : [];
   const sentinel = {};
   let sentinelRef;
-  function render() {
+  function render(showTrajectory = false) {
     refCursor = 0;
     stateCursor = 0;
     messageElements.length = 0;
-    const tree = nodes(exports.ChatWindow({ session: { id: "history", cwd: "/project" } }));
+    const tree = nodes(exports.ChatWindow({ session: { id: "history", cwd: "/project" }, showTrajectory }));
     const loadEarlier = tree.find(({ props }) => typeof props.children === "string" && props.children.startsWith("chat.loadEarlier:"));
     sentinelRef = loadEarlier?.props.ref ?? sentinelRef;
     if (sentinelRef) sentinelRef.current = loadEarlier ? sentinel : null;
@@ -155,9 +159,28 @@ test("creates history elements only for the current page and reveals older rows 
     isStreaming: true,
     streamingMessage: { role: "assistant", content: [{ type: "text", text: "live reply" }] },
   };
+  sessionState.agentPhase = { kind: "running_tools", tools: [{ id: "slow", name: "read" }] };
+  sessionState.pendingToolResultIds = new Set(["slow", "fast"]);
   const streaming = render();
   const persistedTail = streaming.tree.find(({ props }) => props.entryId === "entry-59");
   assert.equal(persistedTail.props.message, messages.at(-1), "live tail stays ungrouped");
   assert.equal(persistedTail.props.showActions, false);
-  assert.equal(streaming.tree.find(({ props }) => props.isStreaming)?.props.message, sessionState.streamState.streamingMessage);
+  const streamingProps = streaming.tree.find(({ props }) => props.isStreaming).props;
+  assert.equal(streamingProps.message, sessionState.streamState.streamingMessage);
+  assert.deepEqual([...streamingProps.runningToolCallIds], ["slow"], "Chat only tracks tools still executing");
+
+  const findTrajectory = ({ tree }) => tree.find(({ type }) => type?.name === "TrajectoryTranscript");
+  sessionState.branchRevision = 0;
+  sessionState.activeLeafId = "before-run";
+  const trajectory = findTrajectory(render(true));
+  assert.equal(conversationHidden, true, "defer hook scrolling while Chat is hidden");
+  assert.equal(trajectory.props.messages, messages, "trajectory consumes all session messages, not the chat window");
+  assert.equal(trajectory.props.streamState, sessionState.streamState);
+  assert.equal(trajectory.props.runningToolCallIds, sessionState.pendingToolResultIds, "trajectory tracks calls until their results arrive");
+  sessionState.activeLeafId = "after-run";
+  assert.equal(findTrajectory(render(true)).key, trajectory.key, "ordinary settlement must not reset the trajectory");
+  sessionState.branchRevision++;
+  assert.notEqual(findTrajectory(render(true)).key, trajectory.key, "branch navigation resets trajectory state");
+  assert.equal(findTrajectory(render()), undefined);
+  assert.equal(conversationHidden, false, "resume hook scrolling when Chat returns");
 });

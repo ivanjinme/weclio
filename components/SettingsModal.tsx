@@ -17,6 +17,8 @@ interface Props {
   projectTrusted: boolean;
   soundEnabled: boolean;
   onSoundToggle: () => void;
+  trajectoryEnabled: boolean;
+  onTrajectoryEnabledChange: (enabled: boolean) => void;
   onClose: () => void;
   onTrustProject: () => void;
   onPluginsReloaded: (sessionId: string) => void;
@@ -30,6 +32,8 @@ export function SettingsModal({
   projectTrusted,
   soundEnabled,
   onSoundToggle,
+  trajectoryEnabled,
+  onTrajectoryEnabledChange,
   onClose,
   onTrustProject,
   onPluginsReloaded,
@@ -125,6 +129,13 @@ export function SettingsModal({
                   <div className="settings-segmented">
                     <button type="button" className={soundEnabled ? "is-active" : ""} onClick={() => { if (!soundEnabled) onSoundToggle(); }}>{t("settings.on")}</button>
                     <button type="button" className={!soundEnabled ? "is-active" : ""} onClick={() => { if (soundEnabled) onSoundToggle(); }}>{t("settings.off")}</button>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <span id="settings-trajectory-label">{t("settings.showTrajectory")}</span>
+                  <div className="settings-segmented" role="group" aria-labelledby="settings-trajectory-label">
+                    <button type="button" aria-pressed={trajectoryEnabled} className={trajectoryEnabled ? "is-active" : ""} onClick={() => onTrajectoryEnabledChange(true)}>{t("settings.on")}</button>
+                    <button type="button" aria-pressed={!trajectoryEnabled} className={!trajectoryEnabled ? "is-active" : ""} onClick={() => onTrajectoryEnabledChange(false)}>{t("settings.off")}</button>
                   </div>
                 </div>
               </section>
