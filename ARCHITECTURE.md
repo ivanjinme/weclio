@@ -41,10 +41,12 @@ Deployment (future direction — only Local ships today; Remote and Scale are on
 
 | Concern | Start here |
 | --- | --- |
+| Agent Service HTTP / SSE | `lib/agent/service/host.ts` |
 | Runtime lifecycle, commands, fork, compaction | `lib/rpc-manager.ts` |
-| Persisted-session queries, timeline, lineage | `lib/session-reader.ts` |
+| Persisted-session history and lineage | `lib/session-reader.ts` |
 | Browser run state, reconnect, branch navigation | `hooks/useAgentSession.ts` |
 | Streaming assembly / tool-call adaptation | `lib/streaming-message.ts`, `lib/normalize.ts` |
+| Trajectory view | `components/trajectory/TrajectoryView.tsx`, `lib/trajectory.ts` |
 | Tool selection | `lib/tool-presets.ts` |
 | Project identity (session cwd) | `lib/session-reader.ts`, `components/SessionSidebar.tsx` |
 | Project trust | `lib/project-trust.ts`, `lib/rpc-manager.ts` |
