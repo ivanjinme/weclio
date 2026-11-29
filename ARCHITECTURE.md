@@ -37,6 +37,31 @@ Deployment (future direction — only Local ships today; Remote and Scale are on
 - Agent Service 只跑标准 Node.js。宿主可管理自己启动的 Service，但同一产物也可独立运行。
 - 同一份 Pi 数据同一时刻只允许一个 Agent Service 写入。
 
+## Cloud Deployment — Credential Boundary (planned, mandatory)
+
+云端 Remote / Scale 部署继续采用 Agent in Sandbox：Agent Service 与 Pi SDK 在用户独立的 Runtime Environment 内运行。模型凭证由沙箱外部的 Cloud Gateway 管理，不改变 Pi 的 Agent 执行机制。
+
+```text
+  User Sandbox (untrusted)              Trusted Cloud Environment
+  ┌───────────────────────┐            ┌──────────────────────────┐
+  │ Agent Service / Pi SDK│── Model ──►│ Cloud Gateway            │
+  │ models.json           │   request  │ ├── Auth / authorization │
+  │ Gateway endpoint      │◄─ Response─│ └── Provider key injection│
+  └───────────────────────┘            └───────────┬──────────────┘
+                                                   │ Trusted secret store
+                                                   │ Authenticated request
+                                                   ▼
+                                            Model Provider API
+```
+
+- **Provider API Key never enters the Sandbox.** 平台持有的真实模型供应商 API Key 仅保存在沙箱外部的可信凭证存储中；不得通过 `models.json`、`auth.json`、环境变量、镜像、挂载文件或其他方式交给 Agent Runtime。
+- **Inject at the Gateway, not into the Sandbox.** Pi 将模型请求发送至 Cloud Gateway；Gateway 校验租户身份及模型访问权限后，在服务端为发往模型供应商的请求动态附加真实 API Key，并将响应（包括流式响应）返回 Pi。不得向沙箱返回供应商凭证，包括响应头、错误信息和调试日志。
+- 沙箱内的模型配置仅包含网关地址、模型标识及必要的非秘密配置。若需要网关访问凭证，使用独立的、短期、可撤销且绑定租户/运行实例与权限范围的凭证；不得将其视为对沙箱内部保密的秘密。Gateway 必须在沙箱外强制执行授权及用量限制。
+- Cloud Gateway 仅代理获准的模型服务，不提供可携带供应商凭证的任意目标转发；平台凭证与使用权限由可信侧管理。
+- 验收要求：即使用户能够读取沙箱内全部文件、环境变量、进程可访问数据及导出沙箱内容，也不能获得平台持有的真实模型供应商 API Key。
+
+此节为未来云端部署的架构约束，尚未实现；不改变当前 Local 部署的凭证配置方式。
+
 ## Current Code Entrypoints
 
 | Concern | Start here |
