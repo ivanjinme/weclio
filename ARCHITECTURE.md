@@ -1,41 +1,69 @@
 
-## System Architecture
-
+## System Architecture Diagram
 
 ```text
+     Local Client (Desktop / Web)          SaaS Client (Web)
+                  │                                │
+                  ├────────────────────────────────┤
+                  │                                │
+                  │                                │ HTTPS ↓ / SSE ↑
+                  │                                ▼
+                  │               ┌──────────────────────────────────┐
+                  │               │ Cloud Service                    │
+                  │               │ ├── Auth / Authorization         │
+                  │               │ ├── Runtime Orchestration        │
+                  │               │ ├── Request Routing              │
+                  │               │ └── Model Proxy / Quotas / Usage │
+                  │               └────────────────┬─────────────────┘
+                  │                                │
+                  │ HTTP ↓ / SSE ↑                 │ HTTP ↓ / SSE ↑
+                  ▼                                ▼
+    ┌──────────────────────────────┐ ┌──────────────────────────────┐
+    │ Runtime Environment          │ │ Runtime Environment          │
+    │ (Local PC)                   │ │ (Remote Sandbox)             │
+    │                              │ │                              │
+    │ ┌──────────────────────────┐ │ │ ┌──────────────────────────┐ │
+    │ │ Agent Service            │ │ │ │ Agent Service            │ │
+    │ │                          │ │ │ │                          │ │
+    │ │ ├── HTTP API / SSE       │ │ │ │ ├── HTTP API / SSE       │ │
+    │ │ └── Pi SDK (in-process)  │ │ │ │ └── Pi SDK (in-process)  │ │
+    │ │     ├── AgentSessions    │ │ │ │     ├── AgentSessions    │ │
+    │ │     ├── Extensions       │ │ │ │     ├── Extensions       │ │
+    │ │     └── Tools            │ │ │ │     └── Tools            │ │
+    │ │         (read/write/edit/│ │ │ │         (read/write/edit/│ │
+    │ │          bash)           │ │ │ │          bash)           │ │
+    │ └──────────────────────────┘ │ │ └──────────────────────────┘ │
+    │                              │ │                              │
+    │ Local Filesystem             │ └──────────────┬───────────────┘
+    └──────────────────────────────┘                │ mount
+                                                   ▼
+                                          Persistent Storage
 
-       Desktop (Electron)                Web (Browser)
-                │                             │
-                └─────────────┬───────────────┘
-                              │ HTTP ↓ / SSE ↑
-                              │
-    ┌─────────────────────────┼────────────────────────┐
-    │ Runtime Environment     │                        │
-    │ (Local / VM /Sandbox)   ▼                        │
-    │                ┌───────────────────────────┐     │
-    │                │ Agent Service             │     │
-    │                │                           │     │
-    │                │ ├── HTTP API / SSE         │     │
-    │                │ └── Pi SDK (in-process)    │     │
-    │                │     ├── AgentSessions      │     │
-    │                │     ├── Extensions         │     │
-    │                │     └── Tools              │     │
-    │                │         (read/write/edit/  │     │
-    │                │          bash)            │     │
-    │                └───────────────────────────┘     │
-    └──────────────────────────────────────────────────┘
 
-Deployment (future direction — only Local ships today; Remote and Scale are on the way):
-  Local  → Agent Service on user's machine
-  Remote → Dedicated VM / container / sandbox per user
-  Scale  → Multiple isolated runtime environments, each with its own Agent Service
+
+Deployment (only Local Client + Local Runtime ships today):
+  Client  → Local (Desktop / Web) or SaaS (Web)
+  Runtime → Local PC or Remote Sandbox (isolated per user)
+  Access  → Local directly; Remote through Cloud Service
 ```
 
-- Desktop 与 Web 都只是 UI：连接已选定的 Agent Service，走 HTTP/SSE，不加载 Pi SDK，不另起运行时，也没有进程内捷径或代理。Desktop 用 `weclio://app` 加载 Vite 静态构建，因此没有 UI 服务进程，页面也不经 loopback HTTP 提供。
-- UI 不猜测默认地址，也不自动发现 Service。宿主可以启动自己的 Service，但不会自动发现或接管其他实例。宿主须明确提供地址与凭据，缺失则报错；Desktop 通过受限 IPC 提供。AgentRuntime 由 Agent Service 进程创建并持有，不是 UI 进程或框架热更新里的单例。
-- Pi 拥有 agent 执行、会话持久化与树语义、模型上下文构造；不要重新实现。
+## Architecture Principles
+
+### Core
+
+- Desktop 与 Web 都只是 UI：通过 HTTP/SSE 连接 Agent Service，不加载 Pi SDK，不另起运行时，也没有进程内捷径或代理。Desktop 用 `weclio://app` 加载 Vite 静态构建，因此没有 UI 服务进程，页面也不经 loopback HTTP 提供。
+- UI 不猜测默认地址，也不自动发现 Service。宿主可以启动自己的 Service，但不会自动发现或接管其他实例。宿主须明确提供地址与凭据，缺失则报错；本地 Desktop 通过受限 IPC 提供。AgentRuntime 由 Agent Service 进程创建并持有，不是 UI 进程或框架热更新里的单例。
+- Pi 拥有 Agent 执行、会话持久化与树语义、模型上下文构造；不要重新实现。
 - Agent Service 只跑标准 Node.js。宿主可管理自己启动的 Service，但同一产物也可独立运行。
 - 同一份 Pi 数据同一时刻只允许一个 Agent Service 写入。
+
+### Cloud(Planned)
+
+- Cloud 是 Core 架构的扩展。Local 与 Cloud 共用同一 Agent Service；Agent Service 不感知多租户，本地部署不依赖 Cloud Service。
+- Cloud Service 负责用户鉴权、租户授权、Sandbox 调度、请求路由、模型代理、配额与用量管理，不介入 Agent 执行逻辑。
+- 采用 Agent in Sandbox 架构。用户运行环境与数据相互隔离，计算与持久化存储的生命周期解耦。
+- Sandbox 视为非可信环境，平台主密钥及必须保密的核心逻辑不进入 Sandbox。
+- 云端模型请求统一经过 Cloud Service。模型供应商 API Key 由 Cloud Service 管理，并在调用模型供应商 API 时注入，永远不进入 Sandbox。AgentRuntime 仅持有受限、可撤销的访问凭证。
 
 ## Current Code Entrypoints
 
