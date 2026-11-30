@@ -21,6 +21,8 @@ export function toClientAgentEvent(
   event: AgentEventLike,
 ): AgentEventLike | ClientMessageUpdateEvent | null {
   if (OMITTED_EVENT_TYPES.has(event.type)) return null;
+  // 子调用属于父工具的结果，不参与聊天卡片的顶层运行状态。
+  if ((event.type === "tool_execution_start" || event.type === "tool_execution_end") && event.parentToolCallId) return null;
 
   if (event.type === "message_update") {
     const assistantMessageEvent = event.assistantMessageEvent;

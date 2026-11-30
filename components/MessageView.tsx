@@ -3,6 +3,8 @@
 import { memo, useState, useRef, useEffect, useMemo, type ComponentProps } from "react";
 import { MarkdownBody } from "./MarkdownBody";
 import { ArtifactIcon } from "./ArtifactIcon";
+import { CodemodeCallList } from "./CodemodeCallList";
+import type { CodemodeToolDetails } from "@earendil-works/pi-coding-agent";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { compactionSummaryBody } from "@/lib/compaction-summary";
@@ -831,13 +833,22 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
 function ToolCallBlock({ block, result, duration, onOpenChanges }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenChanges?: Props["onOpenChanges"] }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const inputStr = JSON.stringify(block.input, null, 2);
+  const code = block.toolName === "codemode" && typeof block.input.code === "string" ? block.input.code : undefined;
+  const scriptPreview = code?.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("// @options:"));
+  const calls = code !== undefined ? (result?.details as CodemodeToolDetails | undefined)?.calls : undefined;
+  const callCount = calls?.length ?? 0;
   const isEditTool = isEditToolName(block.toolName);
   const resultDiff = result && !result.isError ? getResultDiff(result) : null;
 
-  // Result display
+  const firstResultBlock = result?.content[0];
+  // 脚本头里的耗时比通用卡片的整秒估算更精确；输出区不再重复显示它。
+  const scriptHeader = code !== undefined && firstResultBlock?.type === "text"
+    ? /^Script (?:completed|failed)\nWall time ([\d.]+) seconds\nOutput:\n$/.exec(firstResultBlock.text)
+    : null;
+  const durationLabel = scriptHeader ? `${scriptHeader[1]}s` : duration !== undefined ? `${duration}s` : undefined;
   const resultText = result
-    ? result.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n")
+    ? (scriptHeader ? result.content.slice(1) : result.content)
+      .filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n")
     : null;
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");
   const isError = result?.isError ?? false;
@@ -856,6 +867,7 @@ function ToolCallBlock({ block, result, duration, onOpenChanges }: { block: Tool
       <div style={{ display: "flex", alignItems: "center" }}>
         <button
           onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
           style={{
             display: "flex",
             alignItems: "center",
@@ -875,10 +887,15 @@ function ToolCallBlock({ block, result, duration, onOpenChanges }: { block: Tool
             {block.toolName}
           </span>
           <span style={{ color: "var(--text-dim)", fontFamily: "var(--font-mono)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
-            {getToolPreview(block)}
+            {code === undefined ? getToolPreview(block) : scriptPreview}
           </span>
-          {duration !== undefined && (
-            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{duration}s</span>
+          {callCount > 0 && (
+            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0 }}>
+              {callCount === 1 ? t("codemode.callCountOne") : t("codemode.callCount", { count: callCount })}
+            </span>
+          )}
+          {durationLabel !== undefined && (
+            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{durationLabel}</span>
           )}
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
             <polyline points="2 3.5 5 6.5 8 3.5" />
@@ -908,9 +925,11 @@ function ToolCallBlock({ block, result, duration, onOpenChanges }: { block: Tool
             wordBreak: "break-all",
           }}
         >
-          {inputStr}
+          {code ?? JSON.stringify(block.input, null, 2)}
         </pre>
       )}
+
+      {expanded && calls && calls.length > 0 && <CodemodeCallList calls={calls} />}
 
       {/* ── Paired result — only shown when expanded ── */}
       {expanded && result && (

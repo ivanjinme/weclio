@@ -1,7 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createAgentSessionServices, getAgentDir, ModelRuntime, SettingsManager, type SettingsManager as SettingsManagerType } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { completeSimple, type AssistantMessage } from "@earendil-works/pi-ai/compat";
@@ -138,6 +138,46 @@ export async function setDefaultModel(provider: unknown, modelId: unknown, defau
   settingsManager.setDefaultModelAndProvider(provider, modelId);
   await settingsManager.flush();
   invalidateModelsCache();
+}
+
+function readPiSettings(path: string): ReturnType<SettingsManager["getSettings"]> {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  const settings: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+  if (!isRecord(settings)) throw new Error("Invalid settings.json: expected an object");
+  return settings;
+}
+
+export function codeModeSetting(enabled?: boolean): { enabled: boolean } {
+  const path = join(getAgentDir(), "settings.json");
+  const settings = readPiSettings(path);
+  const current = SettingsManager.inMemory(settings).getDefaultTools()?.includes("codemode") ?? false;
+  if (enabled === undefined || enabled === current) return { enabled: current };
+
+  const entries = settings.defaultTools ?? [];
+  const tools = entries.filter((name) => name !== "+codemode" && name !== "-codemode");
+  // 空白名单与未设置不同：启用时不要顺手恢复 Pi 的默认工具。
+  if (enabled) tools.push(settings.defaultTools?.length === 0 ? "codemode" : "+codemode");
+  else if (tools.includes("codemode")) tools.push("-codemode");
+  if (tools.length) settings.defaultTools = tools;
+  else delete settings.defaultTools;
+
+  const target = existsSync(path) ? realpathSync(path) : path;
+  mkdirSync(dirname(target), { recursive: true });
+  const temp = mkdtempSync(join(dirname(target), ".weclio-settings-"));
+  try {
+    const file = join(temp, "settings.json");
+    writeFileSync(file, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });
+    renameSync(file, target);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+  return { enabled };
 }
 
 export interface ModelTestResult {

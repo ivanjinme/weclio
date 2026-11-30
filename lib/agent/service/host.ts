@@ -42,7 +42,7 @@ import {
   MAX_UPLOAD_TOTAL_BYTES,
 } from "../files-service";
 import { gitDiff, gitStatus } from "../git-service";
-import { listModels, readModelsConfig, setDefaultModel, testModel, writeModelsConfig } from "../settings-service";
+import { codeModeSetting, listModels, readModelsConfig, setDefaultModel, testModel, writeModelsConfig } from "../settings-service";
 import {
   deleteApiKey,
   getApiKeyStatus,
@@ -793,6 +793,19 @@ export async function startAgentServiceHost(options: AgentServiceHostOptions): P
         defaultWorkspace: config.workspace,
       }), requestId);
       return;
+    }
+
+    if (url.pathname === "/v1/settings/codemode") {
+      if (method === "GET") {
+        sendJson(res, 200, codeModeSetting(), requestId);
+        return;
+      }
+      if (method === "PUT") {
+        const { enabled } = await readObjectBody(req);
+        if (typeof enabled !== "boolean") throw new AgentProtocolError("invalid_argument", "enabled must be a boolean");
+        sendJson(res, 200, codeModeSetting(enabled), requestId);
+        return;
+      }
     }
 
     if (url.pathname === "/v1/settings/models") {

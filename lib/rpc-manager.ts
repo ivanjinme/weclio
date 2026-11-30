@@ -1,4 +1,4 @@
-import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, getPowerShellConfig, getShellConfig, initTheme, SessionManager, Theme } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionFromServices, createAgentSessionServices, createCodemodeExtension, getAgentDir, getPowerShellConfig, getShellConfig, initTheme, SessionManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, realpathSync, writeFileSync } from "fs";
@@ -109,7 +109,8 @@ function withExtensionTools(session: AgentSessionLike, toolNames: string[]): str
 
   const extensionToolNames = session
     .getAllTools()
-    .filter((tool) => tool.sourceInfo.source !== "builtin")
+    .filter((tool) => tool.sourceInfo.source !== "builtin"
+      && (tool.name !== "codemode" || session.getActiveToolNames().includes("codemode")))
     .map((tool) => tool.name);
 
   return [...new Set([...toolNames, ...extensionToolNames])];
@@ -1374,6 +1375,7 @@ export class AgentRuntime implements AgentRuntimeHooks {
         cwd,
         agentDir,
         resourceLoaderOptions: {
+          extensionFactories: [createCodemodeExtension()],
           appendSystemPromptOverride: (base) => [...base, PROGRESS_UPDATE_INSTRUCTION],
         },
         ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),

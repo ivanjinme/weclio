@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/hooks/useTheme";
+import { apiFetch } from "@/lib/api-fetch";
 import { ModelsConfig } from "./ModelsConfig";
 import { SkillsConfig } from "./SkillsConfig";
 import { PluginsConfig } from "./PluginsConfig";
@@ -42,6 +43,23 @@ export function SettingsModal({
   const { isDark, toggleTheme } = useTheme();
   const [page, setPage] = useState<SettingsPage>("general");
   const [mounted, setMounted] = useState<SettingsPage[]>(["general"]);
+  const [codeModeEnabled, setCodeModeEnabled] = useState<boolean | null>(null);
+  const [codeModeSaving, setCodeModeSaving] = useState(false);
+  const [codeModeError, setCodeModeError] = useState<"settings.codeModeLoadError" | "settings.codeModeSaveError" | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadCodeMode() {
+      const response = await apiFetch("/settings/codemode", { signal: controller.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const { enabled } = await response.json() as { enabled: boolean };
+      if (!controller.signal.aborted) setCodeModeEnabled(enabled);
+    }
+    void loadCodeMode().catch(() => {
+      if (!controller.signal.aborted) setCodeModeError("settings.codeModeLoadError");
+    });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent) {
@@ -61,6 +79,26 @@ export function SettingsModal({
   function selectPage(next: SettingsPage) {
     setPage(next);
     setMounted((current) => current.includes(next) ? current : [...current, next]);
+  }
+
+  async function saveCodeMode(enabled: boolean) {
+    if (codeModeEnabled === null || codeModeEnabled === enabled || codeModeSaving) return;
+    setCodeModeSaving(true);
+    setCodeModeError(null);
+    try {
+      const response = await apiFetch("/settings/codemode", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json() as { enabled: boolean };
+      setCodeModeEnabled(data.enabled);
+    } catch {
+      setCodeModeError("settings.codeModeSaveError");
+    } finally {
+      setCodeModeSaving(false);
+    }
   }
 
   const contextual = page === "skills" || page === "plugins";
@@ -138,6 +176,17 @@ export function SettingsModal({
                     <button type="button" aria-pressed={!trajectoryEnabled} className={!trajectoryEnabled ? "is-active" : ""} onClick={() => onTrajectoryEnabledChange(false)}>{t("settings.off")}</button>
                   </div>
                 </div>
+                <div className="settings-row">
+                  <div>
+                    <span id="settings-code-mode-label">{t("settings.codeMode")}</span>
+                    <small id="settings-code-mode-note" className="block text-text-muted">{t("settings.codeModeNote")}</small>
+                  </div>
+                  <div className="settings-segmented" role="group" aria-labelledby="settings-code-mode-label" aria-describedby="settings-code-mode-note">
+                    <button type="button" disabled={codeModeEnabled === null || codeModeSaving} aria-pressed={codeModeEnabled === true} className={codeModeEnabled === true ? "is-active" : ""} onClick={() => void saveCodeMode(true)}>{t("settings.on")}</button>
+                    <button type="button" disabled={codeModeEnabled === null || codeModeSaving} aria-pressed={codeModeEnabled === false} className={codeModeEnabled === false ? "is-active" : ""} onClick={() => void saveCodeMode(false)}>{t("settings.off")}</button>
+                  </div>
+                </div>
+                {codeModeError && <p role="alert">{t(codeModeError)}</p>}
               </section>
               {mounted.includes("models") && <section hidden={page !== "models"}><ModelsConfig /></section>}
               {mounted.includes("skills") && <section hidden={page !== "skills"}><SkillsConfig key={`${cwd}:${projectTrusted}`} cwd={cwd} /></section>}
