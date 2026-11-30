@@ -1,5 +1,5 @@
 import { sendAgentCommand } from "../../agent-client";
-import type { ToolEntry } from "../../tool-presets";
+import type { ToolEntry } from "./types";
 import type { AgentState, QueuedMessages } from "./commands";
 
 declare function expectType<T>(value: T): void;
@@ -10,6 +10,7 @@ export async function checkCommandTypes() {
   expectType<AgentState>(await sendAgentCommand("session", { type: "get_state" }));
   expectType<QueuedMessages>(await sendAgentCommand("session", { type: "clear_queue" }));
   expectType<null>(await sendAgentCommand("session", { type: "abort" }));
+  expectType<null>(await sendAgentCommand("session", { type: "set_tools", toolNames: [] }));
 
   const fork = await sendAgentCommand("session", { type: "fork", entryId: "entry" });
   if (!fork.cancelled) expectType<string>(fork.newSessionId);
@@ -20,8 +21,12 @@ export async function checkCommandTypes() {
   await sendAgentCommand("session", { type: "prompt" });
   // @ts-expect-error set_model 必须同时携带 provider 和 modelId。
   await sendAgentCommand("session", { type: "set_model", provider: "test" });
-  // @ts-expect-error 工具设置必须提供 preset 或明确的工具列表。
+  // @ts-expect-error 工具设置必须提供明确的工具列表。
   await sendAgentCommand("session", { type: "set_tools" });
+  // @ts-expect-error 不再接受旧预设。
+  await sendAgentCommand("session", { type: "set_tools", preset: "none" });
+  // @ts-expect-error 即使提供工具列表，也不能混传旧预设。
+  await sendAgentCommand("session", { type: "set_tools", toolNames: ["read"], preset: "none" });
   // @ts-expect-error extension response 必须提供响应值或取消标志。
   await sendAgentCommand("session", { type: "extension_ui_response", id: "dialog" });
   // @ts-expect-error 调用方不能自行指定一个无关的返回类型。

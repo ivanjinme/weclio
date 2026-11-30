@@ -19,8 +19,6 @@ export interface ToolEntry {
   source: string;
 }
 
-export type ToolPreset = "none" | "default" | "full";
-
 export interface QueuedMessages {
   steering: string[];
   followUp: string[];

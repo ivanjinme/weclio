@@ -45,8 +45,6 @@ interface Props {
   compactResult?: CompactResultInfo | null;
   canCompact?: boolean;
   isCompacting?: boolean;
-  toolPreset?: "none" | "default" | "full";
-  onToolPresetChange?: (preset: "none" | "default" | "full") => void;
   thinkingLevel?: ThinkingLevelOption | null;
   onThinkingLevelChange?: (level: ThinkingLevelOption) => void;
   availableThinkingLevels?: ThinkingLevel[] | null;

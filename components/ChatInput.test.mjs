@@ -64,14 +64,10 @@ test("keeps the model selector visible when a model error leaves no options", ()
   assert.match(html, /title="No available models"/);
 });
 
-test("permission UI defaults to Full access independently of the tool preset", () => {
-  for (const toolPreset of [undefined, "none", "default", "full"]) {
-    let changes = 0;
-    const html = renderInput({ toolPreset, onToolPresetChange() { changes++; } });
-    assert.match(html, /aria-label="Permission mode: Full access"/);
-    assert.match(html, /<span>Full access<\/span>/);
-    assert.equal(changes, 0);
-  }
+test("permission UI defaults to Full access", () => {
+  const html = renderInput();
+  assert.match(html, /aria-label="Permission mode: Full access"/);
+  assert.match(html, /<span>Full access<\/span>/);
 });
 
 test("shell footer puts attachment before permission, separate from context, model, and circular send control", async () => {

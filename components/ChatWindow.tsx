@@ -208,7 +208,7 @@ export function ChatWindow({ session, showTrajectory = false, newSessionCwd, new
 
   const {
     loading, error, messages, entryIds, streamState, branchRevision,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelThinkingLevels, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelThinkingLevels, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactResult, displayModel: displayModelValue, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -222,7 +222,7 @@ export function ChatWindow({ session, showTrajectory = false, newSessionCwd, new
     handleSteer, handleFollowUp, handlePromptWithStreamingBehavior,
     handleRecallQueue, handleDeleteQueue,
     handleBuiltinSlashCommand,
-    handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands,
+    handleThinkingLevelChange, loadSlashCommands,
   } = useAgentSession({
     session, newSessionCwd, onAgentEnd: wrappedOnAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed,
     modelsRefreshKey, sessionReload, chatInputRef, onBranchDataChange, onSystemPromptChange, resolveNewSessionCwd,
@@ -398,8 +398,6 @@ export function ChatWindow({ session, showTrajectory = false, newSessionCwd, new
       compactResult={compactResult}
       canCompact={canCompact}
       isCompacting={isCompacting}
-      toolPreset={toolPreset}
-      onToolPresetChange={session || isNew ? handleToolPresetChange : undefined}
       thinkingLevel={thinkingLevel}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
       availableThinkingLevels={availableThinkingLevels}

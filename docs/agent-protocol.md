@@ -12,7 +12,7 @@
 | 版本握手 | `lib/agent/protocol/version.ts` | protocol major 与能力协商 |
 | 客户端 | `lib/agent-client.ts` | `createAgentClient()` / `sendAgentCommand()` |
 
-UI 侧类型（`lib/types.ts`、`lib/composer.ts`、`lib/tool-presets.ts`）只转出协议 DTO，不再各自定义第二套形状。
+UI 侧类型（`lib/types.ts`、`lib/composer.ts`）只转出协议 DTO，不再各自定义第二套形状。
 
 ## 2. Envelope
 
@@ -109,6 +109,9 @@ PATCH  /v1/settings/pins                 { type, id, pinned }
 - 仅绑定回环地址；非回环在 A2.1 直接拒绝启动。
 - 同一 `stateDir` 只允许一个写入者；属主进程存活时第二个实例拒绝启动。
 - 会话查询与 mutation 已就位；files / git / settings 随 A2.2b–c 补齐；事件流与重连统一在 A3.2 实现。
+
+`POST /v1/sessions` 省略 `toolNames` 时由 Pi 选择默认工具。若默认选了 Bash 但 Bash 不可用，新会话用原生 PowerShell 替换它；两者都不可用时仅移除 Bash。不写 Pi 设置，也不应用到旧会话恢复。
+创建时可显式传 `toolNames`，运行中可用 `{ "type": "set_tools", "toolNames": [...] }`；空数组明确关闭全部工具。旧创建字段 `toolPreset` 和 `set_tools.preset` 返回 `invalid_argument`。
 
 `GET /v1/sessions/:id` 默认保留 v1 树节点的完整 `entry`。显式传入 `tree=preview` 时，
 `tree` 保留相同的节点结构、ID、压缩链和书签，但每个 `entry` 仅返回 `id`、`type`，

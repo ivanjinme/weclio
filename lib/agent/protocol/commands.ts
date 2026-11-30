@@ -8,11 +8,10 @@ import type {
   QueuedMessages,
   SlashCommandInfo,
   ToolEntry,
-  ToolPreset,
 } from "./types";
 import type { AgentImage } from "./types";
 
-export type { AgentImage, AgentState, CompactCommandResult, ComposerPart, ExtensionStatusItem, ExtensionUiResponse, ExtensionWidgetItem, QueuedMessages, SlashCommandInfo, ToolEntry, ToolPreset };
+export type { AgentImage, AgentState, CompactCommandResult, ComposerPart, ExtensionStatusItem, ExtensionUiResponse, ExtensionWidgetItem, QueuedMessages, SlashCommandInfo, ToolEntry };
 
 export type AgentCommand =
   | { type: "prompt"; message: string; images?: AgentImage[]; parts?: ComposerPart[]; streamingBehavior?: "steer" | "followUp" }
@@ -35,7 +34,6 @@ export type AgentCommand =
   | { type: "set_session_name"; name: string }
   | { type: "set_auto_compaction"; enabled: boolean }
   | { type: "set_auto_retry"; enabled: boolean }
-  | { type: "set_tools"; preset: ToolPreset; toolNames?: string[] }
   | { type: "set_tools"; toolNames: string[]; preset?: never }
   | ExtensionUiResponse
   | { type: "extension_ui_input"; id: string; data: string }

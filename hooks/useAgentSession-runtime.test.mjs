@@ -87,6 +87,8 @@ test("autocomplete-created drafts preserve thinking through first send and subse
     const body = JSON.parse(options.body);
     assert.equal(body.thinkingLevel, "medium");
     assert.equal(body.modelId, "first-model");
+    assert.equal("toolPreset" in body, false);
+    assert.equal("toolNames" in body, false);
     runtimeThinking = body.thinkingLevel;
     creationCount++;
     return Response.json({ sessionId: "draft-session" });

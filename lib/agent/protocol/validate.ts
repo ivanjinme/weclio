@@ -1,4 +1,4 @@
-import type { AgentCommand, ComposerPart, ToolPreset } from "./commands";
+import type { AgentCommand, ComposerPart } from "./commands";
 import type { AgentImage } from "./types";
 
 export type AgentProtocolErrorCode =
@@ -36,8 +36,6 @@ const COMMAND_TYPES = new Set([
   "set_auto_compaction", "set_auto_retry", "set_tools", "extension_ui_response",
   "extension_ui_input", "bash",
 ]);
-
-const TOOL_PRESETS = new Set<ToolPreset>(["none", "default", "full"]);
 
 const ERROR_CODES = new Set<AgentProtocolErrorCode>([
   "invalid_command", "invalid_argument", "invalid_response", "session_not_found", "command_failed",
@@ -134,18 +132,13 @@ function parseExtensionUiResponse(record: Record<string, unknown>): AgentCommand
 }
 
 function parseToolsCommand(record: Record<string, unknown>): AgentCommand {
-  const preset = record.preset;
+  if ("preset" in record) invalid("preset is no longer supported; use toolNames");
   const toolNames = optionalStringArray(record, "toolNames");
-  if (preset === undefined && toolNames === undefined) invalid("set_tools requires preset or toolNames");
-  if (preset !== undefined && (typeof preset !== "string" || !TOOL_PRESETS.has(preset as ToolPreset))) {
-    invalid(`preset must be one of ${[...TOOL_PRESETS].join(", ")}`);
-  }
-  return preset === undefined
-    ? { type: "set_tools", toolNames: toolNames ?? [] }
-    : { type: "set_tools", preset: preset as ToolPreset, ...(toolNames ? { toolNames } : {}) };
+  if (toolNames === undefined) invalid("set_tools requires toolNames");
+  return { type: "set_tools", toolNames };
 }
 
-// 未知字段不报错也不参与校验；新增字段必须同时更新本函数、契约文档与测试。
+// 除明确退役的字段外，未知字段不报错；新增字段须同步更新契约文档与测试。
 export function parseAgentCommand(input: unknown): AgentCommand {
   const record = asRecord(input);
   const type = record.type;

@@ -11,7 +11,8 @@ export async function createSession(input: unknown, runtime: AgentRuntime) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new AgentProtocolError("invalid_argument", "Request must be a JSON object");
   }
-  const { cwd, provider, modelId, toolNames, toolPreset, thinkingLevel, ...command } = input as Record<string, unknown>;
+  if ("toolPreset" in input) throw new AgentProtocolError("invalid_argument", "toolPreset is no longer supported; use toolNames");
+  const { cwd, provider, modelId, toolNames, thinkingLevel, ...command } = input as Record<string, unknown>;
   if (typeof cwd !== "string" || !cwd) throw new AgentProtocolError("invalid_argument", "cwd is required");
   let directory = false;
   try { directory = statSync(cwd).isDirectory(); } catch (error) {
@@ -21,8 +22,8 @@ export async function createSession(input: unknown, runtime: AgentRuntime) {
 
   // 在分配 runtime 前使用已有协议校验，避免无效请求遗留会话。
   const promptCommand = command.type === "ensure_session" ? null : parseAgentCommand(command);
-  const tools = toolNames !== undefined || toolPreset !== undefined
-    ? parseAgentCommand({ type: "set_tools", toolNames, preset: toolPreset }) : undefined;
+  const tools = toolNames !== undefined
+    ? parseAgentCommand({ type: "set_tools", toolNames }) : undefined;
   const model = provider !== undefined || modelId !== undefined
     ? parseAgentCommand({ type: "set_model", provider, modelId }) : undefined;
   const thinking = thinkingLevel !== undefined
@@ -30,7 +31,6 @@ export async function createSession(input: unknown, runtime: AgentRuntime) {
   const { session, realSessionId } = await runtime.startSession(
     `__new__${randomUUID()}`, "", cwd,
     tools?.type === "set_tools" ? tools.toolNames : undefined,
-    tools?.type === "set_tools" ? tools.preset : undefined,
   );
   allowFileRoot(cwd);
   invalidateSessionListCache();

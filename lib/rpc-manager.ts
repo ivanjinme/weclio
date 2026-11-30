@@ -15,7 +15,6 @@ import type { AgentSession, SlashCommandInfo } from "@earendil-works/pi-coding-a
 import type { AgentSessionLike, ExtensionUiContextLike, ToolInfo } from "./pi-types";
 import type { ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem } from "./types";
 import { createHeadlessCustomUiTui, DEFAULT_CUSTOM_UI_COLUMNS } from "./custom-ui-terminal";
-import { getToolNamesForPreset, isToolPreset, type ShellAvailability, type ToolPreset } from "./tool-presets";
 
 // ============================================================================
 // Types
@@ -61,6 +60,8 @@ type ExtensionCommandContextActionsLike = {
   switchSession: () => Promise<{ cancelled: boolean }>;
   reload: () => Promise<void>;
 };
+
+type ShellAvailability = { bash: boolean; powershell: boolean };
 
 type ExtensionBindingOptions = {
   forceEmptySystemPrompt?: boolean;
@@ -148,7 +149,6 @@ export class AgentSessionWrapper {
 
   constructor(
     public readonly inner: AgentSessionLike,
-    private readonly shellAvailability: ShellAvailability,
     private autoNameOnFirstReply = false,
     private readonly hooks?: AgentRuntimeHooks,
   ) {}
@@ -222,15 +222,6 @@ export class AgentSessionWrapper {
   setForceEmptySystemPrompt(force: boolean): void {
     this.forceEmptySystemPrompt = force;
     this.applyForcedEmptySystemPrompt();
-  }
-
-  setToolPreset(preset: ToolPreset): void {
-    const builtinToolNames = this.inner
-      .getAllTools()
-      .filter((tool) => tool.sourceInfo.source === "builtin")
-      .map((tool) => tool.name);
-    const toolNames = getToolNamesForPreset(preset, this.shellAvailability, builtinToolNames);
-    this.setToolNames(toolNames);
   }
 
   setToolNames(toolNames: string[]): void {
@@ -687,12 +678,7 @@ export class AgentSessionWrapper {
       }
 
       case "set_tools": {
-        if (command.preset !== undefined) {
-          if (!isToolPreset(command.preset)) throw new Error(`Invalid tool preset: ${String(command.preset)}`);
-          this.setToolPreset(command.preset);
-        } else {
-          this.setToolNames(command.toolNames as string[]);
-        }
+        this.setToolNames(command.toolNames as string[]);
         return null;
       }
 
@@ -1221,7 +1207,7 @@ export class AgentRuntime implements AgentRuntimeHooks {
   private readonly startingCwds = new Map<string, number>();
   private readonly runningListeners = new Set<(ids: string[]) => void>();
   private lastRunningSnapshot = "";
-  private shellAvailability: ShellAvailability | undefined;
+  private readonly shellAvailability = new Map<string | undefined, ShellAvailability>();
   private closing = false;
 
   constructor(readonly admission: Admission = new Admission()) {}
@@ -1241,14 +1227,15 @@ export class AgentRuntime implements AgentRuntimeHooks {
     return this.sessions.get(sessionId);
   }
 
-  /** 缓存一次自动 shell 探测结果；两种 shell 都不可用时仍允许读写工具。 */
-  getShellAvailability(): ShellAvailability {
-    if (this.shellAvailability) return this.shellAvailability;
+  /** 缓存新会话的 shell 探测结果。 */
+  getShellAvailability(shellPath?: string): ShellAvailability {
+    const cached = this.shellAvailability.get(shellPath);
+    if (cached) return cached;
     const availability: ShellAvailability = { bash: false, powershell: false };
     let bashError: unknown;
     let powerShellError: unknown;
     try {
-      getShellConfig();
+      getShellConfig(shellPath);
       availability.bash = true;
     } catch (error) {
       bashError = error;
@@ -1262,10 +1249,10 @@ export class AgentRuntime implements AgentRuntimeHooks {
     if (!availability.bash && !availability.powershell) {
       const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
       console.warn(
-        `[weclio] No supported shell is available; shell tools are disabled and read/edit/write remain enabled. Bash: ${message(bashError)}; PowerShell: ${message(powerShellError)}`,
+        `[weclio] No supported shell is available; Bash is omitted from new session defaults. Bash: ${message(bashError)}; PowerShell: ${message(powerShellError)}`,
       );
     }
-    this.shellAvailability = availability;
+    this.shellAvailability.set(shellPath, availability);
     return availability;
   }
 
@@ -1339,11 +1326,7 @@ export class AgentRuntime implements AgentRuntimeHooks {
     sessionFile: string,
     cwd: string,
     toolNames?: string[],
-    toolPreset?: ToolPreset,
   ): Promise<StartSessionResult> {
-    if (toolPreset !== undefined && !isToolPreset(toolPreset)) {
-      throw new Error(`Invalid tool preset: ${String(toolPreset)}`);
-    }
     if (this.closing) throw new Error("Agent service is shutting down");
 
     const existing = this.sessions.get(sessionId);
@@ -1364,7 +1347,7 @@ export class AgentRuntime implements AgentRuntimeHooks {
         : SessionManager.create(cwd, undefined);
 
       // Off 只改变 active tools；创建时传空 allow-list 会永久阻止随后重新启用工具。
-      const toolsDisabled = toolPreset === "none" || (toolPreset === undefined && toolNames?.length === 0);
+      const toolsDisabled = toolNames?.length === 0;
 
       // Build services first so extension-registered providers are available
       // before the SDK restores the saved model from the session file.
@@ -1380,17 +1363,21 @@ export class AgentRuntime implements AgentRuntimeHooks {
         },
         ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
       });
-      const shellAvailability = this.getShellAvailability();
+      let shellModifiers: string[] | undefined;
+      // 未配置 defaultTools 时，Pi 内置默认名单包含 Bash；不重算其他工具。
+      if (!sessionFile && toolNames === undefined && (services.settingsManager.getDefaultTools()?.includes("bash") ?? true)) {
+        const { bash, powershell } = this.getShellAvailability(services.settingsManager.getShellPath());
+        if (!bash) shellModifiers = powershell ? ["-bash", "+powershell"] : ["-bash"];
+      }
 
       const { session: inner } = await createAgentSessionFromServices({
         services,
         sessionManager,
+        ...(shellModifiers ? { tools: shellModifiers } : {}),
       });
 
-      const wrapper = new AgentSessionWrapper(inner, shellAvailability, !sessionFile, this);
-      if (toolPreset !== undefined) {
-        wrapper.setToolPreset(toolPreset);
-      } else if (toolNames !== undefined) {
+      const wrapper = new AgentSessionWrapper(inner, !sessionFile, this);
+      if (toolNames !== undefined) {
         wrapper.setToolNames(toolNames);
       }
       wrapper.start();

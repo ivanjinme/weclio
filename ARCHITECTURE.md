@@ -75,7 +75,7 @@ Deployment (only Local Client + Local Runtime ships today):
 | Browser run state, reconnect, branch navigation | `hooks/useAgentSession.ts` |
 | Streaming assembly / tool-call adaptation | `lib/streaming-message.ts`, `lib/normalize.ts` |
 | Trajectory view | `components/trajectory/TrajectoryView.tsx`, `lib/trajectory.ts` |
-| Tool selection | `lib/tool-presets.ts` |
+| Tool selection / new-session shell fallback | `lib/rpc-manager.ts` |
 | Project identity (session cwd) | `lib/session-reader.ts`, `components/SessionSidebar.tsx` |
 | Project trust | `lib/project-trust.ts`, `lib/rpc-manager.ts` |
 | File/resource authorization | `lib/agent/files-service.ts`, `lib/file-access.ts`, `lib/path-security.ts` |

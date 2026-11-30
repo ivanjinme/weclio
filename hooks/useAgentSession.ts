@@ -108,7 +108,6 @@ export interface UseAgentSessionOptions {
   conversationHidden?: boolean;
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
-  setToolPreset?: (preset: "none" | "default" | "full") => void;
 }
 
 export type ThinkingLevelOption = ThinkingLevel;
@@ -209,7 +208,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, ThinkingLevel[]>>({});
   const [newSessionModel, setNewSessionModel] = useState<SelectedModel | null>(null);
   const [newSessionDefaultModel, setNewSessionDefaultModel] = useState<SelectedModel | null>(null);
-  const [toolPreset, setToolPreset] = useState<"none" | "default" | "full">("default");
   const [requestedThinkingLevel, setThinkingLevel] = useState<ThinkingLevelOption | null>(isNew ? "medium" : null);
   const [retryInfo, setRetryInfo] = useState<{ attempt: number; maxAttempts: number; errorMessage?: string } | null>(null);
   const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
@@ -263,7 +261,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setIsCompacting(value);
   }, []);
 
-  const setToolPresetState = opts.setToolPreset ?? setToolPreset;
 
   const currentModel = currentModelOverride ?? data?.context.model ?? pendingModel ?? null;
   const displayModel = isNew ? (newSessionModel ?? newSessionDefaultModel) : currentModel;
@@ -389,18 +386,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, []);
 
-  const loadTools = useCallback(async (sid: string) => {
-    try {
-      const tools = await sendAgentCommand(sid, { type: "get_tools" });
-      if (tools) {
-        const { getPresetFromTools } = await import("@/lib/tool-presets");
-        setToolPresetState(getPresetFromTools(tools));
-      }
-    } catch (e) {
-      console.error("Failed to load tools:", e);
-    }
-  }, [setToolPresetState]);
-
   const promoteNewSession = useCallback((messageCount = 0, firstMessage = "(no messages)") => {
     const sid = sessionIdRef.current;
     const cwd = resolvedNewSessionCwdRef.current;
@@ -433,7 +418,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         body: JSON.stringify({
           cwd,
           type: "ensure_session",
-          toolPreset,
           ...(selectedModel ? { provider: selectedModel.provider, modelId: selectedModel.modelId } : {}),
           ...(thinkingLevel !== null ? { thinkingLevel } : {}),
         }),
@@ -451,7 +435,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       ensuringNewSessionRef.current = null;
     }
-  }, [isNew, newSessionModel, newSessionDefaultModel, toolPreset, thinkingLevel]);
+  }, [isNew, newSessionModel, newSessionDefaultModel, thinkingLevel]);
 
   const loadSlashCommands = useCallback(async () => {
     const sid = sessionIdRef.current ?? await ensureNewSession();
@@ -796,7 +780,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       const [state] = await Promise.all([
         sendAgentCommand(sid, { type: "get_state" }),
-        loadTools(sid),
         loadSlashCommands(),
         loadModels().catch((err) => console.error("Failed to refresh models after reload:", err)),
       ]);
@@ -808,7 +791,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (err) {
       console.error("Failed to refresh session resources after reload:", err);
     }
-  }, [loadModels, loadSlashCommands, loadTools]);
+  }, [loadModels, loadSlashCommands]);
 
   const handledSessionReload = useRef(sessionReload);
   useEffect(() => {
@@ -1440,17 +1423,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, []);
 
-  const handleToolPresetChange = useCallback(async (preset: "none" | "default" | "full") => {
-    setToolPresetState(preset);
-    const sid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-    if (!sid) return;
-    try {
-      await sendAgentCommand(sid, { type: "set_tools", preset });
-    } catch (e) {
-      console.error("Failed to set tools:", e);
-    }
-  }, [setToolPresetState]);
-
   // Existing-session switches remount ChatWindow in AppShell, so this effect
   // only loads the session present at mount. A brand-new session is promoted
   // in the same instance and keeps its optimistic message and live connection.
@@ -1472,7 +1444,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           updateCompacting(true);
         }
         if (agentState?.running) {
-          loadTools(session.id);
           if (agentState.state?.isStreaming || agentState.state?.isPromptRunning) {
             agentRunningRef.current = true;
             setAgentRunning(true);
@@ -1557,7 +1528,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, branchRevision, messages, entryIds, streamState,
-    agentRunning, modelNames, modelList, modelError, modelThinkingLevels, newSessionModel, toolPreset, thinkingLevel,
+    agentRunning, modelNames, modelList, modelError, modelThinkingLevels, newSessionModel, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactResult, currentModel, displayModel, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -1573,7 +1544,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleSteer, handleFollowUp, handlePromptWithStreamingBehavior,
     handleRecallQueue, handleDeleteQueue,
     handleBuiltinSlashCommand,
-    handleToolPresetChange, handleThinkingLevelChange, loadTools, loadSlashCommands, setActiveLeafId, setData, setMessages,
+    handleThinkingLevelChange, loadSlashCommands, setActiveLeafId, setData, setMessages,
     dispatch, setAgentRunning, setForkingEntryId,
     bashRunning, pendingBash,
     // Subscriptions
