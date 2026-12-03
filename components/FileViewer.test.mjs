@@ -143,6 +143,15 @@ test("FileViewer forwards active to every retained viewer", () => {
   }
 });
 
+test("all file viewers share the path and trailing Explorer action", () => {
+  const toolbar = viewerSource("FileViewerToolbar");
+  assert.match(toolbar, /className="file-viewer-toolbar-content">\s*<span className="file-viewer-path" title=\{filePath\}[\s\S]*?\{children\}\s*<\/div>\s*\{explorerToggle &&/);
+  for (const name of ["ImageViewer", "AudioViewer", "DocumentViewer", "TextFileViewer"]) {
+    assert.match(viewerSource(name), /<FileViewerToolbar filePath=\{filePath\} cwd=\{cwd\} explorerToggle=\{explorerToggle\}/);
+  }
+  assert.match(viewerSource("TextFileViewer"), /if \(isLoading \|\| loadError[\s\S]*?<FileViewerToolbar[^>]*explorerToggle=\{explorerToggle\} \/>/);
+});
+
 test("text resume uses draft-safe refresh and keeps deleted diffs unwatched", () => {
   const viewer = viewerSource("TextFileViewer");
   assert.match(viewer, /await fileDrafts\.refresh\(targetPath, sourceSessionId\)/);

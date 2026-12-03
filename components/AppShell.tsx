@@ -24,7 +24,7 @@ import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useAudio } from "@/hooks/useAudio";
-import { getFileName, getRelativeFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { getFileName, normalizeFilePathSlashes } from "@/lib/file-paths";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { getInitialNavigation } from "@/lib/initial-navigation";
 import { bindWindowControlsOverlay } from "@/lib/window-controls-overlay";
@@ -56,6 +56,15 @@ const RIGHT_PANEL_MIN_WIDTH = 320;
 const EXPLORER_WIDTH_STORAGE_KEY = "weclio:explorer-width";
 const EXPLORER_MIN_WIDTH = 170;
 const EXPLORER_COLLAPSED_WIDTH = 33;
+
+function ExplorerIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 5h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1" />
+      <path d="M3 8h4l2 2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z" />
+    </svg>
+  );
+}
 
 export function AppShell() {
   const { locale } = useI18n();
@@ -958,24 +967,27 @@ function ConfiguredAppShell() {
                     active={rightPanelOpen && tab.id === activeArtifactId} />
                 )}
                 {tab.kind === "file" && (
-                  <>
-                    <nav className="right-file-tabs" aria-label="File location" title={tab.filePath}>
-                      {getRelativeFilePath(tab.filePath, activeCwd ?? undefined).split(/[\\/]+/).filter(Boolean).map((segment, index, segments) => (
-                        <span key={index} className={index === segments.length - 1 ? "is-current" : undefined}>
-                          {index > 0 && <span className="right-file-breadcrumb-separator" aria-hidden="true">›</span>}
-                          <span className="right-file-breadcrumb-segment">{segment}</span>
-                        </span>
-                      ))}
-                    </nav>
-                    <div className="artifact-file-content">
-                      <FileViewer fileDrafts={fileDrafts} filePath={tab.filePath} cwd={activeCwd ?? undefined}
-                        active={rightPanelOpen && tab.id === activeArtifactId}
-                        sourceSessionId={tab.sourceSessionId} gitRefreshKey={explorerRefreshKey}
-                        initialDisplayMode={tab.initialDisplayMode} diffRequest={tab.diffRequest}
-                        onMentionLines={rightPanelOpen && tab.id === activeArtifactId ? handleFileLineMention : undefined}
-                        onOpenFile={(filePath) => handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: tab.sourceSessionId })} />
-                    </div>
-                  </>
+                  <div className="artifact-file-content">
+                    <FileViewer fileDrafts={fileDrafts} filePath={tab.filePath} cwd={activeCwd ?? undefined}
+                      active={rightPanelOpen && tab.id === activeArtifactId}
+                      sourceSessionId={tab.sourceSessionId} gitRefreshKey={explorerRefreshKey}
+                      initialDisplayMode={tab.initialDisplayMode} diffRequest={tab.diffRequest}
+                      explorerToggle={activeCwd && (
+                        <button
+                          type="button"
+                          className={`file-viewer-icon-button${rightExplorerCollapsed ? "" : " is-active"}`}
+                          onClick={() => setRightExplorerCollapsed((value) => !value)}
+                          title={rightExplorerCollapsed ? "Expand Explorer" : "Collapse Explorer"}
+                          aria-label={rightExplorerCollapsed ? "Expand Explorer" : "Collapse Explorer"}
+                          aria-expanded={!rightExplorerCollapsed}
+                          aria-controls="right-workspace-explorer"
+                        >
+                          <ExplorerIcon />
+                        </button>
+                      )}
+                      onMentionLines={rightPanelOpen && tab.id === activeArtifactId ? handleFileLineMention : undefined}
+                      onOpenFile={(filePath) => handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: tab.sourceSessionId })} />
+                  </div>
                 )}
               </section>
             ))}
@@ -983,25 +995,17 @@ function ConfiguredAppShell() {
           {activeCwd && (
             <>
               <section
-                hidden={!showExplorer}
+                id="right-workspace-explorer"
+                hidden={!showExplorer || explorerIsCollapsed}
                 className={`right-explorer-pane${rightExplorerResizing ? " is-resizing" : ""}`}
-                style={{ width: activeArtifact?.kind === "files" ? "100%" : explorerIsCollapsed ? EXPLORER_COLLAPSED_WIDTH : "var(--saved-explorer-width, 230px)", flex: "0 0 auto" }}
+                style={{ width: activeArtifact?.kind === "files" ? "100%" : "min(var(--saved-explorer-width, 230px), calc(100% - 220px))", flex: "0 0 auto" }}
               >
                 <div className="right-explorer-toolbar">
-                  <button
-                    type="button"
-                    className="right-workspace-icon right-explorer-toggle"
-                    onClick={() => setRightExplorerCollapsed((value) => !value)}
-                    disabled={activeArtifact?.kind === "files"}
-                    title={explorerIsCollapsed ? "Expand Explorer" : "Collapse Explorer"}
-                    aria-label={explorerIsCollapsed ? "Expand Explorer" : "Collapse Explorer"}
-                    aria-expanded={!explorerIsCollapsed}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M7 5h4l2 2h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1" />
-                      <path d="M3 8h4l2 2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z" />
-                    </svg>
-                  </button>
+                  {activeArtifact?.kind === "files" && (
+                    <button type="button" className="right-workspace-icon right-explorer-toggle" aria-label="Explorer" disabled>
+                      <ExplorerIcon />
+                    </button>
+                  )}
                   {rightChangesCount > 0 && (
                     <button type="button" className={`right-workspace-icon${rightChangesCollapsed ? "" : " is-active"}`} onClick={() => setRightChangesCollapsed((value) => !value)} title={`Git: ${rightChangesCount} changed files`} aria-pressed={!rightChangesCollapsed}>
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M3 12h6M15 12h6" /></svg>
@@ -1011,7 +1015,7 @@ function ConfiguredAppShell() {
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5M12 3v12" /></svg>
                   </button>
                 </div>
-                <div className="right-explorer-tree" hidden={explorerIsCollapsed}>
+                <div className="right-explorer-tree">
                   <FileExplorer
                     ref={rightExplorerRef}
                     cwd={activeCwd}

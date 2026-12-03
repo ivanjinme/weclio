@@ -72,9 +72,9 @@
   overflow: hidden;
 }
 .artifact-content { order: 1; }
-.artifact-file-content { flex: 1; min-height: 0; overflow: hidden; }
+.artifact-file-content { flex: 1; min-height: 0; overflow: hidden; container-type: inline-size; }
 .artifact-content[hidden], .artifact-panel[hidden],
-.right-explorer-pane[hidden], .right-explorer-tree[hidden] { display: none; }
+.right-explorer-pane[hidden] { display: none; }
 
 /* 仅图标按工具配色，卡片保持透明底色。 */
 .artifact-home {

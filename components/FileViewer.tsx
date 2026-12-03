@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import {
   Prism as SyntaxHighlighter,
   createElement as renderSyntaxNode,
@@ -17,7 +17,7 @@ import {
   isDocumentPreviewPath,
   isImagePath,
 } from "@/lib/file-types";
-import { encodeFilePathForApi, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
+import { encodeFilePathForApi, getFileDirectory, getFileName, getRelativeFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
 import { resolveLocalFileHref } from "@/lib/file-links";
 import { markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, markdownUrlTransform } from "@/lib/markdown";
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
@@ -46,6 +46,7 @@ interface Props {
   gitRefreshKey?: number;
   initialDisplayMode?: DisplayMode;
   diffRequest?: number;
+  explorerToggle?: ReactNode;
   fileDrafts: FileDraftCoordinator;
 }
 
@@ -423,7 +424,22 @@ interface MediaRevision {
   size: number;
 }
 
-function ImageViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Props, "fileDrafts">) {
+function FileViewerToolbar({ filePath, cwd, explorerToggle, children }: Pick<Props, "filePath" | "cwd" | "explorerToggle"> & { children?: ReactNode }) {
+  const path = getRelativeFilePath(filePath, cwd);
+  return (
+    <div className="file-viewer-toolbar">
+      <div className="file-viewer-toolbar-content">
+        <span className="file-viewer-path" title={filePath}>
+          <span>{normalizeFilePathSlashes(path).replace(/\//g, " › ")}</span>
+        </span>
+        {children}
+      </div>
+      {explorerToggle && <div className="file-viewer-explorer-action">{explorerToggle}</div>}
+    </div>
+  );
+}
+
+function ImageViewer({ filePath, active = true, cwd, sourceSessionId, explorerToggle }: Omit<Props, "fileDrafts">) {
   const hasSubscribedRef = useRef(false);
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
@@ -487,25 +503,10 @@ function ImageViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Pro
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "image"}</span>
-        {naturalSize && <span>{naturalSize.w} × {naturalSize.h}</span>}
-        {formatSizeStr && <span>{formatSizeStr}</span>}
+      <FileViewerToolbar filePath={filePath} cwd={cwd} explorerToggle={explorerToggle}>
+        <span className="file-viewer-meta">{ext || "image"}</span>
+        {naturalSize && <span className="file-viewer-meta">{naturalSize.w} × {naturalSize.h}</span>}
+        {formatSizeStr && <span className="file-viewer-meta">{formatSizeStr}</span>}
         <span
           title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
           style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)" }}
@@ -523,7 +524,7 @@ function ImageViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Pro
           {watching ? "live" : "static"}
         </span>
         <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
+      </FileViewerToolbar>
       <div
         style={{
           flex: 1,
@@ -574,7 +575,7 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function AudioViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Props, "fileDrafts">) {
+function AudioViewer({ filePath, active = true, cwd, sourceSessionId, explorerToggle }: Omit<Props, "fileDrafts">) {
   const hasSubscribedRef = useRef(false);
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
@@ -637,24 +638,9 @@ function AudioViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Pro
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "audio"}</span>
-        {duration != null && <span>{formatDuration(duration)}</span>}
+      <FileViewerToolbar filePath={filePath} cwd={cwd} explorerToggle={explorerToggle}>
+        <span className="file-viewer-meta">{ext || "audio"}</span>
+        {duration != null && <span className="file-viewer-meta">{formatDuration(duration)}</span>}
         {size != null && <span>{formatSize(size)}</span>}
         <span
           title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
@@ -673,7 +659,7 @@ function AudioViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Pro
           {watching ? "live" : "static"}
         </span>
         <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
+      </FileViewerToolbar>
       <div
         style={{
           flex: 1,
@@ -705,7 +691,7 @@ function AudioViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Pro
   );
 }
 
-function DocumentViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<Props, "fileDrafts">) {
+function DocumentViewer({ filePath, active = true, cwd, sourceSessionId, explorerToggle }: Omit<Props, "fileDrafts">) {
   const hasSubscribedRef = useRef(false);
   const { t } = useI18n();
   const [watching, setWatching] = useState(false);
@@ -784,23 +770,8 @@ function DocumentViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext === "docx" ? "docx preview" : "pdf"}</span>
+      <FileViewerToolbar filePath={filePath} cwd={cwd} explorerToggle={explorerToggle}>
+        <span className="file-viewer-meta">{ext === "docx" ? "docx preview" : "pdf"}</span>
         <button className="file-viewer-icon-button" title={t("i18n.refresh")} aria-label={t("i18n.refresh")}
           onClick={() => { setError(null); resource.refresh(); }}>↻</button>
         {size != null && <span>{formatSize(size)}</span>}
@@ -821,7 +792,7 @@ function DocumentViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<
           />
           {watching ? "live" : "static"}
         </span>
-      </div>
+      </FileViewerToolbar>
       <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
         {resourceError ? (
           <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "#f87171", fontSize: 13, textAlign: "center" }}>
@@ -842,20 +813,20 @@ function DocumentViewer({ filePath, active = true, cwd, sourceSessionId }: Omit<
   );
 }
 
-export function FileViewer({ filePath, active = true, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, initialDisplayMode, diffRequest, fileDrafts }: Props) {
+export function FileViewer({ filePath, active = true, cwd, sourceSessionId, explorerToggle, ...textProps }: Props) {
   if (isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <ImageViewer filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} explorerToggle={explorerToggle} />;
   }
   if (isAudioPath(filePath)) {
-    return <AudioViewer filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <AudioViewer filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} explorerToggle={explorerToggle} />;
   }
   if (isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} />;
+    return <DocumentViewer filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} explorerToggle={explorerToggle} />;
   }
-  return <TextFileViewer key={filePath} filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} onOpenFile={onOpenFile} onMentionLines={onMentionLines} gitRefreshKey={gitRefreshKey} initialDisplayMode={initialDisplayMode} diffRequest={diffRequest} fileDrafts={fileDrafts} />;
+  return <TextFileViewer key={filePath} filePath={filePath} active={active} cwd={cwd} sourceSessionId={sourceSessionId} explorerToggle={explorerToggle} {...textProps} />;
 }
 
-function TextFileViewer({ filePath, active = true, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, initialDisplayMode, diffRequest, fileDrafts }: Props) {
+function TextFileViewer({ filePath, active = true, cwd, sourceSessionId, onOpenFile, onMentionLines, gitRefreshKey, initialDisplayMode, diffRequest, explorerToggle, fileDrafts }: Props) {
   const { isDark } = useTheme();
   const { t } = useI18n();
   const draft = useFileDraft(fileDrafts, filePath);
@@ -1079,23 +1050,18 @@ function TextFileViewer({ filePath, active = true, cwd, sourceSessionId, onOpenF
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [displayMode, mentionLineRange, onMentionLines]);
 
-  if (loading || (initialDisplayMode === "diff" && gitDiffLoading && !autoDiffAppliedRef.current)) {
+  const isLoading = loading || (initialDisplayMode === "diff" && gitDiffLoading && !autoDiffAppliedRef.current);
+  const loadError = !isDeletedDiff && !draft?.editable ? error : null;
+  if (isLoading || loadError || (draft?.size == null && !isDeletedDiff)) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 13 }}>
-        {t("i18n.loading")}
+      <div className="file-viewer-shell">
+        <FileViewerToolbar filePath={filePath} cwd={cwd} explorerToggle={explorerToggle} />
+        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: !isLoading && loadError ? "#f87171" : "var(--text-muted)", fontSize: 13 }}>
+          {isLoading ? t("i18n.loading") : loadError}
+        </div>
       </div>
     );
   }
-
-  if (error && !isDeletedDiff && !draft?.editable) {
-    return (
-      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#f87171", fontSize: 13 }}>
-        {error}
-      </div>
-    );
-  }
-
-  if (draft?.size == null && !isDeletedDiff) return null;
 
   const isHtml = language === "html";
   const isMarkdown = language === "markdown";
@@ -1111,51 +1077,36 @@ function TextFileViewer({ filePath, active = true, cwd, sourceSessionId, onOpenF
         ...(hasPreview ? ["preview" as const] : []),
         ...(hasGitDiff ? ["diff" as const] : []),
       ];
-  const metadata = isDeletedDiff
+  const fileNotice = isDeletedDiff
     ? t("files.deleted")
-    : `${language} · ${lines.length} lines · ${formatSize(draft?.editable ? new TextEncoder().encode(content).length : draft?.size ?? 0)}`;
+    : effectiveDisplayMode === "source" && plainHighlight ? t("files.plainHighlight") : null;
 
   return (
-    <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}
+    <div className="file-viewer-shell"
       onKeyDownCapture={(event) => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
           event.preventDefault(); event.stopPropagation(); void fileDrafts.flush(filePath);
         }
       }}>
-      <div
-        className="file-viewer-toolbar"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "5px 12px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span className="file-viewer-path" style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-
-        <span className="file-viewer-meta" title={`${metadata}${displayMode === "source" && plainHighlight ? ` · ${t("files.plainHighlight")}` : ""}`}>{metadata}{displayMode === "source" && plainHighlight ? ` · ${t("files.plainHighlight")}` : ""}</span>
-        {!isDeletedDiff && <span className={`file-save-status ${draft?.status ?? "saved"}`} role="status" title={draft?.error ?? error ?? undefined}>
-          {draft?.editable ? t(`files.${draft.status}`) : t("files.readOnly")}
-          {(draft?.error || error) && draft?.status !== "failed" && <span aria-label={draft?.error ?? error ?? undefined}> ⚠</span>}
-          {draft?.status === "failed" && <button onClick={() => void fileDrafts.flush(filePath)}>{t("files.retry")}</button>}
-        </span>}
+      <FileViewerToolbar filePath={filePath} cwd={cwd} explorerToggle={explorerToggle}>
+        {fileNotice && <span className="file-viewer-meta" title={fileNotice}>{fileNotice}</span>}
         {!isDeletedDiff && (
-          <span
-            title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-            aria-label={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-            className="file-viewer-live-indicator"
-            style={{
-              background: watching ? "#4ade80" : "var(--border)",
-              boxShadow: watching ? "0 0 4px #4ade80" : "none",
-            }}
-          />
+          <div className="file-viewer-status">
+            <span className={`file-save-status ${draft?.status ?? "saved"}`} role="status" title={draft?.error ?? error ?? undefined}>
+              {draft?.editable ? t(`files.${draft.status}`) : t("files.readOnly")}
+              {(draft?.error || error) && draft?.status !== "failed" && <span aria-label={draft?.error ?? error ?? undefined}> ⚠</span>}
+              {draft?.status === "failed" && <button onClick={() => void fileDrafts.flush(filePath)}>{t("files.retry")}</button>}
+            </span>
+            <span
+              title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
+              aria-label={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
+              className="file-viewer-live-indicator"
+              style={{
+                background: watching ? "#4ade80" : "var(--border)",
+                boxShadow: watching ? "0 0 4px #4ade80" : "none",
+              }}
+            />
+          </div>
         )}
 
         <div className="file-viewer-controls">
@@ -1222,7 +1173,7 @@ function TextFileViewer({ filePath, active = true, cwd, sourceSessionId, onOpenF
 
           {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
         </div>
-      </div>
+      </FileViewerToolbar>
 
       {/* Content area */}
       <div ref={contentRef} className="file-viewer-content" style={{ flex: 1, overflow: "auto", background: "var(--bg)" }}>
