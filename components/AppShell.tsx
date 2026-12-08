@@ -10,6 +10,7 @@ import { FileViewer } from "./FileViewer";
 import { FileDraftStatus } from "./FileDraftStatus";
 import { createFileDraftCoordinator } from "@/hooks/useFileDraft";
 import { draftPathKey } from "@/lib/file-draft";
+import { clearDraft, composerDraft, moveDraft } from "@/lib/draft-store";
 import { FileExplorer, type FileExplorerHandle } from "./FileExplorer";
 import { TabBar } from "./TabBar";
 import { ArtifactHome } from "./ArtifactHome";
@@ -29,7 +30,7 @@ import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText }
 import { getInitialNavigation } from "@/lib/initial-navigation";
 import { bindWindowControlsOverlay } from "@/lib/window-controls-overlay";
 import { dismissStartupSplash } from "@/lib/dismiss-startup-splash";
-import type { SessionInfo } from "@/lib/types";
+import type { SessionRef } from "@/lib/types";
 import type { ProjectTrustStatus } from "@/lib/api-types";
 import { PROJECT_FOLDER_CONFIRMED_EVENT } from "@/lib/project-folders";
 import type { ChatInputHandle } from "./ChatInput";
@@ -100,10 +101,16 @@ function ConfiguredAppShell() {
   const { locale, t: translate } = useI18n();
   const isMobile = useIsMobile();
   const { soundEnabled, onSoundToggle, playDoneSound, unlockAudio } = useAudio();
-  const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
+  const [selectedSession, setSelectedSession] = useState<SessionRef | null>(null);
   // A draft id lets the composer exist before a project/cwd has been chosen.
   const [newTaskDraftId, setNewTaskDraftId] = useState<string | null>(null);
-  const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
+  // 切项目会重挂聊天但保留草稿 ID；离开该任务后才丢弃不可再打开的草稿。
+  useEffect(() => () => {
+    if (newTaskDraftId) clearDraft(`new:${newTaskDraftId}`);
+  }, [newTaskDraftId]);
+  const [projectCwd, setProjectCwd] = useState<string | null>(null);
+  const [draftRuntimeCwd, setDraftRuntimeCwd] = useState<string | null>(null);
+  const activeCwd = selectedSession?.cwd ?? draftRuntimeCwd ?? projectCwd;
   const [newTaskShowsProjectPicker, setNewTaskShowsProjectPicker] = useState(false);
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
     () => initialNavigation.requestedCwd ? "validating" : "idle",
@@ -112,6 +119,7 @@ function ConfiguredAppShell() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [sessionKey, setSessionKey] = useState(0);
   const sessionKeyRef = useRef<number | null>(null);
+  const isCurrentChat = useCallback(() => sessionKeyRef.current === sessionKey, [sessionKey]);
   const remountChat = useCallback(() => {
     // 导航开始即停用旧聊天的异步回调，不等新聊天提交。
     sessionKeyRef.current = null;
@@ -270,8 +278,6 @@ function ConfiguredAppShell() {
   }, []);
 
   const initialSessionId = initialNavigation.sessionId;
-  const [activeCwd, setActiveCwd] = useState<string | null>(null);
-  const activeProjectRootRef = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     const stored = window.localStorage.getItem(RIGHT_PANEL_OPEN_STORAGE_KEY);
@@ -302,18 +308,13 @@ function ConfiguredAppShell() {
     if (!rightPanelPreferenceLoaded) return;
     window.localStorage.setItem(RIGHT_PANEL_OPEN_STORAGE_KEY, String(rightPanelOpen));
   }, [rightPanelOpen, rightPanelPreferenceLoaded]);
-  // True once the initial ?session= URL param has been resolved (or confirmed absent)
-  const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
   const [initialSidebarLoaded, setInitialSidebarLoaded] = useState(false);
   const [readySessionId, setReadySessionId] = useState<string | null>(null);
   const handleInitialSidebarLoaded = useCallback(() => setInitialSidebarLoaded(true), []);
   const handleInitialContentReady = useCallback((id: string) => setReadySessionId(id), []);
-  // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
-  const suppressCwdBumpRef = useRef(false);
-
   useEffect(() => {
     const requestedCwd = initialNavigation.requestedCwd;
-    if (!requestedCwd) return;
+    if (!requestedCwd || sessionKey !== 0) return;
 
     const controller = new AbortController();
     setInitialCwdStatus("validating");
@@ -331,10 +332,9 @@ function ConfiguredAppShell() {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
 
-        // The sidebar will notify us when it adopts this cwd. Avoid remounting
-        // the just-created empty chat during that initial synchronization.
-        suppressCwdBumpRef.current = true;
-        setNewSessionCwd(data.cwd);
+        if (controller.signal.aborted) return;
+        setProjectCwd(data.cwd);
+        setNewTaskDraftId("initial-project");
         setInitialCwdStatus("ready");
       })
       .catch((error: unknown) => {
@@ -344,143 +344,96 @@ function ConfiguredAppShell() {
       });
 
     return () => controller.abort();
-  }, [initialNavigation]);
+  }, [initialNavigation, sessionKey]);
 
-  const handleCwdChange = useCallback((cwd: string | null) => {
-    setActiveCwd(cwd);
-    if (!cwd) {
-      activeProjectRootRef.current = null;
-      dispatchArtifact({ type: "reset" });
+  const handleProjectChange = useCallback((cwd: string | null) => {
+    if (cwd === projectCwd && activeCwd === cwd) return;
+    if (cwd && cwd === activeCwd && !selectedSession) {
+      setProjectCwd(cwd);
       return;
     }
-    const newProject = cwd;
-    const currentProject = activeProjectRootRef.current ?? selectedSession?.cwd;
-    activeProjectRootRef.current = newProject;
-
-    // Keep the project identity in sync during the initial URL restore without
-    // remounting the just-created or restored chat.
-    if (suppressCwdBumpRef.current) {
-      suppressCwdBumpRef.current = false;
-      return;
-    }
-    if (currentProject === newProject) {
-      return;
-    }
-    // Close any session that belongs to a different project — it no longer
-    // matches the selected project directory.
+    if (activeCwd !== cwd) dispatchArtifact({ type: "reset" });
     setSelectedSession(null);
-    setNewSessionCwd((prev) => {
-      if (prev && prev !== cwd) return null;
-      return prev;
-    });
+    setProjectCwd(cwd);
+    setDraftRuntimeCwd(null);
+    if (cwd) setNewTaskDraftId((id) => id ?? `project-${sessionKey + 1}`);
     remountChat();
-    // 切换项目清空标签，文件草稿仍由 AppShell 独立持有。
-    dispatchArtifact({ type: "reset" });
     router.replace("/", { scroll: false });
-  }, [router, selectedSession, remountChat]);
+  }, [activeCwd, projectCwd, remountChat, router, selectedSession, sessionKey]);
 
-  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false) => {
-    const nextProject = session.cwd;
-    const currentProject = activeProjectRootRef.current;
-    if (currentProject && currentProject !== nextProject) {
-      dispatchArtifact({ type: "reset" });
-    }
-
-    // The sidebar updates its cwd after this click. Make that follow-up update
-    // recognize the newly selected session's project instead of clearing it as
-    // though the user had merely switched projects.
-    activeProjectRootRef.current = nextProject;
+  const handleSelectSession = useCallback((session: SessionRef, isRestore = false) => {
+    if (activeCwd !== session.cwd) dispatchArtifact({ type: "reset" });
     setNewTaskDraftId(null);
     setNewTaskShowsProjectPicker(false);
-    setNewSessionCwd(null);
+    setProjectCwd(session.cwd);
+    setDraftRuntimeCwd(null);
     setSelectedSession(session);
-    // A session owns the entire ChatWindow state graph (messages, SSE, running
-    // tools, dialogs, queues, etc.). Remounting is the React-native reset.
     remountChat();
-    setInitialSessionRestored(true);
-    // On mobile, collapse the overlay drawer so the chat is revealed after pick.
     if (isMobile && !isRestore) setSidebarOpen(false);
-    if (isRestore) {
-      // Suppress the redundant sessionKey bump that would come from the
-      // onCwdChange effect firing after setSelectedCwd in the sidebar
-      suppressCwdBumpRef.current = true;
-    }
-    // Skip router.replace when restoring from URL — the param is already correct
-    // and calling replace in production Next.js triggers a Suspense remount loop
+    // 地址已经正确时不替换，以免重新挂载页面。
     if (!isRestore) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
-  }, [router, isMobile, remountChat]);
+  }, [activeCwd, router, isMobile, remountChat]);
 
   const handleNewSession = useCallback((draftId: string, cwd: string | null) => {
+    if (activeCwd !== cwd) dispatchArtifact({ type: "reset" });
+    setProjectCwd(cwd);
+    setDraftRuntimeCwd(null);
     setSelectedSession(null);
     setNewTaskDraftId(draftId);
     // Always show the picker on new-task drafts: pre-filled with the current
     // project (if any), switchable, or send to fall back to the default workspace.
     setNewTaskShowsProjectPicker(true);
-    setNewSessionCwd(cwd);
     remountChat();
     if (isMobile) setSidebarOpen(false);
     router.replace("/", { scroll: false });
-  }, [router, isMobile, remountChat]);
+  }, [activeCwd, router, isMobile, remountChat]);
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
     onNewSession: (cwd) => handleNewSession(`kb-${Date.now()}`, cwd),
-    activeCwd,
+    activeCwd: projectCwd,
   });
 
-  // Called by ChatWindow when the first message creates the real pi session.
-  const handleSessionCreated = useCallback((session: SessionInfo) => {
-    if (sessionKeyRef.current !== sessionKey) return;
+  // 草稿首次落盘后才更新 URL；继续复用当前聊天实例。
+  const handleSessionCreated = useCallback((session: SessionRef) => {
+    if (!isCurrentChat()) return;
+    if (newTaskDraftId) moveDraft(`new:${newTaskDraftId}`, session.id);
     setNewTaskDraftId(null);
     setNewTaskShowsProjectPicker(false);
-    setNewSessionCwd(null);
+    setDraftRuntimeCwd(null);
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
-  }, [router, sessionKey]);
+  }, [isCurrentChat, newTaskDraftId, router]);
 
   const handleAgentEnd = useCallback(() => {
-    if (sessionKeyRef.current !== sessionKey) return;
+    if (!isCurrentChat()) return;
     setRefreshKey((k) => k + 1);
     setExplorerRefreshKey((k) => k + 1);
-  }, [sessionKey]);
-
-  const handleSessionRenamed = useCallback((name: string) => {
-    if (sessionKeyRef.current !== sessionKey) return;
-    setSelectedSession((current) => current ? { ...current, name } : current);
-    setRefreshKey((key) => key + 1);
-  }, [sessionKey]);
+  }, [isCurrentChat]);
 
   const handleSessionForked = useCallback((newSessionId: string) => {
-    if (sessionKeyRef.current !== sessionKey) return;
+    if (!isCurrentChat() || !selectedSession) return;
     setRefreshKey((k) => k + 1);
     remountChat();
     setNewTaskDraftId(null);
     setNewTaskShowsProjectPicker(false);
-    setNewSessionCwd(null);
-    setSelectedSession((prev) => ({
-      ...(prev ?? { path: "", cwd: "", created: "", modified: "", messageCount: 0, firstMessage: "" }),
-      id: newSessionId,
-    }));
+    setSelectedSession({ id: newSessionId, cwd: selectedSession.cwd });
     router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
-  }, [router, sessionKey, remountChat]);
-
-  const handleInitialRestoreDone = useCallback(() => {
-    setInitialSessionRestored(true);
-  }, []);
+  }, [isCurrentChat, router, selectedSession, remountChat]);
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
     setRefreshKey((k) => k + 1);
     if (selectedSession?.id === sessionId) {
-      const cwd = selectedSession.cwd;
       setSelectedSession(null);
-      setNewSessionCwd(cwd ?? null);
+      setNewTaskDraftId(`project-${sessionKey + 1}`);
+      setProjectCwd(selectedSession.cwd);
       remountChat();
       router.replace("/", { scroll: false });
     }
-  }, [selectedSession, router, remountChat]);
+  }, [selectedSession, router, remountChat, sessionKey]);
 
   const handleOpenFile = useCallback((
     filePath: string,
@@ -579,47 +532,18 @@ function ConfiguredAppShell() {
     document.addEventListener("pointerup", stop);
   }, [rightExplorerWidth]);
 
-  const handleDraftProjectSelect = useCallback((cwd: string) => {
-    const currentProject = activeProjectRootRef.current;
-    if (currentProject && currentProject !== cwd) {
-      dispatchArtifact({ type: "reset" });
-    }
-    activeProjectRootRef.current = cwd;
-    setActiveCwd(cwd);
-    setNewSessionCwd(cwd);
-  }, []);
+  const handleDraftWorkspace = useCallback((cwd: string | null) => {
+    if (isCurrentChat()) setDraftRuntimeCwd(cwd);
+  }, [isCurrentChat]);
 
-  // Unbind the draft's project: back to no-project mode, where sending falls
-  // through to the default workspace. The draft composer itself stays open.
-  const handleDraftProjectClear = useCallback(() => {
-    activeProjectRootRef.current = null;
-    setActiveCwd(null);
-    setNewSessionCwd(null);
-    dispatchArtifact({ type: "reset" });
-  }, []);
-
-  const resolveDefaultWorkspace = useCallback(async (): Promise<string> => {
-    const response = await apiFetch(apiUrl("/cwd/default"), { method: "POST" });
-    const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
-    if (!response.ok || !data.cwd) throw new Error(data.error ?? `HTTP ${response.status}`);
-    const cwd = data.cwd;
-    if (sessionKeyRef.current === sessionKey) handleDraftProjectSelect(cwd);
-    return cwd;
-  }, [handleDraftProjectSelect, sessionKey]);
-
-  // A selected cwd is required to create a session, but not to compose a draft.
-  const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
-  const showChat = selectedSession !== null || newTaskDraftId !== null || effectiveNewSessionCwd !== null;
+  const draftKey = selectedSession?.id ?? (newTaskDraftId ? `new:${newTaskDraftId}` : null);
   useLayoutEffect(() => {
-    sessionKeyRef.current = showChat ? sessionKey : null;
+    sessionKeyRef.current = draftKey ? sessionKey : null;
     return () => { sessionKeyRef.current = null; };
-  }, [sessionKey, showChat]);
-  const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
-  // While restoring initial session from URL, don't show the placeholder
-  const showPlaceholder = initialSessionRestored && !showChat;
+  }, [sessionKey, draftKey]);
+  const startupCwdStatus = sessionKey === 0 ? initialCwdStatus : "idle";
   const startupReady = initialSidebarLoaded
-    && initialCwdStatus !== "validating"
-    && initialSessionRestored
+    && startupCwdStatus !== "validating"
     && (!selectedSession || readySessionId === selectedSession.id);
 
   useEffect(() => {
@@ -628,9 +552,9 @@ function ConfiguredAppShell() {
 
   const projectTrustScopeRef = useRef<{ cwd: string } | null>(null);
   useLayoutEffect(() => {
-    projectTrustScopeRef.current = projectTrustCwd ? { cwd: projectTrustCwd } : null;
+    projectTrustScopeRef.current = activeCwd ? { cwd: activeCwd } : null;
     return () => { projectTrustScopeRef.current = null; };
-  }, [projectTrustCwd]);
+  }, [activeCwd]);
 
   useEffect(() => {
     setProjectTrust(null);
@@ -638,7 +562,7 @@ function ConfiguredAppShell() {
     setProjectTrustError(null);
     setProjectTrustBusy(false);
     const scope = projectTrustScopeRef.current;
-    if (!scope || scope.cwd !== projectTrustCwd) return;
+    if (!scope || scope.cwd !== activeCwd) return;
 
     let request: AbortController | undefined;
     const loadProjectTrust = () => {
@@ -667,11 +591,11 @@ function ConfiguredAppShell() {
       window.removeEventListener(PROJECT_FOLDER_CONFIRMED_EVENT, handleFolderConfirmed);
       request?.abort();
     };
-  }, [projectTrustCwd]);
+  }, [activeCwd]);
 
   const handleTrustProject = useCallback(async () => {
     const scope = projectTrustScopeRef.current;
-    if (!scope || scope.cwd !== projectTrustCwd || projectTrustBusy) return;
+    if (!scope || scope.cwd !== activeCwd || projectTrustBusy) return;
     setProjectTrustBusy(true);
     setProjectTrustError(null);
     try {
@@ -694,7 +618,7 @@ function ConfiguredAppShell() {
     } finally {
       if (projectTrustScopeRef.current === scope) setProjectTrustBusy(false);
     }
-  }, [projectTrustBusy, projectTrustCwd, remountChat]);
+  }, [activeCwd, projectTrustBusy, remountChat]);
 
   const activeArtifact = artifactTabs.find((tab) => tab.id === activeArtifactId);
   const activeFileTab = activeArtifact?.kind === "file" ? activeArtifact : null;
@@ -703,8 +627,8 @@ function ConfiguredAppShell() {
   function openSettings() {
     setUserMenuOpen(false);
     setSettingsContext({
-      cwd: projectTrustCwd,
-      projectName: projectTrustCwd ? getFileName(projectTrustCwd) || projectTrustCwd : null,
+      cwd: activeCwd,
+      projectName: activeCwd ? getFileName(activeCwd) || activeCwd : null,
     });
     if (isMobile) setSidebarOpen(false);
   }
@@ -728,13 +652,12 @@ function ConfiguredAppShell() {
         onSelectSession={handleSelectSession}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
-        skipInitialProjectSelection={initialNavigation.requestedCwd !== null}
-        onInitialRestoreDone={handleInitialRestoreDone}
+        skipInitialProjectSelection={initialNavigation.requestedCwd !== null || sessionKey !== 0}
         onInitialLoadDone={handleInitialSidebarLoaded}
         refreshKey={refreshKey}
         onSessionDeleted={handleSessionDeleted}
-        selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
-        onCwdChange={handleCwdChange}
+        selectedCwd={projectCwd}
+        onProjectChange={handleProjectChange}
         onToggleSidebar={handleSidebarToggle}
       />
       <div className="sidebar-user" ref={userMenuRef}>
@@ -842,7 +765,7 @@ function ConfiguredAppShell() {
               </svg>
             </button>
           )}
-          {trajectoryEnabled && showChat && (
+          {trajectoryEnabled && draftKey && (
             <div className="conversation-view-switch" role="group" aria-label={translate("chat.viewMode")}>
               <button type="button" aria-pressed={!showTrajectory} onClick={() => setTrajectorySessionKey(null)}>{translate("chat.conversationView")}</button>
               <button type="button" aria-pressed={showTrajectory} onClick={() => setTrajectorySessionKey(sessionKey)}>{translate("chat.trajectoryView")}</button>
@@ -852,21 +775,23 @@ function ConfiguredAppShell() {
 
         {/* Chat content */}
         <div style={{ flex: 1, overflow: "hidden", position: "relative" }}>
-          {showChat ? (
+          {draftKey ? (
             <ChatWindow
               key={sessionKey}
               session={selectedSession}
+              draft={composerDraft(draftKey)}
               showTrajectory={showTrajectory}
-              newSessionCwd={effectiveNewSessionCwd}
+              newSessionCwd={projectCwd}
+              workspaceCwd={activeCwd}
+              onDraftWorkspace={handleDraftWorkspace}
               newTaskDraftId={newTaskDraftId}
               showProjectPicker={newTaskShowsProjectPicker}
-              onProjectSelect={handleDraftProjectSelect}
-              onProjectClear={handleDraftProjectClear}
-              resolveNewSessionCwd={resolveDefaultWorkspace}
+              onProjectSelect={handleProjectChange}
+              onProjectClear={() => handleProjectChange(null)}
+              isCurrentChat={isCurrentChat}
               onAgentEnd={handleAgentEnd}
               onSessionCreated={handleSessionCreated}
               onSessionForked={handleSessionForked}
-              onSessionRenamed={handleSessionRenamed}
               modelsRefreshKey={modelsRefreshKey}
               sessionReload={sessionReload}
               chatInputRef={chatInputRef}
@@ -881,7 +806,7 @@ function ConfiguredAppShell() {
               playDoneSound={playDoneSound}
               unlockAudio={unlockAudio}
             />
-          ) : initialCwdStatus === "validating" ? (
+          ) : startupCwdStatus === "validating" ? (
             <div
               role="status"
               style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, color: "var(--text-muted)", textAlign: "center" }}
@@ -891,7 +816,7 @@ function ConfiguredAppShell() {
                 {initialNavigation.requestedCwd}
               </div>
             </div>
-          ) : initialCwdStatus === "error" ? (
+          ) : startupCwdStatus === "error" ? (
             <div
               role="alert"
               style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, color: "var(--text-muted)", textAlign: "center" }}
@@ -902,7 +827,7 @@ function ConfiguredAppShell() {
               </div>
               <div style={{ maxWidth: 720, fontSize: 12 }}>{initialCwdError}</div>
             </div>
-          ) : showPlaceholder ? (
+          ) : initialSidebarLoaded ? (
             activeCwd ? (
               <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 15 }}>
                  {translate("workspace.selectSession")}
@@ -1081,9 +1006,9 @@ function ConfiguredAppShell() {
         onPluginsReloaded={handlePluginsReloaded}
       />
     )}
-    {projectTrustDialogOpen && projectTrustCwd && (
+    {projectTrustDialogOpen && activeCwd && (
       <ProjectTrustDialog
-        cwd={projectTrustCwd}
+        cwd={activeCwd}
         busy={projectTrustBusy}
         error={projectTrustError}
         onCancel={() => {

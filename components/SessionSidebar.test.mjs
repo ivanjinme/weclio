@@ -191,6 +191,74 @@ test("a superseded title response cannot overwrite the refreshed catalog", async
   assert.equal(harness.current.allSessions[0].name, "Current title");
 });
 
+function startupProjectHarness(overrides = {}) {
+  const ast = ts.createSourceFile("SessionSidebar.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sidebar = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "SessionSidebar");
+  const effect = sidebar.body.statements.find((node) => ts.isExpressionStatement(node)
+    && ts.isCallExpression(node.expression) && node.expression.expression.getText(ast) === "useEffect"
+    && node.expression.arguments[1]?.getText(ast).includes("skipInitialProjectSelection"));
+  const recentProjects = ast.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "getRecentProjects");
+  const compiled = ts.transpileModule(`${recentProjects.getText(ast)}\n() => { ${effect.getText(ast)} }`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const recent = { id: "recent", cwd: "/project", modified: "2026-01-01" };
+  const context = {
+    catalogGeneration: 1,
+    allSessions: [recent],
+    hiddenProjectFolders: [],
+    selectedCwd: null,
+    initialSessionId: null,
+    skipInitialProjectSelection: false,
+    initialProjectSelectionDoneRef: { current: false },
+    isProjectFolderHidden,
+    useEffect(callback) { callback(); },
+    onProjectChange(cwd) { context.selectedCwd = cwd; },
+    onSelectSession: () => assert.fail("Unexpected session restore"),
+    ...overrides,
+  };
+  return { context, run: runInNewContext(compiled, context), recent };
+}
+
+test("clearing the project for Tasks does not reapply the recent project after startup", () => {
+  const { context, run } = startupProjectHarness();
+  run();
+  assert.equal(context.selectedCwd, "/project");
+  context.selectedCwd = null;
+  run();
+  assert.equal(context.selectedCwd, null);
+});
+
+test("a Tasks draft opened before history loads takes precedence over startup selection", () => {
+  const { context, run } = startupProjectHarness({ catalogGeneration: 0 });
+  run();
+  context.skipInitialProjectSelection = true;
+  context.catalogGeneration = 1;
+  run();
+  assert.equal(context.selectedCwd, null);
+
+  context.skipInitialProjectSelection = false;
+  run();
+  assert.equal(context.selectedCwd, null, "a later refresh cannot restart startup selection");
+});
+
+test("startup restores a session from the URL instead of choosing the latest project", () => {
+  const restored = [];
+  const { context, run, recent } = startupProjectHarness({
+    catalogGeneration: 0,
+    allSessions: [],
+    initialSessionId: "older",
+    onSelectSession: (...args) => restored.push(args),
+  });
+  const session = { id: "older", cwd: "/older-project", modified: "2025-01-01" };
+  run();
+  assert.deepEqual(restored, [], "an unsuccessful request does not consume startup restore");
+  context.catalogGeneration = 2;
+  context.allSessions = [recent, session];
+  run();
+  assert.equal(context.selectedCwd, null, "the sidebar reports navigation without copying the selection");
+  assert.deepEqual(restored, [[session, true]]);
+});
+
 test("project history reveals ten more threads per click without Show less", () => {
   assert.match(source, /const visibleCount = projectVisibleCounts\[group\.root\] \?\? 5;/);
   assert.match(source, /const hasMore = roots\.length > visibleCount;/);
@@ -212,22 +280,18 @@ function projectGroupHarness(fetch = async () => { throw new Error("Unexpected f
   const compiled = ts.transpileModule(`${source.slice(start, end)}\nrenderProjectGroup`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
-  const errors = [];
   const context = {
-    fetch,
+    apiFetch: fetch,
     apiUrl: (path) => `/api${path}`,
-    apiFetch: (url, init) => fetch(url, init),
-    setError: () => assert.fail("creation failures must not hide the catalog"),
-    setTaskCreationError: (error) => { context.taskCreationError = error; if (error) errors.push(error); },
     React: { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) },
     projectVisibleCounts: {}, collapsedProjects: {}, selectedSessionId: null,
     tasksOpen: true,
     setTasksOpen: (update) => { context.tasksOpen = typeof update === "function" ? update(context.tasksOpen) : update; },
-    projectLabels: {}, pinnedProjects: new Set(), highlightedProjectRoot: null,
+    projectLabels: {}, pinnedProjects: new Set(), selectedCwd: null,
     projectPathKey: (root) => root, projectDefaultLabel: (root) => root,
     visibleThreadRoots, FolderIcon() {}, SidebarMoreMenu() {}, SessionTreeItem() {},
     runningSessionIds: new Set(), unreadSessionIds: new Set(), pinnedSessionIds: new Set(),
-    pinsReady: true, pinsBusy: false, handleSelectSessionFromList() {}, loadSessions() {},
+    pinsReady: true, pinsBusy: false, onSelectSession() {}, loadSessions() {},
     handleSessionDeleted() {}, toggleSessionPin() {},
     createNewSession: (root) => created.push(root),
     setCollapsedProjects: (update) => { context.collapsedProjects = update(context.collapsedProjects); },
@@ -235,7 +299,7 @@ function projectGroupHarness(fetch = async () => { throw new Error("Unexpected f
   };
   const created = [];
   const render = runInNewContext(compiled, context);
-  return { render, context, created, errors };
+  return { render, context, created };
 }
 
 test("project name toggles history and resets pagination without selecting or creating a thread", () => {
@@ -294,7 +358,7 @@ test("selected history threads remain visible within the current page size", () 
 test("Pinned precedes Projects and opens the original session rather than a copy", () => {
   const pinnedSection = source.slice(source.indexOf('<section className="pinned-section"'), source.indexOf('{projectsOpen && visibleProjectGroups.map((group) => renderProjectGroup(group))}'));
   assert.ok(pinnedSection.indexOf("<span>Pinned</span>") < pinnedSection.indexOf("<span>Projects</span>"));
-  assert.match(pinnedSection, /onClick=\{\(\) => handleSelectSessionFromList\(session\)\}/);
+  assert.match(pinnedSection, /onClick=\{\(\) => onSelectSession\(session\)\}/);
   assert.match(pinnedSection, /onRenamed=\{loadSessions\}/);
   assert.match(pinnedSection, /onDeleted=\{handleSessionDeleted\}/);
   assert.match(pinnedSection, /runningSessionIds\.has\(session\.id\)/);
@@ -349,13 +413,9 @@ test("only Shift+click bypasses session deletion confirmation", () => {
   );
 });
 
-test("Tasks toggles independently, resets pagination, and creates threads in the default workspace", async () => {
+test("Tasks toggles independently, resets pagination, and opens unassigned drafts without a request", async () => {
   const requests = [];
-  const cwd = "C:/Users/test/.weclio/default-workspace/";
-  const { render, context, created, errors } = projectGroupHarness(async (url, options) => {
-    requests.push({ url, method: options?.method });
-    return { ok: true, json: async () => ({ cwd }) };
-  });
+  const { render, context, created } = projectGroupHarness((url) => requests.push(url));
   const group = { ...historyGroup(), root: "C:/Users/test/.weclio/default-workspace" };
   context.collapsedProjects[group.root] = true;
   const heading = (tree) => tree.children[0];
@@ -389,31 +449,9 @@ test("Tasks toggles independently, resets pagination, and creates threads in the
   await heading(tree).children[1].props.onClick();
   tree = render(group, true);
   assert.equal(toggle(tree).props["aria-expanded"], true);
-  assert.deepEqual(requests, [{ url: "/api/cwd/default", method: "POST" }]);
-  assert.deepEqual(created, [cwd], "creation uses the ensured directory returned by the server");
-  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(created, [null], "the service will select its default on first send");
   assert.equal(context.collapsedProjects[group.root], true, "Tasks does not mutate project collapse state");
-});
-
-test("Tasks directory failures surface an error without creating a thread or expanding history", async () => {
-  const cases = [
-    { response: { ok: false, status: 500, json: async () => ({ error: "Cannot create directory" }) }, message: /Cannot create directory/ },
-    { response: { ok: true, status: 200, json: async () => ({}) }, message: /HTTP 200/ },
-    { cause: new Error("Network unavailable"), message: /Network unavailable/ },
-  ];
-  for (const { response, cause, message } of cases) {
-    const { render, context, created, errors } = projectGroupHarness(async () => {
-      if (cause) throw cause;
-      return response;
-    });
-    context.tasksOpen = false;
-    const tree = render({ root: "/workspace", roots: [], sessions: [] }, true);
-    await tree.children[0].children[1].props.onClick();
-    assert.deepEqual(created, []);
-    assert.equal(context.tasksOpen, false);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], message);
-  }
 });
 
 test("Tasks titles load only for visible history even when Projects is collapsed", async () => {

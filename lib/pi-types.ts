@@ -2,6 +2,7 @@ import type {
   AgentSessionEvent,
   ExtensionCommandContext,
   ExtensionRuntime,
+  PromptOptions,
   SessionManager,
   SettingsManager,
   SlashCommandInfo,
@@ -154,11 +155,7 @@ export interface AgentSessionLike {
   dispose(): void;
   reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
-  prompt(text: string, options?: {
-    images?: Array<{ type: "image"; data: string; mimeType: string }>;
-    streamingBehavior?: "steer" | "followUp";
-    source?: "interactive" | "rpc";
-  }): Promise<void>;
+  prompt(text: string, options?: PromptOptions): Promise<void>;
   abort(): Promise<void>;
   executeBash(command: string, onChunk?: (chunk: string) => void, options?: { excludeFromContext?: boolean }): Promise<{ output: string; exitCode?: number; cancelled?: boolean; truncated?: boolean; fullOutputPath?: string }>;
   abortBash(): void;

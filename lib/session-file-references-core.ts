@@ -1,3 +1,4 @@
+import type { SessionEntry as PiSessionEntry } from "@earendil-works/pi-coding-agent";
 import type { SessionEntry, ToolResultMessage } from "./types";
 
 // Only locally executed coding tools can authorize paths from their result text.
@@ -115,7 +116,7 @@ export function isFilePathReferencedByEntries(filePath: string, entries: Session
   return false;
 }
 
-export function isBashOutputPathReferencedByEntries(filePath: string, entries: SessionEntry[]): boolean {
+export function isBashOutputPathReferencedByEntries(filePath: string, entries: readonly (SessionEntry | PiSessionEntry)[]): boolean {
   return entries.some((entry) => (
     entry.type === "message"
     && entry.message.role === "bashExecution"

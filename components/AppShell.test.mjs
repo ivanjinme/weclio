@@ -6,16 +6,6 @@ const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"
 const explorerStart = source.indexOf('<div className="right-explorer-tree"');
 const explorerEnd = source.indexOf("</section>", explorerStart);
 const explorerSource = source.slice(explorerStart, explorerEnd);
-const selectSessionStart = source.indexOf("const handleSelectSession = useCallback");
-const selectSessionEnd = source.indexOf("const handleNewSession = useCallback", selectSessionStart);
-const selectSessionSource = source.slice(selectSessionStart, selectSessionEnd);
-const selectDraftProjectStart = source.indexOf("const handleDraftProjectSelect = useCallback");
-const selectDraftProjectEnd = source.indexOf("const handleDraftProjectClear = useCallback", selectDraftProjectStart);
-const selectDraftProjectSource = source.slice(selectDraftProjectStart, selectDraftProjectEnd);
-const clearDraftProjectStart = selectDraftProjectEnd;
-const clearDraftProjectEnd = source.indexOf("const resolveDefaultWorkspace = useCallback", clearDraftProjectStart);
-const clearDraftProjectSource = source.slice(clearDraftProjectStart, clearDraftProjectEnd);
-
 test("sidebar collapse lives in the sidebar while the chat opener only appears when closed", async () => {
   const sidebarSource = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
   const styles = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
@@ -100,13 +90,10 @@ test("diagnostics and its setting are removed while the sidebar menu remains acc
   assert.match(trigger, /margin: 0 auto 4px 4px;/);
 });
 
-test("cross-project navigation clears open file artifacts", () => {
-  assert.match(selectSessionSource, /const nextProject = session\.cwd;/);
-  assert.match(selectSessionSource, /if \(currentProject && currentProject !== nextProject\) \{\s*dispatchArtifact\(\{ type: "reset" \}\);\s*\}/);
-  assert.ok(
-    selectSessionSource.indexOf('dispatchArtifact({ type: "reset" })') < selectSessionSource.indexOf("activeProjectRootRef.current = nextProject"),
-  );
-
-  assert.match(selectDraftProjectSource, /if \(currentProject && currentProject !== cwd\) \{\s*dispatchArtifact\(\{ type: "reset" \}\);\s*\}/);
-  assert.match(clearDraftProjectSource, /dispatchArtifact\(\{ type: "reset" \}\);/);
+test("workspace and picker read the project choice directly from AppShell", () => {
+  assert.match(source, /selectedCwd=\{projectCwd\}/);
+  assert.match(source, /newSessionCwd=\{projectCwd\}/);
+  assert.match(source, /workspaceCwd=\{activeCwd\}/);
+  assert.match(source, /onProjectChange=\{handleProjectChange\}/);
+  assert.match(source, /onProjectSelect=\{handleProjectChange\}/);
 });

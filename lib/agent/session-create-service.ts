@@ -3,22 +3,20 @@ import { statSync } from "node:fs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { allowFileRoot } from "../file-access";
 import type { AgentRuntime } from "../rpc-manager";
-import { invalidateSessionListCache, resolveSessionPath } from "../session-reader";
+import { resolveSessionPath } from "../session-reader";
 import { AgentProtocolError, parseAgentCommand } from "./protocol/validate";
+import { ensureWorkspace } from "./workspace-service";
 
 /** 创建入口只负责会话语义；HTTP 与 runtime 所有权由宿主提供。 */
-export async function createSession(input: unknown, runtime: AgentRuntime) {
+export async function createSession(input: unknown, runtime: AgentRuntime, defaultWorkspace: string) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new AgentProtocolError("invalid_argument", "Request must be a JSON object");
   }
   if ("toolPreset" in input) throw new AgentProtocolError("invalid_argument", "toolPreset is no longer supported; use toolNames");
-  const { cwd, provider, modelId, toolNames, thinkingLevel, ...command } = input as Record<string, unknown>;
-  if (typeof cwd !== "string" || !cwd) throw new AgentProtocolError("invalid_argument", "cwd is required");
-  let directory = false;
-  try { directory = statSync(cwd).isDirectory(); } catch (error) {
-    if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+  const { cwd: requestedCwd, provider, modelId, toolNames, thinkingLevel, ...command } = input as Record<string, unknown>;
+  if (requestedCwd !== undefined && (typeof requestedCwd !== "string" || !requestedCwd)) {
+    throw new AgentProtocolError("invalid_argument", "cwd must be a non-empty string");
   }
-  if (!directory) throw new AgentProtocolError("invalid_argument", `Directory does not exist: ${cwd}`);
 
   // 在分配 runtime 前使用已有协议校验，避免无效请求遗留会话。
   const promptCommand = command.type === "ensure_session" ? null : parseAgentCommand(command);
@@ -28,16 +26,23 @@ export async function createSession(input: unknown, runtime: AgentRuntime) {
     ? parseAgentCommand({ type: "set_model", provider, modelId }) : undefined;
   const thinking = thinkingLevel !== undefined
     ? parseAgentCommand({ type: "set_thinking_level", level: thinkingLevel }) : undefined;
+  const cwd = requestedCwd ?? ensureWorkspace(defaultWorkspace);
+  if (requestedCwd !== undefined) {
+    let directory = false;
+    try { directory = statSync(cwd).isDirectory(); } catch (error) {
+      if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+    if (!directory) throw new AgentProtocolError("invalid_argument", `Directory does not exist: ${cwd}`);
+  }
   const { session, realSessionId } = await runtime.startSession(
     `__new__${randomUUID()}`, "", cwd,
     tools?.type === "set_tools" ? tools.toolNames : undefined,
   );
-  allowFileRoot(cwd);
-  invalidateSessionListCache();
+  if (requestedCwd !== undefined) allowFileRoot(cwd);
   if (model) await session.send(model);
   if (thinking) await session.send(thinking);
   const data = promptCommand ? await session.send(promptCommand) : null;
-  return { success: true, sessionId: realSessionId, data };
+  return { success: true, sessionId: realSessionId, cwd, data };
 }
 
 /** 冷启动必须恢复原文件及其 cwd，不得以旧 ID 创建一个空白会话。 */

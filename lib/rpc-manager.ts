@@ -1,10 +1,11 @@
 import { createAgentSessionFromServices, createAgentSessionServices, createCodemodeExtension, getAgentDir, getPowerShellConfig, getShellConfig, initTheme, SessionManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
-import { existsSync, realpathSync, writeFileSync } from "fs";
+import { existsSync, realpathSync } from "fs";
 import { resolve } from "path";
 import { validateAgentImages } from "./image-attachments";
 import { Admission } from "./agent/admission";
+import { AgentProtocolError } from "./agent/protocol/validate";
 import type { ComposerPart } from "./composer";
 import { expandSkillParts } from "./skill-input";
 import { invalidateModelsCache } from "./models-cache";
@@ -129,7 +130,7 @@ export class AgentSessionWrapper {
   private activeCustomUis = new Map<string, ActiveCustomUi>();
   private extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
-  private promptRunning = false;
+  private pendingPrompts = 0;
   private manualCompactionRunning = false;
   private manualCompactionAbortRequested = false;
   private extensionsBound = false;
@@ -145,6 +146,7 @@ export class AgentSessionWrapper {
   private forceShutdownOnIdle = false;
   private _alive = true;
   private replySucceeded = false;
+  private sessionPublished = false;
   private readonly admission = new Admission();
 
   constructor(
@@ -167,7 +169,8 @@ export class AgentSessionWrapper {
   }
 
   get sessionFile(): string {
-    return this.inner.sessionFile ?? "";
+    const file = this.inner.sessionFile;
+    return file && existsSync(file) ? file : "";
   }
 
   get cwd(): string {
@@ -187,13 +190,22 @@ export class AgentSessionWrapper {
   }
 
   isRunning(): boolean {
-    return this._alive && (this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning);
+    return this._alive && (this.pendingPrompts > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning);
   }
 
   start(): void {
+    const file = this.sessionFile;
+    if (file) {
+      this.sessionPublished = true;
+      cacheSessionPath(this.sessionId, file);
+    }
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
       if (event.type === "message_end") {
         const message = event.message as { role?: string; stopReason?: string } | undefined;
+        if (!this.sessionPublished && (message?.role === "user" || message?.role === "assistant")) {
+          // Pi 同步通知监听者，然后才追加该消息到文件。
+          queueMicrotask(() => this.publishSavedSession());
+        }
         if (message?.role === "assistant") {
           this.replySucceeded = message.stopReason === "stop" || message.stopReason === "length";
         }
@@ -203,6 +215,8 @@ export class AgentSessionWrapper {
         this.resetIdleTimer();
       } else if (event.type === "compaction_end") {
         this.resetIdleTimer();
+      } else if (event.type === "session_info_changed" && this.sessionPublished) {
+        invalidateSessionListCache();
       }
       // compact() aborts any active agent turn before it creates its own
       // AbortController. A Stop request can arrive during that gap, so retain
@@ -352,25 +366,14 @@ export class AgentSessionWrapper {
     }, 10 * 60 * 1000);
   }
 
-  // 首条 shell、空分支和 prompt 预检前也需可恢复；SDK 会延迟这些会话落盘。
-  private persistPendingSession(manager = this.inner.sessionManager): void {
-    const sessionFile = manager.getSessionFile();
-    if (!sessionFile || existsSync(sessionFile)) return;
-
-    const header = manager.getHeader();
-    if (!header) return;
-
-    const content = [header, ...manager.getEntries()]
-      .map((entry) => JSON.stringify(entry))
-      .join("\n") + "\n";
-    writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
-
-    // 由 SDK 公开接口接管后续 append；重新加载时保留当前分支，不修改私有 flushed。
-    const leafId = manager.getLeafId();
-    manager.setSessionFile(sessionFile);
-    if (leafId === null) manager.resetLeaf();
-    else manager.branch(leafId);
-    cacheSessionPath(manager.getSessionId(), sessionFile);
+  private publishSavedSession(): void {
+    if (!this._alive || this.sessionPublished) return;
+    const sessionFile = this.sessionFile;
+    if (!sessionFile) return;
+    this.sessionPublished = true;
+    cacheSessionPath(this.sessionId, sessionFile);
+    invalidateSessionListCache();
+    this.emit({ type: "session_saved" });
   }
 
   onEvent(listener: EventListener): () => void {
@@ -416,31 +419,38 @@ export class AgentSessionWrapper {
         if (this.inner.isBashRunning) {
           throw new Error("Cannot send a prompt while a shell command is running");
         }
-        // Fire and forget — events come via subscribe
+        // Pi 收尾时可以延后执行 prompt，却先返回且不回执；不要把新请求送入这个窗口。
+        if (this.pendingPrompts > 0 && !this.inner.isStreaming) {
+          throw new AgentProtocolError("conflict", "A prompt is still in progress.");
+        }
+        // HTTP 只等 Pi 接受输入；执行结果继续走事件流。
         const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
         const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-        // 在 SDK 异步预检前让新会话可发现；首个 user message 后由 SDK 正常持久化。
-        this.persistPendingSession();
-        this.promptRunning = true;
+        this.pendingPrompts++;
         this.replySucceeded = false;
-        invalidateSessionListCache();
         this.notify();
         const finishPrompt = this.reserveTask();
+        const accepted = Promise.withResolvers<null>();
+        let preflightSucceeded = false;
         let execution: Promise<void>;
         try {
           execution = this.inner.prompt(message, {
             ...(promptImages?.length ? { images: promptImages } : {}),
             ...(streamingBehavior ? { streamingBehavior } : {}),
             source: "rpc",
+            preflightResult: () => {
+              preflightSucceeded = true;
+              accepted.resolve(null);
+            },
           });
         } catch (error) {
-          this.promptRunning = false;
+          this.pendingPrompts--;
           finishPrompt();
           this.notify();
           throw error;
         }
-        execution.then(() => {
-          this.promptRunning = false;
+        void execution.then(() => {
+          this.pendingPrompts--;
           this.resetIdleTimer();
           if (!streamingBehavior) this.emit({ type: "prompt_done" });
           this.notify();
@@ -451,18 +461,22 @@ export class AgentSessionWrapper {
               console.warn("[weclio] automatic session title failed:", error instanceof Error ? error.message : error);
             });
           }
-        }).catch((error) => {
-          this.promptRunning = false;
+        }, (error) => {
+          this.pendingPrompts--;
           this.resetIdleTimer();
-          invalidateSessionListCache();
-          this.emit({
-            type: "prompt_error",
-            errorMessage: error instanceof Error ? error.message : String(error),
-          });
-          if (!streamingBehavior) this.emit({ type: "prompt_done" });
+          if (preflightSucceeded) {
+            invalidateSessionListCache();
+            this.emit({
+              type: "prompt_error",
+              errorMessage: error instanceof Error ? error.message : String(error),
+            });
+            if (!streamingBehavior) this.emit({ type: "prompt_done" });
+          } else {
+            accepted.reject(error);
+          }
           this.notify();
         }).finally(finishPrompt);
-        return null;
+        return await accepted.promise;
       }
 
       case "abort":
@@ -487,9 +501,9 @@ export class AgentSessionWrapper {
         const contextUsage = this.inner.getContextUsage();
         return {
           sessionId: this.inner.sessionId,
-          sessionFile: this.inner.sessionFile ?? "",
+          sessionFile: this.sessionFile,
           isStreaming: this.inner.isStreaming,
-          isPromptRunning: this.promptRunning,
+          isPromptRunning: this.pendingPrompts > 0,
           isBashRunning: this.inner.isBashRunning,
           isCompacting: this.inner.isCompacting,
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
@@ -530,32 +544,16 @@ export class AgentSessionWrapper {
           throw new Error("Cannot fork while a shell command is running");
         }
         const entryId = command.entryId as string;
-        const sessionManager = this.inner.sessionManager;
-        const currentSessionFile = this.inner.sessionFile;
+        const currentSessionFile = this.sessionFile;
+        if (!currentSessionFile) return { cancelled: true };
 
-        if (!sessionManager.isPersisted()) return { cancelled: true };
-        if (!currentSessionFile) throw new Error("Persisted session is missing a session file");
-
-        const entry = sessionManager.getEntry(entryId);
-        if (!entry) throw new Error("Invalid entry ID for forking");
-
-        // User-message New chat keeps the existing behavior (branch before the
-        // selected prompt). Assistant-message New chat includes the selected
-        // response, so the new session can continue from that exact answer.
-        const branchLeafId = command.includeEntry === true ? entry.id : entry.parentId;
-        const sessionDir = sessionManager.getSessionDir();
-        let newManager: SessionManager;
-
-        if (!branchLeafId) {
-          newManager = SessionManager.create(sessionManager.getCwd(), sessionDir, { parentSession: currentSessionFile });
-        } else {
-          newManager = SessionManager.open(currentSessionFile, sessionDir);
-          if (!newManager.createBranchedSession(branchLeafId)) throw new Error("Failed to create forked session");
+        const newManager = SessionManager.open(currentSessionFile);
+        const entry = newManager.getEntry(entryId);
+        if (entry?.type !== "message" || entry.message.role !== "assistant") {
+          throw new Error("Fork requires an assistant message");
         }
-
-        // 空分支或仅含 setup 的分支尚无文件；先落盘再交付 ID，避免 open 生成另一个身份。
-        this.persistPendingSession(newManager);
-        const newSessionFile = newManager.getSessionFile() as string;
+        const newSessionFile = newManager.createBranchedSession(entryId);
+        if (!newSessionFile) throw new Error("Pi did not create a forked session");
         const newSessionId = newManager.getSessionId();
         cacheSessionPath(newSessionId, newSessionFile);
         invalidateSessionListCache();
@@ -610,7 +608,6 @@ export class AgentSessionWrapper {
         if (typeof command.name !== "string") throw new Error("Session name must be a string");
         const name = command.name.trim();
         this.inner.setSessionName(name);
-        invalidateSessionListCache();
         return null;
       }
 
@@ -709,7 +706,7 @@ export class AgentSessionWrapper {
       }
 
       case "bash": {
-        if (this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
+        if (this.pendingPrompts > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
           throw new Error("Cannot run a shell command while the session is busy");
         }
         const execution = this.inner.executeBash(
@@ -719,12 +716,13 @@ export class AgentSessionWrapper {
         );
         this.notify();
         try {
-          const result = await execution;
-          this.persistPendingSession();
-          return result;
+          return await execution;
+        } catch (error) {
+          // 已启动的 shell 即使没拿到结果，也可能改过工作区。
+          throw new AgentProtocolError("command_failed", error instanceof Error ? error.message : String(error), { cause: error });
         } finally {
           this.resetIdleTimer();
-          invalidateSessionListCache();
+          if (this.sessionPublished) invalidateSessionListCache();
           this.notify();
         }
       }
@@ -1164,7 +1162,6 @@ async function generateRpcSessionName(session: AgentSessionWrapper, onlyIfUnname
   const result = await generateSessionTitle(session.inner as unknown as Pick<AgentSession, "agent">);
   if (!session.isAlive() || (onlyIfUnnamed && hasTitleRecord())) return null;
   session.inner.setSessionName(result.title);
-  invalidateSessionListCache();
   return result;
 }
 
@@ -1383,8 +1380,6 @@ export class AgentRuntime implements AgentRuntimeHooks {
       wrapper.start();
 
       const realSessionId = inner.sessionId as string;
-      const realSessionFile = inner.sessionFile as string | undefined;
-      if (realSessionFile) cacheSessionPath(realSessionId, realSessionFile);
 
       wrapper.onDestroy(() => this.sessions.delete(realSessionId));
       this.sessions.set(realSessionId, wrapper);

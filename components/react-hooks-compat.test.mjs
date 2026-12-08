@@ -35,6 +35,7 @@ function createHooks() {
     react: {
       ...React,
       useState,
+      useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot(); },
       useRef(initial) { return useState(() => ({ current: initial }))[0]; },
       useMemo: memoize,
       useCallback(fn, deps) { return memoize(() => fn, deps); },
@@ -217,13 +218,13 @@ test("agent extension and queue callbacks use the latest editor handle without r
   });
   const received = [];
   const props = {
-    session: { id: "refs-session" }, newSessionCwd: null, resolveNewSessionCwd: noop,
+    session: { id: "refs-session" }, newSessionCwd: null, isCurrentChat: () => true,
     chatInputRef: { current: null },
   };
   const render = () => hooks.render(() => useAgentSession(props));
   let hook = render();
   const recall = hook.handleRecallQueue;
-  assert.equal(await hook.handleSend("Hello"), true);
+  assert.equal(await hook.handleSend("Hello"), "accepted");
   const pending = recall();
   // 请求发出后编辑器挂载/更换，异步恢复和 SSE 都必须读取新的 handle。
   props.chatInputRef.current = {

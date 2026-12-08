@@ -47,12 +47,11 @@ interface Props {
   onNewSession?: (sessionId: string, cwd: string | null) => void;
   initialSessionId?: string | null;
   skipInitialProjectSelection?: boolean;
-  onInitialRestoreDone?: () => void;
   onInitialLoadDone?: () => void;
   refreshKey?: number;
   onSessionDeleted?: (sessionId: string) => void;
   selectedCwd?: string | null;
-  onCwdChange?: (cwd: string | null) => void;
+  onProjectChange?: (cwd: string | null) => void;
   onToggleSidebar?: () => void;
 }
 
@@ -513,18 +512,15 @@ function WeclioTitle() {
   );
 }
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, onInitialLoadDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onToggleSidebar }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialLoadDone, refreshKey, onSessionDeleted, selectedCwd = null, onProjectChange, onToggleSidebar }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
-  const [highlightedProjectRoot, setHighlightedProjectRoot] = useState<string | null>(null);
   const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
   const [sessionSearch, setSessionSearch] = useState("");
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(true);
-  const [taskCreationError, setTaskCreationError] = useState<string | null>(null);
   const [defaultWorkspace, setDefaultWorkspace] = useState<string | null>(null);
   const [allProjectsVisible, setAllProjectsVisible] = useState(false);
   const [projectVisibleCounts, setProjectVisibleCounts] = useState<Record<string, number>>({});
@@ -698,53 +694,27 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     });
   }, [selectedSessionId]);
 
-  const restoredRef = useRef(false);
+  const initialProjectSelectionDoneRef = useRef(false);
 
-  // 仅在有效 cwd 变化时通知父组件。
-  const lastNotifiedCwdRef = useRef<string | null>(null);
+  // 只在首次成功加载目录时恢复。失败后仍可通过下一次刷新恢复。
   useEffect(() => {
-    if (lastNotifiedCwdRef.current === selectedCwd) return;
-    lastNotifiedCwdRef.current = selectedCwd;
-    onCwdChange?.(selectedCwd);
-  }, [selectedCwd, onCwdChange]);
+    if (initialProjectSelectionDoneRef.current) return;
+    if (!skipInitialProjectSelection && catalogGeneration === 0) return;
+    initialProjectSelectionDoneRef.current = true;
+    if (skipInitialProjectSelection) return;
 
-  // 选中会话的 cwd 变化时，同步当前目录。
-  const lastSyncedCwdPropRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (selectedCwdProp && selectedCwdProp !== lastSyncedCwdPropRef.current) {
-      lastSyncedCwdPropRef.current = selectedCwdProp;
-      setSelectedCwd(selectedCwdProp);
-    }
-  }, [selectedCwdProp]);
-
-  // Auto-select cwd and restore session from URL on first load
-  useEffect(() => {
-    if (loading || skipInitialProjectSelection) return;
-    if (allSessions.length === 0) {
-      onInitialRestoreDone?.();
+    const target = initialSessionId ? allSessions.find((s) => s.id === initialSessionId) : undefined;
+    if (target) {
+      onSelectSession(target, true);
       return;
     }
 
-    if (selectedCwd === null) {
-      // If restoring a session, set cwd to match that session
-      if (initialSessionId && !restoredRef.current) {
-        restoredRef.current = true;
-        const target = allSessions.find((s) => s.id === initialSessionId);
-        if (target) {
-          setSelectedCwd(target.cwd);
-          onSelectSession(target, true);
-          return;
-        }
-        // Session not found — notify parent so it can show the placeholder
-        onInitialRestoreDone?.();
-      }
-      const visibleSessions = allSessions.filter((session) =>
-        !isProjectFolderHidden(session.cwd, hiddenProjectFolders)
-      );
-      const projects = getRecentProjects(visibleSessions);
-      if (projects.length > 0) setSelectedCwd(projects[0]);
-    }
-  }, [loading, allSessions, hiddenProjectFolders, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone]);
+    const visibleSessions = allSessions.filter((session) =>
+      !isProjectFolderHidden(session.cwd, hiddenProjectFolders)
+    );
+    const projects = getRecentProjects(visibleSessions);
+    if (projects.length > 0) onProjectChange?.(projects[0]);
+  }, [catalogGeneration, allSessions, hiddenProjectFolders, initialSessionId, skipInitialProjectSelection, onSelectSession, onProjectChange]);
 
   useEffect(() => {
     if (!loading) onInitialLoadDone?.();
@@ -754,15 +724,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     setCustomPathOpen(true);
   }, []);
 
-  const handleSelectSessionFromList = useCallback((s: SessionInfo) => {
-    if (s.cwd) setSelectedCwd(s.cwd);
-    setHighlightedProjectRoot(null);
-    onSelectSession(s);
-  }, [onSelectSession]);
-
   const createNewSession = useCallback((cwd: string | null) => {
-    if (cwd) setSelectedCwd(cwd);
-    setHighlightedProjectRoot(cwd);
     // Generate a temporary UUID client-side — no backend call needed.
     // Pi will be spawned lazily when the user sends the first message.
     const tempId = typeof crypto.randomUUID === "function"
@@ -809,10 +771,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       return next;
     });
     if (previousRoot !== nextRoot) await requestPins();
-    if (selectedCwd === previousRoot) setSelectedCwd(nextRoot);
+    if (selectedCwd === previousRoot) onProjectChange?.(nextRoot);
     await loadSessions(false);
     setEditingProject(null);
-  }, [loadSessions, requestPins, selectedCwd]);
+  }, [loadSessions, requestPins, selectedCwd, onProjectChange]);
 
   const removeLocalProject = useCallback(async (root: string) => {
     if (pinnedProjects.has(projectPathKey(root)) && !await requestPins("PATCH", { type: "project", id: root, pinned: false })) return;
@@ -824,16 +786,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       saveProjectLabels(next);
       return next;
     });
-    if (selectedCwd === root) setSelectedCwd(null);
-    setHighlightedProjectRoot(null);
+    if (selectedCwd === root) onProjectChange?.(null);
     setEditingProject(null);
     setRemovingProject(null);
-  }, [pinnedProjects, requestPins, selectedCwd]);
+  }, [pinnedProjects, requestPins, selectedCwd, onProjectChange]);
 
   const selectedProject = selectedCwd;
-  useEffect(() => {
-    if (selectedSessionId) setHighlightedProjectRoot(null);
-  }, [selectedSessionId]);
   const normalizedSessionSearch = sessionSearch.trim().toLowerCase();
   const projectGroups = useMemo(() => {
     const groups = new Map<string, { root: string; sessions: SessionInfo[]; modified: string }>();
@@ -993,7 +951,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
     const label = projectLabels[group.root] || projectDefaultLabel(group.root);
     const isPinned = pinnedProjects.has(projectPathKey(group.root));
-    const isActive = !selectedSessionId && highlightedProjectRoot === group.root;
+    const isActive = !selectedSessionId && selectedCwd === group.root;
     return (
       <section className={isTasks ? "tasks-section" : "project-section"} key={group.root} aria-label={isTasks ? "Tasks" : undefined}>
         {isTasks ? (
@@ -1007,17 +965,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               </svg>
               <span>Tasks</span>
             </button>
-            <button type="button" className="projects-add" onClick={async () => {
-              setTaskCreationError(null);
-              try {
-                const response = await apiFetch(apiUrl("/cwd/default"), { method: "POST" });
-                const data = await response.json() as { cwd?: string; error?: string };
-                if (!response.ok || !data.cwd) throw new Error(data.error ?? `HTTP ${response.status}`);
-                setTasksOpen(true);
-                createNewSession(data.cwd);
-              } catch (error) {
-                setTaskCreationError(String(error));
-              }
+            <button type="button" className="projects-add" onClick={() => {
+              setTasksOpen(true);
+              createNewSession(null);
             }} aria-label="New thread in Tasks">+</button>
           </div>
         ) : <div className={`project-row${isActive ? " is-active" : ""}`}>
@@ -1055,7 +1005,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               selectedSessionId={selectedSessionId}
               runningSessionIds={runningSessionIds}
               unreadSessionIds={unreadSessionIds}
-              onSelectSession={handleSelectSessionFromList}
+              onSelectSession={onSelectSession}
               onRenamed={loadSessions}
               onSessionDeleted={handleSessionDeleted}
               pinnedSessionIds={pinnedSessionIds}
@@ -1108,7 +1058,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           onSelect={(cwd) => {
             setProjectFolders(rememberProjectFolder(cwd));
             setCustomPathOpen(false);
-            setSelectedCwd(cwd);
+            onProjectChange?.(cwd);
           }}
         />
       )}
@@ -1235,7 +1185,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 pinDisabled={pinsBusy}
                 onTogglePin={() => toggleSessionPin(session.id)}
                 projectLabel={label}
-                onClick={() => handleSelectSessionFromList(session)}
+                onClick={() => onSelectSession(session)}
                 onRenamed={loadSessions}
                 onDeleted={handleSessionDeleted}
               />
@@ -1244,7 +1194,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             ))}
           </section>
         )}
-        {taskCreationError && <div role="alert" className="sidebar-error">{taskCreationError}</div>}
         {!loading && !error && tasksGroup && renderProjectGroup(tasksGroup, true)}
         {!loading && !error && (
           <div className="projects-heading sidebar-section-heading">

@@ -1,4 +1,5 @@
 import { getSessionEntries, resolveSessionPath } from "./session-reader";
+import type { AgentRuntime } from "./rpc-manager";
 export { isFilePathReferencedByEntries } from "./session-file-references-core";
 import {
   isBashOutputPathReferencedByEntries,
@@ -17,9 +18,11 @@ export async function isFilePathReferencedBySession(filePath: string, sessionId:
   }
 }
 
-export async function isBashOutputPathReferencedBySession(filePath: string, sessionId: string | null): Promise<boolean> {
+export async function isBashOutputPathReferencedBySession(filePath: string, sessionId: string, runtime: AgentRuntime): Promise<boolean> {
   if (!isValidSessionId(sessionId)) return false;
   try {
+    const live = runtime.getSession(sessionId);
+    if (live?.isAlive()) return isBashOutputPathReferencedByEntries(filePath, live.inner.sessionManager.getEntries());
     const sessionPath = await resolveSessionPath(sessionId);
     if (!sessionPath) return false;
     return isBashOutputPathReferencedByEntries(filePath, getSessionEntries(sessionPath));

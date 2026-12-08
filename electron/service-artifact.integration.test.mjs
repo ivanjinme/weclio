@@ -38,10 +38,11 @@ test("production closure outside the repository runs a real tool loop and TS ext
   const serviceDir = join(root, "service");
   const nodeDir = dirname(node);
   const agentDir = join(root, "home/.pi/agent");
-  const workspace = join(root, "workspace");
-  await Promise.all([cp(resolve(artifact), serviceDir, { recursive: true }), mkdir(agentDir, { recursive: true }), mkdir(workspace)]);
+  const workspace = join(root, "home", ".weclio", "default-workspace");
+  await Promise.all([cp(resolve(artifact), serviceDir, { recursive: true }), mkdir(agentDir, { recursive: true })]);
   let requests = 0;
   let probeCalls = 0;
+  const firstReply = Promise.withResolvers();
   const operations = [
     ["write", { path: "artifact.txt", content: "FIRST\n" }],
     ["edit", { path: "artifact.txt", oldText: "FIRST", newText: "SECOND" }],
@@ -54,6 +55,7 @@ test("production closure outside the repository runs a real tool loop and TS ext
     const body = JSON.parse(raw);
     assert.ok(body.tools?.some((tool) => tool.function?.name === "p4_probe"), "TS extension tool must reach model context");
     const index = requests++;
+    if (index === 0) await firstReply.promise;
     if (index > 8) { res.writeHead(500).end("too many fixture requests"); return; }
     const operation = operations[index];
     if (operation?.[0] === "p4_probe") probeCalls++;
@@ -81,7 +83,7 @@ test("production closure outside the repository runs a real tool loop and TS ext
     PATH: process.platform === "win32" ? join(process.env.SystemRoot, "System32") : "/usr/bin:/bin", SystemRoot: process.env.SystemRoot, COMSPEC: process.env.COMSPEC,
     HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData/Roaming"), LOCALAPPDATA: join(home, "AppData/Local"),
     TEMP: root, TMP: root, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1",
-    WECLIO_AGENT_STATE_DIR: join(root, "state"), WECLIO_AGENT_WORKSPACE: workspace, WECLIO_AGENT_PORT: "0", WECLIO_AGENT_DRAIN_TIMEOUT_MS: "3000",
+    WECLIO_AGENT_STATE_DIR: join(root, "state"), WECLIO_AGENT_PORT: "0", WECLIO_AGENT_DRAIN_TIMEOUT_MS: "3000",
   });
   child = spawn(node, [join(serviceDir, "entry.mjs")], { cwd: root, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -102,11 +104,26 @@ test("production closure outside the repository runs a real tool loop and TS ext
     assert.equal(response.status, 200, JSON.stringify(result));
     return result;
   }
-  const created = await call("/v1/sessions", { cwd: workspace, type: "ensure_session" });
+  const { cwd } = await call("/v1/workspaces/default", {});
+  assert.equal(cwd, workspace);
+  const created = await call("/v1/sessions", { cwd, type: "ensure_session" });
   const id = created.sessionId;
   assert.ok(id, JSON.stringify(created));
   await call(`/v1/sessions/${id}/commands`, { type: "set_tools", toolNames: ["read", "write", "edit", "p4_probe"] });
-  await call(`/v1/sessions/${id}/commands`, { type: "prompt", message: "Run the local artifact tool-loop fixture." });
+  const prompt = "Run the local artifact tool-loop fixture.";
+  try {
+    await call(`/v1/sessions/${id}/commands`, { type: "prompt", message: prompt });
+    const deadline = Date.now() + 15000;
+    while (!requests && Date.now() < deadline) await wait(50);
+    assert.equal(requests, 1, "the first model response is still blocked");
+    const catalog = await call("/v1/sessions");
+    assert.ok(catalog.sessions.some((session) => session.id === id));
+    const first = await call(`/v1/sessions/${id}`);
+    assert.deepEqual(first.context.messages.filter((message) => message.role !== "system").map((message) => message.role), ["user"]);
+    assert.match(JSON.stringify(first.context.messages), /Run the local artifact tool-loop fixture/);
+  } finally {
+    firstReply.resolve();
+  }
   let view;
   const promptDeadline = Date.now() + 45000;
   while (Date.now() < promptDeadline) {

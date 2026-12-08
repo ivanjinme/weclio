@@ -26,7 +26,7 @@ export type AgentCommand =
   | { type: "abort_compaction" }
   | { type: "abort_bash" }
   | { type: "set_model"; provider: string; modelId: string }
-  | { type: "fork"; entryId: string; includeEntry?: boolean }
+  | { type: "fork"; entryId: string }
   | { type: "navigate_tree"; targetId: string }
   | { type: "navigate_before"; entryId: string }
   | { type: "set_thinking_level"; level: string }

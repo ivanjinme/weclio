@@ -848,7 +848,7 @@ export async function startAgentServiceHost(options: AgentServiceHostOptions): P
     }
 
     if (method === "POST" && url.pathname === "/v1/sessions") {
-      sendJson(res, 200, await createSession(JSON.parse(await readBody(req)), runtime), requestId);
+      sendJson(res, 200, await createSession(JSON.parse(await readBody(req)), runtime, config.workspace), requestId);
       return;
     }
 
@@ -927,7 +927,7 @@ export async function startAgentServiceHost(options: AgentServiceHostOptions): P
       const resolved = resolveBashOutputPath(requested, tmpdir());
       if (!resolved) throw new AgentProtocolError("invalid_argument", "invalid path");
       // 只有该会话记录过的输出文件可读。
-      if (!await isBashOutputPathReferencedBySession(resolved, sessionId)) {
+      if (!await isBashOutputPathReferencedBySession(resolved, sessionId, runtime)) {
         throw new AgentProtocolError("forbidden", "forbidden");
       }
       if (url.searchParams.get("download") === "1") {
@@ -1041,7 +1041,7 @@ export async function startAgentServiceHost(options: AgentServiceHostOptions): P
     if (resource.source === "bash-output") {
       const resolved = resolveBashOutputPath(resource.filePath, tmpdir());
       if (!resolved) throw new AgentProtocolError("invalid_argument", "Invalid bash output path");
-      if (!resource.sessionId || !await isBashOutputPathReferencedBySession(resolved, resource.sessionId)) {
+      if (!resource.sessionId || !await isBashOutputPathReferencedBySession(resolved, resource.sessionId, runtime)) {
         throw new AgentProtocolError("forbidden", "Access denied");
       }
       try {

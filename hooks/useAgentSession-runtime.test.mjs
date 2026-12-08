@@ -91,7 +91,8 @@ test("autocomplete-created drafts preserve thinking through first send and subse
     assert.equal("toolNames" in body, false);
     runtimeThinking = body.thinkingLevel;
     creationCount++;
-    return Response.json({ sessionId: "draft-session" });
+    assert.equal(body.cwd, process.cwd());
+    return Response.json({ sessionId: "draft-session", cwd: body.cwd });
   });
   class EventSourceStub {
     static OPEN = 1;
@@ -109,7 +110,7 @@ test("autocomplete-created drafts preserve thinking through first send and subse
   });
   const renderDraft = () => {
     hooks.reset();
-    return runSessionHook({ session: null, newSessionCwd: process.cwd(), resolveNewSessionCwd: async () => process.cwd() });
+    return runSessionHook({ session: null, newSessionCwd: process.cwd(), isCurrentChat: () => true });
   };
 
   let draft = renderDraft();
@@ -117,7 +118,7 @@ test("autocomplete-created drafts preserve thinking through first send and subse
   draft = renderDraft();
   await draft.loadSlashCommands();
   draft = renderDraft();
-  assert.equal(await draft.handleSend("Hello"), true);
+  assert.equal(await draft.handleSend("Hello"), "accepted");
   assert.equal(runtimeThinking, "medium");
   assert.equal(creationCount, 1);
   assert.deepEqual(commands.map((command) => command.type), ["get_commands", "set_model", "set_thinking_level", "prompt"]);
@@ -163,13 +164,13 @@ test("all send paths carry skill parts without treating tagged input as a shell 
     if (previousEventSource === undefined) delete globalThis.EventSource;
     else globalThis.EventSource = previousEventSource;
   });
-  const hook = useAgentSession({ session: { id: "skill-session", cwd: process.cwd() } });
+  const hook = useAgentSession({ session: { id: "skill-session", cwd: process.cwd() }, isCurrentChat: () => true });
   const parts = [{ type: "text", text: "! note " }, { type: "skill", name: "design" }];
   const message = "! note /skill:design";
   await hook.handleSteer(message, undefined, parts);
   await hook.handleFollowUp(message, undefined, parts);
   await hook.handlePromptWithStreamingBehavior(message, "followUp", undefined, parts);
-  assert.equal(await hook.handleSend(message, undefined, parts), true);
+  assert.equal(await hook.handleSend(message, undefined, parts), "accepted");
   assert.deepEqual(commands.map((command) => command.type), ["steer", "follow_up", "prompt", "prompt"]);
   for (const command of commands) {
     assert.deepEqual(command.parts, parts);
@@ -177,7 +178,7 @@ test("all send paths carry skill parts without treating tagged input as a shell 
   }
 });
 
-async function mountExistingSession(t, { apiFetch, sendAgentCommand, runEffects = true, virtualModules = {} }) {
+async function mountExistingSession(t, { apiFetch, sendAgentCommand, streamFailure, runEffects = true, virtualModules = {} }) {
   const hooks = createHookState({ runEffects });
   const streams = [];
   const jiti = createJiti(import.meta.url, {
@@ -190,14 +191,22 @@ async function mountExistingSession(t, { apiFetch, sendAgentCommand, runEffects 
       "@/lib/event-stream": {
         EVENT_STREAM_OPEN: 1,
         EVENT_STREAM_CLOSED: 2,
-        createEventStream() {
+        createEventStream(url) {
           const stream = {
             readyState: 1,
             close() { this.readyState = 2; },
             emit(event) { this.onmessage({ data: JSON.stringify(event) }); },
           };
           streams.push(stream);
-          queueMicrotask(() => stream.emit({ type: "connected", isStreaming: false }));
+          queueMicrotask(() => {
+            const status = streamFailure?.(url);
+            if (status) {
+              stream.readyState = 2;
+              stream.onerror({ status });
+            } else {
+              stream.emit({ type: "connected", isStreaming: false });
+            }
+          });
           return stream;
         },
       },
@@ -212,7 +221,7 @@ async function mountExistingSession(t, { apiFetch, sendAgentCommand, runEffects 
   const session = { id: "existing-session", cwd: process.cwd() };
   const render = (options) => {
     hooks.reset();
-    const result = runSessionHook({ session, newSessionCwd: null, ...options });
+    const result = runSessionHook({ session, newSessionCwd: null, isCurrentChat: () => true, ...options });
     hooks.flushEffects();
     return result;
   };
@@ -234,6 +243,285 @@ function stubRecoveryEvents(t) {
     else globalThis.document = previousDocument;
   });
 }
+
+for (const confirmation of ["event", "state recovery"]) {
+  test(`a draft promotes once after Pi saves it (${confirmation})`, async (t) => {
+    const promoted = [];
+    const onSessionCreated = (info) => promoted.push(info);
+    const opts = { session: null, onSessionCreated };
+    let sessionFile = "";
+    const { render, streams } = await mountExistingSession(t, {
+      async apiFetch(url, init) {
+        if (url === "/agent/new") {
+          assert.equal(JSON.parse(init.body).cwd, undefined);
+          return Response.json({ sessionId: "draft", cwd: "/service-default" });
+        }
+        if (url === "/agent/draft") return Response.json({ running: true, state: { isStreaming: true, sessionFile } });
+        assert.match(url, /^\/models/);
+        return Response.json({ models: [] });
+      },
+      async sendAgentCommand() { return null; },
+    });
+    stubRecoveryEvents(t);
+    assert.equal(await render(opts).handleSend("first prompt"), "accepted");
+    render(opts);
+    const stream = streams[0];
+    stream.emit({ type: "message_end", message: { role: "user", content: "first prompt", timestamp: 1 } });
+    assert.deepEqual(promoted, [], "neither accepting the command nor message_end proves it was saved");
+    sessionFile = "/sessions/draft.jsonl";
+    if (confirmation === "state recovery") {
+      window.dispatchEvent(new Event("online"));
+      await settle();
+    } else {
+      stream.emit({ type: "session_saved" });
+    }
+    stream.emit({ type: "session_saved" });
+    assert.deepEqual(promoted, [{ id: "draft", cwd: "/service-default" }]);
+    assert.equal(render(opts).agentRunning, true);
+  });
+}
+
+test("chat stats read the saved title instead of the navigation payload", async (t) => {
+  const session = { id: "existing-session", cwd: process.cwd(), name: "Stale sidebar title" };
+  const { render, streams } = await mountExistingSession(t, {
+    async apiFetch(url) {
+      if (url.endsWith("/state")) return Response.json({ running: true, state: { isStreaming: true } });
+      if (url.startsWith("/sessions/existing-session?")) {
+        return Response.json({
+          filePath: "/sessions/existing.jsonl",
+          info: { name: "Saved title" },
+          context: { messages: [{ role: "user", content: "hello" }], entryIds: [] },
+        });
+      }
+      return Response.json({ models: [] });
+    },
+    async sendAgentCommand() { return null; },
+  });
+  stubRecoveryEvents(t);
+  render({ session });
+  await settle();
+  assert.equal(render({ session }).sessionStats.sessionName, "Saved title");
+  streams[0].emit({ type: "session_info_changed", name: "Rename from Pi" });
+  assert.equal(render({ session }).sessionStats.sessionName, "Rename from Pi");
+});
+
+for (const path of ["prompt", "bash"]) {
+  test(`an expired \`${path}\` draft is forgotten so the next send starts a fresh session`, async (t) => {
+    const { AgentProtocolError } = await createJiti(import.meta.url).import("../lib/agent/protocol/validate.ts");
+    const opts = { session: null };
+    const created = t.mock.fn();
+    let commands = 0;
+    const { render, streams } = await mountExistingSession(t, {
+      runEffects: false,
+      async apiFetch(url) {
+        if (url === "/agent/new") {
+          created();
+          return Response.json({ sessionId: `draft-${created.mock.callCount()}`, cwd: process.cwd() });
+        }
+        assert.match(url, /^\/sessions\/draft-\d\?/);
+        return new Response(null, { status: 404 });
+      },
+      async sendAgentCommand() {
+        commands += 1;
+        if (commands === 1) throw new AgentProtocolError("session_not_found", "Session not found");
+        return path === "bash" ? { output: "retried", exitCode: 0 } : null;
+      },
+    });
+    const first = await render(opts).handleSend(path === "bash" ? "!!printf retried" : "first prompt");
+    assert.equal(first, "rejected");
+    assert.match(render(opts).notices.at(-1)?.message, /draft expired/);
+    assert.equal(render(opts).messages.length, 0);
+
+    const prompt = path === "bash" ? "!!printf retried" : "first prompt";
+    assert.equal(await render(opts).handleSend(prompt), "accepted");
+    assert.equal(created.mock.callCount(), 2, "the expired runtime must not be reused");
+    // prompt 会先连事件流；纯 shell 草稿不发事件流。
+    assert.equal(streams.length, path === "prompt" ? 2 : 0);
+    assert.equal(render(opts).messages.length, 1);
+  });
+}
+
+for (const status of [404, 403]) {
+  test(`a draft event stream HTTP ${status} ${status === 404 ? "clears" : "keeps"} the old session ID`, async (t) => {
+    const created = t.mock.fn();
+    const sendAgentCommand = t.mock.fn(async (_id, command) =>
+      command.type === "bash" ? { output: "local", exitCode: 0 } : null);
+    let streamStatus = status;
+    const { render, streams } = await mountExistingSession(t, {
+      runEffects: false,
+      async apiFetch(url) {
+        assert.equal(url, "/agent/new");
+        created();
+        return Response.json({ sessionId: `draft-${created.mock.callCount()}`, cwd: process.cwd() });
+      },
+      streamFailure(url) {
+        if (streamStatus === undefined) return;
+        assert.equal(url, "/sessions/draft-1/events");
+        const result = streamStatus;
+        streamStatus = undefined;
+        return result;
+      },
+      sendAgentCommand,
+    });
+    const opts = { session: null };
+    assert.equal(await render(opts).handleSend("!!printf local"), "accepted");
+    assert.equal(await render(opts).handleSend("hello"), "rejected");
+    assert.equal(sendAgentCommand.mock.callCount(), 1, "failed SSE never posts the prompt");
+    assert.equal(streams[0].readyState, 2);
+    assert.match(render(opts).notices.at(-1)?.message, status === 404 ? /draft expired/ : /Failed to connect/);
+    assert.deepEqual(render(opts).messages.map(({ role, output }) => [role, output]), [["bashExecution", "local"]]);
+
+    assert.equal(await render(opts).handleSend("hello"), "accepted");
+    const nextId = status === 404 ? 2 : 1;
+    assert.equal(created.mock.callCount(), nextId);
+    assert.deepEqual(sendAgentCommand.mock.calls.map(({ arguments: [id, command] }) => [id, command.type]), [
+      ["draft-1", "bash"], [`draft-${nextId}`, "prompt"],
+    ]);
+  });
+}
+
+for (const input of ["hello", "!!printf stale"]) {
+  test(`switching chats while creating a draft never dispatches ${input}`, async (t) => {
+    const creation = Promise.withResolvers();
+    const apiFetch = t.mock.fn(() => creation.promise);
+    const sendAgentCommand = t.mock.fn();
+    const { render, streams } = await mountExistingSession(t, { runEffects: false, apiFetch, sendAgentCommand });
+    let current = true;
+    const send = render({ session: null, isCurrentChat: () => current }).handleSend(input);
+    await settle();
+    assert.equal(apiFetch.mock.callCount(), 1);
+    assert.equal(apiFetch.mock.calls[0].arguments[0], "/agent/new");
+    current = false;
+    creation.resolve(Response.json({ sessionId: "discarded", cwd: "/service-default" }));
+    assert.equal(await send, "rejected");
+    assert.equal(sendAgentCommand.mock.callCount(), 0);
+    assert.equal(streams.length, 0);
+  });
+}
+
+test("switching chats during event stream setup never posts the old prompt", async (t) => {
+  const sendAgentCommand = t.mock.fn();
+  let current = true;
+  const { render, streams } = await mountExistingSession(t, {
+    runEffects: false,
+    apiFetch: async () => Response.json({ sessionId: "draft", cwd: "/default" }),
+    streamFailure() { current = false; },
+    sendAgentCommand,
+  });
+  const accepted = await render({ session: null, isCurrentChat: () => current }).handleSend("old prompt");
+  assert.equal(accepted, "rejected");
+  assert.equal(streams.length, 1);
+  assert.equal(sendAgentCommand.mock.callCount(), 0);
+});
+
+for (const outcome of ["nonzero", "disconnected"]) {
+  test(`Bash hands off at dispatch and is never replayed after a ${outcome} result`, async (t) => {
+    const response = Promise.withResolvers();
+    const sendAgentCommand = t.mock.fn(() => response.promise);
+    t.mock.method(console, "error", () => {});
+    const { render } = await mountExistingSession(t, {
+      runEffects: false,
+      apiFetch: async () => Response.json({ sessionId: "draft", cwd: "/default" }),
+      sendAgentCommand,
+    });
+    const opts = { session: null };
+    const take = t.mock.fn(() => true);
+    const sending = render(opts).handleSend("!npm test", undefined, undefined, take);
+    await settle();
+    assert.equal(take.mock.callCount(), 1);
+    assert.equal(render(opts).bashRunning, true);
+    assert.equal(sendAgentCommand.mock.callCount(), 1);
+    if (outcome === "nonzero") {
+      response.resolve({ output: "failed test", exitCode: 1 });
+      assert.equal(await sending, "accepted");
+      assert.equal(render(opts).messages[0].exitCode, 1);
+    } else {
+      response.reject(new Error("connection lost"));
+      assert.equal(await sending, "unknown");
+      assert.match(render(opts).notices.at(-1).message, /outcome is unknown/);
+    }
+    assert.equal(sendAgentCommand.mock.callCount(), 1);
+  });
+}
+
+test("a shell-only draft renders its result without history reads or URL promotion", async (t) => {
+  const onSessionCreated = t.mock.fn();
+  const opts = { session: null, onSessionCreated };
+  const created = t.mock.fn();
+  const { render } = await mountExistingSession(t, {
+    runEffects: false,
+    async apiFetch(url) {
+      assert.equal(url, "/agent/new");
+      created();
+      return Response.json({ sessionId: "draft", cwd: process.cwd() });
+    },
+    async sendAgentCommand(id, command) {
+      assert.equal(id, "draft");
+      assert.deepEqual(command, { type: "bash", command: "printf local", excludeFromContext: true });
+      return { output: "local", exitCode: 0 };
+    },
+  });
+  assert.equal(await render(opts).handleSend("!!printf local"), "accepted");
+  const [shell] = render(opts).messages;
+  assert.equal(shell.role, "bashExecution");
+  assert.equal(shell.output, "local");
+  assert.equal(shell.excludeFromContext, true);
+  assert.equal(created.mock.callCount(), 1);
+  assert.equal(onSessionCreated.mock.callCount(), 0);
+});
+
+test("a successful extension command without a transcript removes only its unconfirmed bubble", async (t) => {
+  const opts = { session: null };
+  const { render, streams } = await mountExistingSession(t, {
+    runEffects: false,
+    async apiFetch(url) {
+      if (url === "/agent/new") return Response.json({ sessionId: "draft", cwd: "/default" });
+      assert.match(url, /^\/sessions\/draft\?/);
+      return new Response(null, { status: 404 });
+    },
+    async sendAgentCommand(_id, command) {
+      return command.type === "bash" ? { output: "local", exitCode: 0 } : null;
+    },
+  });
+  assert.equal(await render(opts).handleSend("!!printf local"), "accepted");
+  assert.equal(await render(opts).handleSend("/extension-command"), "accepted");
+  streams[0].emit({ type: "prompt_done" });
+  await settle();
+  assert.deepEqual(render(opts).messages.map(({ role, output }) => [role, output]), [["bashExecution", "local"]]);
+  assert.equal(render(opts).agentRunning, false);
+});
+
+test("failed preflight does not promote a draft and a retry reuses it", async (t) => {
+  const onSessionCreated = t.mock.fn();
+  const opts = { session: null, onSessionCreated };
+  const created = t.mock.fn();
+  const preflight = Promise.withResolvers();
+  let reject = true;
+  const { render } = await mountExistingSession(t, {
+    runEffects: false,
+    async apiFetch(url) {
+      if (url === "/agent/new") {
+        created();
+        return Response.json({ sessionId: "draft", cwd: process.cwd() });
+      }
+      assert.match(url, /^\/sessions\/draft\?/);
+      return new Response(null, { status: 404 });
+    },
+    async sendAgentCommand() { return reject ? preflight.promise : null; },
+  });
+  const take = t.mock.fn(() => true);
+  const sending = render(opts).handleSend("needs credentials", undefined, undefined, take);
+  await settle();
+  assert.equal(take.mock.callCount(), 1);
+  preflight.reject(Object.assign(new Error("Missing API key"), { code: "invalid_argument" }));
+  assert.equal(await sending, "rejected");
+  reject = false;
+  assert.deepEqual(render(opts).messages, []);
+  assert.equal(render(opts).notices.at(-1)?.message, "Missing API key");
+  assert.equal(onSessionCreated.mock.callCount(), 0);
+  assert.equal(await render(opts).handleSend("retry"), "accepted");
+  assert.equal(created.mock.callCount(), 1);
+});
 
 test("sending from Trajectory defers the scroll until Chat has layout and only scrolls once", async (t) => {
   const historyMessage = { role: "user", content: "history", timestamp: 1 };
@@ -264,7 +552,7 @@ test("sending from Trajectory defers the scroll until Chat has layout and only s
   assert.deepEqual(scrollIntoView.mock.calls.map(({ arguments: args }) => args), [[{ behavior: "instant" }]]);
 
   hook = render({ conversationHidden: true });
-  assert.equal(await hook.handleSend("sent from Trajectory"), true);
+  assert.equal(await hook.handleSend("sent from Trajectory"), "accepted");
   hook = render({ conversationHidden: true });
   assert.equal(hook.pendingScrollToUserRef.current, true);
   assert.equal(scrollTo.mock.callCount(), 0);
@@ -300,7 +588,7 @@ test("parallel tool calls stay running in Trajectory until their result messages
   stubRecoveryEvents(t);
   render();
   await settle();
-  assert.equal(await render().handleSend("run both tools"), true);
+  assert.equal(await render().handleSend("run both tools"), "accepted");
   const emit = (type, payload) => streams[0].emit({ type, ...payload });
   const call = (id) => ({ type: "toolCall", id, name: "read", arguments: {} });
   const execution = (id) => ({ toolCallId: id, toolName: "read" });
@@ -373,7 +661,7 @@ for (const completion of ["SSE", "polling"]) {
     assert.equal(hook.isCompacting, true);
     assert.equal(hook.agentRunning, false);
     assert.equal(streams.length, 1);
-    assert.equal(await hook.handleSend("blocked"), false);
+    assert.equal(await hook.handleSend("blocked"), "rejected");
 
     if (completion === "polling") {
       const stream = streams[0];
@@ -389,7 +677,7 @@ for (const completion of ["SSE", "polling"]) {
     await settle();
     hook = render();
     assert.equal(hook.isCompacting, true);
-    assert.equal(await hook.handleSend("blocked during transcript reload"), false);
+    assert.equal(await hook.handleSend("blocked during transcript reload"), "rejected");
     window.dispatchEvent(new Event("online"));
     if (completion === "SSE") streams[0].emit({ type: "compaction_end", reason: "manual" });
     await settle();
@@ -400,13 +688,13 @@ for (const completion of ["SSE", "polling"]) {
     await settle();
     hook = render();
     assert.deepEqual(hook.messages, [compactedMessage]);
-    assert.equal(await hook.handleSend("blocked during state reload"), false);
+    assert.equal(await hook.handleSend("blocked during state reload"), "rejected");
     liveState.resolve(Response.json({ running: true, state: { isCompacting: false, contextUsage: { percent: 30 } } }));
     await settle();
     hook = render();
     assert.equal(hook.isCompacting, false);
     assert.equal(hook.contextUsage.percent, 30);
-    assert.equal(await hook.handleSend("usable again"), true);
+    assert.equal(await hook.handleSend("usable again"), "accepted");
     assert.deepEqual(render().messages.map(({ content }) => content), ["persisted", "usable again"]);
     assert.equal(requests.filter((path) => path === "/agent/existing-session").length, completion === "polling" ? 2 : 0);
   });
@@ -436,7 +724,7 @@ for (const supersededBy of ["cleanup", "new prompt"]) {
     assert.equal(stateRequested, true);
 
     if (supersededBy === "cleanup") cleanup();
-    else assert.equal(await render().handleSend("new prompt"), true);
+    else assert.equal(await render().handleSend("new prompt"), "accepted");
     liveState.resolve(Response.json({ running: true, state: { isCompacting: true, isStreaming: false, isPromptRunning: false } }));
     await settle();
 
@@ -467,7 +755,7 @@ test("a compaction event reload cannot overwrite a newer prompt on another strea
     },
     async sendAgentCommand() { return null; },
   });
-  assert.equal(await render().handleSend("first prompt"), true);
+  assert.equal(await render().handleSend("first prompt"), "accepted");
   streams[0].emit({ type: "prompt_done" });
   await settle();
   assert.equal(render().agentRunning, false);
@@ -475,7 +763,7 @@ test("a compaction event reload cannot overwrite a newer prompt on another strea
   streams[0].emit({ type: "compaction_start" });
   reloadingCompaction = true;
   streams[0].emit({ type: "compaction_end", reason: "manual" });
-  assert.equal(await render().handleSend("next prompt"), true);
+  assert.equal(await render().handleSend("next prompt"), "accepted");
   transcript.resolve(Response.json({ leafId: null, context: { messages: [storedMessage], entryIds: [] } }));
   await settle();
   assert.deepEqual(render().messages.map(({ content }) => content), ["first prompt", "next prompt"]);
@@ -520,7 +808,7 @@ test("connected prompt rejects roll back the optimistic bubble, unlike transport
     sendAgentCommand: client.sendCommand,
     virtualModules: { "@/lib/agent/protocol/validate": validate },
   });
-  assert.equal(await render().handleSend("rejected input"), false);
+  assert.equal(await render().handleSend("rejected input"), "rejected");
   assert.equal(streams[0].readyState, 1);
   let hook = render();
   assert.deepEqual(hook.messages, []);
@@ -529,9 +817,10 @@ test("connected prompt rejects roll back the optimistic bubble, unlike transport
   assert.deepEqual(hook.notices.map(({ type, message }) => ({ type, message })), [{ type: "error", message: "Prompt rejected" }]);
 
   transportFailure = true;
-  assert.equal(await hook.handleSend("possibly accepted input"), false);
+  assert.equal(await hook.handleSend("possibly accepted input"), "unknown");
   hook = render();
   assert.deepEqual(hook.messages.map(({ content }) => content), ["possibly accepted input"]);
   assert.equal(hook.pendingScrollToUserRef.current, true);
-  assert.equal(hook.notices.length, 1);
+  assert.equal(hook.notices.at(-1).type, "warning");
+  assert.equal(hook.agentRunning, true, "the running outcome is not yet known");
 });

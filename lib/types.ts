@@ -285,10 +285,13 @@ export type FileEntry = SessionHeader | SessionEntry;
 
 export type { SessionTreeNode } from "./agent/protocol/types";
 
-export interface SessionInfo {
-  path: string;
+export interface SessionRef {
   id: string;
   cwd: string;
+}
+
+export interface SessionInfo extends SessionRef {
+  path: string;
   name?: string;
   created: string;
   modified: string;

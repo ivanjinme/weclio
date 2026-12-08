@@ -172,10 +172,8 @@ export function parseAgentCommand(input: unknown): AgentCommand {
       return { type };
     case "set_model":
       return { type, provider: requiredString(record, "provider"), modelId: requiredString(record, "modelId") };
-    case "fork": {
-      const includeEntry = optionalBoolean(record, "includeEntry");
-      return { type, entryId: requiredString(record, "entryId"), ...(includeEntry === undefined ? {} : { includeEntry }) };
-    }
+    case "fork":
+      return { type, entryId: requiredString(record, "entryId") };
     case "navigate_tree":
       return { type, targetId: requiredString(record, "targetId") };
     case "navigate_before":

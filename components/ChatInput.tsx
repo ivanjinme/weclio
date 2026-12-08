@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
+import React, { useRef, useState, useCallback, useEffect, useImperativeHandle, useSyncExternalStore, forwardRef, KeyboardEvent } from "react";
 import { apiUrl } from "@/lib/api-base";
 import { apiFetch } from "@/lib/api-fetch";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo, ThinkingLevelOption } from "@/hooks/useAgentSession";
-import { clearDraft, getDraft, setDraft, type ChatDraftImage } from "@/lib/draft-store";
+import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo, SubmitInputResult, ThinkingLevelOption } from "@/hooks/useAgentSession";
+import { createComposerDraft, type ChatDraftImage } from "@/lib/draft-store";
 import { NewTaskProjectPicker } from "./NewTaskProjectPicker";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer/ComposerEditor";
 import { ContextRing, ModelThinkingPicker, PermissionPicker, ProjectTrustButton } from "./composer/ComposerControls";
@@ -29,11 +29,11 @@ export interface AttachedImage {
 }
 
 interface Props {
-  onSend: (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => boolean | void | Promise<boolean | void>;
+  onSend: (message: string, images: AttachedImage[] | undefined, parts: ComposerPart[] | undefined, take: () => boolean) => Promise<SubmitInputResult>;
   onAbort: () => void;
-  onSteer?: (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => void | Promise<void>;
-  onFollowUp?: (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => void | Promise<void>;
-  onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], parts?: ComposerPart[]) => void | Promise<void>;
+  onSteer?: (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => Promise<SubmitInputResult>;
+  onFollowUp?: (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => Promise<SubmitInputResult>;
+  onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], parts?: ComposerPart[]) => Promise<SubmitInputResult>;
   isStreaming: boolean;
   contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
   model?: { provider: string; modelId: string } | null;
@@ -56,10 +56,10 @@ interface Props {
   slashCommands?: SlashCommandInfo[];
   slashCommandsLoading?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
-  onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
+  onBuiltinCommand?: (message: string, take: () => boolean) => Promise<BuiltinSlashCommandResult>;
   onAudioUnlock?: () => void;
   onOpenProjectTrust?: () => void;
-  draftKey?: string;
+  draft?: ReturnType<typeof createComposerDraft>;
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
   autoFocus?: boolean;
@@ -73,7 +73,6 @@ interface Props {
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
-  insertIfEmpty: (text: string) => void;
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
 }
@@ -149,28 +148,32 @@ function getSlashCommandLabel(command: SlashCommandPaletteItem): string {
   return command.source === "skill" ? command.name.replace(/^skills?:/i, "") : command.name;
 }
 
-function imageToDraftImage(image: AttachedImage): ChatDraftImage {
-  return { data: image.data, mimeType: image.mimeType };
-}
-
 function draftImageToAttachedImage(image: ChatDraftImage): AttachedImage {
-  return {
-    ...image,
-    previewUrl: `data:${image.mimeType};base64,${image.data}`,
-  };
+  return { ...image, previewUrl: `data:${image.mimeType};base64,${image.data}` };
 }
 
-function draftImagesToAttachedImages(images: ChatDraftImage[] | undefined): AttachedImage[] {
-  return (images ?? [])
-    .filter(isBase64ImageWithinLimits)
-    .slice(0, MAX_ATTACHED_IMAGES)
-    .map(draftImageToAttachedImage);
+function readImage(file: File): Promise<ChatDraftImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result).split(",")[1];
+      resolve({ data, mimeType: file.type });
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 }
 
-function revokeImagePreview(image: AttachedImage): void {
-  if (image.previewUrl.startsWith("blob:")) {
-    URL.revokeObjectURL(image.previewUrl);
-  }
+async function attachImageFiles(draft: ReturnType<typeof createComposerDraft>, files: File[]) {
+  const remaining = MAX_ATTACHED_IMAGES - draft.getSnapshot().input.images.length;
+  const accepted = files.filter((file) => file.type.startsWith("image/") && file.size <= MAX_ATTACHED_IMAGE_BYTES)
+    .slice(0, remaining);
+  if (!accepted.length) return;
+  const images = (await Promise.all(accepted.map(readImage))).filter(isBase64ImageWithinLimits);
+  draft.edit((current) => ({
+    ...current,
+    images: [...current.images, ...images].slice(0, MAX_ATTACHED_IMAGES),
+  }));
 }
 
 export function ModelErrorBanner({ error }: { error?: string | null }) {
@@ -228,22 +231,24 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onAudioUnlock,
   onOpenProjectTrust,
   onPromptWithStreamingBehavior,
-  draftKey,
+  draft: sharedDraft,
   cwd,
   autoFocus = false,
   projectPicker,
 }: Props, ref) {
   const { t } = useI18n();
-  const [parts, setParts] = useState<ComposerPart[]>(() => {
-    const draft = draftKey ? getDraft(draftKey) : null;
-    return draft?.parts ?? [];
-  });
+  const [draft] = useState(() => sharedDraft ?? createComposerDraft());
+  const { input, rejected } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
+  const { parts, images: attachedImages } = input;
+  const processImageFiles = useCallback((files: File[]) => {
+    if (!isStreaming) void attachImageFiles(draft, files);
+  }, [isStreaming, draft]);
+  const setParts = useCallback((next: ComposerPart[]) => {
+    draft.edit((current) => ({ ...current, parts: next }));
+  }, [draft]);
   const value = composerText(parts);
   const [cursor, setCursor] = useState(value.length);
   const skillParts = parts.some((part) => part.type === "skill") ? parts : undefined;
-  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>(() => (
-    draftKey ? draftImagesToAttachedImages(getDraft(draftKey)?.images) : []
-  ));
   const trimmedValue = value.trimStart();
   const bashMode = !skillParts && attachedImages.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
@@ -272,22 +277,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const historyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fileIndexMetaRef = useRef<{ cwd: string; fetchedAt: number } | null>(null);
   const fileIndexFetchingRef = useRef<string | null>(null);
-  const draftKeyRef = useRef(draftKey);
   const partsRef = useRef(parts);
-  const attachedImagesRef = useRef(attachedImages);
-  const pendingImageCountRef = useRef(0);
   const queueSubmitRef = useRef(false);
   const queueSubmitTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   partsRef.current = parts;
-  attachedImagesRef.current = attachedImages;
 
   useImperativeHandle(ref, () => ({
-    insertIfEmpty(text: string) {
-      if (value.trim()) return;
-      setParts(textParts(text));
-      setAtQuery(null);
-      requestAnimationFrame(() => editorRef.current?.focus());
-    },
     prependText(text: string) {
       if (!text.trim()) return;
       const combined = [...restoreComposerText(text), ...textParts(value.trim() ? "\n\n" : ""), ...parts];
@@ -307,91 +302,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     },
   }));
 
-  const processImageFiles = useCallback(async (files: File[]) => {
-    if (isStreaming) return;
-    const remaining = Math.max(
-      0,
-      MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
-    );
-    const imageFiles = files
-      .filter((f) => f.type.startsWith("image/") && f.size <= MAX_ATTACHED_IMAGE_BYTES)
-      .slice(0, remaining);
-    if (!imageFiles.length) return;
-    pendingImageCountRef.current += imageFiles.length;
-    try {
-      const newImages = await Promise.all(
-        imageFiles.map(
-          (file) =>
-            new Promise<AttachedImage>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                const result = reader.result as string;
-                // result is "data:<mime>;base64,<data>"
-                const base64 = result.split(",")[1];
-                resolve({ data: base64, mimeType: file.type, previewUrl: URL.createObjectURL(file) });
-              };
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            })
-        )
-      );
-      setAttachedImages((prev) => {
-        const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
-        newImages.slice(accepted.length).forEach(revokeImagePreview);
-        return [...prev, ...accepted];
-      });
-    } finally {
-      pendingImageCountRef.current -= imageFiles.length;
-    }
-  }, [isStreaming, setAttachedImages]);
-
   const removeImage = useCallback((index: number) => {
-    setAttachedImages((prev) => {
-      const next = [...prev];
-      const [removed] = next.splice(index, 1);
-      if (removed) revokeImagePreview(removed);
-      return next;
-    });
-  }, [setAttachedImages]);
-
-  const clearImages = useCallback(() => {
-    setAttachedImages((prev) => {
-      prev.forEach(revokeImagePreview);
-      return [];
-    });
-  }, [setAttachedImages]);
-
-  const resetInput = useCallback(() => {
-    setParts([]);
-    setAtQuery(null);
-    setHistoryMenuOpen(false);
-    if (draftKey) clearDraft(draftKey);
-    if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearDraft(draftKeyRef.current);
-  }, [draftKey]);
-
-  const clearInput = useCallback(() => {
-    resetInput();
-    clearImages();
-  }, [clearImages, resetInput]);
-
-  const detachInput = useCallback(() => {
-    resetInput();
-    setAttachedImages([]);
-  }, [resetInput, setAttachedImages]);
-
-  const restoreInput = useCallback((submitted: ComposerPart[], images: AttachedImage[]) => {
-    setParts((current) => {
-      if (!composerText(current).trim()) return submitted;
-      if (!submitted.length || serializeComposer(current) === serializeComposer(submitted)) return current;
-      return [...submitted, ...textParts("\n\n"), ...current];
-    });
-    setAttachedImages((current) => {
-      const combined = [...images, ...current];
-      combined.slice(MAX_ATTACHED_IMAGES).forEach(revokeImagePreview);
-      return combined.slice(0, MAX_ATTACHED_IMAGES);
-    });
-    requestAnimationFrame(() => editorRef.current?.focus());
-  }, [setAttachedImages]);
+    draft.edit((current) => ({ ...current, images: current.images.filter((_, i) => i !== index) }));
+  }, [draft]);
 
   const focusComposer = useCallback(() => {
     editorRef.current?.focus(composerText(partsRef.current).length);
@@ -419,70 +332,42 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     };
   }, [autoFocus, focusComposer]);
 
-  useEffect(() => {
-    if (!draftKey || draftKeyRef.current !== draftKey) return;
-    setDraft(draftKey, {
-      parts,
-      images: attachedImages.map(imageToDraftImage),
-    });
-  }, [attachedImages, draftKey, parts]);
+  useEffect(() => () => {
+    if (queueSubmitTimeoutRef.current) clearTimeout(queueSubmitTimeoutRef.current);
+  }, []);
 
-  useEffect(() => {
-    const previousDraftKey = draftKeyRef.current;
-    if (previousDraftKey === draftKey) return;
-
-    if (previousDraftKey) {
-      setDraft(previousDraftKey, {
-        parts: partsRef.current,
-        images: attachedImagesRef.current.map(imageToDraftImage),
-      });
-    }
-
-    const draft = draftKey ? getDraft(draftKey) : null;
-    draftKeyRef.current = draftKey;
-    setParts(draft?.parts ?? []);
+  const take = useCallback(() => {
+    if (!draft.take(input)) return false;
     setAtQuery(null);
     setHistoryMenuOpen(false);
-    setAttachedImages((prev) => {
-      prev.forEach(revokeImagePreview);
-      return draftImagesToAttachedImages(draft?.images);
-    });
-  }, [draftKey]);
-
-  useEffect(() => {
-    return () => {
-      attachedImagesRef.current.forEach(revokeImagePreview);
-      if (queueSubmitTimeoutRef.current) clearTimeout(queueSubmitTimeoutRef.current);
-    };
-  }, []);
+    return true;
+  }, [draft, input]);
 
   const handleSend = useCallback(async () => {
     const msg = serializeComposer(parts).trim();
-    if (!msg && !attachedImages.length) return;
-    if (isStreaming || sendSubmitting) return;
-    const submittedImages = attachedImages;
-    let shouldRestore = true;
+    if ((!msg && !attachedImages.length) || isStreaming || sendSubmitting) return;
     onAudioUnlock?.();
     setSendSubmitting(true);
-    detachInput();
+    let dispatched = false;
+    const dispatchInput = () => {
+      dispatched = take();
+      if (dispatched) setSendSubmitting(false);
+      return dispatched;
+    };
     try {
-      if (!skillParts && !submittedImages.length && msg.startsWith("/") && onBuiltinCommand) {
-        const result = await onBuiltinCommand(msg);
-        if (result.handled) {
-          shouldRestore = false;
+      if (!skillParts && !attachedImages.length && msg.startsWith("/") && onBuiltinCommand) {
+        const builtin = await onBuiltinCommand(msg, dispatchInput);
+        if (builtin.handled) {
+          if (builtin.rejected && dispatched) draft.reject(input);
           return;
         }
       }
-      const accepted = await onSend(msg, submittedImages.length ? submittedImages : undefined, skillParts);
-      shouldRestore = accepted === false;
-    } catch {
-      // 错误由提交层展示；这里只负责恢复草稿。
+      const result = await onSend(msg, attachedImages.length ? attachedImages.map(draftImageToAttachedImage) : undefined, skillParts, dispatchInput);
+      if (result === "rejected" && dispatched) draft.reject(input);
     } finally {
-      if (shouldRestore) restoreInput(parts, submittedImages);
-      else submittedImages.forEach(revokeImagePreview);
-      setSendSubmitting(false);
+      if (!dispatched) setSendSubmitting(false);
     }
-  }, [parts, skillParts, attachedImages, isStreaming, sendSubmitting, onBuiltinCommand, onSend, detachInput, restoreInput, onAudioUnlock]);
+  }, [parts, skillParts, attachedImages, isStreaming, sendSubmitting, onBuiltinCommand, onSend, draft, input, onAudioUnlock, take]);
 
   const slashToken = React.useMemo(() => (
     cursor < 0 ? null : extractSlashToken(completionText(parts), cursor)
@@ -699,7 +584,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     setHistoryActiveIndex(0);
     setAtQuery(null);
     requestAnimationFrame(() => editorRef.current?.focus(composerText(restored).length));
-  }, []);
+  }, [setParts]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     if (!slashToken) return;
@@ -711,30 +596,27 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     setSlashActiveIndex(0);
   }, [slashToken]);
 
-  const sendQueued = useCallback(async (mode: "steer" | "followup") => {
+  const sendQueued = useCallback(async (behavior: "steer" | "followUp") => {
     const msg = serializeComposer(parts).trim();
-    if (!msg && !attachedImages.length) return;
-    if (attachedImages.length || hasQueuedMessage || queueSubmitRef.current) return;
-    const streamingBehavior = mode === "steer" ? "steer" : "followUp";
-    const handler = !skillParts && msg.startsWith("/") && onPromptWithStreamingBehavior
-      ? () => onPromptWithStreamingBehavior(msg, streamingBehavior)
-      : mode === "steer" && onSteer
-        ? () => onSteer(msg, undefined, skillParts)
-        : onFollowUp
-          ? () => onFollowUp(msg, undefined, skillParts)
-          : null;
-    if (!handler) return;
+    if (!msg || sendSubmitting || attachedImages.length || hasQueuedMessage || queueSubmitRef.current) return;
 
+    let handler: () => Promise<SubmitInputResult>;
+    if (!skillParts && msg.startsWith("/") && onPromptWithStreamingBehavior) {
+      handler = () => onPromptWithStreamingBehavior(msg, behavior);
+    } else {
+      const queueInput = (behavior === "steer" ? onSteer : undefined) ?? onFollowUp;
+      if (!queueInput) return;
+      handler = () => queueInput(msg, undefined, skillParts);
+    }
+
+    if (!take()) return;
     queueSubmitRef.current = true;
     setQueueSubmitting(true);
     onAudioUnlock?.();
-    clearInput();
-    try {
-      await handler();
-    } catch {
+    if (await handler() === "rejected") {
       queueSubmitRef.current = false;
       setQueueSubmitting(false);
-      restoreInput(parts, []);
+      draft.reject(input);
       return;
     }
 
@@ -746,7 +628,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       setQueueSubmitting(false);
       queueSubmitTimeoutRef.current = null;
     }, 5000);
-  }, [parts, skillParts, attachedImages, hasQueuedMessage, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, restoreInput, onAudioUnlock]);
+  }, [parts, skillParts, attachedImages, hasQueuedMessage, sendSubmitting, onPromptWithStreamingBehavior, onSteer, onFollowUp, draft, input, take, onAudioUnlock]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = filteredSlashCommands.length - 1;
@@ -909,8 +791,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         if (isCompacting) return;
         if (isStreaming && (onSteer || onFollowUp)) {
           if (hasQueuedMessage) return;
-          if (e.altKey && onFollowUp) sendQueued("followup");
-          else sendQueued(onSteer ? "steer" : "followup");
+          if (e.altKey && onFollowUp) sendQueued("followUp");
+          else sendQueued(onSteer ? "steer" : "followUp");
         } else {
           handleSend();
         }
@@ -1017,6 +899,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             {compactResultText}
           </div>
         )}
+        {rejected.map((submitted, index) => (
+          <div key={index} role="status">
+            <span>{t("chat.rejectedDraft")} {composerText(submitted.parts)}</span>{" "}
+            <button type="button" disabled={Boolean(value || attachedImages.length)} onClick={() => draft.resolveRejected(submitted, true)}>
+              {t("chat.restoreDraft")}
+            </button>{" "}
+            <button type="button" onClick={() => draft.resolveRejected(submitted, false)}>
+              {t("chat.discardDraft")}
+            </button>
+          </div>
+        ))}
         {/* Image previews */}
         {attachedImages.length > 0 && (
           <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
@@ -1024,7 +917,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               <div key={i} style={{ position: "relative", flexShrink: 0 }}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={img.previewUrl}
+                  src={draftImageToAttachedImage(img).previewUrl}
                   alt=""
                   style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 6, border: "1px solid var(--border)", display: "block" }}
                 />
@@ -1414,7 +1307,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           >
           <div className="composer-shell-editor">
           <ComposerEditor
-            key={draftKey}
             ref={editorRef}
             parts={parts}
             onChange={(next) => {
@@ -1453,7 +1345,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? []);
                   event.currentTarget.value = "";
-                  void processImageFiles(files);
+                  processImageFiles(files);
                 }}
               />
               <button

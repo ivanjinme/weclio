@@ -1,13 +1,14 @@
 "use client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage } from "@/lib/types";
+import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, SessionRef, SessionTreeNode, ToolResultMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
 import { deriveTurnChanges, type TurnChange } from "@/lib/turn-changes";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
+import type { createComposerDraft } from "@/lib/draft-store";
 import { ChatMinimap, useMessageRefs } from "./ChatMinimap";
 import { TrajectoryView } from "./trajectory/TrajectoryView";
 import { updateTrajectory, findTrajectoryToolSchema, type BuildTrajectoryOptions, type TrajectoryRow } from "@/lib/trajectory";
@@ -36,18 +37,20 @@ interface RenderMessageOptions {
 }
 
 interface Props {
-  session: SessionInfo | null;
+  session: SessionRef | null;
   showTrajectory?: boolean;
   newSessionCwd: string | null;
+  workspaceCwd: string | null;
+  onDraftWorkspace: (cwd: string | null) => void;
+  draft: ReturnType<typeof createComposerDraft>;
   newTaskDraftId: string | null;
   showProjectPicker: boolean;
   onProjectSelect: (cwd: string) => void;
   onProjectClear: () => void;
-  resolveNewSessionCwd: () => Promise<string>;
+  isCurrentChat: () => boolean;
   onAgentEnd?: () => void;
-  onSessionCreated?: (session: SessionInfo) => void;
+  onSessionCreated?: (session: SessionRef) => void;
   onSessionForked?: (newSessionId: string) => void;
-  onSessionRenamed?: (name: string) => void;
   onInitialContentReady?: (sessionId: string) => void;
   modelsRefreshKey?: number;
   sessionReload: { sessionId: string } | null;
@@ -198,7 +201,7 @@ function ProcessDetailsGroup({ durationMs, toolCallCount, children, t }: { durat
   );
 }
 
-export function ChatWindow({ session, showTrajectory = false, newSessionCwd, newTaskDraftId, showProjectPicker, onProjectSelect, onProjectClear, resolveNewSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed, onInitialContentReady, modelsRefreshKey, sessionReload, chatInputRef, onOpenProjectTrust, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onContextUsageChange, onOpenFile, onTurnChangesChange, onOpenChanges, playDoneSound, unlockAudio }: Props) {
+export function ChatWindow({ session, draft, showTrajectory = false, newSessionCwd, workspaceCwd, onDraftWorkspace, newTaskDraftId, showProjectPicker, onProjectSelect, onProjectClear, isCurrentChat, onAgentEnd, onSessionCreated, onSessionForked, onInitialContentReady, modelsRefreshKey, sessionReload, chatInputRef, onOpenProjectTrust, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onContextUsageChange, onOpenFile, onTurnChangesChange, onOpenChanges, playDoneSound, unlockAudio }: Props) {
   const { t } = useI18n();
   const isMinimapHidden = useIsMobile(400);
   const wrappedOnAgentEnd = useCallback(() => {
@@ -224,8 +227,8 @@ export function ChatWindow({ session, showTrajectory = false, newSessionCwd, new
     handleBuiltinSlashCommand,
     handleThinkingLevelChange, loadSlashCommands,
   } = useAgentSession({
-    session, newSessionCwd, onAgentEnd: wrappedOnAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed,
-    modelsRefreshKey, sessionReload, chatInputRef, onBranchDataChange, onSystemPromptChange, resolveNewSessionCwd,
+    session, newSessionCwd, onAgentEnd: wrappedOnAgentEnd, onSessionCreated, onSessionForked,
+    modelsRefreshKey, sessionReload, chatInputRef, onBranchDataChange, onSystemPromptChange, isCurrentChat, onDraftWorkspace,
     conversationHidden: showTrajectory,
   });
   // loading 结束包含成功和失败；错误界面也必须能结束开屏。
@@ -373,7 +376,7 @@ export function ChatWindow({ session, showTrajectory = false, newSessionCwd, new
 
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   const showEmptyWelcome = isEmptyNew && !showTrajectory;
-  const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
+  const messageCwd = workspaceCwd ?? undefined;
 
   const availableThinkingLevels = displayModelValue
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
@@ -412,10 +415,10 @@ export function ChatWindow({ session, showTrajectory = false, newSessionCwd, new
       onBuiltinCommand={handleBuiltinSlashCommand}
       onAudioUnlock={unlockAudio}
       onOpenProjectTrust={onOpenProjectTrust}
-      draftKey={session?.id ?? "new:task"}
-      cwd={session?.cwd ?? newSessionCwd}
+      draft={draft}
+      cwd={messageCwd}
       autoFocus={isNew}
-      projectPicker={showProjectPicker && isNew ? {
+      projectPicker={showProjectPicker && isNew && !sessionBusy ? {
         resetKey: newTaskDraftId ?? "new-task",
         selectedCwd: newSessionCwd,
         onSelect: onProjectSelect,

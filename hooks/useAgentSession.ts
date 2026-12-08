@@ -8,14 +8,15 @@ import type {
   ExtensionUiRequest,
   ExtensionWidgetItem,
   SessionInfo,
+  SessionRef,
   SessionTreeNode,
   UserMessage,
 } from "@/lib/types";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { getDefaultAgentClient, sendAgentCommand } from "@/lib/agent-client";
 import { resolveThinkingLevel } from "@/lib/thinking-level";
-import type { CompactCommandResult, QueuedMessages, SlashCommandInfo } from "@/lib/agent/protocol/commands";
-import { AgentProtocolError } from "@/lib/agent/protocol/validate";
+import type { AgentCommand, CompactCommandResult, QueuedMessages, SlashCommandInfo } from "@/lib/agent/protocol/commands";
+
 import type { ComposerPart } from "@/lib/composer";
 export type { QueuedMessages, SlashCommandInfo } from "@/lib/agent/protocol/commands";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -49,6 +50,7 @@ interface AgentEvent {
 }
 
 type AgentStateResponse = {
+  sessionFile?: string;
   contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null } | null;
   systemPrompt?: string;
   thinkingLevel?: string;
@@ -90,18 +92,20 @@ export interface CompactResultInfo {
 
 const BUILTIN_COMMAND_NAMES = new Set(["compact", "reload", "name"]);
 
+export type SubmitInputResult = "accepted" | "rejected" | "unknown";
+
 export type BuiltinSlashCommandResult =
   | { handled: false }
-  | { handled: true; message?: string; error?: string };
+  | { handled: true; message?: string; error?: string; rejected?: boolean };
 
 export interface UseAgentSessionOptions {
-  session: SessionInfo | null;
+  session: SessionRef | null;
   newSessionCwd: string | null;
-  resolveNewSessionCwd: () => Promise<string>;
+  isCurrentChat: () => boolean;
+  onDraftWorkspace?: (cwd: string | null) => void;
   onAgentEnd?: () => void;
-  onSessionCreated?: (session: SessionInfo) => void;
+  onSessionCreated?: (session: SessionRef) => void;
   onSessionForked?: (newSessionId: string) => void;
-  onSessionRenamed?: (name: string) => void;
   modelsRefreshKey?: number;
   sessionReload?: { sessionId: string } | null;
   chatInputRef?: React.RefObject<ChatInputHandle | null>;
@@ -124,15 +128,34 @@ type EventStreamConnectionStatus = "connected" | "timeout" | "closed";
 type EventStreamConnectionResult = {
   status: EventStreamConnectionStatus;
   source: EventStreamLike;
+  httpStatus?: number;
 };
 
 class EventStreamConnectionError extends Error {
-  constructor(public readonly status: Exclude<EventStreamConnectionStatus, "connected">) {
+  constructor(status: Exclude<EventStreamConnectionStatus, "connected">, public readonly httpStatus?: number) {
     super(status === "timeout"
       ? "Timed out connecting to the agent event stream. Please try again."
       : "Failed to connect to the agent event stream. Please try again.");
     this.name = "EventStreamConnectionError";
   }
+}
+
+/** 跨模块副本也能识别的协议错误码；不依赖 instanceof。 */
+function hasProtocolCode(error: unknown, code: string): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === code;
+}
+
+function isRejectedCommand(error: unknown): boolean {
+  return ["invalid_command", "invalid_argument", "session_not_found", "command_failed", "unauthorized",
+    "forbidden_origin", "payload_too_large", "not_found", "forbidden", "conflict"]
+    .some((code) => hasProtocolCode(error, code));
+}
+
+function promptExtras(images?: Pick<AttachedImage, "data" | "mimeType">[], parts?: ComposerPart[]) {
+  return {
+    ...(parts ? { parts } : {}),
+    ...(images?.length ? { images: images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })) } : {}),
+  };
 }
 
 function createNoticeId(): string {
@@ -161,7 +184,6 @@ function readCompactResult(result: unknown, reason: string): CompactResultInfo |
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
-  insertIfEmpty: (content: string) => void;
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
 }
@@ -184,8 +206,8 @@ type ModelsResponse = {
 
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
-    session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked, onSessionRenamed,
-    modelsRefreshKey, sessionReload, onBranchDataChange, onSystemPromptChange, resolveNewSessionCwd, chatInputRef,
+    session, newSessionCwd, onAgentEnd, onSessionCreated, onSessionForked,
+    modelsRefreshKey, sessionReload, onBranchDataChange, onSystemPromptChange, isCurrentChat, onDraftWorkspace, chatInputRef,
     conversationHidden = false,
   } = opts;
 
@@ -237,24 +259,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const initialScrollDoneRef = useRef(false);
   const lastUserMsgRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollToUserRef = useRef(false);
-  const executeBashRef = useRef<(command: string, excludeFromContext: boolean) => Promise<void> | undefined>(undefined);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const ensuringNewSessionRef = useRef<Promise<string | null> | null>(null);
-  const resolvedNewSessionCwdRef = useRef<string | null>(newSessionCwd);
+  const draftRuntimeCwdRef = useRef<string | null>(null);
   const newSessionPromotedRef = useRef(false);
   const promptRunIdRef = useRef(0);
   const optimisticUserMessageRef = useRef<UserMessage | null>(null);
   const compactingRef = useRef(false);
   const recoveringCompactionRef = useRef<{ refreshing: boolean } | null>(null);
-
-  // Keep the resolved cwd in a ref without writing during render. Unconditional:
-  // clearing the draft's project (null) must also clear the ref. The resolve-
-  // on-send flow is safe because handleDraftProjectSelect queues the same cwd
-  // into this prop before handleSend reads the ref.
-  useEffect(() => {
-    resolvedNewSessionCwdRef.current = newSessionCwd;
-  }, [newSessionCwd]);
 
   const updateCompacting = useCallback((value: boolean) => {
     compactingRef.current = value;
@@ -294,7 +307,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return {
       sessionFile: data?.filePath || undefined,
       sessionId: sessionIdRef.current ?? session?.id ?? "",
-      sessionName: session?.name ?? data?.info?.name,
+      sessionName: data?.info?.name,
       userMessages,
       assistantMessages,
       toolCalls,
@@ -304,7 +317,27 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       cost,
       ...(contextUsage ? { contextUsage } : {}),
     } satisfies SessionStatsInfo;
-  }, [messages, contextUsage, data?.filePath, data?.info?.name, session?.id, session?.name]);
+  }, [messages, contextUsage, data?.filePath, data?.info?.name, session?.id]);
+
+  // 服务端只回收内存、不保存未落盘草稿；旧 ID 无法再 resume。
+  const forgetExpiredDraft = useCallback(() => {
+    if (!isNew || newSessionPromotedRef.current || !sessionIdRef.current) return false;
+    sessionIdRef.current = null;
+    draftRuntimeCwdRef.current = null;
+    onDraftWorkspace?.(null);
+    ensuringNewSessionRef.current = null;
+    eventSourceRef.current?.close();
+    eventSourceRef.current = null;
+    return true;
+  }, [isNew, onDraftWorkspace]);
+
+  const promoteSavedSession = useCallback(() => {
+    const id = sessionIdRef.current;
+    const cwd = draftRuntimeCwdRef.current;
+    if (!isNew || !cwd || !id || newSessionPromotedRef.current) return;
+    newSessionPromotedRef.current = true;
+    onSessionCreated?.({ id, cwd });
+  }, [isNew, onSessionCreated]);
 
   const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, isCurrent: () => boolean = () => true) => {
     let messagesLoaded = false;
@@ -334,6 +367,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (d.context.thinkingLevel) {
         setThinkingLevel(d.context.thinkingLevel as ThinkingLevelOption);
       }
+      promoteSavedSession();
 
       messagesLoaded = true;
       if (showLoading) setLoading(false);
@@ -367,7 +401,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       if (showLoading && !messagesLoaded && isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [promoteSavedSession]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null) => {
     try {
@@ -386,27 +420,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, []);
 
-  const promoteNewSession = useCallback((messageCount = 0, firstMessage = "(no messages)") => {
-    const sid = sessionIdRef.current;
-    const cwd = resolvedNewSessionCwdRef.current;
-    if (!isNew || !cwd || !sid || newSessionPromotedRef.current) return;
-    newSessionPromotedRef.current = true;
-    onSessionCreated?.({
-      id: sid,
-      path: "",
-      cwd,
-      name: undefined,
-      created: new Date().toISOString(),
-      modified: new Date().toISOString(),
-      messageCount,
-      firstMessage,
-    });
-  }, [isNew, onSessionCreated]);
-
   const ensureNewSession = useCallback(async () => {
     if (sessionIdRef.current) return sessionIdRef.current;
-    const cwd = resolvedNewSessionCwdRef.current;
-    if (!isNew || !cwd) return sessionIdRef.current;
+    if (!isNew) return null;
     if (ensuringNewSessionRef.current) return ensuringNewSessionRef.current;
 
     const promise = (async () => {
@@ -416,17 +432,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          cwd,
+          ...(newSessionCwd ? { cwd: newSessionCwd } : {}),
           type: "ensure_session",
           ...(selectedModel ? { provider: selectedModel.provider, modelId: selectedModel.modelId } : {}),
           ...(thinkingLevel !== null ? { thinkingLevel } : {}),
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const result = await res.json() as { sessionId: string };
-      const realId = result.sessionId;
-      sessionIdRef.current = realId;
-      return realId;
+      const result = await res.json() as { sessionId: string; cwd: string; error?: { message?: string } };
+      if (!res.ok) throw new Error(result.error?.message ?? `HTTP ${res.status}`);
+      draftRuntimeCwdRef.current = result.cwd;
+      sessionIdRef.current = result.sessionId;
+      onDraftWorkspace?.(result.cwd);
+      return result.sessionId;
     })();
 
     ensuringNewSessionRef.current = promise;
@@ -435,10 +452,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       ensuringNewSessionRef.current = null;
     }
-  }, [isNew, newSessionModel, newSessionDefaultModel, thinkingLevel]);
+  }, [isNew, newSessionCwd, newSessionModel, newSessionDefaultModel, thinkingLevel, onDraftWorkspace]);
 
   const loadSlashCommands = useCallback(async () => {
-    const sid = sessionIdRef.current ?? await ensureNewSession();
+    const sid = sessionIdRef.current ?? (newSessionCwd ? await ensureNewSession() : null);
     if (!sid) {
       setSlashCommands([]);
       return [] as SlashCommandInfo[];
@@ -456,7 +473,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       setSlashCommandsLoading(false);
     }
-  }, [ensureNewSession]);
+  }, [ensureNewSession, newSessionCwd]);
 
   const connectEvents = useCallback((sid: string): Promise<EventStreamConnectionResult> => {
     if (eventSourceRef.current) {
@@ -468,11 +485,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
     return new Promise((resolve) => {
       let settled = false;
-      const settle = (status: EventStreamConnectionStatus) => {
+      const settle = (status: EventStreamConnectionStatus, httpStatus?: number) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        resolve({ status, source: es });
+        resolve({ status, source: es, httpStatus });
       };
       const timeout = setTimeout(() => settle("timeout"), EVENT_STREAM_CONNECT_TIMEOUT_MS);
 
@@ -486,10 +503,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // ignore
         }
       };
-      es.onerror = () => {
+      es.onerror = (error) => {
         if (es.readyState === EVENT_STREAM_CLOSED) {
           // 仅终止性错误进入 CLOSED；鉴权失败不可另起重连循环。
-          settle("closed");
+          const httpStatus = (error as { status?: number } | null)?.status;
+          settle("closed", httpStatus);
         }
         // 暂时性错误保持 CONNECTING，由 fetch SSE 客户端携带游标重连。
         // The timeout above resolves only to let callers decide whether this
@@ -503,7 +521,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (result.status === "connected" || result.source.readyState === EVENT_STREAM_OPEN) return;
     if (eventSourceRef.current === result.source) eventSourceRef.current = null;
     result.source.close();
-    throw new EventStreamConnectionError(result.status);
+    throw new EventStreamConnectionError(result.status, result.httpStatus);
   }, [connectEvents]);
 
   const respondToExtensionUi = useCallback(async (
@@ -600,6 +618,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [addNotice, chatInputRef]);
 
+  const discardUnconfirmedUserMessage = useCallback(() => {
+    const unconfirmed = optimisticUserMessageRef.current;
+    optimisticUserMessageRef.current = null;
+    if (!unconfirmed) return;
+    setMessages((current) => current.filter((message) => message !== unconfirmed));
+    pendingScrollToUserRef.current = false;
+  }, []);
+
   const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId?: number) => {
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
@@ -608,7 +634,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (sid) await loadSession(sid);
     } finally {
       if (runId !== undefined && promptRunIdRef.current !== runId) return;
-      optimisticUserMessageRef.current = null;
+      discardUnconfirmedUserMessage();
       if (!agentRunningRef.current) return;
       agentRunningRef.current = false;
       setAgentRunning(false);
@@ -618,7 +644,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       dispatch({ type: "end" });
       onAgentEnd?.();
     }
-  }, [loadSession, onAgentEnd]);
+  }, [discardUnconfirmedUserMessage, loadSession, onAgentEnd]);
 
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
@@ -705,6 +731,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // flight) — everything in it is stale, drop it.
       if (promptRunIdRef.current !== runId || recoveringCompactionRef.current !== recovery || recovery?.refreshing) return;
       const state = data.state;
+      if (state?.sessionFile) promoteSavedSession();
       if (recovery && !state?.isCompacting) {
         await finishMountedCompaction(sid, true);
         return;
@@ -727,7 +754,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [finishMountedCompaction, finishPromptWithoutStream, updateCompacting]);
+  }, [finishMountedCompaction, finishPromptWithoutStream, promoteSavedSession, updateCompacting]);
 
   // 对账覆盖正在运行的 prompt，以及页面挂载时已在进行的压缩。
   useEffect(() => {
@@ -814,9 +841,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "session_reloaded":
         if (sessionIdRef.current) void refreshReloadedResources(sessionIdRef.current);
         break;
-      case "session_info_changed":
-        onSessionRenamed?.(typeof event.name === "string" ? event.name : "");
+      case "session_info_changed": {
+        const name = typeof event.name === "string" ? event.name : undefined;
+        setData((current) => current?.info ? { ...current, info: { ...current.info, name } } : current);
         break;
+      }
       case "agent_start":
         agentRunningRef.current = true;
         setAgentRunning(true);
@@ -827,6 +856,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // A late agent_end can arrive over SSE after reconcileAgentState
         // already finished this run — don't re-trigger completion.
         if (!agentRunningRef.current) break;
+        discardUnconfirmedUserMessage();
         agentRunningRef.current = false;
         setAgentRunning(false);
         setAgentPhase(null);
@@ -850,11 +880,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         onAgentEnd?.();
         break;
+      case "session_saved":
+        promoteSavedSession();
+        break;
       case "prompt_done":
         if (!agentRunningRef.current) break;
-        void finishPromptWithoutStream(sessionIdRef.current);
+        void finishPromptWithoutStream(sessionIdRef.current, promptRunIdRef.current);
         break;
       case "prompt_error":
+        discardUnconfirmedUserMessage();
         addNotice({ type: "error", message: (event.errorMessage as string | undefined) ?? "Command failed" });
         break;
       case "extension_error":
@@ -978,40 +1012,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiRequest(event as ExtensionUiRequest);
         break;
     }
-  }, [addNotice, finishMountedCompaction, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd, onSessionRenamed, refreshReloadedResources, updateCompacting]);
+  }, [addNotice, discardUnconfirmedUserMessage, finishMountedCompaction, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd, promoteSavedSession, refreshReloadedResources, updateCompacting]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const sendMessage = useCallback(async (
     message: string,
     images?: Pick<AttachedImage, "data" | "mimeType">[],
-    { parts, interpretBash = false }: { parts?: ComposerPart[]; interpretBash?: boolean } = {},
-  ) => {
+    parts?: ComposerPart[],
+    take: () => boolean = () => true,
+  ): Promise<SubmitInputResult> => {
     const trimmedMessage = message.trim();
-    if (!trimmedMessage && !images?.length) return false;
-    if (agentRunningRef.current || bashRunningRef.current || compactingRef.current) return false;
+    if (!isCurrentChat() || (!trimmedMessage && !images?.length)) return "rejected";
+    if (agentRunningRef.current || bashRunningRef.current || compactingRef.current) return "rejected";
 
-    if (isNew && !resolvedNewSessionCwdRef.current) {
-      try {
-        const cwd = await resolveNewSessionCwd();
-        resolvedNewSessionCwdRef.current = cwd;
-      } catch (cause) {
-        addNotice({
-          type: "error",
-          message: `Failed to create the default workspace: ${cause instanceof Error ? cause.message : String(cause)}`,
-        });
-        return false;
-      }
-    }
     const isSlashCommandPrompt = !parts && !images?.length && trimmedMessage.startsWith("/");
-
-    const isBashCommand = interpretBash && !parts && !images?.length && trimmedMessage.startsWith("!");
-    if (isBashCommand) {
-      const isExcluded = trimmedMessage.startsWith("!!");
-      const bashCmd = (isExcluded ? trimmedMessage.slice(2) : trimmedMessage.slice(1)).trim();
-      if (!bashCmd) return false;
-      await executeBashRef.current?.(bashCmd, isExcluded);
-      return true;
-    }
 
     const promptRunId = promptRunIdRef.current + 1;
 
@@ -1032,99 +1046,112 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     dispatch({ type: "start" });
     pendingScrollToUserRef.current = true;
 
-    const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
-
-    try {
-      let sentSessionId: string | null = null;
-      if (isNew && resolvedNewSessionCwdRef.current) {
-        const selectedModel = newSessionModel;
-        const existingSid = sessionIdRef.current ?? await ensuringNewSessionRef.current;
-        const sid = existingSid ?? await ensureNewSession();
-
-        if (sid) {
-          sentSessionId = sid;
-          if (selectedModel) {
-            setPendingModel(selectedModel);
-            if (existingSid) {
-              // 发送前确认模型，避免抢在异步模型切换完成前发送；SDK 会重置推理档位。
-              await sendAgentCommand(sid, { type: "set_model", provider: selectedModel.provider, modelId: selectedModel.modelId });
-              if (thinkingLevel !== null) await sendAgentCommand(sid, { type: "set_thinking_level", level: thinkingLevel });
-            }
-          }
-          await ensureEventsConnected(sid);
-          await sendAgentCommand(sid, {
-            type: "prompt",
-            message,
-            ...(parts ? { parts } : {}),
-            ...(piImages?.length ? { images: piImages } : {}),
-          });
-          promoteNewSession(1, message);
-        }
-      } else if (session) {
-        sentSessionId = session.id;
-        await ensureEventsConnected(session.id);
-        await sendAgentCommand(session.id, {
-          type: "prompt",
-          message,
-          ...(parts ? { parts } : {}),
-          ...(piImages?.length ? { images: piImages } : {}),
-        });
-      }
-      if (isSlashCommandPrompt && sentSessionId) {
-        void waitForPromptSettlement(sentSessionId, promptRunId);
-      }
-    } catch (e) {
-      console.error("Failed to send message:", e);
-      if (promptRunIdRef.current !== promptRunId) return false;
-      // 传输或响应异常无法证明服务端拒绝了 prompt。
-      if (e instanceof EventStreamConnectionError || (e instanceof AgentProtocolError
-        && e.code !== "http_error" && e.code !== "invalid_response" && e.code !== "bad_gateway")) {
-        setMessages((prev) => prev.filter((message) => message !== userMsg));
-        pendingScrollToUserRef.current = false;
-        addNotice({ type: "error", message: e.message });
-      }
-      optimisticUserMessageRef.current = null;
+    const resetRejectedPrompt = () => {
+      discardUnconfirmedUserMessage();
       agentRunningRef.current = false;
       setAgentRunning(false);
       setAgentPhase(null);
       setPendingToolResultIds(undefined);
       dispatch({ type: "end" });
-      return false;
-    }
-    return true;
-  }, [isNew, newSessionModel, thinkingLevel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, resolveNewSessionCwd]);
+    };
 
-  const executeBash = useCallback(async (command: string, excludeFromContext: boolean) => {
-    if (agentRunningRef.current || bashRunningRef.current) return;
-    const inputText = `${excludeFromContext ? "!!" : "!"}${command}`;
+    let postingPrompt = false;
+    try {
+      const existingSid = session?.id ?? sessionIdRef.current ?? await ensuringNewSessionRef.current;
+      const sid = existingSid ?? await ensureNewSession();
+      if (!isCurrentChat()) return "rejected";
+      if (!sid) throw new Error("Unable to create a session");
+
+      if (isNew && newSessionModel && existingSid) {
+        setPendingModel(newSessionModel);
+        // SDK 切换模型时会重置推理档位。
+        await sendAgentCommand(sid, { type: "set_model", provider: newSessionModel.provider, modelId: newSessionModel.modelId });
+        if (thinkingLevel !== null) await sendAgentCommand(sid, { type: "set_thinking_level", level: thinkingLevel });
+      }
+      await ensureEventsConnected(sid);
+      if (!isCurrentChat()) return "rejected";
+
+      if (!take()) {
+        resetRejectedPrompt();
+        return "rejected";
+      }
+      postingPrompt = true;
+      await sendAgentCommand(sid, {
+        type: "prompt",
+        message,
+        ...promptExtras(images, parts),
+      });
+      if (isSlashCommandPrompt && isCurrentChat()) void waitForPromptSettlement(sid, promptRunId);
+    } catch (e) {
+      const rejected = !postingPrompt || isRejectedCommand(e);
+      if (!isCurrentChat() || promptRunIdRef.current !== promptRunId) return rejected ? "rejected" : "unknown";
+      console.error("Failed to send message:", e);
+      const expired = (hasProtocolCode(e, "session_not_found")
+        || (e instanceof EventStreamConnectionError && e.httpStatus === 404)) && forgetExpiredDraft();
+      const errorMessage = e instanceof Error ? e.message : String(e);
+      // 传输或响应异常无法证明服务端拒绝了 prompt。
+      if (!rejected) {
+        addNotice({ type: "warning", message: "Message delivery is unknown. Check the conversation before sending it again." });
+        return "unknown";
+      }
+      resetRejectedPrompt();
+      addNotice({
+        type: "error",
+        message: expired ? "This draft expired. Send again to start a new session." : errorMessage,
+      });
+      return "rejected";
+    }
+    return "accepted";
+  }, [isNew, newSessionModel, thinkingLevel, session, ensureNewSession, ensureEventsConnected, isCurrentChat, waitForPromptSettlement, addNotice, discardUnconfirmedUserMessage, forgetExpiredDraft]);
+
+  const executeBash = useCallback(async (command: string, excludeFromContext: boolean, take: () => boolean): Promise<SubmitInputResult> => {
+    if (!isCurrentChat() || agentRunningRef.current || bashRunningRef.current || compactingRef.current) return "rejected";
     bashRunningRef.current = true;
-    setPendingBash({ command, excludeFromContext });
     setBashRunning(true);
+    let posted = false;
     try {
       const sid = sessionIdRef.current ?? session?.id ?? await ensureNewSession();
       if (!sid) throw new Error("Unable to create a session for the shell command");
-      await sendAgentCommand(sid, {
-        type: "bash",
-        command,
-        excludeFromContext,
-      });
-      await loadSession(sid);
-      promoteNewSession(1, inputText);
+      if (!isCurrentChat() || !take()) return "rejected";
+      posted = true;
+      setPendingBash({ command, excludeFromContext });
+      const result = await sendAgentCommand(sid, { type: "bash", command, excludeFromContext });
+      if (session || newSessionPromotedRef.current) {
+        await loadSession(sid);
+      } else {
+        const message = { ...result, role: "bashExecution", command, excludeFromContext, timestamp: Date.now() } as const;
+        setMessages((current) => [...current, message]);
+      }
+      return "accepted";
     } catch (e) {
+      const rejected = !posted || (isRejectedCommand(e) && !hasProtocolCode(e, "command_failed"));
+      const outcome = rejected ? "rejected" : "unknown";
+      if (!isCurrentChat()) return outcome;
       console.error("Failed to execute shell command:", e);
-      addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
-      chatInputRef?.current?.insertIfEmpty(inputText);
+      const expired = hasProtocolCode(e, "session_not_found") && forgetExpiredDraft();
+      let message: string;
+      if (expired) message = "This draft expired. Send again to start a new session.";
+      else if (!rejected) message = "Shell command outcome is unknown. Check before sending it again.";
+      else message = e instanceof Error ? e.message : String(e);
+      addNotice({ type: "error", message });
+      return outcome;
     } finally {
       bashRunningRef.current = false;
       setPendingBash(null);
       setBashRunning(false);
     }
-  }, [addNotice, ensureNewSession, loadSession, chatInputRef, promoteNewSession, session]);
-  executeBashRef.current = executeBash;
+  }, [addNotice, ensureNewSession, isCurrentChat, loadSession, session, forgetExpiredDraft]);
 
-  const handleSend = useCallback((message: string, images?: AttachedImage[], parts?: ComposerPart[]) => (
-    sendMessage(message, images, { parts, interpretBash: true })
-  ), [sendMessage]);
+  const handleSend = useCallback((
+    message: string, images?: AttachedImage[], parts?: ComposerPart[], take: () => boolean = () => true,
+  ): Promise<SubmitInputResult> => {
+    if (!parts && !images?.length && message.startsWith("!")) {
+      const excluded = message.startsWith("!!");
+      const command = message.slice(excluded ? 2 : 1).trim();
+      return command ? executeBash(command, excluded, take) : Promise.resolve("rejected");
+    }
+    return sendMessage(message, images, parts, take);
+  }, [executeBash, sendMessage]);
 
   const clearQueuedMessages = useCallback(async (restoreToInput: boolean) => {
     const sid = sessionIdRef.current;
@@ -1174,11 +1201,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!sid) return;
     setForkingEntryId(entryId);
     try {
-      const result = await sendAgentCommand(sid, {
-        type: "fork",
-        entryId,
-        includeEntry: true,
-      });
+      const result = await sendAgentCommand(sid, { type: "fork", entryId });
       if (result && !result.cancelled && result.newSessionId) {
         onSessionForked?.(result.newSessionId);
       }
@@ -1252,7 +1275,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [isNew, setNewSessionModel, requestedThinkingLevel, modelThinkingLevels]);
 
-  const handleBuiltinSlashCommand = useCallback(async (text: string): Promise<BuiltinSlashCommandResult> => {
+  const handleBuiltinSlashCommand = useCallback(async (text: string, take: () => boolean): Promise<BuiltinSlashCommandResult> => {
     if (!text.startsWith("/")) return { handled: false };
     const match = text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
     if (!match) return { handled: false };
@@ -1278,11 +1301,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
 
     try {
-      const sid = sessionIdRef.current ?? await ensureNewSession();
+      const sid = sessionIdRef.current ?? (newSessionCwd ? await ensureNewSession() : null);
+      if (!isCurrentChat()) return { handled: true };
       switch (commandName) {
         case "compact": {
           if (!sid) return complete({ handled: true, error: "No active session" });
           if (compactingRef.current) return complete({ handled: true, error: "Compaction already in progress" });
+          if (!take()) return { handled: true };
 
           updateCompacting(true);
           setCompactResult(null);
@@ -1292,7 +1317,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               ...(args ? { customInstructions: args } : {}),
             });
             setCompactResult(readCompactResult(result, "manual"));
-            if (await loadSession(sid, true, true)) promoteNewSession();
+            await loadSession(sid, true, true);
             return complete({ handled: true, message: "Compacted context" });
           } finally {
             updateCompacting(false);
@@ -1301,6 +1326,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
         case "reload": {
           if (!sid) return complete({ handled: true, error: "No active session to reload" });
+          if (!take()) return { handled: true };
           await sendAgentCommand(sid, { type: "reload" });
           await refreshReloadedResources(sid);
           return complete({ handled: true, message: "Reloaded session resources" });
@@ -1309,9 +1335,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         case "name": {
           if (!sid) return complete({ handled: true, error: "No active session to name" });
           if (!args) return complete({ handled: true, error: "Usage: /name <name>" });
+          if (!take()) return { handled: true };
           await sendAgentCommand(sid, { type: "set_session_name", name: args });
-          if (await loadSession(sid)) promoteNewSession();
-          onSessionRenamed?.(args);
+          if (session || newSessionPromotedRef.current) await loadSession(sid);
           return complete({ handled: true, message: `Session renamed to ${args}` });
         }
 
@@ -1322,77 +1348,48 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // User-initiated Stop rejects pi's blocking compact() promise. That is a
       // normal cancellation, not a command failure and should not show a red notice.
       if (commandName === "compact" && isCompactionCancellation(e)) return { handled: true };
-      return complete({ handled: true, error: e instanceof Error ? e.message : String(e) });
+      return complete({
+        handled: true, error: e instanceof Error ? e.message : String(e),
+        rejected: isRejectedCommand(e),
+      });
     }
-  }, [addNotice, ensureNewSession, loadSession, onSessionRenamed, promoteNewSession, refreshReloadedResources, updateCompacting]);
+  }, [addNotice, ensureNewSession, isCurrentChat, loadSession, newSessionCwd, refreshReloadedResources, session, updateCompacting]);
 
   // Queued (undelivered) messages live in the queue panel only; the chat gets
   // the real user message when pi delivers it (user message_end event). An
   // optimistic chat bubble here would duplicate the queue panel and turn into
   // a ghost message if the queue is recalled.
-  const reportQueueFailure = useCallback((label: "Steer" | "Follow up", cause: unknown): never => {
-    const error = cause instanceof Error ? cause : new Error(String(cause));
-    console.error(`Failed to send ${label}:`, error);
-    addNotice({ type: "error", message: `Failed to send ${label}: ${error.message}` });
-    throw error;
-  }, [addNotice]);
-
-  const getQueueSessionId = useCallback((label: "Steer" | "Follow up"): string => {
-    return sessionIdRef.current
-      ?? reportQueueFailure(label, new Error("No active session"));
-  }, [reportQueueFailure]);
-
-  const handleSteer = useCallback(async (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => {
-    const sid = getQueueSessionId("Steer");
-    const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
+  const submitQueuedInput = useCallback(async (
+    label: "Steer" | "Follow up", command: Extract<AgentCommand, { type: "steer" | "follow_up" | "prompt" }>,
+  ): Promise<SubmitInputResult> => {
+    const sid = sessionIdRef.current;
+    if (!sid || !isCurrentChat()) return "rejected";
     try {
-      await sendAgentCommand(sid, {
-        type: "steer",
-        message,
-        ...(parts ? { parts } : {}),
-        ...(piImages?.length ? { images: piImages } : {}),
-      });
-    } catch (e) {
-      reportQueueFailure("Steer", e);
+      await sendAgentCommand(sid, command);
+    } catch (cause) {
+      const rejected = isRejectedCommand(cause);
+      console.error(`Failed to send ${label}:`, cause);
+      addNotice(rejected
+        ? { type: "error", message: `Failed to send ${label}: ${cause instanceof Error ? cause.message : String(cause)}` }
+        : { type: "warning", message: "Message delivery is unknown. Check the queue before sending it again." });
+      return rejected ? "rejected" : "unknown";
     }
-  }, [getQueueSessionId, reportQueueFailure]);
+    return "accepted";
+  }, [addNotice, isCurrentChat]);
 
-  const handlePromptWithStreamingBehavior = useCallback(async (
-    message: string,
-    behavior: "steer" | "followUp",
-    images?: AttachedImage[],
-    parts?: ComposerPart[],
-  ) => {
-    const label = behavior === "steer" ? "Steer" : "Follow up";
-    const sid = getQueueSessionId(label);
-    const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
-    try {
-      await sendAgentCommand(sid, {
-        type: "prompt",
-        message,
-        streamingBehavior: behavior,
-        ...(parts ? { parts } : {}),
-        ...(piImages?.length ? { images: piImages } : {}),
-      });
-    } catch (e) {
-      reportQueueFailure(label, e);
-    }
-  }, [getQueueSessionId, reportQueueFailure]);
+  const handleSteer = useCallback((message: string, images?: AttachedImage[], parts?: ComposerPart[]) => (
+    submitQueuedInput("Steer", { type: "steer", message, ...promptExtras(images, parts) })
+  ), [submitQueuedInput]);
 
-  const handleFollowUp = useCallback(async (message: string, images?: AttachedImage[], parts?: ComposerPart[]) => {
-    const sid = getQueueSessionId("Follow up");
-    const piImages = images?.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }));
-    try {
-      await sendAgentCommand(sid, {
-        type: "follow_up",
-        message,
-        ...(parts ? { parts } : {}),
-        ...(piImages?.length ? { images: piImages } : {}),
-      });
-    } catch (e) {
-      reportQueueFailure("Follow up", e);
-    }
-  }, [getQueueSessionId, reportQueueFailure]);
+  const handlePromptWithStreamingBehavior = useCallback((
+    message: string, behavior: "steer" | "followUp", images?: AttachedImage[], parts?: ComposerPart[],
+  ) => submitQueuedInput(behavior === "steer" ? "Steer" : "Follow up", {
+    type: "prompt", message, streamingBehavior: behavior, ...promptExtras(images, parts),
+  }), [submitQueuedInput]);
+
+  const handleFollowUp = useCallback((message: string, images?: AttachedImage[], parts?: ComposerPart[]) => (
+    submitQueuedInput("Follow up", { type: "follow_up", message, ...promptExtras(images, parts) })
+  ), [submitQueuedInput]);
 
   const handleRecallQueue = useCallback(async () => {
     try {

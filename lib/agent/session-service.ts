@@ -250,10 +250,10 @@ export async function readSessionRuntimeState(
   id: string,
   runtime: AgentRuntime,
 ): Promise<SessionRuntimeState> {
-  await requireSessionPath(id);
   const session = runtime.getSession(id);
-  if (!session?.isAlive()) return { running: false };
-  return { running: true, state: await session.send({ type: "get_state" }) };
+  if (session?.isAlive()) return { running: true, state: await session.send({ type: "get_state" }) };
+  await requireSessionPath(id);
+  return { running: false };
 }
 
 /** 会话上下文（重置 leaf 或延迟媒体/思考）：只读，不创建运行实例。 */

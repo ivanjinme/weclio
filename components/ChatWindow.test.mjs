@@ -111,11 +111,11 @@ test("creates history elements only for the current page and reveals older rows 
     : tree?.props ? [tree, ...nodes(tree.props.children)] : [];
   const sentinel = {};
   let sentinelRef;
-  function render(showTrajectory = false) {
+  function render(showTrajectory = false, overrides = {}) {
     refCursor = 0;
     stateCursor = 0;
     messageElements.length = 0;
-    const tree = nodes(exports.ChatWindow({ session: { id: "history", cwd: "/project" }, showTrajectory }));
+    const tree = nodes(exports.ChatWindow({ session: { id: "history", cwd: "/project" }, showTrajectory, ...overrides }));
     const loadEarlier = tree.find(({ props }) => typeof props.children === "string" && props.children.startsWith("chat.loadEarlier:"));
     sentinelRef = loadEarlier?.props.ref ?? sentinelRef;
     if (sentinelRef) sentinelRef.current = loadEarlier ? sentinel : null;
@@ -183,4 +183,8 @@ test("creates history elements only for the current page and reveals older rows 
   assert.notEqual(findTrajectory(render(true)).key, trajectory.key, "branch navigation resets trajectory state");
   assert.equal(findTrajectory(render()), undefined);
   assert.equal(conversationHidden, false, "resume hook scrolling when Chat returns");
+
+  const draft = {};
+  const composerInput = render(false, { draft }).tree.find(({ type }) => type?.name === "ChatInput");
+  assert.equal(composerInput.props.draft, draft);
 });
