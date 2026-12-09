@@ -9,7 +9,7 @@ import { configureHttpDispatcher } from "../../http-dispatcher";
 import { PROTOCOL_VERSION } from "../protocol/version";
 import { resolveServiceConfig, resolveStateDir, type ServiceConfig } from "./config";
 import { acquireServiceOwnership } from "./ownership";
-import { startAgentServiceHost, type AgentServiceHost } from "./host";
+import { startAgentServiceHost, type AgentServiceHost, type AgentServiceWebUi } from "./host";
 import { handleMaintenanceLine } from "./maintenance-control";
 
 const IDENTITY_FILE = "service.json";
@@ -53,7 +53,13 @@ function resolveServiceId(stateDir: string): string {
   return typeof existing?.serviceId === "string" && existing.serviceId ? existing.serviceId : randomUUID();
 }
 
-async function startAgentService(initialize?: () => Promise<unknown>): Promise<StartedAgentService> {
+interface ServiceLaunchOptions {
+  web?: AgentServiceWebUi;
+  appVersion?: string;
+  onReady?(url: string): void;
+}
+
+async function startAgentService(initialize?: () => Promise<unknown>, launch: ServiceLaunchOptions = {}): Promise<StartedAgentService> {
   const stateDir = resolveStateDir();
   const release = await acquireServiceOwnership([getAgentDir(), stateDir]);
   const instanceId = randomUUID();
@@ -66,14 +72,17 @@ async function startAgentService(initialize?: () => Promise<unknown>): Promise<S
   }
   let host: AgentServiceHost | undefined;
   try {
-    const config = resolveServiceConfig();
+    const config = resolveServiceConfig(launch.web ? {
+      ...process.env, WECLIO_AGENT_HOST: "127.0.0.1", WECLIO_AGENT_PORT: String(launch.web.port),
+    } : process.env);
     await initialize?.();
     configureHttpDispatcher();
     const serviceId = resolveServiceId(stateDir);
     const runtime = new AgentRuntime();
     const started = host = await startAgentServiceHost({
       runtime, config, serviceId, instanceId,
-      appVersion: process.env.WECLIO_AGENT_VERSION ?? "0.0.0-dev",
+      web: launch.web,
+      appVersion: process.env.WECLIO_AGENT_VERSION ?? launch.appVersion ?? "0.0.0-dev",
     });
     const identity: ServiceIdentity = {
       version: 1, serviceId, instanceId, protocolVersion: PROTOCOL_VERSION, pid: process.pid, url: started.url,
@@ -102,10 +111,10 @@ async function startAgentService(initialize?: () => Promise<unknown>): Promise<S
 }
 
 /** 独立进程入口：就绪/关闭各输出一行机器可读事件，生命周期不依赖客户端连接。 */
-export async function main(initialize?: () => Promise<unknown>): Promise<void> {
+export async function main(initialize?: () => Promise<unknown>, launch: ServiceLaunchOptions = {}): Promise<void> {
   let service: StartedAgentService;
   try {
-    service = await startAgentService(initialize);
+    service = await startAgentService(initialize, launch);
   } catch (error) {
     // 所有权冲突等启动失败必须是一行可操作信息，而不是崩溃堆栈。
     console.error(`[agent-service] ${error instanceof Error ? error.message : error}`);
@@ -139,7 +148,7 @@ export async function main(initialize?: () => Promise<unknown>): Promise<void> {
   process.once("SIGTERM", () => { void shutdown("signal"); });
   process.once("SIGINT", () => { void shutdown("signal"); });
   // Windows 没有可等待的 SIGTERM；标准输入上的显式控制行是可移植的停止路径。
-  const managed = process.env.WECLIO_AGENT_PARENT_STDIN === "1";
+  const managed = !launch.web && process.env.WECLIO_AGENT_PARENT_STDIN === "1";
   // readline 保留跨 chunk 的完整行，不能把半条 JSON/关停命令当成另一条请求。
   const control = createInterface({ input: process.stdin, terminal: false, crlfDelay: Infinity });
   control.on("line", (line: string) => {
@@ -149,5 +158,8 @@ export async function main(initialize?: () => Promise<unknown>): Promise<void> {
     if (reply) process.stdout.write(`WECLIO_AGENT_CONTROL ${JSON.stringify(reply)}\n`);
   });
   // 只有受 Desktop 管理的实例才把父进程控制管道关闭视为退出；独立部署不能依赖 stdin。
-  if (managed) control.once("close", () => { void shutdown("control"); });
+  if (managed || (launch.web && process.env.WECLIO_WEB_PARENT_STDIN === "1")) {
+    control.once("close", () => { void shutdown("control"); });
+  }
+  launch.onReady?.(service.url);
 }

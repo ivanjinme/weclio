@@ -3,135 +3,126 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 const hostModule = new URL("./web-host.mjs", import.meta.url).href;
+const sourceEntry = new URL("../lib/agent/service/entry.ts", import.meta.url).href;
+const jiti = pathToFileURL(createRequire(import.meta.url).resolve("jiti")).href;
 
-async function testManagedWeb(t, blockPrepare) {
+async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "weclio-web-host-"));
-  const service = join(root, "build/web-package/service");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  async function file(name, text) {
+    const path = join(root, name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, text);
+  }
+  await file("build/desktop-ui/index.html", "fixture UI");
+  await file("build/desktop-ui/assets/main.js", "console.log('fixture')");
+  await file("build/web-package/service/package.json", '{"type":"module"}');
+  await file("build/web-package/service/lib/agent/service/entry.js", `
+    import { createJiti } from ${JSON.stringify(jiti)};
+    export const { main } = await createJiti(import.meta.url).import(${JSON.stringify(sourceEntry)});
+  `);
+  await file("build/web-package/service/entry.mjs", 'import { main } from "./lib/agent/service/entry.js"; await main();');
   const state = join(root, "state");
-  const agent = join(root, "home");
-  async function file(path, text) { await mkdir(dirname(path), { recursive: true }); await writeFile(path, text); }
-  await file(join(root, ".next/server/app-paths-manifest.json"), '{"/page":"app/page.js"}');
-  await file(join(root, "node_modules/next/index.js"), `module.exports=()=>({ prepare: ${blockPrepare ? "() => { console.log('Next prepare pending'); return new Promise(() => {}); }" : "async () => {}"}, getRequestHandler:()=> (_req,res)=>res.end('fixture UI') });`);
-  await file(join(service, "lib/agent/protocol/version-value.mjs"), "export const PROTOCOL_VERSION=1;");
-  await file(join(service, "entry.mjs"), `
-import {createServer} from 'node:http';
-import {mkdirSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-const state = process.env.WECLIO_AGENT_STATE_DIR;
-const info = {instanceId:'instance',serviceId:'service',protocol:{version:1,minClient:1}};
-mkdirSync(state,{recursive:true});
-writeFileSync(join(state,'service-token'),'fixture-token');
-writeFileSync(join(state,'service.json'),JSON.stringify({...info,pid:process.pid}));
-const server = createServer((req,res)=>{
-  if (req.headers.authorization !== 'Bearer fixture-token') return res.writeHead(401).end();
-  if (req.headers.origin === process.env.WECLIO_AGENT_ALLOWED_ORIGINS) res.setHeader('access-control-allow-origin', req.headers.origin);
-  res.end(JSON.stringify(info));
-});
-server.listen(0,'127.0.0.1',()=>console.log('WECLIO_AGENT_READY '+JSON.stringify({...info,url:'http://127.0.0.1:'+server.address().port})));
-function stop() {writeFileSync(join(state,'stopped'),'yes');server.close();process.exit(0);}
-process.stdin.on('data',stop);
-process.stdin.on('end',stop);
-`);
-  const script = join(root, "launch.mjs");
-  await file(script, `import {runWeb} from ${JSON.stringify(hostModule)};
-await runWeb(${JSON.stringify(root)}, {hostname:'127.0.0.1',port:'0',openBrowser:false});`);
-  const child = spawn(process.execPath, [script], {
-    env: { ...process.env, HOME: agent, USERPROFILE: agent, WECLIO_AGENT_STATE_DIR: state, WECLIO_AGENT_TOKEN_FILE: "" },
-    stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
-  });
+  return { root, state, env: { ...process.env, HOME: root, USERPROFILE: root, WECLIO_AGENT_STATE_DIR: state,
+    WECLIO_AGENT_TOKEN_FILE: "", WECLIO_AGENT_HOST: "127.0.0.1", WECLIO_AGENT_PORT: "0",
+    WECLIO_AGENT_WORKSPACE: join(root, "workspace"), WECLIO_AGENT_ALLOWED_ORIGINS: "", PI_OFFLINE: "1",
+    PI_CODING_AGENT_DIR: join(root, "profile") } };
+}
+
+async function launch(t, expression, env, prefix) {
+  const script = `import {runWeb, runStandalone} from ${JSON.stringify(hostModule)}; await ${expression};`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const exit = once(child, "exit");
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await exit;
-    await rm(root, { recursive: true, force: true });
   });
-  const readline = createInterface({ input: child.stdout });
-  const origin = await Promise.race([exit.then(() => { throw Error(stderr || "Web exited before readiness"); }), (async () => {
-    for await (const line of readline) {
-      if (blockPrepare && line === "Next prepare pending") return undefined;
-      if (line.startsWith("Weclio ready: ")) return line.slice(14);
-    }
+  const lines = createInterface({ input: child.stdout });
+  const origin = await (async () => {
+    for await (const line of lines) if (line.startsWith(prefix)) return line.slice(prefix.length);
     throw Error(stderr || "No readiness line");
-  })()]);
-  if (blockPrepare) {
-    child.stdin.write("shutdown\n");
-    const deadline = AbortSignal.timeout(3_000);
-    if (child.exitCode === null && child.signalCode === null) await once(child, "exit", { signal: deadline });
+  })();
+  child.stdout.resume();
+  return { child, origin, async stop() {
+    child.stdin.end("shutdown\n");
     assert.deepEqual(await exit, [0, null], stderr);
-    assert.equal(await readFile(join(state, "stopped"), "utf8"), "yes");
-    return;
-  }
-  const response = await fetch(origin);
-  assert.equal(await response.text(), "fixture UI");
-  assert.equal(response.headers.get("x-frame-options"), "DENY");
-  const endpoint = origin + "/_weclio/connection";
-  const bootstrap = (origin) => fetch(endpoint, { method: "POST", headers: { Origin: origin, "X-Weclio-Bootstrap": "1" } });
-  assert.equal((await fetch(endpoint)).status, 403);
-  assert.equal((await bootstrap("http://other.invalid")).status, 403);
-  const allowed = await bootstrap(origin);
-  assert.equal(allowed.status, 200);
-  assert.equal(allowed.headers.get("cache-control"), "no-store");
-  const { baseUrl, token } = await allowed.json();
-  assert.equal((await fetch(baseUrl + "/v1/info", { headers: { Authorization: `Bearer ${token}` } })).status, 200);
-  child.stdin.end("shutdown\n");
-  assert.deepEqual(await exit, [0, null], stderr);
-  assert.equal(await readFile(join(state, "stopped"), "utf8"), "yes");
+  } };
 }
 
-test("managed Web bootstraps the ready owned Service only to same-origin local UI", { timeout: 20_000 }, (t) => testManagedWeb(t, false));
-test("managed Web stops its Service even when Next preparation is pending", { timeout: 20_000 }, (t) => testManagedWeb(t, true));
+const bootstrap = (base, origin = base) => fetch(`${base}/_weclio/connection`, {
+  method: "POST", headers: { Origin: origin, "X-Weclio-Bootstrap": "1" },
+});
+const localOpts = { hostname: "127.0.0.1", port: "0", openBrowser: false };
+const web = (root, options = localOpts) => `runWeb(${JSON.stringify(root)}, ${JSON.stringify(options)})`;
 
-test("explicit attach never starts or stops an external Service", { timeout: 20_000 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "weclio-web-attach-"));
-  const protocol = join(root, "build/web-package/service/lib/agent/protocol");
-  const next = join(root, "node_modules/next");
-  const tokenFile = join(root, "token");
-  const external = createServer((req, res) => {
-    if (req.url !== "/v1/info" || req.headers.authorization !== "Bearer fixture") return res.writeHead(401).end();
-    if (req.headers.origin) res.setHeader("access-control-allow-origin", req.headers.origin);
-    res.end(JSON.stringify({ protocol: { version: 1, minClient: 1 } }));
+for (const hostname of ["127.0.0.1", "localhost"]) {
+  test(`managed Web serves same-origin UI and Service in the CLI process (${hostname})`, { timeout: 20_000 }, async (t) => {
+    const { root, state, env } = await fixture(t);
+    const { origin, child, stop } = await launch(t, web(root, { ...localOpts, hostname }), env, "Weclio ready: ");
+    assert.equal(new URL(origin).hostname, hostname);
+    assert.equal(JSON.parse(await readFile(join(state, "service.json"))).pid, child.pid);
+    const response = await fetch(origin);
+    assert.equal(await response.text(), "fixture UI");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.match(response.headers.get("content-security-policy"), /connect-src 'self'/);
+    const js = await fetch(`${origin}/assets/main.js`, { method: "HEAD" });
+    assert.match(js.headers.get("content-type"), /javascript/);
+    assert.equal(await js.text(), "");
+    assert.equal((await fetch(`${origin}/assets/absent.js`)).status, 404);
+    assert.equal((await fetch(`${origin}/v1/info`)).status, 401);
+    assert.equal((await fetch(`${origin}/_weclio/connection`)).status, 403);
+    assert.equal((await bootstrap(origin, "http://other.invalid")).status, 403);
+    const wrongHost = await new Promise((resolve, reject) => {
+      request(`${origin}/_weclio/connection`, { method: "POST", headers: { Host: "other.invalid", Origin: origin,
+        "X-Weclio-Bootstrap": "1" } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject).end();
+    });
+    assert.equal(wrongHost, 403);
+    const allowed = await bootstrap(origin);
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get("cache-control"), "no-store");
+    const { baseUrl, token } = await allowed.json();
+    assert.equal(baseUrl, origin);
+    const headers = { Authorization: `Bearer ${token}` };
+    assert.equal((await fetch(`${origin}/v1/info`, { headers })).status, 200);
+    const events = await fetch(`${origin}/v1/events`, { headers });
+    assert.match(events.headers.get("content-type"), /^text\/event-stream/);
+    await events.body.cancel();
+    await stop();
+    await assert.rejects(fetch(`${origin}/healthz`));
+    const restarted = await launch(t, web(root, { ...localOpts, hostname, port: new URL(origin).port }), env, "Weclio ready: ");
+    assert.equal(restarted.origin, origin);
+    await restarted.stop();
   });
-  external.listen(0, "127.0.0.1");
-  await once(external, "listening");
-  t.after(async () => {
-    external.closeAllConnections();
-    await new Promise(resolve => external.close(resolve));
-    await rm(root, { recursive: true, force: true });
-  });
-  const baseUrl = `http://127.0.0.1:${external.address().port}`;
-  await mkdir(protocol, { recursive: true });
-  await mkdir(next, { recursive: true });
-  await writeFile(join(protocol, "version-value.mjs"), "export const PROTOCOL_VERSION=1;");
-  await writeFile(join(next, "index.js"), "module.exports=()=>({prepare:async()=>{}, getRequestHandler:()=> (_req,res)=>res.end('UI')});");
-  await writeFile(tokenFile, "fixture");
-  const script = `import {runWeb} from ${JSON.stringify(hostModule)};
-    process.stdin.once('data',()=>process.emit('SIGINT'));
-    try { await runWeb(${JSON.stringify(root)}, ${JSON.stringify({ hostname: "127.0.0.1", port: "0", openBrowser: false, attach: { serviceUrl: baseUrl, tokenFile } })}); }
-    finally { process.stdin.destroy(); }`;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
-  const exit = once(child, "exit");
-  try {
-    const lines = createInterface({ input: child.stdout });
-    let origin;
-    for await (const line of lines) {
-      if (line.startsWith("Weclio ready: ")) { origin = line.slice(14); break; }
-    }
-    assert.ok(origin, "there is deliberately no Service entrypoint in the Web fixture");
-    const response = await fetch(`${origin}/_weclio/connection`, { method: "POST", headers: { Origin: origin, "X-Weclio-Bootstrap": "1" } });
-    assert.deepEqual(await response.json(), { baseUrl, token: "fixture" });
-    child.stdin.end("stop");
-    assert.deepEqual(await exit, [0, null]);
-    assert.equal((await fetch(`${baseUrl}/v1/info`, { headers: { Authorization: "Bearer fixture" } })).status, 200);
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await exit;
-  }
+}
+
+test("explicit attach serves static UI and leaves a headless Service running", { timeout: 20_000 }, async (t) => {
+  const { root, state, env } = await fixture(t);
+  const portProbe = createServer().listen(0, "127.0.0.1");
+  await once(portProbe, "listening");
+  const port = String(portProbe.address().port);
+  await new Promise((resolve) => portProbe.close(resolve));
+  const service = await launch(t, `runStandalone(${JSON.stringify(root)})`, {
+    ...env, WECLIO_AGENT_ALLOWED_ORIGINS: `http://127.0.0.1:${port}`,
+  }, "WECLIO_AGENT_READY ");
+  const baseUrl = JSON.parse(service.origin).url;
+  assert.equal((await fetch(baseUrl)).status, 404);
+  assert.equal((await bootstrap(baseUrl)).status, 404);
+  const tokenFile = join(state, "service-token");
+  const token = (await readFile(tokenFile, "utf8")).trim();
+  const attached = await launch(t, web(root, { ...localOpts, port, attach: { serviceUrl: baseUrl, tokenFile } }), env, "Weclio ready: ");
+  assert.equal(await (await fetch(attached.origin)).text(), "fixture UI");
+  assert.deepEqual(await (await bootstrap(attached.origin)).json(), { baseUrl, token });
+  await attached.stop();
+  assert.equal((await fetch(`${baseUrl}/v1/info`, { headers: { Authorization: `Bearer ${token}` } })).status, 200);
+  await service.stop();
 });

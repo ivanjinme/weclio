@@ -69,6 +69,7 @@ jobs:
             });
             assert.equal(bootstrap.status, 200);
             const { baseUrl, token } = await bootstrap.json();
+            assert.equal(baseUrl, origin, 'managed Web must use the same listener for API and UI');
             const headers = { Origin: origin, Authorization: `Bearer ${token}` };
             const info = await fetch(`${baseUrl}/v1/info`, { headers, signal });
             assert.equal(info.status, 200);

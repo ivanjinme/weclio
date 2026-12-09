@@ -27,33 +27,27 @@
   "files": [
     "bin",
     "!bin/*.test.mjs",
-    ".next",
-    "!.next/cache",
-    "!.next/dev",
-    "!.next/**/*.js.map",
-    "public",
+    "build/desktop-ui",
     "build/web-package/service",
     "lib/agent/protocol/version-value.mjs",
-    "next.config.ts",
     "package.json"
   ],
   "scripts": {
     "dev": "npm run dev:desktop",
     "dev:desktop": "npm run build:desktop-ui && node electron/dev.mjs",
-    "dev:web": "node electron/dev-service-ui.mjs",
+    "dev:web": "npm run build:web-service && npm run build && node electron/dev-web.mjs",
     "build:desktop": "node electron/build.mjs",
     "pack:desktop": "npm run build:desktop && electron-builder --config electron/builder.json --win --x64 --dir",
     "dist:desktop": "npm run build:desktop && electron-builder --config electron/builder.json --win --x64",
     "release:desktop": "node electron/release.mjs",
     "setup:desktop-updates": "node electron/update-release.mjs --init",
     "fixture:desktop-update": "node electron/update-fixture.mjs",
-    "build": "next build --webpack",
+    "build": "vite build",
     "build:web-service": "node electron/build-web-service.mjs",
     "start": "node bin/weclio-web.js --no-open -H 127.0.0.1 -p 8888",
     "lint": "eslint .",
     "build:desktop-ui": "vite build",
-    "dev:desktop-ui": "vite --config vite.config.ts",
-    "dev:service-ui": "node electron/dev-service-ui.mjs"
+    "dev:desktop-ui": "vite --config vite.config.ts"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.1",
@@ -73,7 +67,6 @@
     "@mdxeditor/editor": "4.3.2",
     "codemirror": "6.0.2",
     "lexical": "0.48.0",
-    "next": "16.4.6",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "undici": "8.12.4"

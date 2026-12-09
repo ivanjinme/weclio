@@ -45,23 +45,16 @@ async function stopTree(child) {
 
 export async function main({ env = process.env, cwd = root, spawnChild = spawn, timeoutMs = 20_000, desktop, onOutput = () => {} } = {}) {
   const servicePort = port(env.WECLIO_DEV_SERVICE_PORT, 8899);
-  const uiPort = desktop ? undefined : port(env.WECLIO_DEV_UI_PORT, 8888);
-  const uiUrl = desktop ? "weclio://app" : `http://127.0.0.1:${uiPort}`;
-  const assetDir = desktop ? resolve(cwd, env.WECLIO_DESKTOP_UI_DIR ?? "build/desktop-ui") : undefined;
-  if (desktop && !existsSync(join(assetDir, "index.html"))) {
+  const assetDir = resolve(cwd, env.WECLIO_DESKTOP_UI_DIR ?? "build/desktop-ui");
+  if (!existsSync(join(assetDir, "index.html"))) {
     throw new Error(`Desktop UI not found: ${join(assetDir, "index.html")}; run npm run build:desktop-ui before starting Desktop (or set WECLIO_DESKTOP_UI_DIR to a prebuilt asset directory)`);
   }
   const childEnv = { ...env };
   delete childEnv.ELECTRON_RUN_AS_NODE;
-  if (servicePort === uiPort) throw new Error("Service and UI ports must differ");
-  // Desktop 不占用 HTTP UI 端口；Web 两个端口都检查完才创建子进程。
   await checkPort(servicePort);
-  if (!desktop) await checkPort(uiPort);
   const stateDir = env.WECLIO_AGENT_STATE_DIR ?? join(cwd, "build/dev-service-state");
   const tokenPath = env.WECLIO_AGENT_TOKEN_FILE ?? join(stateDir, "service-token");
   if (!isAbsolute(stateDir) || !isAbsolute(tokenPath)) throw new Error("Service stateDir and token file must be absolute paths");
-  // 独立输出目录隔离 NEXT_PUBLIC_* 编译产物；由 Next 判断锁是否仍被持有。
-  const distDir = env.WECLIO_DEV_UI_DIST_DIR ?? "build/dev-service-ui";
 
   const children = [];
   let fail;
@@ -131,7 +124,7 @@ export async function main({ env = process.env, cwd = root, spawnChild = spawn, 
       ...childEnv,
       WECLIO_AGENT_HOST: "127.0.0.1",
       WECLIO_AGENT_PORT: String(servicePort),
-      WECLIO_AGENT_ALLOWED_ORIGINS: uiUrl,
+      WECLIO_AGENT_ALLOWED_ORIGINS: "weclio://app",
       WECLIO_AGENT_STATE_DIR: stateDir,
       ...(env.WECLIO_DEV_AGENT_DIR ? { PI_CODING_AGENT_DIR: env.WECLIO_DEV_AGENT_DIR } : {}),
     }, (chunk) => {
@@ -153,27 +146,16 @@ export async function main({ env = process.env, cwd = root, spawnChild = spawn, 
     if (!started) return;
     const token = readFileSync(tokenPath, "utf8").trim();
     if (!token) throw new Error(`Agent token file is empty: ${tokenPath}`);
-    if (desktop) {
-      // 静态资产已由启动器预检；Service 就绪后直接拉起 GUI，不再启动 Next。
-      const desktopEnv = {
-        ...childEnv,
-        WECLIO_DESKTOP_AGENT_URL: `http://127.0.0.1:${servicePort}`,
-        WECLIO_DESKTOP_AGENT_TOKEN_FILE: tokenPath,
-        WECLIO_DESKTOP_UI_DIR: assetDir,
-      };
-      delete desktopEnv.NEXT_PUBLIC_WECLIO_API_URL;
-      delete desktopEnv.NEXT_PUBLIC_WECLIO_API_BASE_PATH;
-      delete desktopEnv.NEXT_PUBLIC_WECLIO_AGENT_TOKEN;
-      run("desktop", desktop.args ?? [], desktopEnv, undefined, desktop.executable);
-    } else {
-      run("ui", [require.resolve("next/dist/bin/next"), "dev", "-H", "127.0.0.1", "-p", String(uiPort)], {
-        ...childEnv,
-        WECLIO_DEV_UI_DIST_DIR: distDir,
-        NEXT_PUBLIC_WECLIO_API_URL: `http://127.0.0.1:${servicePort}`,
-        NEXT_PUBLIC_WECLIO_API_BASE_PATH: "/v1",
-        NEXT_PUBLIC_WECLIO_AGENT_TOKEN: token,
-      });
-    }
+    const desktopEnv = {
+      ...childEnv,
+      WECLIO_DESKTOP_AGENT_URL: `http://127.0.0.1:${servicePort}`,
+      WECLIO_DESKTOP_AGENT_TOKEN_FILE: tokenPath,
+      WECLIO_DESKTOP_UI_DIR: assetDir,
+    };
+    delete desktopEnv.NEXT_PUBLIC_WECLIO_API_URL;
+    delete desktopEnv.NEXT_PUBLIC_WECLIO_API_BASE_PATH;
+    delete desktopEnv.NEXT_PUBLIC_WECLIO_AGENT_TOKEN;
+    run("desktop", desktop.args ?? [], desktopEnv, undefined, desktop.executable);
     await Promise.race([failed, signal]);
   } finally {
     clearTimeout(timer);
@@ -182,11 +164,4 @@ export async function main({ env = process.env, cwd = root, spawnChild = spawn, 
     try { await Promise.all(children.map(stopTree)); }
     finally { process.removeListener("exit", onExit); }
   }
-}
-
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  main().catch((error) => {
-    console.error(`[dev] ${error.message}`);
-    process.exitCode = 1;
-  });
 }

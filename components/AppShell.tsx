@@ -1,6 +1,5 @@
 "use client";
 
-import "@/lib/api-bootstrap";
 import { useState, useReducer, useCallback, useRef, useEffect, useLayoutEffect } from "react";
 import { useRouter, useSearchParams } from "@/lib/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
@@ -358,7 +357,7 @@ function ConfiguredAppShell() {
     setDraftRuntimeCwd(null);
     if (cwd) setNewTaskDraftId((id) => id ?? `project-${sessionKey + 1}`);
     remountChat();
-    router.replace("/", { scroll: false });
+    router.replace("/");
   }, [activeCwd, projectCwd, remountChat, router, selectedSession, sessionKey]);
 
   const handleSelectSession = useCallback((session: SessionRef, isRestore = false) => {
@@ -372,7 +371,7 @@ function ConfiguredAppShell() {
     if (isMobile && !isRestore) setSidebarOpen(false);
     // 地址已经正确时不替换，以免重新挂载页面。
     if (!isRestore) {
-      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      router.replace(`?session=${encodeURIComponent(session.id)}`);
     }
   }, [activeCwd, router, isMobile, remountChat]);
 
@@ -387,7 +386,7 @@ function ConfiguredAppShell() {
     setNewTaskShowsProjectPicker(true);
     remountChat();
     if (isMobile) setSidebarOpen(false);
-    router.replace("/", { scroll: false });
+    router.replace("/");
   }, [activeCwd, router, isMobile, remountChat]);
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
@@ -405,7 +404,7 @@ function ConfiguredAppShell() {
     setDraftRuntimeCwd(null);
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
-    router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+    router.replace(`?session=${encodeURIComponent(session.id)}`);
   }, [isCurrentChat, newTaskDraftId, router]);
 
   const handleAgentEnd = useCallback(() => {
@@ -421,7 +420,7 @@ function ConfiguredAppShell() {
     setNewTaskDraftId(null);
     setNewTaskShowsProjectPicker(false);
     setSelectedSession({ id: newSessionId, cwd: selectedSession.cwd });
-    router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
+    router.replace(`?session=${encodeURIComponent(newSessionId)}`);
   }, [isCurrentChat, router, selectedSession, remountChat]);
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
@@ -431,7 +430,7 @@ function ConfiguredAppShell() {
       setNewTaskDraftId(`project-${sessionKey + 1}`);
       setProjectCwd(selectedSession.cwd);
       remountChat();
-      router.replace("/", { scroll: false });
+      router.replace("/");
     }
   }, [selectedSession, router, remountChat, sessionKey]);
 

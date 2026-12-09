@@ -4,18 +4,18 @@
 
 ```bash
 npm run dev          # Desktop, loads weclio://app (alias: dev:desktop)
-npm run dev:web      # Web: Service + Next UI on :8888
+npm run dev:web      # Build and serve the shared static UI + Service on :8888
 ```
 
 ## Local production Web
 
 ```bash
 npm run build:web-service   # Prepare the standard-Node Service artifact
-npm run build               # Build the Next UI (use isolated staging for verification)
-npm start                   # Start the UI and its own loopback Service
+npm run build               # Build the shared static UI
+npm start                   # Serve UI and Agent API from one loopback address
 ```
 
-The packaged `npx @weclio/web` starts both processes. `npx @weclio/web service` starts only the Service.
+The packaged `npx @weclio/web` starts a single process serving UI and Agent API. `npx @weclio/web service` starts only the Service, with no UI or browser credential bootstrap.
 
 ```bash
 npx @weclio/web --service-url http://127.0.0.1:<port> --token-file <absolute-token-file>

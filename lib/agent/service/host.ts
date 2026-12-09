@@ -106,7 +106,14 @@ const COMMANDS_ROUTE = /^\/v1\/sessions\/([^/]+)\/commands$/;
 const SESSION_ROUTE = /^\/v1\/sessions\/([^/]+)$/;
 const SESSION_STATE_ROUTE = /^\/v1\/sessions\/([^/]+)\/state$/;
 
+export interface AgentServiceWebUi {
+  hostname: "127.0.0.1" | "localhost";
+  port: number;
+  serve(req: IncomingMessage, res: ServerResponse, origin: string, token: string): Promise<void>;
+}
+
 export interface AgentServiceHostOptions {
+  web?: AgentServiceWebUi;
   runtime: AgentRuntime;
   config: ServiceConfig;
   serviceId: string;
@@ -277,11 +284,11 @@ function sendFileWatch(res: ServerResponse, filePath: string, stat: Stats): void
 }
 
 export async function startAgentServiceHost(options: AgentServiceHostOptions): Promise<AgentServiceHost> {
-  const { runtime, config } = options;
+  const { runtime, config, web } = options;
   // 每个 Service 实例自己的 OAuth 登录状态：不跨实例共享挂起会话。
   const oauthLogins = createOAuthLoginManager();
   const resourceTickets = createResourceTicketSigner(options.instanceId);
-  const allowedOrigins = configuredOrigins();
+  const allowedOrigins = web ? [] : configuredOrigins();
   // CSP 来源只能是完整受信任源，不能把通配符或指令注入 frame-ancestors。
   const frameOrigins = allowedOrigins.filter((origin) => {
     try {
@@ -311,7 +318,21 @@ export async function startAgentServiceHost(options: AgentServiceHostOptions): P
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const requestId = randomUUID();
     const method = req.method ?? "GET";
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+    const webOrigin = web && `http://${web.hostname}:${(server.address() as AddressInfo | null)?.port}`;
+    // Web 会在本机直接发放凭据，必须以实际监听地址为准，不信任 Host 或转发头。
+    if (webOrigin && (req.socket.remoteAddress !== "127.0.0.1" || `http://${req.headers.host}` !== webOrigin)) {
+      sendError(res, 403, "forbidden_origin", "Unexpected Web host", requestId);
+      return;
+    }
+    const url = new URL(req.url ?? "/", webOrigin || `http://${req.headers.host ?? "127.0.0.1"}`);
+    if (webOrigin && url.origin !== webOrigin) {
+      sendError(res, 403, "forbidden_origin", "Unexpected Web request URL", requestId);
+      return;
+    }
+    if (web && webOrigin && !url.pathname.startsWith("/v1/") && url.pathname !== "/v1" && url.pathname !== "/healthz") {
+      await web.serve(req, res, webOrigin, config.token);
+      return;
+    }
 
     const resourceRoute = url.pathname.startsWith("/v1/resources/");
     const ticketContent = url.pathname === "/v1/resources/content" && (method === "GET" || method === "HEAD");
@@ -1074,7 +1095,8 @@ export async function startAgentServiceHost(options: AgentServiceHostOptions): P
     await listen(0);
   }
   const address = server.address() as AddressInfo;
-  const url = `http://${config.host === "localhost" ? "127.0.0.1" : config.host}:${address.port}`;
+  const hostname = web?.hostname ?? (config.host === "localhost" ? "127.0.0.1" : config.host);
+  const url = `http://${hostname}:${address.port}`;
 
   return {
     url,
