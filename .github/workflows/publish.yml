@@ -28,7 +28,8 @@ jobs:
         run: |
           staging=$(mktemp -d "$RUNNER_TEMP/weclio-web.XXXXXX")
           filename=$(npm pack --pack-destination "$staging")
-          npm install --prefix "$staging/consumer" --ignore-scripts --omit=dev "$staging/$filename"
+          # 包内已包含静态 UI 和 Service 依赖；空缓存离线安装，禁止偷偷从注册表补齐。
+          npm install --prefix "$staging/consumer" --cache "$staging/npm-cache" --offline --ignore-scripts --omit=dev --no-audit --no-fund --no-update-notifier "$staging/$filename"
           echo "WEB_TARBALL=$staging/$filename" >> "$GITHUB_ENV"
           echo "WEB_CONSUMER=$staging/consumer" >> "$GITHUB_ENV"
 
