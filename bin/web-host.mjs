@@ -152,5 +152,5 @@ export async function runWeb(root, { hostname, port, openBrowser: autoOpen, atta
   if (attach) return runAttached(root, hostname, Number(port), autoOpen, attach);
   const serve = await createWebUi(root);
   const { main } = await import(serviceEntry(root, "lib/agent/service/entry.js"));
-  await main(undefined, { web: { hostname, port: Number(port), serve }, appVersion, onReady: (url) => ready(url, autoOpen) });
+  await main({ web: { hostname, port: Number(port), serve }, appVersion, onReady: (url) => ready(url, autoOpen) });
 }

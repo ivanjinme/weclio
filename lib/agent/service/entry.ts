@@ -7,7 +7,7 @@ import { getGlobalDispatcher } from "undici";
 import { AgentRuntime } from "../../rpc-manager";
 import { configureHttpDispatcher } from "../../http-dispatcher";
 import { PROTOCOL_VERSION } from "../protocol/version";
-import { resolveServiceConfig, resolveStateDir, type ServiceConfig } from "./config";
+import { resolveServiceConfig, resolveStateDir } from "./config";
 import { acquireServiceOwnership } from "./ownership";
 import { startAgentServiceHost, type AgentServiceHost, type AgentServiceWebUi } from "./host";
 import { handleMaintenanceLine } from "./maintenance-control";
@@ -29,8 +29,7 @@ interface OwnerRecord {
   instanceId: string;
 }
 
-export interface StartedAgentService {
-  config: ServiceConfig;
+interface StartedAgentService {
   serviceId: string;
   instanceId: string;
   url: string;
@@ -59,7 +58,7 @@ interface ServiceLaunchOptions {
   onReady?(url: string): void;
 }
 
-async function startAgentService(initialize?: () => Promise<unknown>, launch: ServiceLaunchOptions = {}): Promise<StartedAgentService> {
+async function startAgentService(launch: ServiceLaunchOptions): Promise<StartedAgentService> {
   const stateDir = resolveStateDir();
   const release = await acquireServiceOwnership([getAgentDir(), stateDir]);
   const instanceId = randomUUID();
@@ -75,7 +74,6 @@ async function startAgentService(initialize?: () => Promise<unknown>, launch: Se
     const config = resolveServiceConfig(launch.web ? {
       ...process.env, WECLIO_AGENT_HOST: "127.0.0.1", WECLIO_AGENT_PORT: String(launch.web.port),
     } : process.env);
-    await initialize?.();
     configureHttpDispatcher();
     const serviceId = resolveServiceId(stateDir);
     const runtime = new AgentRuntime();
@@ -92,7 +90,7 @@ async function startAgentService(initialize?: () => Promise<unknown>, launch: Se
     writeFileSync(join(stateDir, IDENTITY_FILE), JSON.stringify(identity, null, 2) + "\n");
     let closing: Promise<{ timedOut: boolean }> | undefined;
     return {
-      config, serviceId, instanceId, url: started.url, runtime,
+      serviceId, instanceId, url: started.url, runtime,
       close() {
         return closing ??= (async () => {
           await started.close();
@@ -111,10 +109,10 @@ async function startAgentService(initialize?: () => Promise<unknown>, launch: Se
 }
 
 /** 独立进程入口：就绪/关闭各输出一行机器可读事件，生命周期不依赖客户端连接。 */
-export async function main(initialize?: () => Promise<unknown>, launch: ServiceLaunchOptions = {}): Promise<void> {
+export async function main(launch: ServiceLaunchOptions = {}): Promise<void> {
   let service: StartedAgentService;
   try {
-    service = await startAgentService(initialize, launch);
+    service = await startAgentService(launch);
   } catch (error) {
     // 所有权冲突等启动失败必须是一行可操作信息，而不是崩溃堆栈。
     console.error(`[agent-service] ${error instanceof Error ? error.message : error}`);

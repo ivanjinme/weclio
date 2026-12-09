@@ -215,17 +215,17 @@ SDK 不把 URL/底层传输错误原文暴露到异常。下载每次点击重�
 | 标识 / 数据 | 归属与规则 |
 | --- | --- |
 | `serviceId` | Service 持久身份，写入 `stateDir/service.json`，**重启保留**；克隆/新环境必须重新生成 |
-| `instanceId` | 每次启动生成，用于识别重启与触发前端 resync |
+| `instanceId` | 每次启动生成，用于区分运行实例；资源票据不能跨实例使用 |
 | `sessionId` / entryId | 沿用 Pi；跨 Service 用 `serviceId + sessionId` 定位，不改 JSONL/树/父链 |
 | Workspace | 由 `WECLIO_AGENT_WORKSPACE` 指定，归该 Service；当前不引入持久 workspaceId 映射 |
 | Pi 数据 / 凭据 / trust / pins | 归 Service 的 `agentDir`（`PI_CODING_AGENT_DIR`） |
 | 客户端偏好 | 归客户端；长期凭据不入 URL/日志 |
 
-- 同一 `stateDir` 只能有一个存活写入者：`owner.json` 记录的 PID 存活时，第二个实例拒绝启动；残留记录在属主进程不存在时才被接管。
-- `serviceId`/令牌**不是**认证替代品：令牌仍由受保护文件提供。
+- 单写者由操作系统互斥端点保证。Service 按规范化后的 `agentDir` 和 `stateDir` 占有写锁；任一目录已被另一个实例持有，启动即拒绝。进程退出时由操作系统释放。`owner.json` 仅记录诊断信息，不参与占锁或接管。
+- `serviceId` 和 `instanceId` 都不是凭据。业务请求使用 Bearer 令牌；独立或显式 attach 客户端从受保护文件读取令牌。
 
-## 10. 尚未包含
+## 10. 实现边界
 
-Provider OAuth 登录由 `lib/agent/oauth-login-service` 编排，Next 路由与 Service 共用同一实现；登录状态（挂起的手动输入 token）按宿主实例隔离，不跨实例共享。
+Provider OAuth 登录由 Service HTTP 路由调用 `lib/agent/oauth-login-service` 编排；挂起的登录状态按 Service 实例隔离，不跨实例共享。
 
-认证授权细化与重新连接（A3.2）、命令去重与回执、事件 replay、文件/设置路由、Remote 部署。Service 入口目前通过 jiti 直接运行 TS 源码，编译产物与捆绑 Runtime 归 B2。
+本地发行使用编译后的标准 Node.js Service 产物；Desktop 开发启动器仍可通过 jiti 加载 TypeScript 源码。本文不定义公网部署或通用命令去重与回执协议。
