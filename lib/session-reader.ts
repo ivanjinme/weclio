@@ -10,6 +10,7 @@ import type { AgentMessage, SessionEntry, SessionInfo, SessionContext } from "./
 import type { SessionEntry as PiSessionEntry } from "@earendil-works/pi-coding-agent";
 import { normalizeToolCalls } from "./normalize";
 import { sessionPathKey } from "./session-path";
+import { projectSessionSettlement } from "./agent/delivery";
 
 export { getAgentDir };
 
@@ -200,9 +201,17 @@ export function buildSessionContext(
     }
   }
 
+  const { deliveries, stoppedIndexes } = projectSessionSettlement(timelineEntries, entryIds);
+  for (const index of stoppedIndexes) {
+    const message = messages[index];
+    if (message.role === "assistant" && message.stopReason === "error") {
+      messages[index] = { ...message, turnWasStopped: true };
+    }
+  }
   return {
     messages,
     entryIds,
+    ...(deliveries ? { deliveries } : {}),
     thinkingLevel: piCtx.thinkingLevel,
     model: piCtx.model,
   };

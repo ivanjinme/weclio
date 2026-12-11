@@ -61,21 +61,19 @@ function applyDelta(
 ): StreamingState {
   switch (event.type) {
     case "text_start":
-      return updateContentBlock(state, event.contentIndex, (current) => (
-        current?.type === "text" ? current : { type: "text", text: "" }
-      ));
     case "text_delta":
-      return updateContentBlock(state, event.contentIndex, (current) => (
-        current?.type === "text"
-          ? { ...current, text: current.text + event.delta }
-          : null
-      ));
     case "text_end":
-      return updateContentBlock(state, event.contentIndex, (current) => ({
-        ...(current?.type === "text" ? current : {}),
-        type: "text",
-        text: event.content,
-      }));
+      return updateContentBlock(state, event.contentIndex, (current) => {
+        const block = current?.type === "text" ? current : undefined;
+        if (!block && event.type === "text_delta") return null;
+        const previousText = block?.text ?? "";
+        return {
+          ...block,
+          type: "text",
+          text: event.type === "text_end" ? event.content : previousText + (event.type === "text_delta" ? event.delta : ""),
+          ...(event.textPhase ? { textPhase: event.textPhase } : {}),
+        };
+      });
     case "thinking_start":
       return updateContentBlock(state, event.contentIndex, (current) => (
         current?.type === "thinking" ? current : { type: "thinking", thinking: "" }

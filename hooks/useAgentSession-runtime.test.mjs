@@ -622,9 +622,12 @@ test("parallel tool calls stay running in Trajectory until their result messages
   emit("tool_execution_end", execution("unsettled")); // 已接入的流可能漏掉 start。
   assert.deepEqual(statuses(render()), ["missing", "success", "success", "running"]);
   emit("agent_end");
+  assert.equal(render().agentRunning, true, "an attempt can end before Pi decides whether to retry");
+  emit("agent_settled");
   emit("tool_execution_end", execution("unsettled")); // 已结束的运行不接受积压事件。
-  assert.deepEqual(statuses(render()), ["missing", "success", "success", "missing"]);
   await settle();
+  assert.equal(render().agentRunning, false);
+  assert.deepEqual(statuses(render()), ["missing"]);
 });
 
 for (const completion of ["SSE", "polling"]) {
@@ -742,6 +745,109 @@ for (const supersededBy of ["cleanup", "new prompt"]) {
   });
 }
 
+test("settlement refreshes persisted deliveries once alongside the messages they anchor", async (t) => {
+  const snapshot = Promise.withResolvers();
+  const messages = [{ role: "user", content: "Make a report" }, { role: "toolResult", toolCallId: "present", content: [] }];
+  const delivery = { id: "turn-tail", afterMessageIndex: 1, status: "completed", files: [{ path: "/workspace/report.pdf" }] };
+  let historyReads = 0;
+  const { render, streams } = await mountExistingSession(t, {
+    runEffects: false,
+    async apiFetch(url) {
+      if (url === "/sessions/existing-session/state") return Response.json({ running: false });
+      assert.match(url, /^\/sessions\/existing-session\?/);
+      historyReads++;
+      return snapshot.promise;
+    },
+    async sendAgentCommand() { return null; },
+  });
+  assert.equal(await render().handleSend("Make a report"), "accepted");
+  streams[0].emit({ type: "agent_end" });
+  assert.equal(historyReads, 0);
+  assert.equal(render().deliveries, undefined);
+  streams[0].emit({ type: "agent_settled" });
+  streams[0].emit({ type: "prompt_done" });
+  assert.equal(historyReads, 1);
+  assert.equal(render().isSettlingPrompt, true);
+  assert.equal(await render().handleSend("new prompt"), "rejected");
+  assert.equal(await render().handleFollowUp("late follow-up"), "rejected");
+  snapshot.resolve(Response.json({ leafId: "settled", context: { messages, entryIds: ["user", "present"], deliveries: [delivery] } }));
+  await settle();
+  assert.deepEqual(render().messages, messages);
+  assert.deepEqual(render().deliveries, [delivery]);
+  assert.equal(render().agentRunning, false);
+});
+
+test("the settlement snapshot wins over a slower automatic compaction snapshot", async (t) => {
+  const compaction = Promise.withResolvers();
+  const messages = [{ role: "user", content: "first prompt" }];
+  const deliveries = [{ id: "delivery", afterMessageIndex: 0, status: "completed", files: [{ path: "/work/out.txt" }] }];
+  let historyReads = 0;
+  const { render, streams } = await mountExistingSession(t, {
+    runEffects: false,
+    async apiFetch(url) {
+      if (url.endsWith("/state")) return Response.json({ running: false });
+      if (++historyReads === 1) return compaction.promise;
+      return Response.json({ leafId: "settled", context: { messages, entryIds: ["first"], deliveries } });
+    },
+    async sendAgentCommand() { return null; },
+  });
+  await render().handleSend("first prompt");
+  streams[0].emit({ type: "compaction_end", reason: "auto" });
+  streams[0].emit({ type: "agent_settled" });
+  await settle();
+  assert.deepEqual(render().deliveries, deliveries);
+  compaction.resolve(Response.json({ leafId: "older", context: { messages, entryIds: ["first"] } }));
+  await settle();
+  assert.deepEqual(render().deliveries, deliveries);
+});
+
+test("a deferred extension run accepts new events before the previous settlement reload completes", async (t) => {
+  const previous = Promise.withResolvers();
+  const { render, streams } = await mountExistingSession(t, {
+    runEffects: false,
+    async apiFetch() { return previous.promise; },
+    async sendAgentCommand() { return null; },
+  });
+  await render().handleSend("first prompt");
+  const stream = streams[0];
+  stream.emit({ type: "agent_settled" });
+  assert.equal(render().isSettlingPrompt, true);
+  stream.emit({ type: "agent_start" });
+  const deferred = { role: "user", content: "deferred by an extension" };
+  stream.emit({ type: "message_end", message: { role: "user", content: "first prompt" } });
+  stream.emit({ type: "message_end", message: deferred });
+  previous.resolve(Response.json({ leafId: "old", context: { messages: [], entryIds: [] } }));
+  await settle();
+  assert.equal(render().isSettlingPrompt, false);
+  assert.equal(render().agentRunning, true);
+  assert.deepEqual(render().messages.at(-1), deferred);
+});
+
+test("initial idle state is observed before loading the persisted delivery tail", async (t) => {
+  const liveState = Promise.withResolvers();
+  const requests = [];
+  const deliveries = [{ id: "delivery", afterMessageIndex: 0, status: "completed", files: [{ path: "/work/out.txt" }] }];
+  const { render, streams } = await mountExistingSession(t, {
+    async apiFetch(url) {
+      if (url.endsWith("/state")) { requests.push("state"); return liveState.promise; }
+      if (url.startsWith("/sessions/existing-session?")) {
+        requests.push("history");
+        return Response.json({ leafId: "settled", context: { messages: [], entryIds: [], deliveries } });
+      }
+      return Response.json({ models: [] });
+    },
+    async sendAgentCommand() { return null; },
+  });
+  render();
+  await settle();
+  assert.deepEqual(requests, ["state"]);
+  liveState.resolve(Response.json({ running: false }));
+  await settle();
+  assert.deepEqual(requests, ["state", "history"]);
+  assert.deepEqual(render().deliveries, deliveries);
+  assert.equal(streams.length, 0);
+});
+
 test("a compaction event reload cannot overwrite a newer prompt on another stream", async (t) => {
   const transcript = Promise.withResolvers();
   const storedMessage = { role: "user", content: "first prompt", timestamp: 1 };
@@ -749,6 +855,7 @@ test("a compaction event reload cannot overwrite a newer prompt on another strea
   const { render, streams } = await mountExistingSession(t, {
     runEffects: false,
     async apiFetch(url) {
+      if (url === "/sessions/existing-session/state") return Response.json({ running: false });
       assert.match(url, /^\/sessions\/existing-session\?/);
       if (reloadingCompaction) return transcript.promise;
       return Response.json({ leafId: null, context: { messages: [storedMessage], entryIds: [] } });

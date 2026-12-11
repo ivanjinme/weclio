@@ -62,6 +62,19 @@ for (const blockContent of [false, true]) {
   });
 }
 
+test("shows assistant image blocks alongside commentary and answers", () => {
+  const html = renderMessage({
+    role: "assistant",
+    content: [
+      { type: "text", text: "Here is a preview.", textSignature: '{"v":1,"phase":"commentary"}' },
+      { type: "image", source: { type: "url", url: "https://example.com/preview.png" } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+      { type: "text", text: "Done." },
+    ],
+  });
+  assert.match(html, /Here is a preview\.[\s\S]*<img[^>]*src="https:\/\/example\.com\/preview\.png"[\s\S]*<img[^>]*src="data:image\/png;base64,AA=="[\s\S]*Done\./);
+});
+
 const editMessage = {
   role: "assistant", model: "test", provider: "test",
   content: [
@@ -70,6 +83,13 @@ const editMessage = {
     { type: "text", text: "Finished." },
   ],
 };
+
+test("places the completed turn cards after assistant prose and before the reply actions", () => {
+  const html = renderMessage({ ...editMessage, content: [{ type: "text", text: "Finished." }] }, {
+    turnTail: React.createElement("div", { "data-qa-tail": "" }, "Turn files"),
+  });
+  assert.match(html, /Finished\.[\s\S]*data-qa-tail=""[\s\S]*Turn files[\s\S]*>Copy<\/button>/);
+});
 
 test("only recorded changes add a jump button to the existing tool header", () => {
   const html = renderMessage(editMessage, {

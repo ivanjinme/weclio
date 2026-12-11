@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, useRef, useEffect, useMemo, type ComponentProps } from "react";
+import { memo, useState, useRef, useEffect, useMemo, type ComponentProps, type ReactNode } from "react";
 import { MarkdownBody } from "./MarkdownBody";
 import { ArtifactIcon } from "./ArtifactIcon";
 import { CodemodeCallList } from "./CodemodeCallList";
@@ -108,11 +108,14 @@ interface Props {
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   entryId?: string;
+  forkEntryId?: string;
   onFork?: (entryId: string) => void;
   forking?: boolean;
   onEditFromHere?: EditFromHereHandler;
   showTimestamp?: boolean;
   showActions?: boolean;
+  compactReply?: boolean;
+  turnTail?: ReactNode;
   prevTimestamp?: number;
   sessionId?: string;
   runningToolLabel?: string;
@@ -146,14 +149,14 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenChanges, changeToolCallIds, entryId, onFork, forking, onEditFromHere, showTimestamp, showActions = true, prevTimestamp, sessionId, runningToolLabel, runningToolCallIds }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, onOpenChanges, changeToolCallIds, entryId, forkEntryId, onFork, forking, onEditFromHere, showTimestamp, showActions = true, compactReply, turnTail, prevTimestamp, sessionId, runningToolLabel, runningToolCallIds }: Props) {
   // 系统提示词和工具配置保留在会话记录中，不显示为聊天气泡。
   if (message.role === "system") return null;
   if (message.role === "user") {
-    return <UserMessageView message={message as UserMessage} sessionId={sessionId} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onEditFromHere={onEditFromHere} />;
+    return <UserMessageView message={message as UserMessage} sessionId={sessionId} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onEditFromHere={onEditFromHere} compactChat={compactReply} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenChanges={onOpenChanges} changeToolCallIds={changeToolCallIds} entryId={entryId} onFork={onFork} forking={forking} showTimestamp={showTimestamp} showActions={showActions} prevTimestamp={prevTimestamp} sessionId={sessionId} runningToolLabel={runningToolLabel} runningToolCallIds={runningToolCallIds} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenChanges={onOpenChanges} changeToolCallIds={changeToolCallIds} entryId={entryId} forkEntryId={forkEntryId} onFork={onFork} forking={forking} showTimestamp={showTimestamp} showActions={showActions} compactReply={compactReply} turnTail={turnTail} prevTimestamp={prevTimestamp} sessionId={sessionId} runningToolLabel={runningToolLabel} runningToolCallIds={runningToolCallIds} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -181,24 +184,28 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
       || prev.message.content.every((block) => block.type !== "toolCall"
         || prev.changeToolCallIds?.has(block.toolCallId) === next.changeToolCallIds?.has(block.toolCallId)))
     && prev.entryId === next.entryId
+    && prev.forkEntryId === next.forkEntryId
     && prev.onFork === next.onFork
     && prev.forking === next.forking
     && prev.onEditFromHere === next.onEditFromHere
     && prev.showTimestamp === next.showTimestamp
     && prev.showActions === next.showActions
+    && prev.compactReply === next.compactReply
+    && prev.turnTail === next.turnTail
     && prev.prevTimestamp === next.prevTimestamp
     && prev.sessionId === next.sessionId
     && prev.runningToolLabel === next.runningToolLabel
     && prev.runningToolCallIds === next.runningToolCallIds;
 });
 
-function UserMessageView({ message, sessionId, cwd, onOpenFile, entryId, onEditFromHere }: {
+function UserMessageView({ message, sessionId, cwd, onOpenFile, entryId, onEditFromHere, compactChat }: {
   message: UserMessage;
   sessionId?: string;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   entryId?: string;
   onEditFromHere?: Props["onEditFromHere"];
+  compactChat?: boolean;
 }) {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
@@ -261,7 +268,7 @@ function UserMessageView({ message, sessionId, cwd, onOpenFile, entryId, onEditF
 
   return (
     <div
-      style={{ marginBottom: 16, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
+      style={{ marginBottom: compactChat ? 0 : 16, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -427,10 +434,13 @@ function AssistantMessageView({
   onOpenChanges,
   changeToolCallIds,
   entryId,
+  forkEntryId,
   onFork,
   forking,
   showTimestamp,
   showActions,
+  compactReply,
+  turnTail,
   prevTimestamp,
   sessionId,
   runningToolLabel,
@@ -443,12 +453,15 @@ function AssistantMessageView({
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
   entryId?: string;
+  forkEntryId?: string;
   onFork?: Props["onFork"];
   onOpenChanges?: Props["onOpenChanges"];
   changeToolCallIds?: Props["changeToolCallIds"];
   forking?: boolean;
   showTimestamp?: boolean;
   showActions?: boolean;
+  compactReply?: boolean;
+  turnTail?: ReactNode;
   prevTimestamp?: number;
   sessionId?: string;
   runningToolLabel?: string;
@@ -462,8 +475,8 @@ function AssistantMessageView({
   const blocks = blockItems.map(({ block }) => block);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
-  const forkFromHere = !isStreaming && entryId && onFork
-    ? () => onFork(entryId)
+  const forkFromHere = !isStreaming && forkEntryId && onFork
+    ? () => onFork(forkEntryId)
     : undefined;
   const streamStartRef = useRef<number | null>(null);
   const [tps, setTps] = useState<number | null>(null);
@@ -566,18 +579,17 @@ function AssistantMessageView({
     return () => clearInterval(id);
   }, [isStreaming]);
 
-  const errorMessage = getAssistantErrorMessage(message);
+  const errorMessage = compactReply ? null : getAssistantErrorMessage(message);
 
   if (blocks.length === 0 && !isStreaming && !errorMessage) return null;
 
   return (
     <div
-      style={{ marginBottom: 16 }}
+      style={compactReply ? undefined : { marginBottom: 16 }}
       onMouseEnter={() => { if (showActions) setHovered(true); }}
       onMouseLeave={() => { if (showActions) setHovered(false); }}
     >
-      {/* Model label */}
-      <div
+      {!compactReply && <div
         style={{
           fontSize: 11,
           color: "var(--text-dim)",
@@ -622,7 +634,7 @@ function AssistantMessageView({
             </>
           );
         })()}
-      </div>
+      </div>}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {blockItems.map(({ block, originalIndex }) => (
@@ -651,6 +663,7 @@ function AssistantMessageView({
         </div>
       )}
 
+      {turnTail}
       {showActions && <div style={{
         display: "flex", alignItems: "center", gap: 3, marginTop: 4,
         opacity: (hovered || forking) ? 1 : 0,
@@ -725,6 +738,14 @@ function AssistantMessageView({
 function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenChanges, changeToolCallIds, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; onOpenChanges?: Props["onOpenChanges"]; changeToolCallIds?: Props["changeToolCallIds"]; sessionId?: string; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
     return <TextBlock block={block as TextContent} sessionId={sessionId} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} />;
+  }
+  if (block.type === "image") {
+    const src = imageSource(block);
+    if (!src) return null;
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={src} alt="" style={{ alignSelf: "flex-start", maxWidth: "100%", maxHeight: 320, objectFit: "contain", borderRadius: 6 }} />
+    );
   }
   if (block.type === "thinking") {
     return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;

@@ -1,0 +1,58 @@
+.chat-text-shimmer {
+  position: relative;
+  display: inline-grid;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chat-text-shimmer-label, .chat-text-shimmer-sweep::after {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-text-shimmer-clip {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+}
+
+.chat-text-shimmer-sweep {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: var(--chat-shimmer-color, rgba(0, 0, 0, 0.3));
+  mask-image: linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%);
+  transform: translateX(-100%);
+  animation-name: chat-shimmer-sweep;
+}
+
+.chat-text-shimmer-sweep::after {
+  display: block;
+  content: attr(data-highlight);
+  transform: translateX(100%);
+  animation-name: chat-shimmer-highlight;
+}
+
+.chat-text-shimmer-sweep, .chat-text-shimmer-sweep::after {
+  animation-duration: 1.5s;
+  animation-delay: 0.3s;
+  animation-timing-function: steps(48, end);
+  animation-iteration-count: infinite;
+}
+
+@keyframes chat-shimmer-sweep {
+  0% { transform: translateX(-100%); }
+  66.6667%, 100% { transform: translateX(100%); }
+}
+
+@keyframes chat-shimmer-highlight {
+  0% { transform: translateX(100%); }
+  66.6667%, 100% { transform: translateX(-100%); }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .chat-text-shimmer-clip { display: none; }
+}

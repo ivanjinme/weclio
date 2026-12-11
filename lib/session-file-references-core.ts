@@ -1,5 +1,6 @@
 import type { SessionEntry as PiSessionEntry } from "@earendil-works/pi-coding-agent";
 import type { SessionEntry, ToolResultMessage } from "./types";
+import { PRESENT_FILES_TOOL } from "./deliverables.ts";
 
 // Only locally executed coding tools can authorize paths from their result text.
 // Remote MCP and extension results can contain attacker-controlled strings.
@@ -99,6 +100,14 @@ function collectEntryStrings(entry: SessionEntry, out: string[]): void {
   if ((entry as { type: string }).type === "context_edit") return;
   if (entry.type === "message") {
     if (entry.message.role === "system") return;
+    // 交付不是授权；连未通过校验的工具参数也不能成为外部文件引用。
+    if (entry.message.role === "assistant" && Array.isArray(entry.message.content)) {
+      const content = entry.message.content.filter((block) => block?.type !== "toolCall"
+        || (block.toolName !== PRESENT_FILES_TOOL && !("name" in block && block.name === PRESENT_FILES_TOOL)));
+      collectStrings({ ...entry, message: { ...entry.message, content } }, out);
+      return;
+    }
+    if (entry.message.role === "toolResult" && entry.message.toolName === PRESENT_FILES_TOOL) return;
     if (entry.message.role === "toolResult" && !CODING_TOOL_NAMES.has(entry.message.toolName ?? "")) {
       collectUntrustedToolResultStrings(entry.message, out);
       return;

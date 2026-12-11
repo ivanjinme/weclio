@@ -1,11 +1,17 @@
 "use client";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, CustomMessage, ExtensionUiRequest, SessionRef, SessionTreeNode, ToolResultMessage } from "@/lib/types";
+import type { AgentMessage, AssistantMessage, ExtensionUiRequest, SessionRef, SessionTreeNode, ToolResultMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, parseAnsiLine } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
-import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, splitFinalAssistantBlocks } from "@/lib/message-display";
+import { getAssistantErrorMessage, projectChatMessage } from "@/lib/message-display";
 import { MessageView } from "./MessageView";
+import { DeliveryCards } from "./DeliveryCards";
+import { ChangedFilesCard } from "./ChangedFilesCard";
+import { ChatProcessGroup } from "./ChatProcessGroup";
+import { ChatRunningTail, ChatTurnProblem, ChatTurnStatus } from "./ChatTurnStatus";
+import { chatAssistantProcess, liveChatProcess, uniqueChatProcessSteps, type ChatProcessStep } from "@/lib/chat-process";
+import type { SessionDelivery } from "@/lib/deliverables";
 import { deriveTurnChanges, type TurnChange } from "@/lib/turn-changes";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import type { createComposerDraft } from "@/lib/draft-store";
@@ -14,7 +20,7 @@ import { TrajectoryView } from "./trajectory/TrajectoryView";
 import { updateTrajectory, findTrajectoryToolSchema, type BuildTrajectoryOptions, type TrajectoryRow } from "@/lib/trajectory";
 import { ExtensionStatusBar } from "./ExtensionStatusBar";
 import { useI18n } from "@/hooks/useI18n";
-import { useAgentSession, type AgentPhase, type NoticeItem } from "@/hooks/useAgentSession";
+import { useAgentSession, type NoticeItem } from "@/hooks/useAgentSession";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { SessionStatsInfo } from "@/lib/pi-types";
@@ -26,14 +32,27 @@ import {
   VISIBLE_PAGE_SIZE,
 } from "@/lib/chat-lazy-load";
 
-interface RenderMessageOptions {
-  attachRef?: boolean;
-  keyPrefix?: string;
-  messageOverride?: AgentMessage;
-  showTimestamp?: boolean;
-  allowFork?: boolean;
-  showActions?: boolean;
-  showNotices?: boolean;
+interface ChatRow {
+  index: number;
+  message: AgentMessage | null;
+  refIndex?: number;
+  notices: NoticeItem[];
+  deliveries: SessionDelivery[];
+  processSteps?: ChatProcessStep[];
+  problem?: string;
+}
+
+interface ChatTurn {
+  userIndex: number;
+  lastAssistantIndex: number;
+  lastAssistantReplyIndex: number;
+  lastAssistant?: AssistantMessage;
+  processSteps: ChatProcessStep[];
+  rows: ChatRow[];
+}
+
+function newChatTurn(userIndex: number): ChatTurn {
+  return { userIndex, lastAssistantIndex: -1, lastAssistantReplyIndex: -1, processSteps: [], rows: [] };
 }
 
 interface Props {
@@ -60,41 +79,11 @@ interface Props {
   onSystemPromptChange?: (prompt: string | null) => void;
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
   onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, sourceSessionId?: string) => void;
   onTurnChangesChange?: (turns: TurnChange[]) => void;
   onOpenChanges?: (toolCallId: string) => void;
   playDoneSound: () => void;
   unlockAudio: () => void;
-}
-
-function phaseLabel(phase: AgentPhase, t: (key: string, params?: Record<string, string | number>) => string): string {
-  if (phase?.kind === "running_tools") {
-    const names = phase.tools.map((t) => t.name);
-    if (names.length === 0) return t("chat.runningTool");
-    if (names.length === 1) return t("chat.runningNamedTool", { name: names[0] });
-    if (names.length <= 3) return t("chat.runningTools", { names: names.join(", ") });
-    return t("chat.runningToolsMore", { names: names.slice(0, 2).join(", "), count: names.length - 2 });
-  }
-  if (phase?.kind === "waiting_model") return t("chat.waitingModel");
-  if (phase?.kind === "running_command") return t("chat.runningCommand");
-  return t("chat.thinking");
-}
-
-function hasFinalAssistantAnswer(message: AgentMessage): boolean {
-  if (message.role !== "assistant") return false;
-  return splitFinalAssistantBlocks(message as AssistantMessage).answerBlocks.some((block) => (
-    block.type === "image" || (block.type === "text" && block.text.trim().length > 0)
-  ));
-}
-
-function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
-  }
-  for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
-    if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
-  }
-  return -1;
 }
 
 function getUserInputText(message: AgentMessage): string | null {
@@ -111,94 +100,62 @@ function getUserInputText(message: AgentMessage): string | null {
   return text.length > 0 ? text : null;
 }
 
-function countToolCalls(messages: AgentMessage[], indices: number[]): number {
-  let count = 0;
-  for (const idx of indices) {
-    const msg = messages[idx];
-    if (msg?.role !== "assistant") continue;
-    count += countToolCallBlocks(getDisplayableAssistantBlocks(msg as AssistantMessage));
+function projectConversation(
+  messages: AgentMessage[], notices: NoticeItem[], deliveries?: SessionDelivery[],
+  toolResults?: ReadonlyMap<string, ToolResultMessage>,
+) {
+  const deliveriesByIndex = new Map<number, SessionDelivery[]>();
+  for (const delivery of deliveries ?? []) {
+    const atIndex = deliveriesByIndex.get(delivery.afterMessageIndex);
+    if (atIndex) atIndex.push(delivery);
+    else deliveriesByIndex.set(delivery.afterMessageIndex, [delivery]);
   }
-  return count;
-}
-
-function hasDisplayableProcessMessage(message: AgentMessage): boolean {
-  if (message.role === "assistant") {
-    // Failed model calls persist as empty assistant messages carrying only
-    // stopReason "error" + errorMessage — keep them so retries show what failed.
-    if (getAssistantErrorMessage(message as AssistantMessage)) return true;
-    return getDisplayableAssistantBlocks(message as AssistantMessage).length > 0;
+  const noticesByIndex = new Map<number, NoticeItem[]>();
+  for (const notice of notices) {
+    const index = messages.findLastIndex((message) => message.timestamp === undefined || message.timestamp <= notice.createdAt);
+    const atIndex = noticesByIndex.get(index);
+    if (atIndex) atIndex.push(notice);
+    else noticesByIndex.set(index, [notice]);
   }
-  return message.role === "custom";
-}
 
-// 用户消息与压缩摘要都作为过程分组锚点，确保摘要在时间线中独立展示，
-// 并让压缩后继续生成的工具调用与回答仍归入可折叠的过程组。
-function isGroupAnchor(message: AgentMessage): boolean {
-  if (message.role === "user") return true;
-  return message.role === "custom" && (message as CustomMessage).customType === "compaction";
-}
-
-function withAssistantBlocks(
-  message: AssistantMessage,
-  content: AssistantContentBlock[],
-  options: { omitUsage?: boolean } = {},
-): AssistantMessage {
-  const next = { ...message, content };
-  if (options.omitUsage) next.usage = undefined;
-  return next;
-}
-
-function formatDuration(durationMs: number, t: (key: string, params?: Record<string, string | number>) => string): string {
-  const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (hours > 0) return `${hours}${t("chat.hourShort")} ${minutes}${t("chat.minuteShort")}`;
-  if (minutes > 0) return `${minutes}${t("chat.minuteShort")} ${seconds}${t("chat.secondShort")}`;
-  return `${seconds}${t("chat.secondShort")}`;
-}
-
-function ProcessDetailsGroup({ durationMs, toolCallCount, children, t }: { durationMs: number; toolCallCount: number; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
-  const [expanded, setExpanded] = useState(false);
-  const parts = [t("chat.workedFor", { duration: formatDuration(durationMs, t) })];
-  if (toolCallCount > 0) parts.push(`${toolCallCount} ${t(toolCallCount === 1 ? "chat.toolCall" : "chat.toolCalls")}`);
-
-  return (
-    <div style={{ marginBottom: 14 }}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          width: "auto",
-          minHeight: 24,
-          padding: "2px 0",
-          border: "none",
-          background: "transparent",
-          color: "var(--text-muted)",
-          cursor: "pointer",
-          fontSize: 12,
-          textAlign: "left",
-        }}
-        title={expanded ? t("chat.collapseProcess") : t("chat.expandProcess")}
-      >
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform 0.15s" }}>
-          <polyline points="4 2.5 7.5 6 4 9.5" />
-        </svg>
-        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {parts.join(" · ")}
-        </span>
-      </button>
-      {expanded && (
-        <div style={{ marginTop: 8 }}>
-          {children}
-        </div>
-      )}
-    </div>
-  );
+  const turns: ChatTurn[] = [];
+  const minimapMessages: AgentMessage[] = [];
+  let turn = newChatTurn(-1);
+  turns.push(turn);
+  let pendingProcess: ChatProcessStep[] = [];
+  let rowCount = 0;
+  messages.forEach((raw, index) => {
+    if (raw.role === "user") {
+      turn = newChatTurn(index);
+      turns.push(turn);
+      pendingProcess = [];
+    }
+    const message = projectChatMessage(raw, { omitError: true });
+    let toolsAfterReply: ChatProcessStep[] | undefined;
+    if (raw.role === "assistant") {
+      turn.lastAssistant = raw;
+      turn.lastAssistantIndex = index;
+      const process = chatAssistantProcess(raw, index, toolResults);
+      if (process.analysis) pendingProcess.push(process.analysis);
+      // 播报和调用可出现在同一条消息。调用留在播报之后，同一个组继续承接运行态。
+      if (message?.role === "assistant") toolsAfterReply = process.tools;
+      else pendingProcess.push(...process.tools);
+    }
+    const problem = raw.role === "assistant" ? getAssistantErrorMessage(raw) ?? undefined : undefined;
+    const rowNotices = noticesByIndex.get(index) ?? [];
+    const rowDeliveries = deliveriesByIndex.get(index) ?? [];
+    if (message?.role === "assistant") turn.lastAssistantReplyIndex = index;
+    // 回复和模型失败划分二级过程组；完整记录不改变。
+    const processSteps = (message?.role === "assistant" || problem) && pendingProcess.length ? pendingProcess : undefined;
+    if (processSteps) pendingProcess = [];
+    if (toolsAfterReply?.length) pendingProcess.push(...toolsAfterReply);
+    turn.processSteps = pendingProcess;
+    if (!message && !problem && !rowNotices.length && !rowDeliveries.length) return;
+    const refIndex = message?.role === "user" || message?.role === "assistant" ? minimapMessages.push(message) - 1 : undefined;
+    turn.rows.push({ index, message, refIndex, notices: rowNotices, deliveries: rowDeliveries, processSteps, problem });
+    rowCount++;
+  });
+  return { turns, minimapMessages, rowCount, latestUserIndex: turn.userIndex, leadingNotices: noticesByIndex.get(-1) ?? [] };
 }
 
 export function ChatWindow({ session, draft, showTrajectory = false, newSessionCwd, workspaceCwd, onDraftWorkspace, newTaskDraftId, showProjectPicker, onProjectSelect, onProjectClear, isCurrentChat, onAgentEnd, onSessionCreated, onSessionForked, onInitialContentReady, modelsRefreshKey, sessionReload, chatInputRef, onOpenProjectTrust, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onContextUsageChange, onOpenFile, onTurnChangesChange, onOpenChanges, playDoneSound, unlockAudio }: Props) {
@@ -210,7 +167,7 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
   }, [onAgentEnd, playDoneSound]);
 
   const {
-    loading, error, messages, entryIds, streamState, branchRevision,
+    loading, error, messages, entryIds, deliveries, streamState, branchRevision, isSettlingPrompt,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelThinkingLevels, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactResult, displayModel: displayModelValue, sessionStats,
@@ -237,21 +194,42 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
   }, [loading, session, onInitialContentReady]);
 
   const turnChanges = useMemo(() => deriveTurnChanges(messages), [messages]);
-  const changeToolCallIds = useMemo(() => new Set(
-    turnChanges.flatMap((turn) => turn.files.flatMap((file) => file.sections.map((section) => section.toolCallId))),
-  ), [turnChanges]);
+  const changesByTurn = useMemo(() => new Map(turnChanges.map((turn) => [turn.turnIndex, turn])), [turnChanges]);
   useEffect(() => {
     onTurnChangesChange?.(turnChanges);
   }, [turnChanges, onTurnChangesChange]);
   useEffect(() => () => { onTurnChangesChange?.([]); }, [onTurnChangesChange]);
 
+  const [expandedProcesses, setExpandedProcesses] = useState<ReadonlySet<string>>(() => new Set());
+  const [turnChoices, setTurnChoices] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const setProcessExpanded = useCallback((key: string, expanded: boolean) => {
+    setExpandedProcesses((current) => {
+      if (current.has(key) === expanded) return current;
+      const next = new Set(current);
+      if (expanded) next.add(key); else next.delete(key);
+      return next;
+    });
+  }, []);
+
   const sessionBusy = agentRunning || bashRunning || isCompacting;
-  const canCompact = messages.some((message) => message.role === "assistant" && (message as AssistantMessage).stopReason !== "error");
-  const runningToolLabel = agentPhase?.kind === "running_tools" ? phaseLabel(agentPhase, t) : undefined;
-  const runningToolCallIds = useMemo(
-    () => agentPhase?.kind === "running_tools" ? new Set(agentPhase.tools.map((tool) => tool.id)) : undefined,
-    [agentPhase],
+  const canCompact = messages.some((message) => message.role === "assistant" && message.stopReason !== "error");
+  const toolResultsByCall = useMemo(() => {
+    const byCall = new Map<string, ToolResultMessage>();
+    for (const message of messages) if (message.role === "toolResult") byCall.set(message.toolCallId, message);
+    return byCall;
+  }, [messages]);
+  const { turns, minimapMessages, rowCount, latestUserIndex, leadingNotices } = useMemo(
+    () => projectConversation(messages, notices, deliveries, toolResultsByCall),
+    [messages, notices, deliveries, toolResultsByCall],
   );
+  const streamingMessage = streamState.isStreaming && streamState.streamingMessage?.role === "assistant"
+    ? streamState.streamingMessage : null;
+  const chatStreamingMessage = streamingMessage ? projectChatMessage(streamingMessage, { omitError: true }) : null;
+  const currentTurn = turns.at(-1);
+  const currentLive = currentTurn !== undefined && (agentRunning || streamState.isStreaming) && !isSettlingPrompt
+    ? liveChatProcess(currentTurn.processSteps, streamingMessage, messages.length,
+      agentPhase?.kind === "running_tools" ? agentPhase.tools : [], pendingToolResultIds)
+    : undefined;
 
   // Register the abort handler for the global Esc shortcut
   useEffect(() => {
@@ -285,7 +263,7 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [visibleCount, messages.length, scrollContainerRef, showTrajectory]);
+  }, [visibleCount, rowCount, scrollContainerRef, showTrajectory]);
 
   // After visibleCount increases (more messages prepended), restore the
   // scroll position so the viewport doesn't jump.
@@ -312,7 +290,7 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
     });
     observer.observe(latestTurn);
     return () => observer.disconnect();
-  }, [agentRunning, scrollContainerRef, showTrajectory]);
+  }, [agentRunning, latestUserIndex, scrollContainerRef, showTrajectory]);
 
   // Push session stats up to AppShell for the top bar.
   // Compare scalar fields to avoid loops from new object identity each render.
@@ -359,7 +337,6 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
 
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
-  const visibleMessages = messages.filter((m) => m.role === "user" || m.role === "assistant");
   const inputHistory = useMemo(() => {
     const seen = new Set<string>();
     const history: string[] = [];
@@ -372,7 +349,7 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
     }
     return history.reverse();
   }, [messages]);
-  const messageRefs = useMessageRefs(visibleMessages.length);
+  const messageRefs = useMessageRefs(minimapMessages.length);
 
   const isEmptyNew = isNew && messages.length === 0 && !streamState.isStreaming && !sessionBusy;
   const showEmptyWelcome = isEmptyNew && !showTrajectory;
@@ -387,11 +364,11 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
       ref={chatInputRef}
       onSend={handleSend}
       onAbort={handleAbort}
-      onSteer={agentRunning ? handleSteer : undefined}
-      onFollowUp={agentRunning ? handleFollowUp : undefined}
-      onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
+      onSteer={agentRunning && !isSettlingPrompt ? handleSteer : undefined}
+      onFollowUp={agentRunning && !isSettlingPrompt ? handleFollowUp : undefined}
+      onPromptWithStreamingBehavior={agentRunning && !isSettlingPrompt ? handlePromptWithStreamingBehavior : undefined}
       isStreaming={sessionBusy}
-      contextUsage={visibleMessages.length > 0 ? contextUsage : null}
+      contextUsage={minimapMessages.length > 0 ? contextUsage : null}
       model={displayModelValue}
       isAutoModelSelection={isAutoModelSelection}
       modelNames={modelNames}
@@ -404,7 +381,7 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
       thinkingLevel={thinkingLevel}
       onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
       availableThinkingLevels={availableThinkingLevels}
-      retryInfo={retryInfo}
+      retryInfo={showTrajectory ? retryInfo : undefined}
       queuedMessages={queuedMessages}
       inputHistory={inputHistory}
       onRecallQueue={handleRecallQueue}
@@ -508,8 +485,9 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
       <div className="chat-conversation-region relative flex flex-1 overflow-hidden" style={showTrajectory ? { display: "none" } : undefined}>
         {isMinimapHidden ? null : (
           <ChatMinimap
-            messages={messages}
-            streamingMessage={streamState.streamingMessage}
+            messages={minimapMessages}
+            streamingMessage={chatStreamingMessage}
+            layoutRevision={turnChoices}
             scrollContainer={scrollContainerRef}
             messageRefs={messageRefs}
           />
@@ -520,273 +498,144 @@ export function ChatWindow({ session, draft, showTrajectory = false, newSessionC
               <ExtensionWidgets widgets={aboveEditorWidgets} />
 
             {(() => {
-              const toolResultsMap = new Map<string, ToolResultMessage>();
-              for (const msg of messages) {
-                if (msg.role === "toolResult") {
-                  toolResultsMap.set((msg as ToolResultMessage).toolCallId, msg as ToolResultMessage);
-                }
-              }
-
-              let lastUserIdx = -1;
-              for (let i = messages.length - 1; i >= 0; i--) {
-                if (messages[i].role === "user") { lastUserIdx = i; break; }
-              }
-              // 压缩摘要可能位于最后一条用户消息之后，因此实时尾部分组锚点
-              // 与滚动定位使用的 lastUserIdx 独立计算。
-              let lastAnchorIdx = -1;
-              for (let i = messages.length - 1; i >= 0; i--) {
-                if (isGroupAnchor(messages[i])) { lastAnchorIdx = i; break; }
-              }
-
-              const visibleRefIndexByMessage = new Map<number, number>();
-              let refIdx = 0;
-              messages.forEach((msg, idx) => {
-                if (msg.role === "user" || msg.role === "assistant") {
-                  visibleRefIndexByMessage.set(idx, refIdx++);
-                }
-              });
-
-              const attachVisibleRef = (idx: number, refIndex: number) => (el: HTMLDivElement | null) => {
-                messageRefs.current[refIndex] = el;
-                if (idx === lastUserIdx) { (lastUserMsgRef as { current: HTMLDivElement | null }).current = el; }
-              };
-
-              const noticesByMessageIndex = new Map<number, NoticeItem[]>();
-              for (const notice of notices) {
-                let anchorIndex = -1;
-                for (let candidateIndex = messages.length - 1; candidateIndex >= 0; candidateIndex--) {
-                  const timestamp = (messages[candidateIndex] as AgentMessage & { timestamp?: number }).timestamp;
-                  if (timestamp === undefined || timestamp <= notice.createdAt) {
-                    anchorIndex = candidateIndex;
-                    break;
-                  }
-                }
-                if (anchorIndex >= 0) {
-                  noticesByMessageIndex.set(anchorIndex, [
-                    ...(noticesByMessageIndex.get(anchorIndex) ?? []),
-                    notice,
-                  ]);
-                }
-              }
-
-              const renderMessage = (idx: number, options: RenderMessageOptions = {}): ReactNode => {
-                const msg = options.messageOverride ?? messages[idx];
-                const isVisible = msg.role === "user" || msg.role === "assistant";
-                const currentRefIdx = visibleRefIndexByMessage.get(idx);
-                const keyPrefix = options.keyPrefix ?? "message";
-                const canFork = options.allowFork !== false && !sessionBusy && !isNew && msg.role === "assistant";
-                let showTimestamp = false;
-                if (msg.role === "assistant") {
-                  showTimestamp = true;
-                  for (let j = idx + 1; j < messages.length; j++) {
-                    const r = messages[j].role;
-                    if (r === "user") break;
-                    if (r === "assistant") { showTimestamp = false; break; }
-                  }
-                  // Hide on the currently-streaming tail (the streaming bubble owns the live timestamp)
-                  if (showTimestamp && streamState.isStreaming && idx === messages.length - 1) {
-                    showTimestamp = false;
-                  }
-                }
-                if (options.showTimestamp !== undefined) showTimestamp = options.showTimestamp;
-                const view = (
-                  <MessageView
-                    key={`${keyPrefix}-view-${idx}`}
-                    message={msg}
-                    toolResults={toolResultsMap}
-                    modelNames={modelNames}
-                    cwd={messageCwd}
-                    onOpenFile={onOpenFile}
-                    onOpenChanges={onOpenChanges}
-                    changeToolCallIds={changeToolCallIds}
-                    entryId={entryIds[idx]}
-                    onFork={canFork ? handleFork : undefined}
-                    forking={canFork && forkingEntryId === entryIds[idx]}
-                    onEditFromHere={sessionBusy ? undefined : handleEditFromHere}
-                    showTimestamp={showTimestamp}
-                    showActions={options.showActions}
-                    prevTimestamp={idx > 0 ? (messages[idx - 1] as AgentMessage & { timestamp?: number }).timestamp : undefined}
-                    sessionId={session?.id ?? sessionIdRef.current ?? undefined}
-                    runningToolLabel={runningToolLabel}
-                    runningToolCallIds={runningToolCallIds}
-                  />
-                );
-                const messageNotices = options.showNotices === false ? [] : noticesByMessageIndex.get(idx) ?? [];
-                const showCompacting = isCompacting && idx === messages.length - 1 && options.showNotices !== false;
-                const viewWithNotices = messageNotices.length > 0 || showCompacting ? (
-                  <Fragment key={`${keyPrefix}-with-notices-${idx}`}>
-                    {view}
-                    <NoticeShelf notices={messageNotices} />
-                    {showCompacting && (
-                      <div className="py-2 text-[13px] text-text-muted">
-                        <span className="animate-[pulse_1.5s_infinite]">{t("chat.compacting")}</span>
-                      </div>
-                    )}
-                  </Fragment>
-                ) : view;
-                if (!isVisible || options.attachRef === false || currentRefIdx === undefined) return viewWithNotices;
-                return (
-                  <div key={`${keyPrefix}-${idx}`} ref={attachVisibleRef(idx, currentRefIdx)}>
-                    {viewWithNotices}
-                  </div>
-                );
-              };
-
-              // 先按展示行计数，再生成当前页的 React 元素；折叠的过程组只占一行。
-              const rows: (number | (() => ReactNode))[] = [];
-              let latestTurnStart: number | null = null;
-              for (let idx = 0; idx < messages.length;) {
-                const msg = messages[idx];
-                if (!isGroupAnchor(msg)) {
-                  rows.push(idx);
-                  idx += 1;
-                  continue;
-                }
-
-                const userIdx = idx;
-                let endIdx = userIdx + 1;
-                while (endIdx < messages.length && !isGroupAnchor(messages[endIdx])) endIdx += 1;
-
-                const isLatestTurn = endIdx === messages.length && userIdx === lastAnchorIdx;
-                const isLiveTail = (sessionBusy || streamState.isStreaming) && isLatestTurn;
-                if (isLatestTurn) latestTurnStart = rows.length;
-
-                const finalAssistantIdx = findFinalAssistantIndex(messages, userIdx, endIdx);
-
-                if (finalAssistantIdx === -1) {
-                  for (let renderIdx = userIdx; renderIdx < endIdx; renderIdx++) {
-                    rows.push(renderIdx);
-                  }
-                  idx = endIdx;
-                  continue;
-                }
-
-                if (isLiveTail) {
-                  for (let renderIdx = userIdx; renderIdx < endIdx; renderIdx++) {
-                    rows.push(() => renderMessage(renderIdx, { showActions: false }));
-                  }
-                  idx = endIdx;
-                  continue;
-                }
-
-                rows.push(userIdx);
-
-                const processIndices: number[] = [];
-                for (let processIdx = userIdx + 1; processIdx < finalAssistantIdx; processIdx++) {
-                  processIndices.push(processIdx);
-                }
-                const visibleProcessIndices = processIndices.filter((processIdx) => hasDisplayableProcessMessage(messages[processIdx]));
-                const finalAssistant = messages[finalAssistantIdx] as AssistantMessage;
-                const finalSplit = splitFinalAssistantBlocks(finalAssistant);
-                const finalProcessMessage = finalSplit.processBlocks.length > 0
-                  ? withAssistantBlocks(finalAssistant, finalSplit.processBlocks, { omitUsage: true })
-                  : null;
-                const finalAnswerMessage = finalSplit.answerBlocks.length > 0
-                  ? withAssistantBlocks(finalAssistant, finalSplit.answerBlocks)
-                  // A failed model call (e.g. provider usage limit) persists an
-                  // empty assistant message with stopReason "error" + errorMessage.
-                  // With no blocks it would otherwise render nothing here and the
-                  // error would silently vanish from the turn — render it as-is so
-                  // MessageView shows its error box.
-                  : getAssistantErrorMessage(finalAssistant)
-                    ? withAssistantBlocks(finalAssistant, [])
-                    : null;
-
-                const processCount = visibleProcessIndices.length + (finalProcessMessage ? 1 : 0);
-                if (processCount > 0) {
-                  rows.push(() => {
-                    const processRefIdx = visibleProcessIndices
-                      .map((processIdx) => visibleRefIndexByMessage.get(processIdx))
-                      .find((value): value is number => typeof value === "number")
-                      ?? (finalAnswerMessage ? undefined : visibleRefIndexByMessage.get(finalAssistantIdx));
-                    return (
-                      <div
-                        key={`process-group-${userIdx}-${finalAssistantIdx}`}
-                        ref={processRefIdx === undefined ? undefined : (el) => { messageRefs.current[processRefIdx] = el; }}
-                      >
-                        <ProcessDetailsGroup
-                          durationMs={finalAssistant.timestamp! - msg.timestamp!}
-                          t={t}
-                          toolCallCount={countToolCalls(messages, visibleProcessIndices) + countToolCallBlocks(finalSplit.processBlocks)}
-                        >
-                          {visibleProcessIndices.map((processIdx) => renderMessage(processIdx, { attachRef: false, keyPrefix: "process", showActions: false, showNotices: false }))}
-                          {finalProcessMessage && renderMessage(finalAssistantIdx, {
-                            attachRef: false,
-                            keyPrefix: "process-final",
-                            messageOverride: finalProcessMessage,
-                            showTimestamp: false,
-                            allowFork: !finalAnswerMessage,
-                            showActions: false,
-                            showNotices: false,
-                          })}
-                        </ProcessDetailsGroup>
-                      </div>
-                    );
-                  });
-                }
-
-                if (finalAnswerMessage) {
-                  rows.push(() => renderMessage(finalAssistantIdx, { messageOverride: finalAnswerMessage }));
-                }
-                for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
-                  rows.push(renderIdx);
-                }
-                idx = endIdx;
-              }
-              const { startIndex, hasMore } = getVisibleRenderWindow(rows.length, visibleCount);
-              const visible = rows.slice(startIndex).map((row) => typeof row === "number" ? renderMessage(row) : row());
-              const latestStart = latestTurnStart === null ? -1 : Math.max(0, latestTurnStart - startIndex);
+              const { startIndex, hasMore } = getVisibleRenderWindow(rowCount, visibleCount);
+              const currentSessionId = session?.id ?? sessionIdRef.current ?? undefined;
               const liveOutput = (
                 <>
-                  {streamState.isStreaming && streamState.streamingMessage && (
-                    <MessageView message={streamState.streamingMessage as AgentMessage} isStreaming modelNames={modelNames} cwd={messageCwd} onOpenFile={onOpenFile} showActions={false} runningToolLabel={runningToolLabel} runningToolCallIds={runningToolCallIds} />
+                  {chatStreamingMessage && (
+                    <div className="chat-turn-reply">
+                      <MessageView message={chatStreamingMessage} isStreaming compactReply cwd={messageCwd} onOpenFile={onOpenFile} sessionId={currentSessionId} showActions={false} />
+                    </div>
                   )}
-                  {agentRunning && !streamState.streamingMessage && agentPhase?.kind !== "running_tools" && (
-                    <div className="py-2 text-[13px] text-text-muted">
-                      <span className="animate-[pulse_1.5s_infinite]">{phaseLabel(agentPhase, t)}</span>
+                  {pendingBash && (
+                    <MessageView
+                      message={{ role: "bashExecution", command: pendingBash.command, output: "", excludeFromContext: pendingBash.excludeFromContext }}
+                      sessionId={currentSessionId}
+                    />
+                  )}
+                  {(isCompacting || retryInfo || bashRunning) && !showTrajectory && (
+                    <div className="chat-run-notice" role="status">
+                      {isCompacting ? t("chat.compacting")
+                        : retryInfo ? t("chat.retrying", { attempt: retryInfo.attempt, max: retryInfo.maxAttempts })
+                        : t("chat.runningCommand")}
                     </div>
                   )}
                 </>
               );
+
+              let offset = 0;
               return (
                 <>
-                  {hasMore && (
-                     <div ref={sentinelRef} className="py-3 text-center text-xs text-text-muted">
-                       {t("chat.loadEarlier", { count: startIndex })}
+                  {hasMore ? (
+                    <div ref={sentinelRef} className="py-3 text-center text-xs text-text-muted">
+                      {t("chat.loadEarlier", { count: startIndex })}
                     </div>
-                  )}
-                  {latestStart === -1 ? (
-                    <>{visible}{liveOutput}</>
-                  ) : (
-                    <>
-                      {visible.slice(0, latestStart)}
-                      <div ref={latestTurnRef} style={{ minHeight: scrollContainerRef.current?.clientHeight ?? "80vh" }}>
-                        {visible.slice(latestStart)}
-                        {liveOutput}
+                  ) : <NoticeShelf notices={leadingNotices} />}
+                  {turns.map(({ userIndex, lastAssistantIndex, lastAssistantReplyIndex, lastAssistant, processSteps, rows }, index) => {
+                    const visibleRows = rows.slice(Math.max(0, startIndex - offset));
+                    offset += rows.length;
+                    const isLatestTurn = index === turns.length - 1;
+                    if (!visibleRows.length && !isLatestTurn) return null;
+                    const isLiveTurn = isLatestTurn && (sessionBusy || streamState.isStreaming);
+                    const isGeneratingTurn = isLatestTurn && (agentRunning || streamState.isStreaming);
+                    const startedAt = messages[userIndex]?.timestamp;
+                    const endedAt = lastAssistant?.timestamp;
+                    const outcome = !isGeneratingTurn && userIndex >= 0 && lastAssistant
+                      ? lastAssistant.turnWasStopped || lastAssistant.stopReason === "aborted" ? "stopped"
+                        : lastAssistant.stopReason === "error" ? "failed"
+                          : lastAssistant.stopReason === "stop" || lastAssistant.stopReason === "length" ? "completed" : undefined
+                      : undefined;
+                    const elapsedMs = startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt ? endedAt - startedAt : undefined;
+                    const finalReply = outcome === "completed" && lastAssistant && lastAssistantReplyIndex === lastAssistantIndex
+                      && !lastAssistant.content.some(({ type }) => type === "toolCall")
+                      ? projectChatMessage(lastAssistant, { omitError: true, omitCommentary: true }) : null;
+                    const answerIndex = finalReply ? lastAssistantIndex : -1;
+                    const isIntermediate = (row: ChatRow) => row.message?.role === "assistant" && row.index !== answerIndex;
+                    const canFold = outcome === "completed" && (processSteps.length > 0
+                      || visibleRows.some((row) => row.processSteps || row.problem || isIntermediate(row)
+                        || (row.index === answerIndex && row.message?.role === "assistant" && finalReply?.role === "assistant"
+                          && row.message.content.length > finalReply.content.length)));
+                    const turnKey = `${currentSessionId}:${branchRevision}:turn-${userIndex}`;
+                    const groupPrefix = `${turnKey}:`;
+                    const open = !canFold || (turnChoices.get(turnKey)
+                      ?? [...expandedProcesses].some((key) => key.startsWith(groupPrefix)));
+                    const finish = outcome && <ChatTurnStatus outcome={outcome} elapsedMs={elapsedMs} open={open}
+                      onToggle={canFold ? () => {
+                        setTurnChoices((previous) => new Map(previous).set(turnKey, !open));
+                        if (open) setExpandedProcesses((previous) => new Set([...previous].filter((key) => !key.startsWith(groupPrefix))));
+                      } : undefined} />;
+                    const group = (steps: ChatProcessStep[], live?: NonNullable<typeof currentLive>["live"]) => {
+                      if (!open || !steps[0]) return null;
+                      const id = `${groupPrefix}${steps[0].id}`;
+                      return <ChatProcessGroup steps={uniqueChatProcessSteps(steps)} live={live} id={id}
+                        expanded={expandedProcesses.has(id)}
+                        onExpandedChange={(next) => setProcessExpanded(id, next)} />;
+                    };
+                    const live = isLatestTurn && !showTrajectory ? currentLive : undefined;
+                    const process = group(live?.steps ?? processSteps, live?.live);
+                    const change = onOpenChanges && changesByTurn.get(index - 1);
+                    const deliveryCards = onOpenFile && currentSessionId ? rows.flatMap(({ deliveries }) => deliveries) : [];
+                    const tail = !isGeneratingTurn && (change || deliveryCards.length > 0) ? (
+                      <div className="mt-3 mb-2 flex min-w-0 flex-col gap-3" data-chat-turn-tail>
+                        {change && onOpenChanges && <ChangedFilesCard change={change} onOpenChanges={onOpenChanges} />}
+                        {onOpenFile && currentSessionId && deliveryCards.map((delivery) => (
+                          <DeliveryCards key={delivery.id} delivery={delivery} sessionId={currentSessionId} onOpenFile={onOpenFile} />
+                        ))}
                       </div>
-                    </>
-                  )}
+                    ) : undefined;
+                    const finalVisible = visibleRows.findLast((row) => (row.message && (open || !isIntermediate(row)))
+                      || row.notices.length || (row.problem && (open || row.index === lastAssistantIndex)));
+                    const tailMessageIndex = finalVisible?.message?.role === "assistant" && !finalVisible.notices.length
+                      && !finalVisible.problem && !process ? finalVisible.index : undefined;
+                    return (
+                      <div className="chat-turn-flow" key={userIndex}
+                        ref={isLatestTurn ? latestTurnRef : undefined}
+                        style={isLatestTurn && userIndex >= 0 ? { minHeight: scrollContainerRef.current?.clientHeight ?? "80vh" } : undefined}
+                      >
+                        {visibleRows[0]?.index !== userIndex && finish}
+                        {visibleRows.map((row) => {
+                          const { index: rowIndex, refIndex, notices: rowNotices, processSteps: beforeMessage, problem } = row;
+                          const message = !open && rowIndex === answerIndex ? finalReply : row.message;
+                          const isLastReply = rowIndex === lastAssistantReplyIndex;
+                          const forkEntryId = isLastReply && !sessionBusy && !isNew && !isLiveTurn
+                            ? entryIds[lastAssistantIndex] : undefined;
+                          const terminal = rowIndex === lastAssistantIndex && !isGeneratingTurn;
+                          return (
+                            <Fragment key={rowIndex}>
+                              {beforeMessage && group(beforeMessage)}
+                              {message && (open || !isIntermediate(row)) && (
+                                <div className={message.role === "assistant" ? "chat-turn-reply" : undefined}
+                                  ref={refIndex === undefined ? undefined : (el) => {
+                                    messageRefs.current[refIndex] = el;
+                                    if (rowIndex === latestUserIndex) lastUserMsgRef.current = el;
+                                  }}>
+                                  <MessageView message={message} compactReply cwd={messageCwd} onOpenFile={onOpenFile}
+                                    entryId={entryIds[rowIndex]} forkEntryId={forkEntryId} onFork={forkEntryId ? handleFork : undefined}
+                                    forking={forkEntryId !== undefined && forkingEntryId === forkEntryId}
+                                    onEditFromHere={sessionBusy ? undefined : handleEditFromHere}
+                                    showTimestamp={isLastReply && !isLiveTurn} showActions={isLastReply && !isLiveTurn}
+                                    turnTail={rowIndex === tailMessageIndex ? tail : undefined} sessionId={currentSessionId} />
+                                </div>
+                              )}
+                              {rowIndex === userIndex && finish}
+                              {problem && (terminal || (open && rowIndex !== lastAssistantIndex)) && (
+                                <ChatTurnProblem message={problem} terminal={terminal && outcome !== "stopped"} />
+                              )}
+                              {rowNotices.length > 0 && <NoticeShelf notices={rowNotices} />}
+                            </Fragment>
+                          );
+                        })}
+                        {process}
+                        {tailMessageIndex === undefined && tail}
+                        {isLatestTurn && liveOutput}
+                        {isGeneratingTurn && !showTrajectory && <ChatRunningTail startedAt={startedAt} holding={isSettlingPrompt}
+                          divided={Boolean(process || chatStreamingMessage || visibleRows.some((row) => row.index > userIndex))} />}
+                      </div>
+                    );
+                  })}
                 </>
               );
             })()}
-
-            {bashRunning && !pendingBash && (
-              <div className="py-2 text-[13px] text-text-muted">
-                 <span className="animate-[pulse_1.5s_infinite]">{t("chat.runningCommand")}</span>
-              </div>
-            )}
-
-            {pendingBash && (
-              <MessageView
-                message={{
-                  role: "bashExecution",
-                  command: pendingBash.command,
-                  output: "",
-                  excludeFromContext: pendingBash.excludeFromContext,
-                } as BashExecutionMessage}
-                sessionId={session?.id ?? sessionIdRef.current ?? undefined}
-              />
-            )}
 
             <div ref={messagesEndRef} />
             </div>

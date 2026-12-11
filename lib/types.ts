@@ -1,3 +1,5 @@
+import type { SessionDelivery } from "./deliverables";
+
 // Types mirrored from pi-mono coding-agent session-manager
 
 export interface SessionHeader {
@@ -24,11 +26,15 @@ export interface Citation {
   endIndex?: number;
 }
 
+export type TextPhase = "commentary" | "final_answer";
+
 export interface TextContent {
   type: "text";
   text: string;
   /** Provider metadata used to distinguish progress commentary from the final answer. */
   textSignature?: string;
+  /** 已从供应商签名确认的阶段，仅用于客户端增量组装。 */
+  textPhase?: TextPhase;
   /** URLs cited by the provider for this text block. */
   citations?: Citation[];
 }
@@ -79,8 +85,11 @@ export interface AssistantMessage {
   content: AssistantContentBlock[];
   model: string;
   provider: string;
+  api?: string;
   stopReason?: string;
   errorMessage?: string;
+  /** 已保存的轮次停止结果，不覆盖原始模型尝试的 stopReason。 */
+  turnWasStopped?: true;
   timestamp?: number;
   usage?: {
     input: number;
@@ -305,6 +314,8 @@ export interface SessionInfo extends SessionRef {
 export interface SessionContext {
   messages: AgentMessage[];
   entryIds: string[]; // parallel to messages — the session entry id for each message
+  /** Omitted for branches without explicit delivery settlement records. */
+  deliveries?: SessionDelivery[];
   thinkingLevel: string;
   model: { provider: string; modelId: string } | null;
 }

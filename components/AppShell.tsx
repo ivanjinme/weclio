@@ -130,6 +130,11 @@ function ConfiguredAppShell() {
   const [trajectoryEnabled, setTrajectoryEnabled] = useState(false);
   const [trajectorySessionKey, setTrajectorySessionKey] = useState<number | null>(null);
   const showTrajectory = trajectoryEnabled && trajectorySessionKey === sessionKey;
+  const trajectoryTabRef = useRef<HTMLButtonElement>(null);
+  const handleShowTrajectory = useCallback(() => {
+    setTrajectorySessionKey(sessionKey);
+    trajectoryTabRef.current?.focus();
+  }, [sessionKey]);
   useEffect(() => {
     setTrajectoryEnabled(window.localStorage.getItem(TRAJECTORY_STORAGE_KEY) === "true");
   }, []);
@@ -453,8 +458,8 @@ function ConfiguredAppShell() {
     if (isMobile) setSidebarOpen(false);
   }, [isMobile]);
 
-  const handleOpenLinkedFile = useCallback((filePath: string) => {
-    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null });
+  const handleOpenLinkedFile = useCallback((filePath: string, sourceSessionId?: string) => {
+    handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: sourceSessionId ?? selectedSession?.id ?? null });
   }, [handleOpenFile, selectedSession?.id]);
 
   const handleOpenArtifact = useCallback((kind: "home" | "files" | "changes") => {
@@ -767,7 +772,7 @@ function ConfiguredAppShell() {
           {trajectoryEnabled && draftKey && (
             <div className="conversation-view-switch" role="group" aria-label={translate("chat.viewMode")}>
               <button type="button" aria-pressed={!showTrajectory} onClick={() => setTrajectorySessionKey(null)}>{translate("chat.conversationView")}</button>
-              <button type="button" aria-pressed={showTrajectory} onClick={() => setTrajectorySessionKey(sessionKey)}>{translate("chat.trajectoryView")}</button>
+              <button ref={trajectoryTabRef} type="button" aria-pressed={showTrajectory} onClick={handleShowTrajectory}>{translate("chat.trajectoryView")}</button>
             </div>
           )}
         </div>

@@ -8,6 +8,7 @@ interface Props {
   streamingMessage: Partial<AgentMessage> | null;
   scrollContainer: RefObject<HTMLDivElement | null>;
   messageRefs: RefObject<(HTMLDivElement | null)[]>;
+  layoutRevision?: object;
 }
 
 function getMessagePreview(msg: AgentMessage | Partial<AgentMessage>): string {
@@ -54,7 +55,7 @@ interface NodeInfo {
   index: number;
 }
 
-export function ChatMinimap({ messages, streamingMessage, scrollContainer: scrollContainerRef, messageRefs }: Props) {
+export function ChatMinimap({ messages, streamingMessage, scrollContainer: scrollContainerRef, messageRefs, layoutRevision }: Props) {
   const [scrollRatio, setScrollRatio] = useState(0);
   const [viewportRatio, setViewportRatio] = useState(1);
   const [visible, setVisible] = useState(false);
@@ -163,7 +164,7 @@ export function ChatMinimap({ messages, streamingMessage, scrollContainer: scrol
       measureNodes();
     }, 50);
     return () => clearTimeout(t);
-  }, [messages.length, measureNodes, updateScroll]);
+  }, [messages, layoutRevision, measureNodes, updateScroll]);
 
   const scrollToMinimapRatio = useCallback((viewportTopRatio: number) => {
     const el = scrollContainerRef.current;

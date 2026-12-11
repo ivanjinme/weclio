@@ -454,10 +454,6 @@ test("AppShell persists the trajectory opt-in without persisting the view or rem
   assertView(app, chatKey, false);
   clickView(app, "trajectory");
   assertView(app, chatKey, true);
-  clickView(app, "conversation");
-  assertView(app, chatKey, false);
-  clickView(app, "trajectory");
-  assertView(app, chatKey, true);
 
   const reloaded = await mountSession();
   const reloadedChatKey = reloaded.chat().key;

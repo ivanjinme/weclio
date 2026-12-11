@@ -1,6 +1,4 @@
-import type { AssistantContentBlock, AssistantMessage, TextContent, ThinkingContent, ToolCallContent } from "./types";
-
-export type TextPhase = "commentary" | "final_answer";
+import type { AgentMessage, AssistantContentBlock, AssistantMessage, TextContent, TextPhase, ThinkingContent, ToolCallContent } from "./types";
 
 export function getUserMessageDisplayText(text: string): string {
   // 仅压缩展示，保持持久化原文和模型上下文不变。
@@ -13,10 +11,10 @@ export function getUserMessageDisplayText(text: string): string {
   );
 }
 
-export function getTextPhase(block: TextContent): TextPhase | undefined {
-  if (!block.textSignature?.startsWith("{")) return undefined;
+export function getTextSignaturePhase(textSignature: unknown): TextPhase | undefined {
+  if (typeof textSignature !== "string" || !textSignature.startsWith("{")) return undefined;
   try {
-    const signature = JSON.parse(block.textSignature) as { v?: unknown; phase?: unknown };
+    const signature = JSON.parse(textSignature) as { v?: unknown; phase?: unknown };
     if (signature.v === 1 && (signature.phase === "commentary" || signature.phase === "final_answer")) {
       return signature.phase;
     }
@@ -24,6 +22,10 @@ export function getTextPhase(block: TextContent): TextPhase | undefined {
     // Legacy and malformed signatures carry no display phase.
   }
   return undefined;
+}
+
+export function getTextPhase(block: TextContent): TextPhase | undefined {
+  return getTextSignaturePhase(block.textSignature) ?? block.textPhase;
 }
 
 interface DisplayOptions {
@@ -63,6 +65,26 @@ export function splitFinalAssistantBlocks(
 
 export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
   return blocks.filter((block): block is ToolCallContent => block.type === "toolCall").length;
+}
+
+/** 只投影 Chat 气泡；轨迹仍读取原始消息。 */
+export function projectChatMessage(message: AgentMessage, { omitError = false, omitCommentary = false } = {}): AgentMessage | null {
+  switch (message.role) {
+    case "assistant": {
+      const blocks = message.content ?? [];
+      const content = blocks.filter((block) => block.type === "image" || (block.type === "text" && block.text.trim()
+        && (!omitCommentary || getTextPhase(block) !== "commentary")));
+      if (!content.length && (omitError || !getAssistantErrorMessage(message))) return null;
+      return content.length === blocks.length ? message : { ...message, content };
+    }
+    case "user":
+    case "bashExecution":
+      return message;
+    case "custom":
+      return message.display ? message : null;
+    default:
+      return null;
+  }
 }
 
 /**

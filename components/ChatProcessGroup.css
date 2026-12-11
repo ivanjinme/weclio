@@ -1,0 +1,107 @@
+.chat-process-group {
+  min-width: 0;
+}
+
+.chat-process-title,
+.chat-process-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--chat-work-muted, var(--text-dim));
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.chat-process-title {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: color 100ms ease;
+}
+
+.chat-process-title:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chat-process-leading {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.chat-process-icon,
+.chat-process-chevron {
+  position: absolute;
+  inset: 0;
+  display: inline-grid;
+  place-items: center;
+  transition: opacity 100ms ease;
+}
+
+.chat-process-icon { opacity: 1; }
+.chat-process-chevron { opacity: 0; }
+
+.chat-process-title[aria-expanded="true"] { padding-bottom: 8px; }
+.chat-process-title:focus-visible { color: var(--chat-work-secondary, var(--text-muted)); }
+.chat-process-title:is(:focus-visible, [aria-expanded="true"]) .chat-process-icon { opacity: 0; }
+.chat-process-title:is(:focus-visible, [aria-expanded="true"]) .chat-process-chevron { opacity: 1; }
+
+@media (hover: hover) {
+  .chat-process-title:hover { color: var(--chat-work-secondary, var(--text-muted)); }
+  .chat-process-title:hover .chat-process-icon { opacity: 0; }
+  .chat-process-title:hover .chat-process-chevron { opacity: 1; }
+}
+
+.chat-process-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-process-body {
+  max-height: min(400px, 50vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.chat-process-body[data-scroll-up] {
+  mask-image: linear-gradient(transparent, #000 24px);
+}
+
+.chat-process-body[data-scroll-down] {
+  mask-image: linear-gradient(#000 calc(100% - 24px), transparent);
+}
+
+.chat-process-body[data-scroll-up][data-scroll-down] {
+  mask-image: linear-gradient(transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.chat-process-steps {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-process-status {
+  flex: none;
+  font-size: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-process-title,
+  .chat-process-icon,
+  .chat-process-chevron { transition: none; }
+}

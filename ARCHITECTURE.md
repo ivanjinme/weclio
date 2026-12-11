@@ -55,6 +55,17 @@ Local deployment (current)                    Cloud deployment (planned; logical
 - Sandbox 视为非可信环境，平台主密钥及必须保密的核心逻辑不进入 Sandbox。
 - 云端模型请求统一经过 Cloud Service。模型供应商 API Key 由 Cloud Service 管理，并在调用模型供应商 API 时注入，永远不进入 Sandbox。AgentRuntime 仅持有受限、可撤销的访问凭证。
 
+## Explicit file delivery
+
+- `present_files` is a directly callable Pi tool. It acknowledges existing regular files within the session workspace; it does not copy files, snapshot their contents, or grant read access. The ordinary file endpoints authorize each later open.
+- At `agent_settled`, Weclio adds a model-invisible Pi custom entry referencing successful `present_files` result IDs on the current branch. It groups declarations by the last admitted user message at the time of the declaration. Steering starts a new segment; a later failure or stop does not change earlier segments. When the run settles, Chat reloads `SessionContext.deliveries` with its `messages`; the delivery positions refer to that snapshot, not raw event offsets.
+- Branches inherit settlement records in the copied history. Chat's Fork action targets the turn's last assistant entry even if the button appears on earlier prose. The fork includes its settlement record when no further messages intervene. A process crash before a settlement record is saved leaves those acknowledgments unpublished; a later run does not promote them. Committed records survive reopening, and file contents remain live.
+
+## Chat process summary
+
+- Chat shows user-facing assistant prose as it streams, including marked progress updates. A successful turn folds prior prose, marked progress, recovered model attempts, and process groups under the completion header; the final reply, user inputs, extension notices and turn-tail cards remain visible. Failed and stopped turns stay open. Untyped assistant prose is not reclassified as commentary. A failed assistant message is terminal only if it ends its input segment and no run is active; earlier failed attempts keep their original position in the expanded process. If the user stops during retry backoff, settlement records the stop even without a delivery; Chat shows a stopped turn and keeps the original failure as attempt history.
+- `lib/chat-process.ts` derives categorized activity from recorded assistant messages. Process rows can include status, file basenames, and short tool descriptions; raw reasoning, arguments, outputs, and nested calls stay in Trajectory. The running indicator and elapsed time occupy a separate turn-tail row.
+
 ## Current Code Entrypoints
 
 | Concern | Start here |
@@ -64,6 +75,7 @@ Local deployment (current)                    Cloud deployment (planned; logical
 | Persisted-session history and lineage | `lib/session-reader.ts` |
 | Browser run state, reconnect, branch navigation | `hooks/useAgentSession.ts` |
 | Streaming assembly / tool-call adaptation | `lib/streaming-message.ts`, `lib/normalize.ts` |
+| Chat process grouping and activity summary | `lib/chat-process.ts`, `components/ChatProcessGroup.tsx` |
 | Trajectory view | `components/trajectory/TrajectoryView.tsx`, `lib/trajectory.ts` |
 | Tool selection / new-session shell fallback | `lib/rpc-manager.ts` |
 | Project identity (session cwd) | `lib/session-reader.ts`, `components/SessionSidebar.tsx` |

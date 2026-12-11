@@ -5,6 +5,7 @@ import { existsSync, realpathSync } from "fs";
 import { resolve } from "path";
 import { validateAgentImages } from "./image-attachments";
 import { Admission } from "./agent/admission";
+import { DELIVERY_SETTLEMENT_ENTRY, deliveryExtension } from "./agent/delivery";
 import { AgentProtocolError } from "./agent/protocol/validate";
 import type { ComposerPart } from "./composer";
 import { expandSkillParts } from "./skill-input";
@@ -552,7 +553,21 @@ export class AgentSessionWrapper {
         if (entry?.type !== "message" || entry.message.role !== "assistant") {
           throw new Error("Fork requires an assistant message");
         }
-        const newSessionFile = newManager.createBranchedSession(entryId);
+        // 结算标记前可能有自动压缩等元数据；只在当前分支查找，不越过下一条消息。
+        const activeLeaf = this.inner.sessionManager.getLeafId();
+        const branch = activeLeaf === null ? [] : newManager.getBranch(activeLeaf);
+        const point = branch.findIndex((candidate) => candidate.id === entryId);
+        let forkLeaf = entryId;
+        if (point !== -1) {
+          for (const candidate of branch.slice(point + 1)) {
+            if (candidate.type === "message" || candidate.type === "custom_message") break;
+            if (candidate.type === "custom" && candidate.customType === DELIVERY_SETTLEMENT_ENTRY) {
+              forkLeaf = candidate.id;
+              break;
+            }
+          }
+        }
+        const newSessionFile = newManager.createBranchedSession(forkLeaf);
         if (!newSessionFile) throw new Error("Pi did not create a forked session");
         const newSessionId = newManager.getSessionId();
         cacheSessionPath(newSessionId, newSessionFile);
@@ -1355,7 +1370,7 @@ export class AgentRuntime implements AgentRuntimeHooks {
         cwd,
         agentDir,
         resourceLoaderOptions: {
-          extensionFactories: [createCodemodeExtension()],
+          extensionFactories: [createCodemodeExtension(), deliveryExtension],
           appendSystemPromptOverride: (base) => [...base, PROGRESS_UPDATE_INSTRUCTION],
         },
         ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),

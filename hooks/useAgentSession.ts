@@ -7,6 +7,7 @@ import type {
   ExtensionStatusItem,
   ExtensionUiRequest,
   ExtensionWidgetItem,
+  SessionContext,
   SessionInfo,
   SessionRef,
   SessionTreeNode,
@@ -36,12 +37,7 @@ export interface SessionData {
   info?: SessionInfo | null;
   tree: SessionTreeNode[];
   leafId: string | null;
-  context: {
-    messages: AgentMessage[];
-    entryIds: string[];
-    thinkingLevel: string;
-    model: { provider: string; modelId: string } | null;
-  };
+  context: SessionContext;
 }
 
 interface AgentEvent {
@@ -220,8 +216,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [branchRevision, setBranchRevision] = useState(0);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [entryIds, setEntryIds] = useState<string[]>([]);
+  const [deliveries, setDeliveries] = useState<SessionContext["deliveries"]>();
   const [streamState, dispatch] = useReducer(streamReducer, INITIAL_STREAMING_STATE);
   const [agentRunning, setAgentRunning] = useState(false);
+  const [isSettlingPrompt, setIsSettlingPrompt] = useState(false);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<{ command: string; excludeFromContext: boolean } | null>(null);
   const [modelNames, setModelNames] = useState<Record<string, string>>({});
@@ -265,6 +263,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const draftRuntimeCwdRef = useRef<string | null>(null);
   const newSessionPromotedRef = useRef(false);
   const promptRunIdRef = useRef(0);
+  const finishingPromptRef = useRef<number | null>(null);
+  const compactionReadIdRef = useRef(0);
   const optimisticUserMessageRef = useRef<UserMessage | null>(null);
   const compactingRef = useRef(false);
   const recoveringCompactionRef = useRef<{ refreshing: boolean } | null>(null);
@@ -339,10 +339,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     onSessionCreated?.({ id, cwd });
   }, [isNew, onSessionCreated]);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, isCurrent: () => boolean = () => true) => {
+  const loadSession = useCallback(async (sid: string, showLoading = false, includeState: boolean | "before-history" = false, isCurrent: () => boolean = () => true) => {
+    const fetchState = async () => {
+      try {
+        const res = await apiFetch(apiUrl(`/sessions/${encodeURIComponent(sid)}/state`));
+        if (!res.ok) return null;
+        return await res.json() as { running: boolean; state?: AgentStateResponse };
+      } catch (error) {
+        console.error("Failed to load agent state:", error);
+        return null;
+      }
+    };
     let messagesLoaded = false;
     try {
       if (showLoading) setLoading(true);
+      // 挂载时先读运行状态：如果已空闲，随后读取的历史一定覆盖已保存的交付。
+      const mountedState = includeState === "before-history" ? await fetchState() : null;
+      if (!isCurrent()) return null;
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", tree: "preview" });
       const res = await apiFetch(apiUrl(`/sessions/${encodeURIComponent(sid)}?${params}`));
       if (!isCurrent()) return null;
@@ -351,6 +364,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           setData(null);
           setActiveLeafId(null);
           setMessages([]);
+          setEntryIds([]);
+          setDeliveries(undefined);
           setError(null);
         }
         return null;
@@ -362,6 +377,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setActiveLeafId(d.leafId);
       setMessages(d.context.messages);
       setEntryIds(d.context.entryIds ?? []);
+      setDeliveries(d.context.deliveries);
       setCurrentModelOverride(null);
       setError(null);
       if (d.context.thinkingLevel) {
@@ -373,28 +389,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (showLoading) setLoading(false);
       if (!includeState) return null;
 
-      try {
-        const stateRes = await apiFetch(apiUrl(`/sessions/${encodeURIComponent(sid)}/state`));
-        if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
-        const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
-        if (sessionIdRef.current !== sid || !isCurrent()) return null;
-
-        const liveState = agentState.state;
-        if (liveState) {
-          if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
-          if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
-          if (liveState.thinkingLevel !== undefined) setThinkingLevel((liveState.thinkingLevel as ThinkingLevelOption) ?? null);
-          if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
-          if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
-          if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
-        } else if (!agentState.running) {
-          setQueuedMessages({ steering: [], followUp: [] });
-        }
-        return agentState;
-      } catch (e) {
-        console.error("Failed to load agent state:", e);
-        return null;
+      const agentState = includeState === "before-history" ? mountedState : await fetchState();
+      if (!agentState || sessionIdRef.current !== sid || !isCurrent()) return null;
+      const liveState = agentState.state;
+      if (liveState) {
+        if (liveState.contextUsage !== undefined) setContextUsage(liveState.contextUsage ?? null);
+        if (liveState.systemPrompt !== undefined) setSystemPrompt(liveState.systemPrompt ?? null);
+        if (liveState.thinkingLevel !== undefined) setThinkingLevel((liveState.thinkingLevel as ThinkingLevelOption) ?? null);
+        if (liveState.extensionStatuses !== undefined) setExtensionStatuses(liveState.extensionStatuses ?? []);
+        if (liveState.extensionWidgets !== undefined) setExtensionWidgets(liveState.extensionWidgets ?? []);
+        if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
+      } else if (!agentState.running) {
+        setQueuedMessages({ steering: [], followUp: [] });
       }
+      return agentState;
     } catch (e) {
       if (isCurrent()) setError(String(e));
       return null;
@@ -410,9 +418,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const url = apiUrl(`/sessions/${encodeURIComponent(sid)}/context?${params}`);
       const res = await apiFetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as { context: { messages: AgentMessage[]; entryIds: string[] } };
+      const d = await res.json() as { context: SessionContext };
       setMessages(d.context.messages);
       setEntryIds(d.context.entryIds ?? []);
+      setDeliveries(d.context.deliveries);
       // 常规快照会推进叶节点，只有主动换分支才重置轨迹视图。
       setBranchRevision((revision) => revision + 1);
     } catch (e) {
@@ -626,25 +635,32 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     pendingScrollToUserRef.current = false;
   }, []);
 
-  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId?: number) => {
-    // Bail out before loadSession too: a stale finish for a previous run
-    // must not overwrite the messages of the run currently streaming.
-    if (runId !== undefined && promptRunIdRef.current !== runId) return;
+  const refreshSettledPrompt = useCallback(async (sid = sessionIdRef.current, runId = promptRunIdRef.current) => {
+    const isCurrent = () => isCurrentChat() && promptRunIdRef.current === runId && sessionIdRef.current === sid;
+    if (!isCurrent() || !agentRunningRef.current || finishingPromptRef.current === runId) return;
+    finishingPromptRef.current = runId;
+    compactionReadIdRef.current++;
+    setIsSettlingPrompt(true);
     try {
-      if (sid) await loadSession(sid);
+      // 结算事件、prompt_done 和轮询共用一次刷新，避免旧快照覆盖新输入。
+      if (sid) await loadSession(sid, false, true, isCurrent);
     } finally {
-      if (runId !== undefined && promptRunIdRef.current !== runId) return;
-      discardUnconfirmedUserMessage();
-      if (!agentRunningRef.current) return;
-      agentRunningRef.current = false;
-      setAgentRunning(false);
-      setAgentPhase(null);
-      setPendingToolResultIds(undefined);
-      setRetryInfo(null);
-      dispatch({ type: "end" });
-      onAgentEnd?.();
+      if (finishingPromptRef.current === runId) {
+        finishingPromptRef.current = null;
+        setIsSettlingPrompt(false);
+      }
+      if (isCurrent() && agentRunningRef.current) {
+        discardUnconfirmedUserMessage();
+        agentRunningRef.current = false;
+        setAgentRunning(false);
+        setAgentPhase(null);
+        setPendingToolResultIds(undefined);
+        setRetryInfo(null);
+        dispatch({ type: "end" });
+        onAgentEnd?.();
+      }
     }
-  }, [discardUnconfirmedUserMessage, loadSession, onAgentEnd]);
+  }, [discardUnconfirmedUserMessage, isCurrentChat, loadSession, onAgentEnd]);
 
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
@@ -658,7 +674,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
           const state = data.state;
           if (!data.running || !state || (!state.isStreaming && !state.isPromptRunning)) {
-            await finishPromptWithoutStream(sid, runId);
+            await refreshSettledPrompt(sid, runId);
             return;
           }
         }
@@ -667,7 +683,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       await delay(PROMPT_SETTLE_POLL_MS);
     }
-  }, [finishPromptWithoutStream]);
+  }, [refreshSettledPrompt]);
 
   const waitForBashSettlement = useCallback(async (sid: string) => {
     const recoveryId = bashRecoveryIdRef.current + 1;
@@ -715,7 +731,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   // Reconcile client streaming state with the server. When SSE events are
   // missed (network drop, mobile tab backgrounded, half-open connection),
-  // agent_end never arrives and the UI stays in streaming state forever.
+  // agent_settled never arrives and the UI stays in streaming state forever.
   // If the server reports idle while we still think it's running, finish
   // through the same path as prompt_done.
   const reconcileAgentState = useCallback(async (sid: string) => {
@@ -750,11 +766,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
         if (state.extensionWidgets !== undefined) setExtensionWidgets(state.extensionWidgets ?? []);
       }
-      await finishPromptWithoutStream(sid, runId);
+      await refreshSettledPrompt(sid, runId);
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [finishMountedCompaction, finishPromptWithoutStream, promoteSavedSession, updateCompacting]);
+  }, [finishMountedCompaction, refreshSettledPrompt, promoteSavedSession, updateCompacting]);
 
   // 对账覆盖正在运行的 prompt，以及页面挂载时已在进行的压缩。
   useEffect(() => {
@@ -847,45 +863,26 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "agent_start":
+        // 扩展可在上轮结算事件之后立即启动新一轮；重试不会进入此分支。
+        if (finishingPromptRef.current !== null) {
+          promptRunIdRef.current++;
+          finishingPromptRef.current = null;
+          setIsSettlingPrompt(false);
+          setPendingToolResultIds(undefined);
+          setRetryInfo(null);
+        }
         agentRunningRef.current = true;
         setAgentRunning(true);
         setAgentPhase({ kind: "waiting_model" });
         dispatch({ type: "start" });
         break;
-      case "agent_end":
-        // A late agent_end can arrive over SSE after reconcileAgentState
-        // already finished this run — don't re-trigger completion.
-        if (!agentRunningRef.current) break;
-        discardUnconfirmedUserMessage();
-        agentRunningRef.current = false;
-        setAgentRunning(false);
-        setAgentPhase(null);
-        setPendingToolResultIds(undefined);
-        setRetryInfo(null);
-        dispatch({ type: "end" });
-        if (sessionIdRef.current) {
-          loadSession(sessionIdRef.current);
-          apiFetch(apiUrl(`/agent/${encodeURIComponent(sessionIdRef.current)}`))
-            .then((r) => r.json())
-            .then((d: { state?: AgentStateResponse }) => {
-              if (d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
-              if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
-              if (d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
-              if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
-              // Aborted turns can leave messages queued in pi (delivered with the
-              // next turn); dead wrapper (no state) means the queue is gone.
-              setQueuedMessages(normalizeQueuedMessages(d.state?.queuedMessages));
-            })
-            .catch(() => {});
-        }
-        onAgentEnd?.();
+      case "agent_settled":
+      case "prompt_done":
+        // Pi 的 agent_end 之后还可能自动重试；交付和进展以真实结算为准。
+        void refreshSettledPrompt();
         break;
       case "session_saved":
         promoteSavedSession();
-        break;
-      case "prompt_done":
-        if (!agentRunningRef.current) break;
-        void finishPromptWithoutStream(sessionIdRef.current, promptRunIdRef.current);
         break;
       case "prompt_error":
         discardUnconfirmedUserMessage();
@@ -899,8 +896,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       case "message_start":
       case "message_update": {
-        // Ignore buffered events from a run already reconciled as complete.
-        if (!agentRunningRef.current) break;
+        if (!agentRunningRef.current || finishingPromptRef.current !== null) break;
         if (event.type === "message_start") {
           const message = event.message as AgentMessage | undefined;
           if (message?.role === "user") break;
@@ -922,10 +918,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         break;
       }
       case "message_end": {
-        // Same late-event guard: after reconcile finished this run,
-        // loadSession already loaded this message from the session file —
-        // appending it again would duplicate it.
-        if (!agentRunningRef.current) break;
+        // 结算快照已包含本轮消息，不再合并延迟到达的消息事件。
+        if (!agentRunningRef.current || finishingPromptRef.current !== null) break;
         const completed = event.message as AgentMessage | undefined;
         if (completed && completed.role === "user") {
           // 首条用户确认替换本地气泡；标记只消费一次，后续队列投递正常追加。
@@ -951,9 +945,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "tool_execution_end": {
         const id = event.toolCallId as string;
         // 并行执行先结束，工具结果等整批完成后才发布；轨迹在结果到达前继续显示运行中。
-        if (agentRunningRef.current) {
-          setPendingToolResultIds((prev) => prev?.has(id) ? prev : new Set(prev).add(id));
-        }
+        if (!agentRunningRef.current || finishingPromptRef.current !== null) break;
+        setPendingToolResultIds((prev) => prev?.has(id) ? prev : new Set(prev).add(id));
         if (event.type === "tool_execution_start") {
           const name = event.toolName as string;
           setAgentPhase((prev) => {
@@ -999,10 +992,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           void finishMountedCompaction(sid, succeeded);
         } else {
           updateCompacting(false);
-          if (sid && succeeded) {
+          if (sid && succeeded && finishingPromptRef.current === null) {
             const runId = promptRunIdRef.current;
             const stream = eventSourceRef.current;
-            const isCurrent = () => promptRunIdRef.current === runId && eventSourceRef.current === stream;
+            const readId = ++compactionReadIdRef.current;
+            const isCurrent = () => promptRunIdRef.current === runId && eventSourceRef.current === stream
+              && compactionReadIdRef.current === readId;
             void loadSession(sid, false, true, isCurrent);
           }
         }
@@ -1012,7 +1007,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         handleExtensionUiRequest(event as ExtensionUiRequest);
         break;
     }
-  }, [addNotice, discardUnconfirmedUserMessage, finishMountedCompaction, finishPromptWithoutStream, handleExtensionUiRequest, loadSession, onAgentEnd, promoteSavedSession, refreshReloadedResources, updateCompacting]);
+  }, [addNotice, discardUnconfirmedUserMessage, finishMountedCompaction, refreshSettledPrompt, handleExtensionUiRequest, loadSession, promoteSavedSession, refreshReloadedResources, updateCompacting]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const sendMessage = useCallback(async (
@@ -1363,7 +1358,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     label: "Steer" | "Follow up", command: Extract<AgentCommand, { type: "steer" | "follow_up" | "prompt" }>,
   ): Promise<SubmitInputResult> => {
     const sid = sessionIdRef.current;
-    if (!sid || !isCurrentChat()) return "rejected";
+    if (!sid || !isCurrentChat() || finishingPromptRef.current !== null) return "rejected";
     try {
       await sendAgentCommand(sid, command);
     } catch (cause) {
@@ -1430,7 +1425,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const runId = promptRunIdRef.current;
       const source = eventSourceRef.current;
       const isCurrent = () => !cancelled && promptRunIdRef.current === runId && eventSourceRef.current === source;
-      loadSession(session.id, true, true, isCurrent).then((agentState) => {
+      loadSession(session.id, true, "before-history", isCurrent).then((agentState) => {
         if (cancelled) return;
         if (!isCurrent()) {
           setLoading(false);
@@ -1524,7 +1519,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, branchRevision, messages, entryIds, streamState,
+    data, loading, error, activeLeafId, branchRevision, messages, entryIds, deliveries, streamState, isSettlingPrompt,
     agentRunning, modelNames, modelList, modelError, modelThinkingLevels, newSessionModel, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compactResult, currentModel, displayModel, sessionStats,
