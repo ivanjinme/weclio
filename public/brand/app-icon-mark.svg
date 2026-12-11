@@ -1,4 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <polygon points="51,153 105,153 157,280 210,153 264,153 179,359 136,359" fill="#111111" />
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .fold { fill: #f0f1f2; }
+    }
+  </style>
+  <polygon class="fold" points="51,153 105,153 157,280 210,153 264,153 179,359 136,359" fill="#111111" />
   <polygon points="288,153 461,153 375,359" fill="#D97706" />
 </svg>

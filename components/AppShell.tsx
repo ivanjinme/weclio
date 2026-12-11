@@ -752,22 +752,16 @@ function ConfiguredAppShell() {
           {!sidebarOpen && (
             <button
               type="button"
+              className="sidebar-open-button"
               onClick={handleSidebarToggle}
               aria-label={translate("sidebar.show")}
               aria-expanded={false}
               style={{
                 display: "flex", alignItems: "center", justifyContent: "center",
                 width: TOP_BAR_ICON_BUTTON_SIZE, height: "var(--app-titlebar-button-height, 36px)", padding: 0,
-                background: "none", border: "none",
-                color: "var(--text-muted)", cursor: "pointer", flexShrink: 0, transition: "color 0.12s",
+                border: "none", cursor: "pointer", flexShrink: 0,
               }}
-              onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; }}
-              onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-muted)"; }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
-              </svg>
-            </button>
+            />
           )}
           {trajectoryEnabled && draftKey && (
             <div className="conversation-view-switch" role="group" aria-label={translate("chat.viewMode")}>
