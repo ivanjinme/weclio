@@ -25,6 +25,8 @@ export interface IsolatedTaskOptions extends ExecutionSelection {
   id: string; name: string; prompt: string; cwd: string;
   mode: ExecutionMode;
   approvedFull?: boolean;
+  borrowSubscription?: boolean;
+  backendDefaults?: { model?: string; effort?: string };
   timeoutSeconds: number; heartbeat?: boolean;
   source: "scheduled" | "manual"; now?: Date; signal?: AbortSignal; maxOutputChars?: number;
   kv?: Record<string, unknown>; preflightContext?: string;
@@ -241,9 +243,13 @@ export class IsolatedRunner {
     try {
       const base = side ? this.host.client() : this.host.subscriptionClient;
       const dedicated = options.backend !== undefined || options.provider !== undefined;
-      const identity = resolveExecutionIdentity(side && !dedicated && this.host.provider() === "gemini_api"
-        ? { ...options, provider: "gemini_api" } : options, capabilitiesFor(base.capabilities).kind);
-      lease = this.host.acquire(identity, dedicated, !!side);
+      const selection = side && !dedicated && this.host.provider() === "gemini_api"
+        ? { ...options, provider: "gemini_api" } : options;
+      const piDefault = options.backend === "pi" && options.provider && !options.model ? options.backendDefaults?.model : undefined;
+      const identity = resolveExecutionIdentity(piDefault ? { ...selection, model: piDefault } : selection, capabilitiesFor(base.capabilities).kind);
+      const borrow = !side && options.borrowSubscription && identity.backend === capabilitiesFor(base.capabilities).kind &&
+        (identity.provider === "subscription" || identity.backend === "pi");
+      lease = this.host.acquire(identity, dedicated && !borrow, !!side);
       try { target = resolveExecutionTarget(identity, lease.capabilities, options, this.host.permissionPolicy(), side); }
       catch (error) { void lease.release().catch(() => {}); throw error; }
     } catch (error) {
@@ -351,7 +357,11 @@ export class IsolatedRunner {
             configOptions = await client.setConfigOption(sessionId, id, desired, rpcOptions); check();
           }
         }
-        if (target.explicitModel && configOptions.find(o => o.id === "model")?.currentValue !== target.model)
+        // A Pi model preference may degrade, but not across an approved provider boundary.
+        const currentModel = configOptions.find(o => o.id === "model")?.currentValue;
+        if (caps.kind === "pi" && options.provider && !target.explicitModel && !currentModel?.startsWith(target.provider + "/"))
+          throw new TargetError("provider_unavailable");
+        if (target.explicitModel && currentModel !== target.model)
           throw new TargetError("unsupported_model");
         if (target.explicitEffort && configOptions.find(o => o.id === "thought_level")?.currentValue !== target.effort)
           throw new TargetError("unsupported_effort");

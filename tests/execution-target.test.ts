@@ -63,6 +63,7 @@ test("same native IDs on four clients route text, approval, disconnect and cance
   const h = fixture(t), controller = new AbortController();
   const running = AGENT_BACKENDS.map(kind => h.manager.runIsolatedTask({ ...h.options, backend: kind,
     signal: kind === "pi" ? controller.signal : undefined }));
+  assert.equal(h.fresh.length, AGENT_BACKENDS.length);
   await until(() => h.fresh.every(c => c.calls.includes("prompt")));
   for (const c of h.fresh) {
     c.send(c.client.capabilities.kind); c.ask();
@@ -119,6 +120,28 @@ for (const kind of AGENT_BACKENDS) test(`${kind}: explicit constraints use refre
   c.reject(BackendRpcError.from(401, "private diagnostic"));
   const result = await run; assert.equal(result.errorKind, "authentication_required");
   assert.doesNotMatch(JSON.stringify(result), /private diagnostic/);
+});
+
+test("a fresh session cannot silently ignore a selected model or cross an inherited Pi provider boundary", async t => {
+  const h = fixture(t);
+  const stale = h.manager.runIsolatedTask({ ...h.options, backend: "codex", model: "local" });
+  const c = h.fresh[0]!;
+  c.client.setConfigOption = async () => [option("model", "old", "old", "local")];
+  assert.equal((await stale).errorKind, "unsupported_model");
+  assert.ok(!c.calls.includes("prompt"));
+  const drift = await h.manager.runIsolatedTask({ ...h.options, backend: "pi", provider: "remote",
+    backendDefaults: { model: "remote/missing" } });
+  assert.equal(drift.errorKind, "provider_unavailable");
+  assert.ok(!h.fresh[1]!.calls.includes("prompt"));
+});
+
+test("startup authentication failure stays structured and releases all dedicated subscriptions", async t => {
+  const h = fixture(t);
+  const run = h.manager.runIsolatedTask({ ...h.options, backend: "claude" });
+  const c = h.fresh[0]!;
+  c.client.ensureConnected = async () => { throw BackendRpcError.from(-1, "not logged in"); };
+  assert.equal((await run).errorKind, "authentication_required");
+  assert.deepEqual(c.calls, ["dispose"]); assert.equal(c.subscriptions(), 0);
 });
 
 test("inherited preferences may degrade, explicit /bg target flags never become task text", async t => {

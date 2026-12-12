@@ -6,11 +6,11 @@ import { redactHistory } from "../../core/text-redaction.js";
 import { extractOutboundFiles } from "../outbound-files.js";
 import { readSafe, writePrivateJson } from "../secure-json-file.js";
 import { optionalStat } from "../safe-io.js";
-import type { CronJob } from "./scheduler.js";
+import { MAX_CRON_JOBS, type CronJob } from "./definition.js";
 import type { IsolatedTaskResult } from "../session/manager.js";
 
 export const CRON_DELIVERIES_FILENAME = "cron-deliveries.json";
-export const MAX_CRON_JOBS = 50;
+export { MAX_CRON_JOBS } from "./definition.js";
 export const MAX_CRON_DELIVERIES_BYTES = 512 * 1024;
 export const MAX_CRON_DELIVERY_TEXT_BYTES = 64 * 1024;
 export const CRON_DELIVERY_TTL_MS = 24 * 60 * 60 * 1000;

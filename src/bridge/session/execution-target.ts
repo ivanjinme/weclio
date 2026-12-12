@@ -31,7 +31,7 @@ export function resolveExecutionIdentity(input: ExecutionSelection, fallback: Ag
       if (provider !== undefined && provider !== prefix) throw new TargetError("provider_unavailable");
       provider = prefix;
     } else if (provider && model) model = `${provider}/${model}`;
-    if (model !== undefined && (!provider || !model.slice(provider.length + 1))) throw new TargetError("unsupported_model");
+    if (model !== undefined && (model.length > 120 || !provider || !model.slice(provider.length + 1))) throw new TargetError("unsupported_model");
     if (provider !== undefined && (!model || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(provider))) throw new TargetError("provider_unavailable");
   } else if (provider !== undefined && provider !== "subscription" && !(backend === "agy" && provider === "gemini_api")) {
     throw new TargetError("provider_unavailable");
@@ -46,7 +46,9 @@ export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readon
   const guarded = !side && caps.requiresApprovedFull;
   const approvedFull = !side && input.mode === "full" && (!guarded || input.approvedFull === true);
   const approvalMode = approvedFull ? "auto" : guarded ? "plan" : input.mode;
-  return Object.freeze({ ...identity, model: identity.model ?? side?.model, effort: input.effort ?? side?.effort,
+  const model = identity.model ?? side?.model;
+  const provider = caps.kind === "pi" && model?.includes("/") ? model.slice(0, model.indexOf("/")) : identity.provider;
+  return Object.freeze({ ...identity, provider, model, effort: input.effort ?? side?.effort,
     explicitModel: input.model !== undefined, explicitEffort: input.effort !== undefined,
     permissionPolicy, approvalMode, approvedFull,
     autoApprovePermissions: approvedFull || (!side && !guarded && caps.autoApproveIsolatedAutoMode && approvalMode === "auto") });

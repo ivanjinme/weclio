@@ -1,4 +1,5 @@
 import { InlineKeyboard, type Context } from "grammy";
+import { approvalPayload } from "../bridge/cron/definition.js";
 import { jobDigest, type CronScheduler, type CronJobView, type CronDelivery } from "../bridge/cron/scheduler.js";
 import { appendHistory, redactHistory } from "../bridge/memory/history.js";
 import { encodeChatKey, isThreadNotFoundError, parseChatKey } from "./topics.js";
@@ -34,7 +35,7 @@ export function cronReferenceBlock(title: string, data: unknown, limit: number):
 
 interface CronDeliveryAction { chatKey: string; messageId: number; jobId: string; runId: string; kind: "resend" | "discard"; expires: number }
 interface CronApproveAction { chatKey: string; messageId: number; jobId: string; digest: string; expires: number }
-interface CronIncidentAction { chatKey: string; messageId: number; jobId: string; signature: string; expires: number }
+interface CronIncidentAction { chatKey: string; messageId: number; jobId: string; signature: string; executionDigest: string; expires: number }
 
 export function createCronUi(host: TelegramUiHost, getScheduler: () => CronScheduler | undefined) {
   const cronApproveActions = new CardActionStore<CronApproveAction>(128, MENU_TTL, 4);
@@ -105,7 +106,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     try {
       const messageId = await host.sendPlainChunks(chatKey, body, keyboard, signal);
       if (token && incident && !flight.invalidated && !signal.aborted && !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey))
-        rememberCronIncident(token, { chatKey, messageId, jobId, signature: incident.signature });
+        rememberCronIncident(token, { chatKey, messageId, jobId, signature: incident.signature, executionDigest: incident.executionDigest ?? "" });
     } finally { cronShows.delete(flight); }
   };
 
@@ -243,13 +244,14 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
             duplicate: host.ct(ctx, job.pendingDelivery.mayDuplicate ? "cronMayDuplicate" : "cronNoDuplicate") }) : "");
       };
       if (!arg) {
-        const list = scheduler.listJobs(), backoff = scheduler.getQuotaBackoff();
+        const list = scheduler.listJobs();
         await host.reply(ctx, [host.ct(ctx, list.enabled ? "cronTitle" : "cronPaused"),
           host.ct(ctx, list.configStatus === "invalid" ? "cronInvalid" : "cronConfigOk"),
-          ...(backoff && Date.parse(backoff.until) > Date.now() ? [host.ct(ctx, "cronQuotaBackoff", {
+          ...scheduler.quotaBackoffs().filter(([, b]) => Date.parse(b.until) > Date.now()).map(([key, backoff]) =>
+            cronSafe(key) + " · " + host.ct(ctx, "cronQuotaBackoff", {
             reason: host.ct(ctx, backoff.reason === "rate_limited" ? "cronQuotaRateLimited" : backoff.reason === "overloaded" ? "cronQuotaOverloaded" : "cronQuotaUnavailable"),
             until: cronSafe(backoff.until),
-          })] : []),
+          })),
           ...list.jobs.map(entry), ...(list.configStatus === "ok" && !list.jobs.length ? [host.ct(ctx, "cronEmpty")] : []), host.ct(ctx, "cronUsage")].join("\n\n")); return;
       }
       const command = match![1]!.toLowerCase(), id = match![2]!.toLowerCase(), found = scheduler.getJob(id);
@@ -257,12 +259,10 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       const job = found.job;
       if (command === "show") {
         const digest = jobDigest(job);
-        const fields = ["id", "name", "enabled", "cron", "everyMinutes", "at", "timezone", "chatId", "threadId", "cwd", "mode", "model", "effort", "timeoutSeconds", "heartbeat", "prompt"] as const;
-        const definition = safeJson({ ...Object.fromEntries(fields.map(field => [field, job[field] ?? null])),
-          ...(job.preflight === undefined ? {} : { preflight: job.preflight }),
-          ...(job.contextFrom === undefined ? {} : { contextFrom: job.contextFrom }),
-          ...(job.mirrorToSession === undefined ? {} : { mirrorToSession: job.mirrorToSession }),
-        });
+        // Enabled and an explicitly disabled mirror are display-only controls;
+        // all consent fields come from exactly the object hashed by jobDigest.
+        const definition = safeJson({ ...approvalPayload(job), enabled: job.enabled,
+          ...(job.mirrorToSession === false ? { mirrorToSession: false } : {}) });
         const pending = job.pendingDelivery;
         const details = entry(job) + (job.kvKeyCount > 0 ? "\n" + host.ct(ctx, "cronKvHint", { id: job.id }) : "") +
           (!job.approved && job.preflight ? "\n" + host.ct(ctx, "cronPreflightApprovalHint") : "") +
@@ -291,7 +291,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         finally { cronShows.delete(flight); }
         const live = !flight.invalidated && !host.shutdownSignal.aborted && !host.isTopicDeleted(host.key(ctx));
         if (incidentToken && job.incident && live)
-          rememberCronIncident(incidentToken, { chatKey: host.key(ctx), messageId, jobId: job.id, signature: job.incident.signature });
+          rememberCronIncident(incidentToken, { chatKey: host.key(ctx), messageId, jobId: job.id, signature: job.incident.signature, executionDigest: job.incident.executionDigest ?? "" });
         if (pending && live) {
           for (const action of actions) {
             cronDeliveryActions.remember(action.token, { chatKey: host.key(ctx), messageId, jobId: job.id, runId: pending.runId, kind: action.kind });
@@ -366,7 +366,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       // Forged cross-chat/message callbacks never consume or edit the authentic card.
       cronApproveActions.deleteMessage(chatKey, action.messageId);
       cronDeliveryActions.deleteMessage(chatKey, action.messageId);
-      const result = action.expires <= Date.now() || !scheduler ? "stale" : scheduler.ackIncidentDetailed(action.jobId, action.signature);
+      const result = action.expires <= Date.now() || !scheduler ? "stale" : scheduler.ackIncidentDetailed(action.jobId, action.signature, action.executionDigest);
       const status = host.ct(ctx, cronIncidentReplyKey(result), { id: action.jobId });
       try { await host.editText(chatKey, action.messageId, status, { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { host.deliveryError(error); }
