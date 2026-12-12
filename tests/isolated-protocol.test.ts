@@ -133,6 +133,48 @@ for (const kind of ["codex", "claude"] as const) {
   }
 }
 
+for (const scenario of ["provider-collision", "provider-collision-missing", "provider-collision-ignored", "provider-collision-wrong-id"]) {
+  test(`Pi ${scenario}: a joined display value cannot prove the approved provider/model pair`, async t => {
+    const h = fixture(t, "pi", scenario);
+    const { scheduler, view, idle } = cron(t, h, "", { model: "alpha/beta/model" });
+    assert.equal(scheduler.approveJob("daily", jobDigest(view())).kind, "ok");
+    assert.equal(view().approvedTarget, "pi:alpha");
+    scheduler.tick(); await idle();
+    const rows = h.main.rows(), changes = rows.filter(r => r.type === "set_model");
+    const prompt = rows.findIndex(r => r.type === "prompt");
+    if (scenario === "provider-collision-missing") {
+      assert.equal(changes.length, 0);
+      assert.equal(view().incident?.signature, "agent:unsupported_model");
+    } else {
+      assert.deepEqual(changes.map(r => [r.provider, r.modelId]), [["alpha", "beta/model"]]);
+      const refresh = rows.findIndex((r, i) => i > rows.indexOf(changes[0]) && r.type === "get_state");
+      assert.ok(refresh > 0);
+      if (scenario === "provider-collision") {
+        assert.ok(prompt > refresh);
+        assert.equal(view().lastExecStatus, "ok");
+        assert.equal(view().lastTarget, "pi:alpha");
+        return;
+      }
+      assert.equal(view().incident?.signature, scenario === "provider-collision-wrong-id" ? "agent:unsupported_model" : "agent:provider_unavailable");
+    }
+    assert.equal(prompt, -1);
+    assert.equal(view().lastTarget, undefined);
+    assert.deepEqual(scheduler.quotaBackoffs(), []);
+  });
+}
+
+test("Pi manual native provider alpha/beta cannot send a prompt or charge pi:alpha", async t => {
+  const h = fixture(t, "pi", "provider-collision-manual"), { scheduler, view, idle } = cron(t, h);
+  assert.equal(scheduler.triggerJob("daily"), "started"); await idle();
+  assert.equal(view().lastTarget, undefined);
+  assert.equal(scheduler.getQuotaBackoff("pi:alpha"), undefined);
+  assert.deepEqual(scheduler.quotaBackoffs(), []);
+  assert.equal(view().incident?.signature, "agent:provider_unavailable");
+  const rows = h.main.rows();
+  assert.ok(rows.some(r => r.type === "get_state"));
+  assert.ok(!rows.some(r => r.type === "set_model" || r.type === "prompt"));
+});
+
 test("Pi native default is manual-only and actual get_state provider owns the failure and backoff", async t => {
   const h = fixture(t, "pi", "quota"), { scheduler, view, idle } = cron(t, h, "");
   assert.equal(scheduler.approveJob("daily", jobDigest(view())).kind, "invalid");

@@ -24,6 +24,7 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
       const promise = new Promise<PromptResult>((resolve, reject) => prompts.push({ id, text: String(content), resolve, reject }));
       options?.onSent?.(); return { rpcId: prompts.length, promise };
     }, ...(capabilities?.kind === "pi" ? {
+      getModelSnapshot: () => ({ current: { provider: "test", id: "model" }, available: [] }),
       steer: async (_id: string, text: unknown) => { steers.push(String(text)); return { status: "delivered" as const, disposition: "queued" as const }; },
       compact: async (_id: string, instructions?: string) => { compacts.push(instructions ?? ""); return { tokensBefore: 100 }; },
     } : {}),

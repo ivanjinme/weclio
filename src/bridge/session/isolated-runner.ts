@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { classifyExecutorFailureForBackend } from "../../backend/quirks.js";
 import {
   BackendRpcError as AcpRpcError, capabilitiesFor, sessionSchema,
-  type AcpConfigOption, type CompatibleAgentBackend,
+  type AcpConfigOption, type CompatibleAgentBackend, type NativeModel,
 } from "../../backend/types.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
@@ -18,7 +18,7 @@ import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-gu
 import { MAX_TURN_TEXT_CHARS, turnText, type TurnTracker } from "./turn-tracker.js";
 import type { PermissionPolicy } from "../../backend/permission-policy.js";
 import { clientKey, type ClientLease } from "./client-lease.js";
-import { piModelProvider, resolveExecutionIdentity, resolveExecutionTarget, TargetError,
+import { isPiProvider, resolveExecutionIdentity, resolveExecutionTarget, TargetError,
   type ExecutionIdentity, type ExecutionMode, type ExecutionSelection, type ExecutionTarget } from "./execution-target.js";
 
 export interface IsolatedTaskOptions extends ExecutionSelection {
@@ -349,12 +349,25 @@ export class IsolatedRunner {
         this.isolated.set(this.isolatedKey(client, sessionId), run);
         if (side) side.info.sessionId = sessionId;
         let configOptions = session.configOptions;
+        // Only the requested Wanda target uses provider/id syntax. Pi's native
+        // provider and model ID must match separately, even when labels collide.
+        const piModelId = caps.kind === "pi" && target.provider ? target.model?.slice(target.provider.length + 1) : undefined;
+        const matchesPiTarget = (model?: NativeModel) => !!model && model.provider === target.provider && model.id === piModelId;
         // A model change replaces the effort menu (and may reset the effort).
         // Validate the fresh snapshot after each RPC, never just the requested value.
         for (const [id, value, strict] of [["model", target.model, target.explicitModel],
           ["thought_level", target.effort, target.explicitEffort], ["mode", approvalMode, false]] as const) {
           check();
           if (!value) continue;
+          if (caps.kind === "pi" && id === "model") {
+            const snapshot = client.getModelSnapshot?.(sessionId);
+            if (!snapshot?.available.some(matchesPiTarget)) {
+              if (strict) throw new TargetError("unsupported_model");
+            } else if (!matchesPiTarget(snapshot.current)) {
+              configOptions = await client.setConfigOption(sessionId, id, value, rpcOptions); check();
+            }
+            continue;
+          }
           const option = configOptions.find(o => o.id === id);
           const desired = side?.kind === "btw" && id === "mode" && option && !option.options.some(o => o.value === "plan") ? "default" : value;
           if (!option?.options.some(o => o.value === desired)) {
@@ -371,15 +384,15 @@ export class IsolatedRunner {
         if (side?.kind === "bg" && approvalMode && (options.backend || options.provider || approvalMode === "plan") &&
             configOptions.find(o => o.id === "mode")?.currentValue !== approvalMode)
           throw new Error("background_mode_unavailable");
-        // A Pi model preference may degrade, but not across an approved provider boundary.
-        const currentModel = configOptions.find(o => o.id === "model")?.currentValue;
-        if (target.explicitModel && currentModel !== target.model)
+        if (caps.kind === "pi") {
+          // Model and effort RPCs refresh get_state. Never authorize from the requested value or set_model ack.
+          const observed = client.getModelSnapshot?.(sessionId).current;
+          if (!observed || !isPiProvider(observed.provider) || (!side && target.provider && observed.provider !== target.provider))
+            throw new TargetError("provider_unavailable");
+          if (target.explicitModel && !matchesPiTarget(observed)) throw new TargetError("unsupported_model");
+          piProvider = observed.provider;
+        } else if (target.explicitModel && configOptions.find(o => o.id === "model")?.currentValue !== target.model)
           throw new TargetError("unsupported_model");
-        if (caps.kind === "pi" && !side) {
-          const observed = piModelProvider(currentModel);
-          if (target.provider && observed !== target.provider) throw new TargetError("provider_unavailable");
-          piProvider = observed;
-        }
         if (target.explicitEffort && configOptions.find(o => o.id === "thought_level")?.currentValue !== target.effort)
           throw new TargetError("unsupported_effort");
         const instructions = buildSessionInstructions({ ...this.host.memoryOptions(), sessionCwd: cwd, indexLocalSkills: caps.kind === "claude", contextOnly: side?.kind === "btw" }).text;

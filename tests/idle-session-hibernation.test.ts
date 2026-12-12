@@ -27,6 +27,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
   const requests: Array<ReturnType<typeof deferred<PromptResult>>> = [];
   const client: AgentBackend & Required<Pick<AgentBackend, "getSessionStats">> = {
     capabilities: kind === "pi" ? PI_CAPABILITIES : AGY_CAPABILITIES,
+    getModelSnapshot: () => ({ current: { provider: "test", id: "default" }, available: [] }),
     ensureConnected: async () => {},
     newSession: async () => ({ sessionId: `s-${++created}`, configOptions: options() }),
     resumeSession: async id => { resumed.push(id); return { sessionId: id, configOptions: options() }; },

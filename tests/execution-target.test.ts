@@ -25,6 +25,8 @@ function backend(kind: AgentBackendKind) {
   let subscriptions = 0;
   const subscribe = () => { subscriptions++; return () => { subscriptions--; }; };
   const model = kind === "pi" ? "small/local" : "local";
+  const native = { provider: "small", id: "local" };
+  let current = { provider: "old", id: "old" };
   let menu = [option("model", "old", "old", model), option("thought_level", "high", "high")];
   const client: AgentBackend = {
     capabilities: capabilitiesFor(kind), ensureConnected: async () => {},
@@ -34,7 +36,9 @@ function backend(kind: AgentBackendKind) {
       return { sessionId: "same", configOptions: menu };
     },
     listSessions: async () => [], resumeSession: async () => assert.fail(), forceReset: async () => assert.fail(),
+    getModelSnapshot: () => ({ current, available: [native] }),
     setConfigOption: async (_id, key, value) => {
+      if (key === "model" && value === model) current = native;
       calls.push(`${key}:${value}`);
       const mode = menu.find(o => o.id === "mode");
       if (key === "model") menu = [option(key, value, value), option("thought_level", "", "low")];

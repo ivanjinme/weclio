@@ -17,10 +17,15 @@ export class TargetError extends Error {
   constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable" | "backend_unavailable") { super(kind); }
 }
 
+export function isPiProvider(provider?: string): provider is string {
+  return typeof provider === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(provider);
+}
+
+// Parse Wanda configuration only, never a display value returned by a client.
 export function piModelProvider(model?: string): string | undefined {
   if (!model) return undefined;
-  const prefix = model.match(/^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})\//)?.[1];
-  return prefix && model.slice(prefix.length + 1).trim() ? prefix : undefined;
+  const slash = model.indexOf("/"), prefix = model.slice(0, slash);
+  return slash > 0 && isPiProvider(prefix) && model.slice(slash + 1).trim() ? prefix : undefined;
 }
 
 // A provider is an execution identity, never a credential or arbitrary env override.
@@ -38,7 +43,7 @@ export function resolveExecutionIdentity(input: ExecutionSelection, fallback: Ag
       provider = prefix;
     } else if (provider && model) model = `${provider}/${model}`;
     if (model !== undefined && (model.length > 120 || !provider || !model.slice(provider.length + 1).trim())) throw new TargetError("unsupported_model");
-    if (provider !== undefined && (!model || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(provider))) throw new TargetError("provider_unavailable");
+    if (provider !== undefined && (!model || !isPiProvider(provider))) throw new TargetError("provider_unavailable");
   } else if (provider !== undefined && provider !== "subscription" && !(backend === "agy" && provider === "gemini_api")) {
     throw new TargetError("provider_unavailable");
   }

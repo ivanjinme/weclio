@@ -36,6 +36,7 @@ function backend() {
   ];
   const client: AgentBackend & Required<Pick<AgentBackend, "getSessionStats">> = {
     capabilities: PI_CAPABILITIES, connected: true,
+    getModelSnapshot: () => ({ current: { provider: "test", id: "model" }, available: [] }),
     ensureConnected: async () => { connections++; },
     newSession: async (_cwd, opts) => {
       created.push(opts); const sessionId = "pi-" + created.length, configOptions = options();

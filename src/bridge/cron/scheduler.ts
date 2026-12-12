@@ -271,7 +271,9 @@ export class CronScheduler {
     const start = this.now().getTime();
     let result: IsolatedTaskResult, preflightPatch: CronKvPatch | undefined, agentRan = false;
     const digest = jobDigest(job);
-    let key = quotaKey(job);
+    const plannedKey = quotaKey(job);
+    // A Pi approval identifies intent, not proof that the native session reached it.
+    let key = job.backend === "pi" ? undefined : plannedKey;
     let agentQuotaGeneration: number | undefined;
     let preflightFailed = false;
     const kv = this.kv.get(job.id), upstreamContexts = this.outputs.getMany(job.contextFrom ?? []);
@@ -303,16 +305,20 @@ export class CronScheduler {
         agentRan = true;
         // A native Pi manual run learns its lane only after opening. Retain the
         // start generation so its success cannot clear a newer concurrent backoff.
-        const generations = key ? undefined : new Map(this.quotaGeneration);
-        if (key) agentQuotaGeneration = this.quotaGeneration.get(key);
+        const generations = plannedKey ? undefined : new Map(this.quotaGeneration);
+        if (plannedKey) agentQuotaGeneration = this.quotaGeneration.get(plannedKey);
         const approvedFull = !!job.approvalScope && this.approved(job, this.state.get(job.id), digest);
         result = await this.manager.runIsolatedTask({ ...job, approvedFull,
           borrowSubscription: job.backend === this.subscription && !(job.backend === "agy" && job.provider === "gemini_api"),
           source: run.source, now: this.now(),
           signal: controller.signal, kv: agentKv, preflightContext, upstreamContexts });
-        if (!key && run.source === "manual" && job.backend === "pi" && result.piProvider) {
-          key = quotaKey({ backend: "pi", provider: result.piProvider });
-          if (key) agentQuotaGeneration = generations?.get(key);
+        if (job.backend === "pi") {
+          const observed = quotaKey({ backend: "pi", provider: result.piProvider });
+          if (plannedKey === observed) key = observed;
+          else if (!plannedKey && run.source === "manual" && observed) {
+            key = observed;
+            agentQuotaGeneration = generations?.get(key);
+          }
         }
       }
     } catch {

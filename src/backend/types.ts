@@ -180,6 +180,7 @@ export interface SessionOpenOptions extends AcpCallOptions {
   deferEffort?: boolean;
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
+export type NativeModel = Readonly<{ provider: string; id: string }>;
 export interface AgentBackend {
   readonly capabilities: BackendCapabilities;
   readonly pid?: number; readonly connected?: boolean;
@@ -190,6 +191,8 @@ export interface AgentBackend {
   loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
   listSessions(cwd?: string): Promise<SessionInfo[]>;
+  /** Latest native state and menu; select labels need not uniquely identify a model. */
+  getModelSnapshot?(sessionId: string): { current?: NativeModel; available: readonly NativeModel[] };
   setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]>;
   prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> };
   steer?(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): Promise<SteerResult>;

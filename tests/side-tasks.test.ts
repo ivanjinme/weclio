@@ -34,15 +34,23 @@ for (const kind of ["agy", "pi"] as const) {
   });
   test(`${kind}: background inherits model/effort/mode and read-only brain auto-approval`, async t => {
     const h = busySetup(t, kind);
-    h.store.set("1", { defaultCwd: h.cwd, preferredModel: "model-x", preferredEffort: "high", preferredMode: "accept-edits", updatedAt: new Date().toISOString() });
-    const configOptions = [["model", "model-x"], ["thought_level", "high"], ["mode", "accept-edits"]].map(([id, value]) => ({
+    const model = kind === "pi" ? "test/model-x" : "model-x";
+    h.store.set("1", { defaultCwd: h.cwd, preferredModel: model, preferredEffort: "high", preferredMode: "accept-edits", updatedAt: new Date().toISOString() });
+    const configOptions = [["model", model], ["thought_level", "high"], ["mode", "accept-edits"]].map(([id, value]) => ({
       id: id!, name: id!, type: "select" as const, currentValue: "default", options: [{ value: value!, name: value! }],
     }));
     t.mock.method(h.client, "newSession", async () => ({ sessionId: "bg-config", configOptions }));
     const configs: Array<[string, string]> = [];
-    t.mock.method(h.client, "setConfigOption", async (_session: string, id: string, value: string) => { configs.push([id, value]); return configOptions; });
+    const desired = { provider: "test", id: "model-x" };
+    let current = { provider: "test", id: "default" };
+    if (kind === "pi") h.client.getModelSnapshot = () => ({ current, available: [desired] });
+    t.mock.method(h.client, "setConfigOption", async (_session: string, id: string, value: string) => {
+      configs.push([id, value]);
+      if (id === "model" && value === model) current = desired;
+      return configOptions;
+    });
     h.manager.startBackgroundTask("1", "task"); await until(() => h.prompts.length === 1);
-    assert.deepEqual(configs, [["model", "model-x"], ["thought_level", "high"], ["mode", "accept-edits"]]);
+    assert.deepEqual(configs, [["model", model], ["thought_level", "high"], ["mode", "accept-edits"]]);
     h.permission({ ...permission("bg-config", 50), toolCall: { name: "call_mcp_tool", kind: "execute", title: "MCP Tool memory_read",
       rawInput: { ServerName: "wanda-brain", ToolName: "memory_read", Arguments: {} } } });
     assert.deepEqual(h.permissions[0], { id: 50, outcome: { outcome: "selected", optionId: "yes" } });

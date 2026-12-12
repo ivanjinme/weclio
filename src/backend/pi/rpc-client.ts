@@ -372,6 +372,12 @@ export class PiRpcClient implements AgentBackend {
     if (typeof used === "number" && Number.isFinite(used) && used >= 0 && typeof size === "number" && Number.isFinite(size) && size > 0)
       this.emit(p, { sessionUpdate: "usage_update", used, size });
   }
+  getModelSnapshot(sessionId: string) {
+    const p = this.get(sessionId), current = p.state?.model;
+    // Preserve both RPC fields. Either may contain '/', so config() is for display only.
+    return { current: current && { provider: current.provider, id: current.id },
+      available: p.models.map(({ provider, id }) => ({ provider, id })) };
+  }
   private config(p: ProcessSession): AcpConfigOption[] {
     return [{ id: "model", name: "Model", type: "select", currentValue: p.state?.model ? `${p.state.model.provider}/${p.state.model.id}` : "",
       options: p.models.map(m => ({ value: `${m.provider}/${m.id}`, name: `${m.name} (${m.provider})` })) },

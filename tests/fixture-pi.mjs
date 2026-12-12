@@ -14,9 +14,11 @@ const output = frame => process.stdout.write(JSON.stringify(frame) + "\n");
 const response = (req, data) => output({ type: "response", id: req.id, command: req.type, success: true, ...(data === undefined ? {} : { data }) });
 const error = (req, message = "429 secret=FAKE_PRIVATE_BODY") => output({ type: "response", id: req.id, command: req.type, success: false, error: message });
 let active = false, thinking = args.includes("--thinking") ? flag("--thinking") : "medium";
-let model = { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
+const collision = mode.startsWith("provider-collision");
+let model = collision ? { provider: "alpha/beta", id: "model", name: "Native default" } : { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
 let used = 1200, pendingUi = new Set(), worker;
 const models = [model, { provider: "provider-b", id: "two", name: "Model Two", contextWindow: 20000 }];
+if (collision && mode !== "provider-collision-missing") models.push({ provider: "alpha", id: "beta/model", name: "Approved" });
 const delta = (text, type = "text_delta") => output({ type: "message_update", assistantMessageEvent: { type, delta: text } });
 function settled(aborted = false) { active = false; output({ type: "agent_settled", aborted }); }
 function reply(req) {
@@ -34,6 +36,11 @@ function reply(req) {
   if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
   if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
   if (req.type === "set_model" && mode === "ignore-model") return response(req, model);
+  if (req.type === "set_model" && (mode === "provider-collision-ignored" || mode === "provider-collision-wrong-id")) {
+    // Successful ack for the requested pair, but get_state still disagrees.
+    if (mode === "provider-collision-wrong-id") model = { ...model, provider: "alpha" };
+    return response(req, models.find(m => m.provider === req.provider && m.id === req.modelId));
+  }
   if (req.type === "set_model") { model = models.find(m => m.provider === req.provider && m.id === req.modelId) ?? model; return response(req, model); }
   if (req.type === "set_thinking_level") { thinking = req.level; return response(req); }
   if (req.type === "get_session_stats") {
@@ -60,7 +67,7 @@ function reply(req) {
   const text = req.message;
   if (text.startsWith("/wanda-internal-mode ")) return mode === "bad-mode-ack" ? response(req, { disposition: "started" }) : response(req, { disposition: "handled" });
   if (text.startsWith("error:")) return error(req, text.slice(6));
-  if (text === "reject" || mode === "quota") return error(req);
+  if (text === "reject" || mode === "quota" || mode === "provider-collision-manual") return error(req);
   if (text === "exit-before-ack") return process.exit(2);
   if (text === "hang-ack") return;
   if (text === "invalid") { process.stdout.write("{broken}\n"); return; }
