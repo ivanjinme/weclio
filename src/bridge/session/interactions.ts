@@ -59,6 +59,7 @@ export interface InteractionHost {
   config(): { mcpEnabled?: boolean; historyArchiveEnabled?: boolean; knowledgeRoot?: string };
   runtime(chatKey: string): InteractionRuntimeView;
   findSession(sessionId: string): [string, InteractionRuntimeView] | undefined;
+  isFrontendClient(client: CompatibleAgentBackend): boolean;
   isolatedRun(client: CompatibleAgentBackend, sessionId: string): IsolatedRun | undefined;
   busy(r: InteractionRuntimeView): boolean;
   resetIdle(chatKey: string): void;
@@ -80,6 +81,8 @@ export interface InteractionHost {
 }
 
 export class InteractionCoordinator {
+  // Never put a client (and its credentials) onto a Telegram event/card.
+  private approvalOwners = new WeakMap<PendingApproval, CompatibleAgentBackend>();
   readonly approvals = new Map<string, PendingApproval>();
   readonly questions = new Map<string, PendingQuestion>();
 
@@ -91,12 +94,13 @@ export class InteractionCoordinator {
   }
 
   /** A native cancellation retires just this card, without replying to the withdrawn request. */
-  withdraw(id: string, rpcId: PermissionRequest["rpcId"]): void {
-    for (const [token, approval] of this.approvals) if (approval.sessionId === id && approval.request.rpcId === rpcId) {
+  withdraw(id: string, rpcId: PermissionRequest["rpcId"], client: CompatibleAgentBackend): void {
+    for (const [token, approval] of this.approvals) if (this.approvalOwners.get(approval) === client && approval.sessionId === id && approval.request.rpcId === rpcId) {
       this.approvals.delete(token); approval.status = { code: "cancelled" };
       if (!approval.bgTaskId) this.host.runtime(approval.chatId).tracker.activeTurn?.pendingApprovals.delete(token);
       this.host.emit({ kind: "approval-end", chatKey: approval.chatId, approval });
     }
+    if (!this.host.isFrontendClient(client)) return;
     for (const [token, question] of this.questions) if (question.sessionId === id && question.request.rpcId === rpcId) {
       this.questions.delete(token); question.status = { code: "cancelled" };
       this.host.runtime(question.chatId).tracker.activeTurn?.pendingQuestions.delete(token);
@@ -217,7 +221,7 @@ export class InteractionCoordinator {
 
   handlePermission(req: PermissionRequest, client = this.host.client()): void {
     const isolated = this.host.isolatedRun(client, req.sessionId);
-    const match = client === this.host.client() && !isolated ? this.host.findSession(req.sessionId) : undefined;
+    const match = this.host.isFrontendClient(client) && !isolated ? this.host.findSession(req.sessionId) : undefined;
     if (isolated && !isolated.active) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }
     if (isolated && !isolated.bgTaskId) {
       const option = isolated.readOnly ? this.autoApproveReadOnlyBrainOption(req) : isolated.autoApprovePermissions
@@ -237,7 +241,7 @@ export class InteractionCoordinator {
     }
     let onceOnly = false;
     let sessionGrantKey: string | undefined;
-    if (this.host.backendCapabilities().acpPermissionPolicy) {
+    if ((isolated?.lease.capabilities ?? this.host.backendCapabilities()).acpPermissionPolicy) {
       const cfg = this.host.config();
       const classification = classifyAcpPermissionToolCall(req.toolCall as Record<string, unknown>);
       const currentMode = isolated?.bgTaskId ? isolated.approvalMode : (r?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode);
@@ -250,7 +254,7 @@ export class InteractionCoordinator {
         return;
       }
       const allowOnce = this.singleAllowOnceOption(req);
-      const relaxedAllowed = this.host.permissionPolicy() === "relaxed" && !classification.sensitive && classification.relaxedAutoApprove
+      const relaxedAllowed = (isolated?.target.permissionPolicy ?? this.host.permissionPolicy()) === "relaxed" && !classification.sensitive && classification.relaxedAutoApprove
         && (classification.reason !== "brain_memory_write" || cfg.mcpEnabled !== false)
         && (classification.reason !== "brain_knowledge_capture" || (cfg.mcpEnabled !== false && !!cfg.knowledgeRoot))
         && (!inPlanMode || classification.readOnlySafe);
@@ -283,6 +287,7 @@ export class InteractionCoordinator {
       ...(r ? { modeRevision: r.modeRevision, sessionEpoch: r.sessionEpoch, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
       text: formatApprovalText(req.toolCall),
     };
+    this.approvalOwners.set(approval, client);
     this.approvals.set(token, approval);
     if (r) { r.tracker.activeTurn!.pendingApprovals.add(token); this.host.watchSetBusy(req.sessionId, true); }
     this.host.emit({ kind: "approval", chatKey, approval });
@@ -295,7 +300,8 @@ export class InteractionCoordinator {
     if (approval.onceOnly && option.kind === "allow_always") return false;
     // Reject ambiguous optionIds shared across multiple options (e.g. colliding allow_once + allow_always).
     if (approval.request.options.filter(o => o.optionId === option.optionId).length !== 1) return false;
-    const client = this.host.client();
+    const client = this.approvalOwners.get(approval);
+    if (!client || (!approval.bgTaskId && !this.host.isFrontendClient(client))) return false;
     const isolated = approval.bgTaskId ? this.host.isolatedRun(client, approval.sessionId) : undefined;
     if (approval.bgTaskId && (!isolated?.active || isolated.bgTaskId !== approval.bgTaskId)) return false;
     const r = !approval.bgTaskId ? this.host.runtime(chatKey) : undefined;
@@ -317,7 +323,7 @@ export class InteractionCoordinator {
     }
     let triggerCircuitBreak = false;
     let triggerBgCircuitBreak = false;
-    if (this.host.backendCapabilities().acpPermissionPolicy) {
+    if ((isolated?.lease.capabilities ?? this.host.backendCapabilities()).acpPermissionPolicy) {
       if (r) {
         if (!rejected) r.consecutivePermissionDenies = 0;
         else if (++r.consecutivePermissionDenies >= CONSECUTIVE_DENY_LIMIT) {
@@ -341,7 +347,7 @@ export class InteractionCoordinator {
         r.tracker.activeTurn.cancelSource ??= "permission";
     }
     this.host.emit({ kind: "approval-end", chatKey, approval });
-    await (isolated?.client ?? client).respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
+    await client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
     if (triggerCircuitBreak && r) {
       const turn: ActiveTurn | undefined = r.tracker.activeTurn;
       if (turn && !turn.canceling && turn.sessionId === approval.sessionId
@@ -389,7 +395,7 @@ export class InteractionCoordinator {
       this.approvals.delete(token);
       if (!bgTaskId) this.host.runtime(chatKey).tracker.activeTurn?.pendingApprovals.delete(token);
       approval.status = status;
-      if (respond) void this.host.client().respondPermission(approval.request.rpcId, { outcome: "cancelled" }).catch(() => {});
+      if (respond) void this.approvalOwners.get(approval)?.respondPermission(approval.request.rpcId, { outcome: "cancelled" }).catch(() => {});
       this.host.emit({ kind: "approval-end", chatKey, approval });
     }
   }

@@ -153,7 +153,9 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   const client = createSessionClient(kind, config, routing, launch.env);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
   const manager = new SessionManager(client, store, config, client.capabilities.providerFallback && config.geminiFallbackApiKey
-    ? () => createSessionClient(kind, config, routing, launch.env, "gemini_api") : undefined);
+    ? () => createSessionClient(kind, config, routing, launch.env, "gemini_api") : undefined,
+    target => createSessionClient(target.backend, config, routing, launch.env,
+      target.backend === "agy" && target.provider === "gemini_api" ? "gemini_api" : "subscription"));
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,

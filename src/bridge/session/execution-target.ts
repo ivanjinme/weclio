@@ -1,0 +1,53 @@
+import { isAgentBackendKind, type AgentBackendKind, type BackendCapabilities } from "../../backend/types.js";
+import type { PermissionPolicy } from "../../backend/permission-policy.js";
+
+export interface ExecutionSelection {
+  backend?: AgentBackendKind;
+  provider?: string;
+  model?: string;
+  effort?: string;
+}
+export type ExecutionMode = "full" | "auto" | "accept-edits" | "default" | "plan";
+export type ExecutionIdentity = Readonly<{ backend: AgentBackendKind; provider: string; model?: string }>;
+export type ExecutionTarget = ExecutionIdentity & Readonly<{
+  effort?: string; explicitModel: boolean; explicitEffort: boolean;
+  approvalMode?: string; approvedFull: boolean; autoApprovePermissions: boolean; permissionPolicy: PermissionPolicy;
+}>;
+export class TargetError extends Error {
+  constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable" | "backend_unavailable") { super(kind); }
+}
+
+// A provider is an execution identity, never a credential or arbitrary env override.
+// Pi selects it through its native provider/model option, not a separate RPC.
+export function resolveExecutionIdentity(input: ExecutionSelection, fallback: AgentBackendKind): ExecutionIdentity {
+  const backend = input.backend ?? fallback;
+  if (!isAgentBackendKind(backend)) throw new TargetError("backend_unavailable");
+  let { model, provider } = input;
+  if (model !== undefined && (!model.trim() || model.length > 120)) throw new TargetError("unsupported_model");
+  if (input.effort !== undefined && (!input.effort.trim() || input.effort.length > 64)) throw new TargetError("unsupported_effort");
+  if (backend === "pi") {
+    if (model?.includes("/")) {
+      const prefix = model.slice(0, model.indexOf("/"));
+      if (provider !== undefined && provider !== prefix) throw new TargetError("provider_unavailable");
+      provider = prefix;
+    } else if (provider && model) model = `${provider}/${model}`;
+    if (model !== undefined && (!provider || !model.slice(provider.length + 1))) throw new TargetError("unsupported_model");
+    if (provider !== undefined && (!model || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(provider))) throw new TargetError("provider_unavailable");
+  } else if (provider !== undefined && provider !== "subscription" && !(backend === "agy" && provider === "gemini_api")) {
+    throw new TargetError("provider_unavailable");
+  }
+  return Object.freeze({ backend, provider: provider ?? "subscription", model });
+}
+
+export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readonly<BackendCapabilities>,
+  input: ExecutionSelection & { mode?: ExecutionMode; approvedFull?: boolean }, permissionPolicy: PermissionPolicy,
+  side?: { model?: string; effort?: string }): ExecutionTarget {
+  if (caps.kind !== identity.backend) throw new TargetError("backend_unavailable");
+  const guarded = !side && caps.requiresApprovedFull;
+  const approvedFull = !side && input.mode === "full" && (!guarded || input.approvedFull === true);
+  const approvalMode = approvedFull ? "auto" : guarded ? "plan" : input.mode;
+  return Object.freeze({ ...identity, model: identity.model ?? side?.model, effort: input.effort ?? side?.effort,
+    explicitModel: input.model !== undefined, explicitEffort: input.effort !== undefined,
+    permissionPolicy, approvalMode, approvedFull,
+    autoApprovePermissions: approvedFull || (!side && !guarded && caps.autoApproveIsolatedAutoMode && approvalMode === "auto") });
+}

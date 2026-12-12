@@ -32,6 +32,8 @@ import { snapshotBotSkills, formatSkillDeltaNotice } from "../skills/skills.js";
 import { Recovery, type RecoveryOptions } from "./recovery.js";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "./async-output.js";
 import { InteractionCoordinator } from "./interactions.js";
+import { ClientLease, type IsolatedClientFactory } from "./client-lease.js";
+import { TargetError, type ExecutionIdentity, type ExecutionSelection } from "./execution-target.js";
 import { IsolatedRunner, type BackgroundTaskInfo, type IsolatedRun, type IsolatedTaskOptions, type IsolatedTaskResult } from "./isolated-runner.js";
 import { SessionLifecycle } from "./lifecycle.js";
 import { SessionTaskQueue } from "./task-queue.js";
@@ -96,7 +98,7 @@ export class SessionManager {
   private openingSessions = 0;
   private earlyMetadata = new Map<string, Map<string, SessionUpdate>>();
   private listeners = new Set<(event: BridgeEvent) => void>();
-  private clientSubscriptions = new Map<CompatibleAgentBackend, Array<() => void>>();
+  private leases = new WeakMap<CompatibleAgentBackend, ClientLease>();
   private watch: Watch;
   private recovery: Recovery;
   private asyncOutput: AsyncOutputBuffer;
@@ -115,18 +117,23 @@ export class SessionManager {
   private getApiClient(): CompatibleAgentBackend {
     if (!this.apiClient) {
       if (!this.apiClientFactory || !this.config.geminiFallbackApiKey) throw new UiError(UiErrorCode.ProviderUnavailable);
-      this.apiClient = this.apiClientFactory();
-      this.apiClient.configureBrain?.(this.config);
-      this.attachClient(this.apiClient);
+      this.apiClient = this.attachClient(this.apiClientFactory()).client;
     }
     return this.apiClient;
   }
   private async disposeApiClient(): Promise<void> {
     const client = this.apiClient;
     if (!client) return;
-    for (const unsubscribe of this.clientSubscriptions.get(client) ?? []) unsubscribe();
-    this.clientSubscriptions.delete(client);
-    try { await client.dispose(); } finally { this.apiClient = undefined; }
+    this.apiClient = undefined;
+    await this.leases.get(client)!.release();
+  }
+  private acquireTaskClient(identity: ExecutionIdentity, dedicated: boolean, side: boolean): ClientLease {
+    if (!dedicated) return this.leases.get(side ? this.client : this.subscriptionClient)!.retain();
+    const api = identity.backend === "agy" && identity.provider === "gemini_api";
+    if (api && !this.config.geminiFallbackApiKey) throw new TargetError("provider_unavailable");
+    if (this.isolatedClientFactory) return this.attachClient(this.isolatedClientFactory(identity));
+    if (api && this.apiClientFactory) return this.attachClient(this.apiClientFactory());
+    throw new TargetError("backend_unavailable");
   }
   activeProvider(): FrontendProvider { return this.provider; }
   backendKind(): AgentBackendKind { return this.backendCapabilities().kind; }
@@ -134,7 +141,8 @@ export class SessionManager {
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
     private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
-    private apiClientFactory?: () => CompatibleAgentBackend) {
+    private apiClientFactory?: () => CompatibleAgentBackend,
+    private isolatedClientFactory?: IsolatedClientFactory) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
     this.provider = store.activeProvider();
@@ -142,7 +150,6 @@ export class SessionManager {
       this.provider = "subscription"; store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
     }
     this.sessionInstructionsEnabled = config.sessionInstructions ?? true;
-    subscriptionClient.configureBrain?.(config);
     this.asyncOutput = new AsyncOutputBuffer({
       onOutput: (chatKey, sessionId, text) => {
         this.resetIdle(chatKey);
@@ -181,6 +188,7 @@ export class SessionManager {
       runtime: chatKey => this.runtime(chatKey),
       findSession: sessionId => this.findSession(sessionId),
       isolatedRun: (client, sessionId) => this.isolatedRun(client, sessionId),
+      isFrontendClient: client => this.isFrontendClient(client),
       busy: r => this.busy(r as Runtime),
       resetIdle: chatKey => this.resetIdle(chatKey),
       watchActivity: (sessionId, busy) => this.watch.activity(sessionId, busy),
@@ -196,7 +204,8 @@ export class SessionManager {
       subscriptionClient,
       client: () => this.client,
       provider: () => this.provider,
-      backendCapabilities: () => this.backendCapabilities(),
+      permissionPolicy: () => this.permissionPolicy(),
+      acquire: (identity, dedicated, side) => this.acquireTaskClient(identity, dedicated, side),
       isFrontendClient: client => this.isFrontendClient(client),
       isStopping: () => this.stopping,
       isSwitching: () => !!this.switching,
@@ -347,12 +356,17 @@ export class SessionManager {
       }
     } catch { log("tool_loop_hint_skipped"); }
   }
-  private attachClient(client: CompatibleAgentBackend): void {
-    this.clientSubscriptions.set(client, [
-      client.onSessionUpdate((id, update) => {
+  private attachClient(client: CompatibleAgentBackend): ClientLease {
+    // A factory must return a fresh instance; never dispose an existing owner's client.
+    if (this.leases.has(client)) throw new TargetError("backend_unavailable");
+    const lease = new ClientLease(client);
+    this.leases.set(client, lease);
+    try {
+      client.configureBrain?.(this.config);
+      lease.subscribe(client.onSessionUpdate((id, update) => {
         if (this.stopping || isRelayedToolUpdateForBackend(client.capabilities, update)) return;
         const isolated = this.isolatedRun(client, id);
-        const match = client === this.client && !isolated ? this.findSession(id) : undefined;
+        const match = this.isFrontendClient(client) && !isolated ? this.findSession(id) : undefined;
         if (!match) {
           const run = isolated;
           if (run) {
@@ -368,7 +382,7 @@ export class SessionManager {
             }
             return;
           }
-          if (client !== this.client) return;
+          if (!this.isFrontendClient(client)) return;
           // session/new may send metadata before its response (and before we know its id).
           if (this.openingSessions && ["usage_update", "available_commands_update"].includes(update.sessionUpdate) &&
             (this.earlyMetadata.has(id) || this.earlyMetadata.size < 32)) {
@@ -398,23 +412,27 @@ export class SessionManager {
             (update.sessionUpdate === "usage_update" && this.asyncOutput.hasPending(chatKey, id))) this.resetIdle(chatKey);
           this.asyncOutput.observe(chatKey, id, update);
         }
-      }),
-      client.onPermissionRequest(req => this.interactions.handlePermission(req, client)),
-      client.onElicitationRequest(req => {
-        if (client !== this.client || this.isolatedRun(client, req.sessionId))
+      }));
+      lease.subscribe(client.onPermissionRequest(req => this.interactions.handlePermission(req, client)));
+      lease.subscribe(client.onElicitationRequest(req => {
+        if (!this.isFrontendClient(client) || this.isolatedRun(client, req.sessionId))
           void client.respondElicitation(req.rpcId, { action: "decline" }).catch(() => {});
         else this.interactions.handleQuestion(req);
-      }),
-      ...(client.onRequestCancelled ? [client.onRequestCancelled((id, rpcId) => {
-        if (client === this.client) this.interactions.withdraw(id, rpcId);
-      })] : []),
-      client.onDisconnect((reason, sessionId) => this.backendDisconnected(client, reason, sessionId)),
-    ]);
+      }));
+      if (client.onRequestCancelled) lease.subscribe(client.onRequestCancelled((id, rpcId) => {
+        this.interactions.withdraw(id, rpcId, client);
+      }));
+      lease.subscribe(client.onDisconnect((reason, sessionId) => this.backendDisconnected(client, reason, sessionId)));
+      return lease;
+    } catch (error) {
+      void lease.release().catch(() => {});
+      throw error;
+    }
   }
   private backendDisconnected(client: CompatibleAgentBackend, reason: string, sessionId?: string): void {
     log("backend_reset");
-    this.isolatedRunner.abortForClient(client, sessionId);
-    if (client !== this.client) return;
+    this.isolatedRunner.abortForClient(client, sessionId, reason);
+    if (!this.isFrontendClient(client)) return;
     if (sessionId) { this.earlyMetadata.delete(sessionId); this.backgroundTasks.delete(sessionId); }
     else { this.earlyMetadata.clear(); this.backgroundTasks.clear(); }
     for (const [chatKey, r] of this.runtimes) {
@@ -440,8 +458,13 @@ export class SessionManager {
     if (provider === this.provider) return Promise.resolve(false);
     if (provider === "gemini_api" && (!this.config.geminiFallbackApiKey || !this.apiClientFactory))
       return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
+    // Legacy API adapters without a capabilities contract may require exclusive
+    // foreground ownership. Never retire one while a side session still borrows it.
+    const retiring = provider === "subscription" ? this.apiClient : undefined;
+    if (retiring && !retiring.capabilities && [...this.isolatedPending].some(run => run.client === retiring))
+      return Promise.reject(new UiError(UiErrorCode.TaskRunning));
     // Acquisition/configuration controls are also protected: never change clients across an await.
-    if (this.isolatedRunner.hasActiveSideRuns() || this.queues.size || this.readOnlyInFlight > 0 || [...this.runtimes.values()].some(r => r.tracker.activeTurn))
+    if (this.queues.size || this.readOnlyInFlight > 0 || [...this.runtimes.values()].some(r => r.tracker.activeTurn))
       return Promise.reject(new UiError(UiErrorCode.TaskRunning));
     const previous = this.provider, oldClient = this.client;
     const job = Promise.resolve().then(async () => {
@@ -1253,8 +1276,8 @@ export class SessionManager {
   runSideQuestion(chatKey: string, question: string): Promise<IsolatedTaskResult> {
     return this.isolatedRunner.runSideQuestion(chatKey, question);
   }
-  startBackgroundTask(chatKey: string, task: string): BackgroundTaskInfo {
-    return this.isolatedRunner.startBackgroundTask(chatKey, task);
+  startBackgroundTask(chatKey: string, task: string, selection?: ExecutionSelection): BackgroundTaskInfo {
+    return this.isolatedRunner.startBackgroundTask(chatKey, task, selection);
   }
   listBackgroundTasks(chatKey: string): BackgroundTaskInfo[] {
     return this.isolatedRunner.listBackgroundTasks(chatKey);
@@ -1278,8 +1301,6 @@ export class SessionManager {
     await this.isolatedRunner.dispose();
     await this.switching?.catch(() => {});
     this.backgroundTasks.clear();
-    await Promise.allSettled([this.subscriptionClient.dispose(), this.disposeApiClient()]);
-    for (const unsubscribes of this.clientSubscriptions.values()) for (const unsubscribe of unsubscribes) unsubscribe();
-    this.clientSubscriptions.clear();
+    await Promise.allSettled([this.leases.get(this.subscriptionClient)!.release(), this.disposeApiClient()]);
   }
 }

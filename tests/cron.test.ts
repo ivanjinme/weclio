@@ -341,7 +341,11 @@ function isolated(t: TestContext) {
     ensureConnected: async () => {}, newSession: async () => ({ sessionId: "isolated" + (++nextId), configOptions }),
     resumeSession: async () => { throw new Error("must not resume"); }, listSessions: async () => [],
     closeSession: async id => { calls.push({ kind: "close", value: id }); },
-    setConfigOption: async (_id, key, value) => { calls.push({ kind: key, value }); return configOptions; },
+    setConfigOption: async (_id, key, value) => {
+      calls.push({ kind: key, value });
+      configOptions.find(o => o.id === key)!.currentValue = value;
+      return configOptions;
+    },
     prompt: (_id, content) => { calls.push({ kind: "prompt", value: content }); return { rpcId: nextId, promise: new Promise(resolve => { finish = resolve; }) }; },
     cancel: async id => { calls.push({ kind: "cancel", value: id }); }, forceReset: async () => { throw new Error("must not reset shared backend"); }, dispose: async () => {},
     respondPermission: async (_id, outcome) => { calls.push({ kind: "permission", value: outcome }); },

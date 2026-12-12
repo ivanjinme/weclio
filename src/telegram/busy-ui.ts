@@ -1,4 +1,6 @@
 import { InlineKeyboard, type Context } from "grammy";
+import { isAgentBackendKind } from "../backend/types.js";
+import type { ExecutionSelection } from "../bridge/session/execution-target.js";
 import type { BridgeEvent } from "../bridge/session/manager.js";
 import { validateCwd } from "../config.js";
 import { UiError, UiErrorCode } from "../i18n.js";
@@ -6,6 +8,28 @@ import { redactSecrets } from "../logger.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import { renderTables, splitText } from "./formatter.js";
 import type { TelegramUiHost } from "./ui-host.js";
+
+// Only leading selection flags are interpreted. "--" preserves a literal task.
+export function parseBackgroundTask(arg: string): { task: string; selection: ExecutionSelection } | undefined {
+  const selection: ExecutionSelection = {};
+  let task = arg;
+  while (task.startsWith("--")) {
+    if (task.startsWith("-- ")) { task = task.slice(3).trimStart(); break; }
+    const match = /^--(backend|provider|model|effort)(?:=|\s+)(\S+)\s+([\s\S]+)$/.exec(task);
+    if (!match) {
+      if (/^--(?:backend|provider|model|effort)\b/.test(task) || Object.keys(selection).length) return;
+      break;
+    }
+    const key = match[1] as keyof ExecutionSelection, value = match[2]!;
+    if (Object.hasOwn(selection, key) || value.startsWith("--")) return;
+    if (key === "backend") {
+      if (!isAgentBackendKind(value)) return;
+      selection.backend = value;
+    } else selection[key] = value;
+    task = match[3]!.trimStart();
+  }
+  return task ? { task, selection } : undefined;
+}
 
 export function createBusyUi(host: TelegramUiHost) {
   const queueNotices = new Map<string, Promise<unknown>>();
@@ -56,8 +80,10 @@ export function createBusyUi(host: TelegramUiHost) {
       if (!arg || arg === "list") return showBackground(ctx);
       const cancel = /^cancel\s+(#?[a-f0-9]{4}|all)$/i.exec(arg);
       if (cancel) { await host.reply(ctx, host.ct(ctx, "bgCancelResult", { count: host.manager.cancelBackgroundTask(chatKey, cancel[1]!.toLowerCase()) })); return; }
+      const parsed = parseBackgroundTask(arg);
+      if (!parsed) return host.reply(ctx, "/bg [--backend agy|pi|codex|claude] [--provider …] [--model …] [--effort …] -- …");
       await host.ordered(chatKey, async () => {
-        const task = host.manager.startBackgroundTask(chatKey, arg);
+        const task = host.manager.startBackgroundTask(chatKey, parsed.task, parsed.selection);
         await host.reply(ctx, host.ct(ctx, "bgStarted", { id: task.id, preview: task.promptPreview }),
           new InlineKeyboard().text(host.ct(ctx, "bgCancel", { id: task.id }), "bg:c:" + task.id));
       });
@@ -98,7 +124,8 @@ export function createBusyUi(host: TelegramUiHost) {
             const header = host.tr(e.chatKey, result.status === "ok" ? "bgDone" : result.status === "cancelled" ? "bgCancelled" :
               result.status === "timeout" ? "bgTimeout" : result.errorKind === "tool_loop" ? "bgToolLoop" : "bgError", { id: task.id, seconds: Math.round(result.durationMs / 1000) });
             const { text, requests, truncated } = extractOutboundFiles(redactSecrets(result.text));
-            await formatted(e.chatKey, header + (text.trim() ? "\n\n" + text : ""));
+            const reason = result.errorKind && result.errorKind !== "tool_loop" ? " (" + result.errorKind + ")" : "";
+            await formatted(e.chatKey, header + reason + (text.trim() ? "\n\n" + text : ""));
             if (!flight.invalidated && result.status === "ok" && (requests.length || truncated)) {
               const paths = host.manager.memoryOptions();
               if (validateCwd(task.cwd, paths.allowedRoots, paths.stateFile) !== task.cwd) throw new UiError(UiErrorCode.CwdNotAllowed);

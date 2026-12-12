@@ -422,8 +422,9 @@ export class PiRpcClient implements AgentBackend {
         .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && !RESERVED.has(c.name.toLowerCase()) && c.name !== INTERNAL_MODE_COMMAND)
         .map(c => ({ name: c.name, ...(c.description ? { description: redact(c.description).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 120) } : {}) })) });
       return { sessionId: p.sessionId, configOptions: this.config(p) };
-    } catch {
+    } catch (error) {
       await this.shutdown(p).catch(() => {});
+      if (options.ephemeral && error instanceof BackendRpcError && error.authenticationRequired) throw error;
       throw new Error(sessionId ? "pi_resume_failed" : "pi_start_failed");
     }
   }

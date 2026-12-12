@@ -54,7 +54,11 @@ export class RpcAcpClient implements AgentBackend {
           protocolVersion: 1, clientInfo: { name: "wanda", version: "2.1.0" }, clientCapabilities: { elicitation: { form: {} } },
         }).promise;
         if (!z.object({ protocolVersion: z.literal(1) }).safeParse(result).success) throw new Error("protocol_mismatch");
-      } catch {
+      } catch (error) {
+        if (error instanceof AcpRpcError && error.authenticationRequired) {
+          await this.forceReset("authentication_required");
+          throw error;
+        }
         await this.forceReset("initialize_failed");
         throw new Error("ACP 初始化失败；请检查本机 agy 登录状态");
       }

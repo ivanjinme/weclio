@@ -8,7 +8,7 @@ import { MAX_FRAME_BYTES } from "../framing.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { JsonlDecoder } from "../jsonl.js";
 import { stopProcessGroup } from "../process-group.js";
-import { BackendRpcError, backendErrorKind, type AcpCallOptions } from "../types.js";
+import { BackendRpcError, type AcpCallOptions } from "../types.js";
 import { deniedInPlan, nativeMode, readTools, tools, type Mode } from "./approvals.js";
 import { frameSchema, invalid, type Frame } from "./protocol.js";
 
@@ -74,7 +74,7 @@ export class ClaudeProcess {
       const r = f.response, p = this.pending.get(r.request_id);
       if (!p && this.abandoned.delete(r.request_id)) return;
       if (!p) throw invalid();
-      if (r.subtype === "error") p.reject(new BackendRpcError(-1, backendErrorKind(r.error)));
+      if (r.subtype === "error") p.reject(BackendRpcError.from(-1, r.error));
       else p.resolve(r.response);
     });
     const fail = () => this.fail();
