@@ -8,18 +8,19 @@ type Graph = Map<string, Set<string>>;
 
 // Parse source, not dist: type-only edges still count at ownership boundaries.
 function dependencies(files: Map<string, string>) {
-  const all: Graph = new Map(), runtime: Graph = new Map();
+  const all: Graph = new Map(), runtime: Graph = new Map(), eager: Graph = new Map();
   for (const [file, text] of files) {
-    function scan(code: string, kind: ts.ScriptKind): Set<string> {
+    function scan(code: string, kind: ts.ScriptKind, staticEdges?: Set<string>): Set<string> {
       const imports = new Set<string>();
-      function edge(specifier: ts.Node | undefined) {
+      function edge(specifier: ts.Node | undefined, isStatic = false) {
         if (!specifier || !ts.isStringLiteralLike(specifier) || !specifier.text.startsWith(".")) return;
         const target = posix.join(posix.dirname(file), specifier.text.replace(/\.js$/, ".ts"));
         assert.ok(files.has(target), `Unresolved local import: ${file} -> ${target}`);
         imports.add(target);
+        if (isStatic) staticEdges?.add(target);
       }
       function visit(node: ts.Node) {
-        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) edge(node.moduleSpecifier);
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) edge(node.moduleSpecifier, true);
         else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) edge(node.argument.literal);
         else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) edge(node.arguments[0]);
         ts.forEachChild(node, visit);
@@ -32,9 +33,11 @@ function dependencies(files: Map<string, string>) {
     // exclusively in type positions. Preserve ESM and literal lazy imports.
     const js = ts.transpileModule(text, { fileName: file,
       compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext } });
-    runtime.set(file, scan(js.outputText, ts.ScriptKind.JS));
+    const staticEdges = new Set<string>();
+    runtime.set(file, scan(js.outputText, ts.ScriptKind.JS, staticEdges));
+    eager.set(file, staticEdges);
   }
-  return { all, runtime };
+  return { all, runtime, eager };
 }
 
 // Tarjan SCCs, including single-module self imports. Sort paths for actionable diffs.
@@ -115,7 +118,7 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
 
 test("src dependency boundaries and runtime file cycles", t => {
   const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(f => f.endsWith(".ts"));
-  const { all, runtime } = dependencies(new Map(files.map(file => [file.replaceAll("\\", "/"), readFileSync(`src/${file}`, "utf8")])));
+  const { all, runtime, eager } = dependencies(new Map(files.map(file => [file.replaceAll("\\", "/"), readFileSync(`src/${file}`, "utf8")])));
   const count = (g: Graph) => [...g.values()].reduce((n, edges) => n + edges.size, 0);
   t.diagnostic(`${files.length} files; ${count(runtime)} runtime edges; ${count(all)} edges and ${cycles(all).length} SCCs including types`);
   assert.deepEqual(cycles(runtime), []);
@@ -123,4 +126,9 @@ test("src dependency boundaries and runtime file cycles", t => {
   assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("telegram/"))), []);
   assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("bridge/skills/"))), []);
   assert.deepEqual(violations(all), []);
+  // --help and --version must not eagerly load command implementations, even via barrels.
+  const startup = new Set(["cli.ts"]);
+  for (const file of startup) for (const dependency of eager.get(file)!) startup.add(dependency);
+  assert.deepEqual([...startup].filter(path => path.startsWith("commands/") && path !== "commands/cli/context.ts"), []);
+  assert.ok(!startup.has("index.ts") && !startup.has("mcp/entry.ts"));
 });
