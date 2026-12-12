@@ -85,6 +85,14 @@ test("same native IDs on four clients route text, approval, disconnect and cance
   assert.deepEqual(h.main.calls, []);
 });
 
+test("an ownerless foreground card cannot authorize the currently active client", async t => {
+  const h = fixture(t);
+  h.manager["approvals"].set("stale", { token: "stale", chatId: "1", sessionId: "same", text: "", request: {
+    sessionId: "same", rpcId: 1, toolCall: { rawInput: {} }, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }] } });
+  assert.equal(await h.manager.approve("1", "stale", 0), false);
+  assert.equal(h.main.replies.length, 0);
+});
+
 test("foreground switches in both directions leave background permissions on their owner", async t => {
   const h = fixture(t), first = h.manager.startBackgroundTask("1", "subscription");
   await until(() => h.main.calls.includes("prompt")); h.main.ask();

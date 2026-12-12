@@ -300,14 +300,15 @@ export class InteractionCoordinator {
     if (approval.onceOnly && option.kind === "allow_always") return false;
     // Reject ambiguous optionIds shared across multiple options (e.g. colliding allow_once + allow_always).
     if (approval.request.options.filter(o => o.optionId === option.optionId).length !== 1) return false;
+    const r = !approval.bgTaskId ? this.host.runtime(chatKey) : undefined;
+    if (r && ((approval.modeRevision !== undefined && approval.modeRevision !== r.modeRevision)
+      || (approval.sessionEpoch !== undefined && approval.sessionEpoch !== r.sessionEpoch))) return false;
+    // A valid foreground click is activity even if its client has retired.
+    if (r) this.host.resetIdle(chatKey);
     const client = this.approvalOwners.get(approval);
     if (!client || (!approval.bgTaskId && !this.host.isFrontendClient(client))) return false;
     const isolated = approval.bgTaskId ? this.host.isolatedRun(client, approval.sessionId) : undefined;
     if (approval.bgTaskId && (!isolated?.active || isolated.bgTaskId !== approval.bgTaskId)) return false;
-    const r = !approval.bgTaskId ? this.host.runtime(chatKey) : undefined;
-    if (r && ((approval.modeRevision !== undefined && approval.modeRevision !== r.modeRevision)
-      || (approval.sessionEpoch !== undefined && approval.sessionEpoch !== r.sessionEpoch))) return false;
-    if (!approval.bgTaskId) this.host.resetIdle(chatKey);
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
     if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
     approval.status = { code: "selected", value: redact(option.name).slice(0, 100) };
@@ -374,6 +375,8 @@ export class InteractionCoordinator {
     const option = this.singleAllowOnceOption(approval.request);
     if (!option) return false;
     this.host.resetIdle(chatKey);
+    const client = this.approvalOwners.get(approval);
+    if (!client || !this.host.isFrontendClient(client)) return false;
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
     r.tracker.activeTurn?.pendingApprovals.delete(token);
     if (r.state.activeSessionId === approval.sessionId) {
@@ -385,7 +388,7 @@ export class InteractionCoordinator {
     this.host.observeBackground(approval.sessionId, approval.request.toolCall, r.tracker.activeTurn?.turnId);
     this.host.watchActivity(approval.sessionId, this.host.busy(r));
     this.host.emit({ kind: "approval-end", chatKey, approval });
-    await this.host.client().respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
+    await client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
     return true;
   }
 
