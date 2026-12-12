@@ -2,7 +2,7 @@ import type { Locale } from "../../i18n.js";
 import { escapeUnsafeDisplayText, hasUnsafeDisplayControl } from "../../core/display-safety.js";
 import { scanSkillScriptWarnings, type SkillScriptWarning } from "./supporting-files.js";
 import type { SkillLedgerKind } from "./ledger.js";
-import type { SkillLedgerEntryView, SkillProposal, SkillProposalAction } from "./proposals.js";
+import type { SkillLedgerEntryView, SkillProposal, SkillProposalAction } from "./proposal-schema.js";
 
 function proposalHasUnsafe(p: SkillProposal): boolean {
   return (p.files ?? []).some(f => [f.path, f.content, f.diffSummary, f.previousPreview].some(s => s !== undefined && hasUnsafeDisplayControl(s))) || hasUnsafeDisplayControl(p.rationale) ||

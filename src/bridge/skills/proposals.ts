@@ -1,135 +1,46 @@
-import { constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import {
+  constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync,
+  renameSync, rmdirSync, unlinkSync, writeFileSync, type Stats,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
-import { z } from "zod";
 import { canonicalPath, within } from "../../path-utils.js";
 import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
 import { isProtectedStatePath, protectedStatePaths, readFdBounded } from "../file-safety.js";
 import { closeQuietly, isMissing, PrivateStateFiles, verifyStagedFile as verifyStagedFileBase } from "../safe-io.js";
 import { cleanMemoryText, optionalMemoryStat, sameMemoryFile, scanMemory } from "../memory/memory.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
-import { canonicalReview, hash } from "../../core/canonical-hash.js";
+import { hash } from "../../core/canonical-hash.js";
 import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
 import {
   appendLedgerEntry, checkedLedgerStore, ledgerEntryHasUnsafeControl, makeSkillLedgerEntry,
   SKILL_LEDGER_FILENAME, SkillLedgerError, SkillLedgerFiles, type SkillLedgerEntry, type LedgerFileChange,
 } from "./ledger.js";
 import { buildSkillDiff } from "./proposal-format.js";
-import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, parseSkillFrontmatter, SKILL_FILENAME, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
-
+import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, SKILL_FILENAME, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
 import {
-  isValidSkillSupportingPath, supportingPathsUnique, supportingTextSafe, enumerateSkillSupportingFiles,
-  scanSkillScriptWarnings, MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES, type SkillScriptWarning,
+  inputSchema, MAX_SKILL_PROPOSALS, MAX_SKILL_PROPOSALS_BYTES, SKILL_PROPOSAL_TTL_MS, type Store,
+  type SkillLedgerEntryView, type SkillProposal, type SkillProposalAction, type SkillProposalFile,
+  type SkillProposalFileInput, type SkillProposalResult,
+} from "./proposal-schema.js";
+import {
+  SkillProposalError, fail, normalizeSkillText, makeProposalId, validateSkillContent, validateSupportingContent,
+  checkedStore, effective, skillProposalDigest, skillProposalHasUnsafeControl, scanSkillRegressionWarnings,
+} from "./proposal-validation.js";
+import {
+  isValidSkillSupportingPath, supportingPathsUnique, enumerateSkillSupportingFiles, scanSkillScriptWarnings,
+  MAX_SKILL_PROPOSAL_TOTAL_BYTES,
 } from "./supporting-files.js";
 export { SKILL_SUPPORTING_FILE_PATTERN, isValidSkillSupportingPath, scanSkillScriptWarnings,
   MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES, type SkillScriptWarning } from "./supporting-files.js";
 
 export const SKILL_PROPOSALS_FILENAME = "skill-proposals.json";
 export const SKILL_LOCK_FILENAME = "skills.lock";
-export const MAX_SKILL_PROPOSALS_BYTES = 512 * 1024;
-export const MAX_SKILL_PROPOSALS = 200;
-export const MAX_SKILL_PROPOSALS_PER_TURN = 5;
-export const SKILL_PROPOSAL_TTL_MS = 7 * 86400000;
-
-export type SkillProposalAction = "create" | "update" | "delete";
-
-const hex = z.string().regex(/^[a-f0-9]{64}$/);
-const timestamp = z.string().refine(s => Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s);
-
-const fileInputSchema = z.object({
-  path: z.string().refine(isValidSkillSupportingPath),
-  action: z.enum(["create", "update", "delete"]),
-  content: z.string().optional(),
-  executable: z.boolean().optional(),
-}).strict();
-export type SkillProposalFileInput = z.infer<typeof fileInputSchema>;
-const proposalFileSchema = fileInputSchema.extend({
-  baseHash: z.union([hex, z.literal("missing")]),
-  baseExecutable: z.boolean().optional(),
-  previousPreview: z.string().optional(),
-  diffSummary: z.string().optional(),
-  warnings: z.array(z.enum(["pipe_to_shell", "destructive_rm", "privilege_escalation", "dynamic_eval", "network_access", "sensitive_path", "core_config_write"])).optional(),
-}).strict();
-export type SkillProposalFile = z.infer<typeof proposalFileSchema>;
-
-const proposalSchema = z.object({
-  proposalId: hex,
-  name: z.string().regex(SKILL_NAME_PATTERN),
-  action: z.enum(["create", "update", "delete"]),
-  rationale: z.string().min(1).max(1000),
-  content: z.string().optional(),
-  diffSummary: z.string().max(MAX_SKILL_PROPOSALS_BYTES).optional(),
-  previousPreview: z.string().max(MAX_SKILL_FILE_BYTES).optional(),
-  files: z.array(proposalFileSchema).min(1).max(32).optional(),
-  regressionWarnings: z.array(z.enum(["content_shrink", "non_ascii_shrink"])).max(2).optional(),
-  baseSkillHash: z.union([hex, z.literal("missing")]),
-  status: z.enum(["pending", "approved", "rejected", "expired"]),
-  digest: hex,
-  createdAt: timestamp,
-  expiresAt: timestamp,
-}).strict();
-
-export type SkillProposal = z.infer<typeof proposalSchema>;
-
-/** Compare body code points, excluding frontmatter; warnings never block approval. */
-export function scanSkillRegressionWarnings(before: string, after: string): NonNullable<SkillProposal["regressionWarnings"]> {
-  const body = (text: string) => Array.from(normalizeSkillText(text).replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "").trim());
-  const oldBody = body(before), newBody = body(after), warnings: NonNullable<SkillProposal["regressionWarnings"]> = [];
-  if (oldBody.length < 120) return warnings;
-  if (newBody.length < oldBody.length * 0.75) warnings.push("content_shrink");
-  const nonAscii = (chars: string[]) => chars.filter(ch => ch.codePointAt(0)! > 127).length;
-  const oldNonAscii = nonAscii(oldBody);
-  if (oldNonAscii >= 20 && nonAscii(newBody) < oldNonAscii * 0.75) warnings.push("non_ascii_shrink");
-  return warnings;
-}
-
-const storeSchema = z.object({
-  version: z.literal(1),
-  proposals: z.array(proposalSchema).max(MAX_SKILL_PROPOSALS),
-}).strict();
-type Store = z.infer<typeof storeSchema>;
-
-export interface SkillProposalInput {
-  name: string;
-  action: SkillProposalAction;
-  rationale: string;
-  content?: string;
-  files?: SkillProposalFileInput[];
-}
-
-const inputSchema = z.object({
-  name: z.string().regex(SKILL_NAME_PATTERN),
-  action: z.enum(["create", "update", "delete"]),
-  rationale: z.string().trim().min(1).max(1000),
-  content: z.string().optional(),
-  files: z.array(fileInputSchema).max(MAX_SKILL_PROPOSAL_FILES).optional(),
-}).strict();
-
-export interface SkillLedgerEntryView extends SkillLedgerEntry {
-  fileWarnings?: Array<{ path: string; warnings: SkillScriptWarning[] }>;
-  filePreviews?: Array<LedgerFileChange & { beforePreview?: string; afterPreview?: string; diffSummary?: string }>;
-  diffSummary?: string;
-  beforePreview?: string;
-  afterPreview?: string;
-  canRollback?: boolean;
-}
-
-export type SkillProposalResult =
-  | { kind: "error"; error: string; message: string; readOnly?: boolean }
-  | {
-      kind: "ok";
-      proposal?: SkillProposal;
-      proposals?: SkillProposal[];
-      entry?: SkillLedgerEntryView;
-      entries?: SkillLedgerEntryView[];
-      readOnly?: boolean;
-      deduplicated?: boolean;
-    };
-
-class SkillProposalError extends Error {
-  constructor(readonly code: string) { super(code); }
-}
-function fail(code = "state_invalid"): never { throw new SkillProposalError(code); }
+export { MAX_SKILL_PROPOSALS, MAX_SKILL_PROPOSALS_BYTES, SKILL_PROPOSAL_TTL_MS,
+  type SkillProposalAction, type SkillProposalFileInput, type SkillProposalFile, type SkillProposal,
+  type SkillProposalInput, type SkillLedgerEntryView, type SkillProposalResult } from "./proposal-schema.js";
+export { skillProposalHasUnsafeControl, skillProposalDigest, scanSkillRegressionWarnings } from "./proposal-validation.js";
+export { extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN } from "./proposal-directives.js";
 
 const errors: Record<string, string> = {
   busy: "Skill proposal lock is busy. Retry later; leftover locks require operator inspection, never TTL takeover.",
@@ -152,68 +63,6 @@ function errorResult(error: unknown): Extract<SkillProposalResult, { kind: "erro
   const rawCode = error instanceof SkillProposalError || error instanceof SkillLedgerError ? error.code : undefined;
   const code = rawCode && Object.hasOwn(errors, rawCode) ? rawCode : "state_invalid";
   return { kind: "error", error: code, message: errors[code]! };
-}
-
-const normalizeSkillText = (text: string): string => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-
-export function skillProposalHasUnsafeControl(p: Pick<SkillProposal, "rationale" | "content" | "diffSummary" | "previousPreview" | "files">): boolean {
-  return (p.files ?? []).some(f => [f.path, f.content, f.diffSummary, f.previousPreview].some(s => s !== undefined && hasUnsafeDisplayControl(s))) || hasUnsafeDisplayControl(p.rationale) ||
-    (p.content !== undefined && hasUnsafeDisplayControl(p.content)) ||
-    (p.diffSummary !== undefined && hasUnsafeDisplayControl(p.diffSummary)) ||
-    (p.previousPreview !== undefined && hasUnsafeDisplayControl(normalizeSkillText(p.previousPreview)));
-}
-
-export function skillProposalDigest(p: Omit<SkillProposal, "digest"> | SkillProposal): string {
-  const { status: _status, digest: _digest, ...material } = p as SkillProposal;
-  return hash(canonicalReview(material));
-}
-
-function makeProposalId(material: { name: string; action: SkillProposalAction; baseSkillHash: string; content?: string; rationale: string; files?: SkillProposalFile[] }): string {
-  return hash(canonicalReview(material));
-}
-
-/** Extract and strip `[[skill-proposal: <64-hex-id>]]` lines outside fenced code blocks. */
-export function extractSkillProposalDirectives(text: string): { text: string; proposalIds: string[]; truncated: number } {
-  const proposalIds: string[] = [];
-  const seen = new Set<string>();
-  const lines: Array<{ raw: string; blank: boolean; removed?: boolean }> = [];
-  let fence: { char: string; length: number } | undefined, truncated = 0, removed = false;
-  for (const raw of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
-    const line = raw.replace(/\r?\n$/, "");
-    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      lines.push({ raw, blank: false });
-      if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
-      continue;
-    }
-    if (marker) {
-      fence = { char: marker[1]![0]!, length: marker[1]!.length };
-      lines.push({ raw, blank: false }); continue;
-    }
-    const match = /^\[\[skill-proposal:\s*([a-f0-9]{64})\s*\]\]$/i.exec(line.trim());
-    if (match) {
-      const id = match[1]!.toLowerCase();
-      if (!seen.has(id)) {
-        seen.add(id);
-        if (proposalIds.length < MAX_SKILL_PROPOSALS_PER_TURN) proposalIds.push(id);
-        else truncated++;
-      }
-      lines.push({ raw: "", blank: true, removed: true }); removed = true;
-    } else lines.push({ raw, blank: !line.trim() });
-  }
-  if (!removed) return { text, proposalIds, truncated };
-  let clean = "";
-  for (let i = 0; i < lines.length;) {
-    if (!lines[i]!.blank) { clean += lines[i++]!.raw; continue; }
-    let end = i;
-    while (end < lines.length && lines[end]!.blank) end++;
-    const run = lines.slice(i, end);
-    clean += run.some(l => l.removed)
-      ? (i > 0 && end < lines.length ? run.find(l => !l.removed)?.raw ?? "" : "")
-      : run.map(l => l.raw).join("");
-    i = end;
-  }
-  return { text: clean, proposalIds, truncated };
 }
 
 const close = closeQuietly;
@@ -347,16 +196,6 @@ function readDiskSkill(options: SkillOptions, name: string, relativePath = SKILL
     if (e instanceof SkillProposalError) throw e;
     fail("skill_unavailable");
   } finally { close(fd); }
-}
-
-function validateSkillContent(name: string, content: string, options: { allowRawLineEndings?: boolean } = {}): void {
-  if (!content.trim() || !content.isWellFormed() || content.includes("\0")) fail("invalid_input");
-  if (Buffer.byteLength(content, "utf8") > MAX_SKILL_BYTES) fail("invalid_input");
-  const checkText = options.allowRawLineEndings ? normalizeSkillText(content) : content;
-  if (hasUnsafeDisplayControl(checkText)) fail("unsafe_proposal");
-  const fm = parseSkillFrontmatter(checkText);
-  if (!fm.valid || fm.name !== name) fail("invalid_input");
-  if (scanMemory(checkText).length) fail("unsafe_proposal");
 }
 
 interface SkillDiskWriteSpec {
@@ -499,10 +338,6 @@ function applySkillToDisk(
   }
 }
 
-function validateSupportingContent(content: string, limit = MAX_SKILL_BYTES): void {
-  if (!content.isWellFormed() || content.includes("\0") || Buffer.byteLength(content) > limit) fail("invalid_input");
-  if (!supportingTextSafe(content)) fail("unsafe_proposal");
-}
 function inventory(options: SkillOptions, name: string, strict = false) {
   try { return enumerateSkillSupportingFiles(options, name, strict); }
   catch { return fail("skill_unavailable"); }
@@ -538,37 +373,6 @@ function prepareSupportingFiles(options: SkillOptions, name: string, action: Ski
     };
   });
   return files.length ? files : undefined;
-}
-function validateProposalFiles(p: Pick<SkillProposal, "action" | "content" | "files" | "previousPreview">): void {
-  if (!p.files) return;
-  if (p.files.length > (p.action === "delete" ? 32 : MAX_SKILL_PROPOSAL_FILES) || !supportingPathsUnique(p.files.map(f => f.path))) fail();
-  let bytes = Buffer.byteLength(p.content ?? (p.action === "delete" ? p.previousPreview ?? "" : ""));
-  for (const [i, f] of p.files.entries()) {
-    if (i && p.files[i - 1]!.path >= f.path) fail();
-    if ((p.action === "create" && f.action !== "create") || (p.action === "delete" && f.action !== "delete")) fail();
-    if (f.executable !== undefined && f.executable !== true) fail();
-    if (f.executable && (f.action === "delete" || !f.path.startsWith("scripts/"))) fail();
-    if (f.action === "create") {
-      if (f.baseHash !== "missing" || f.baseExecutable !== undefined || f.previousPreview !== undefined || f.diffSummary !== undefined) fail();
-    } else {
-      if (f.baseHash === "missing" || typeof f.baseExecutable !== "boolean" || f.previousPreview === undefined || hash(f.previousPreview) !== f.baseHash) fail();
-      validateSupportingContent(f.previousPreview, MAX_SKILL_FILE_BYTES);
-      if (f.path.startsWith("references/") && f.baseExecutable) fail();
-    }
-    if (f.action === "delete") {
-      if (f.content !== undefined || f.diffSummary !== undefined || f.warnings !== undefined) fail();
-    } else {
-      if (f.content === undefined) fail();
-      validateSupportingContent(f.content);
-      const warnings = f.path.startsWith("scripts/") ? scanSkillScriptWarnings(f.content) : [];
-      const legacyWarnings = warnings.filter(w => w !== "sensitive_path" && w !== "core_config_write");
-      if (![warnings, legacyWarnings].some(list => JSON.stringify(f.warnings ?? []) === JSON.stringify(list))) fail();
-      if (f.action === "update" && (f.diffSummary !== buildSkillDiff(f.previousPreview!, f.content, f.path) ||
-        (f.baseHash === hash(f.content) && f.baseExecutable === (f.executable === true)))) fail();
-    }
-    bytes += Buffer.byteLength(f.content ?? f.previousPreview ?? "");
-  }
-  if (bytes > MAX_SKILL_PROPOSAL_TOTAL_BYTES) fail("invalid_input");
 }
 function checkFileBases(options: SkillOptions, name: string, files: SkillProposalFile[]): void {
   for (const f of files) {
@@ -648,33 +452,6 @@ function applySkillTransaction(options: SkillOptions, spec: SkillDiskWriteSpec, 
   checkFileBases(options, spec.name, files.map(f => ({ path: f.path, action: "delete", baseHash: f.afterHash, baseExecutable: f.afterExecutable })));
   return { ...result, files, blobs };
 }
-
-function checkedStore(raw: unknown): Store {
-  const store = storeSchema.parse(raw === undefined ? { version: 1, proposals: [] } : raw);
-  const ids = new Set<string>();
-  for (const p of store.proposals) {
-    if (ids.has(p.proposalId) || p.digest !== skillProposalDigest(p) ||
-      Date.parse(p.expiresAt) - Date.parse(p.createdAt) !== SKILL_PROPOSAL_TTL_MS ||
-      (p.action === "create" && (p.baseSkillHash !== "missing" || p.content === undefined)) ||
-      (p.action === "update" && (p.baseSkillHash === "missing" || (p.content === undefined && !p.files?.length))) ||
-      (p.action === "delete" && (p.baseSkillHash === "missing" || p.content !== undefined))) fail();
-    const { name, action, baseSkillHash, content, rationale } = p;
-    if (p.proposalId !== makeProposalId({ name, action, baseSkillHash, ...(content !== undefined ? { content } : {}), rationale, ...(p.files ? { files: p.files } : {}) }) ||
-      !rationale.isWellFormed() || skillProposalHasUnsafeControl(p) || scanMemory(rationale).length ||
-      (p.diffSummary !== undefined && (!p.diffSummary.isWellFormed() || scanMemory(p.diffSummary).length)) ||
-      (p.previousPreview !== undefined && (!p.previousPreview.isWellFormed() || scanMemory(p.previousPreview).length)) ||
-      (action === "create" && (p.diffSummary !== undefined || p.previousPreview !== undefined)) ||
-      (action === "update" && ((content !== undefined ? !p.diffSummary : p.diffSummary !== undefined) || p.previousPreview !== undefined)) ||
-      (action === "delete" && (p.previousPreview === undefined || p.diffSummary !== undefined || hash(p.previousPreview) !== baseSkillHash))) fail();
-    if (content !== undefined) { try { validateSkillContent(name, content); } catch { fail(); } }
-    try { validateProposalFiles(p); } catch { fail(); }
-    ids.add(p.proposalId);
-  }
-  return store;
-}
-
-const effective = (p: SkillProposal, now: number): SkillProposal =>
-  p.status === "pending" && Date.parse(p.expiresAt) <= now ? { ...p, status: "expired" } : p;
 
 function oldestEvictable(proposals: SkillProposal[], now: number, exclude?: string): number {
   let index = -1;

@@ -121,5 +121,6 @@ test("src dependency boundaries and runtime file cycles", t => {
   assert.deepEqual(cycles(runtime), []);
   assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("bridge/cron/"))), []);
   assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("telegram/"))), []);
+  assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("bridge/skills/"))), []);
   assert.deepEqual(violations(all), []);
 });
