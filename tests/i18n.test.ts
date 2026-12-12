@@ -42,6 +42,26 @@ test("locale resolution handles absent/empty codes, history and forced overrides
   for (const locale of locales) for (const code of [undefined, "zh-hans", "en-US", "ja"])
     assert.equal(resolveLocale(code, locale, locale === "zh" ? "en" : "zh"), locale);
 });
+test("a locale change during session creation survives adoption in memory and on disk", async t => {
+  const h = mockTelegram(t);
+  h.manager.setLocale("1", "en");
+  const gate = Promise.withResolvers<void>();
+  const open = t.mock.method(h.client, "newSession", async () => {
+    await gate.promise;
+    return { sessionId: "new-chat", configOptions: [] };
+  });
+  const opening = h.manager.newSession("1");
+  try {
+    await until(() => open.mock.callCount() === 1);
+    h.manager.setLocale("1", "zh");
+    assert.equal(new StateStore(h.stateFile).get("1")?.locale, "zh");
+  } finally { gate.resolve(); await opening; }
+  assert.equal(h.manager.locale("1"), "zh");
+  const saved = new StateStore(h.stateFile).get("1");
+  assert.equal(saved?.activeSessionId, "new-chat");
+  assert.equal(saved.locale, "zh");
+});
+
 test("BOT_LOCALE defaults to auto, accepts only auto/en/zh and never reads local .env", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: TEST_TOKEN, TELEGRAM_ALLOWED_USER_IDS: "1" };
   assert.equal(loadConfig(env, root).locale, "auto");

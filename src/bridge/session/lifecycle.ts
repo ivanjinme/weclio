@@ -170,7 +170,8 @@ export class SessionLifecycle {
     if (this.host.runtimes.get(chatKey) !== r || r.sessionEpoch !== epoch) throw new StaleChatOperation();
     for (const update of this.host.earlyMetadata.get(session.sessionId)?.values() ?? []) this.host.metadata(candidate, update);
     candidate.skillSnapshot = !isNew && this.host.sessionInstructionsEnabled ? snapshotBotSkills(this.host.memoryOptions()) : undefined;
-    // /footer bypasses the control queue and may have changed while opening or replaying.
+    // Locale and /footer bypass the control queue and may change during open or replay.
+    if (r.state.locale !== undefined) candidate.state.locale = r.state.locale;
     if (r.state.footerEnabled !== undefined) candidate.state.footerEnabled = r.state.footerEnabled;
     this.host.save(chatKey, candidate);
     this.host.checkGeneration(chatKey, gen);
