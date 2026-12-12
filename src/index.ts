@@ -1,19 +1,14 @@
 import { homedir } from "node:os";
 import { normalizeLaunchEnv } from "./env-file.js";
-import { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
+import { resolveRuntimeBotRouting, type LaunchContext } from "./runtime-routing.js";
 import { pathToFileURL } from "node:url";
 import { loadConfig, type Config } from "./config.js";
 import { expandPath } from "./path-utils.js";
 import { log, registerSecret } from "./logger.js";
-import { createGeminiApiTransport } from "./backend/agy/gemini-profile.js";
+import { createSessionClient } from "./backend/factory.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
-import { StdioTransport } from "./backend/agy/transport.js";
-import { RpcAcpClient } from "./backend/agy/client.js";
-import { ClaudeCodeClient } from "./backend/claude/client.js";
-import { CodexAppServerClient } from "./backend/codex/client.js";
-import { PiRpcClient } from "./backend/pi/rpc-client.js";
 import { backendCli } from "./backend/registry.js";
-import { DEFAULT_BACKEND, type AgentBackend, type AgentBackendKind } from "./backend/types.js";
+import { DEFAULT_BACKEND } from "./backend/types.js";
 import { startHistoryMaintenance } from "./bridge/memory/history-maintenance.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
@@ -26,30 +21,6 @@ import { acquireInstanceLock, instanceLockPath, InstanceLockError, type Instance
 import { readWandaVersion } from "./version.js";
 
 export { checkAgyVersion, parseSupportedVersion } from "./backend/agy/version.js";
-
-const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
-  agy: (config, runtimeRouting, env) => new RpcAcpClient(() => new StdioTransport({
-    runtimeRouting, env,
-    binary: config.agyBinary,
-    args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
-    cwd: config.defaultCwd,
-  }), config.startupTimeoutMs),
-  claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
-    runtimeRouting, env,
-    binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
-    approvalMode: config.claudeApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
-  }),
-  codex: (config, runtimeRouting, env) => new CodexAppServerClient({
-    runtimeRouting, env,
-    binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
-    approvalMode: config.codexApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
-  }),
-  pi: (config, runtimeRouting, env) => new PiRpcClient({
-    runtimeRouting, env,
-    binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
-    approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
-  }),
-};
 
 export interface RuntimeHooks {
   stopping(): boolean;
@@ -179,10 +150,10 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   seedSkillManager({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
     stateFile: config.stateFile, autoSeedSkillManager: config.autoSeedSkillManager });
   const store = new StateStore(config.stateFile);
-  const client = createClient[kind](config, routing, launch.env);
+  const client = createSessionClient(kind, config, routing, launch.env);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
   const manager = new SessionManager(client, store, config, client.capabilities.providerFallback && config.geminiFallbackApiKey
-    ? () => new RpcAcpClient(() => createGeminiApiTransport(config, routing, launch.env), config.startupTimeoutMs) : undefined);
+    ? () => createSessionClient(kind, config, routing, launch.env, "gemini_api") : undefined);
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,

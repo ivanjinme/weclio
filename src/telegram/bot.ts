@@ -15,7 +15,7 @@ import type { ProgressRenderer } from "./progress-renderer.js";
 import { estimateOutboundMediaGroupItemBytes, MAX_OUTBOUND_MEDIA_GROUP_BYTES, MAX_OUTBOUND_MEDIA_GROUP_ITEMS, OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES, OutboundFileError, safeOutboundFilename, type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
 import { sendOutboundFile, sendOutboundMediaGroup } from "./outbound.js";
 import { bridgeAbortSignal, type AbortSignalLike, abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
-import { queryUsage, GeminiWeeklyQuotaProbe, type UsageResult } from "../backend/agy/usage.js";
+import { quotaUsage, type QuotaQuery } from "../backend/usage.js";
 import { ProviderActions, type ProviderActionKind } from "./provider-actions.js";
 import type { FrontendProvider } from "../bridge/state-store.js";
 import { redactTelegramText } from "./provider-actions.js";
@@ -44,7 +44,7 @@ export const COMMANDS = commands("en");
 
 export interface BotServices {
   fetch?: typeof globalThis.fetch;
-  queryUsage?: typeof queryUsage;
+  queryUsage?: QuotaQuery;
   loadLongTermMemory?: typeof loadLongTermMemory;
   searchHistory?: typeof searchHistory;
   knowledgeCapture?: typeof knowledgeCapture;
@@ -102,15 +102,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     checkAbort(combined);
     return abortable(prev(method, redactTelegramText(payload), combined as unknown as typeof signal), combined);
   }));
-  let usageJob: Promise<UsageResult> | undefined;
-  const sharedUsage = (): Promise<UsageResult> => {
-    if (usageJob) return usageJob;
-    const job = Promise.resolve().then(() => (services.queryUsage ?? queryUsage)(config.agyBinary ?? "agy", { signal: usageAbort.signal }));
-    usageJob = job;
-    void job.finally(() => { if (usageJob === job) usageJob = undefined; }).catch(() => {});
-    return job;
-  };
-  const quotaProbe = new GeminiWeeklyQuotaProbe(sharedUsage);
+  const { sharedUsage, quotaProbe, pendingUsage } = quotaUsage(config, usageAbort.signal, services.queryUsage);
   const deliveries = new Set<Promise<unknown>>();
   const outputJobs = new Map<string, Promise<unknown>>();
   const outputQueueDepth = new Map<string, number>();
@@ -613,7 +605,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       cwdUi.clear(); cronUi.dispose(); reviewUi.dispose(); skillsUi.dispose();
       clearInterval(cronActionTimer); unsubscribe();
       const activeReview = reviewUi.activeJob();
-      const cleanup = Promise.allSettled([...inboundJobs.values(), ...(usageJob ? [usageJob] : []), ...(activeReview ? [activeReview] : []),
+      const cleanup = Promise.allSettled([...inboundJobs.values(), pendingUsage(), ...(activeReview ? [activeReview] : []),
         ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

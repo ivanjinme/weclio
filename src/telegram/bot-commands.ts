@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
-import { formatUsageResult, type UsageResult } from "../backend/agy/usage.js";
+import { formatUsageResult, type UsageResult } from "../backend/usage.js";
 import { searchHistory } from "../bridge/memory/history.js";
 import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
 import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js";

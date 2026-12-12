@@ -72,6 +72,7 @@ function violations(graph: Graph) {
         (!entry && !from.startsWith("commands/") && to.startsWith("commands/")) ||
         (!entry && !from.startsWith("commands/") && !from.startsWith("runtime/") && to.startsWith("runtime/")) ||
         (from.startsWith("core/") && !to.startsWith("core/")) ||
+        (from.startsWith("telegram/") && /^backend\/[^/]+\//.test(to)) ||
         (/^(backend\/(?!agy\/)[^/]+\/|mcp\/)/.test(from) && to.startsWith("backend/agy/")) ||
         (from.startsWith("bridge/skills/") && to.startsWith("bridge/review/")) ||
         (from.startsWith("bridge/knowledge/") && to.startsWith("bridge/memory/"))) {
@@ -98,6 +99,7 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
   const { all, runtime } = dependencies(new Map([
     ["backend/pi/client.ts", `const load = () => import('../agy/client.js');`],
     ["backend/agy/client.ts", ""],
+    ["telegram/ui.ts", `import "../backend/pi/client.js";`],
     ["bridge/skills/audit.ts", `export * from '../review/format.js';`],
     ["bridge/review/format.ts", ""],
     ["bridge/knowledge/fs.ts", `type Row = import('../memory/history.js').HistoryRow;`],
@@ -106,6 +108,7 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
   assert.deepEqual(violations(runtime), [
     "backend/pi/client.ts -> backend/agy/client.ts",
     "bridge/skills/audit.ts -> bridge/review/format.ts",
+    "telegram/ui.ts -> backend/pi/client.ts",
   ]);
   assert.deepEqual(violations(all), [...violations(runtime), "bridge/knowledge/fs.ts -> bridge/memory/history.ts"].sort());
 });

@@ -5,7 +5,7 @@ import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import type { RetryOffer } from "../bridge/session/failed-inputs.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
 import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
-import type { GeminiWeeklyQuotaProbe } from "../backend/agy/usage.js";
+import type { QuotaProbe } from "../backend/usage.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
@@ -39,7 +39,7 @@ export interface BotEventsDeps {
   providerActions: ProviderActions;
   clearProviderCards: (chatKey?: string) => void;
   providerCard: (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => Promise<void>;
-  quotaProbe: GeminiWeeklyQuotaProbe;
+  quotaProbe: QuotaProbe;
   menus: Map<string, BotMenu>;
   sessionMenus: Map<string, BotSessionMenu>;
   memoryActions: Map<string, BotMemoryAction>;
