@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { AcpConfigOption, ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
 import { stopProcessGroup, type GroupStopOptions } from "../process-group.js";
-import { captureProcessFingerprint, type ProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { captureProcessFingerprint, type ProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { piExtensionPath, piSkillPaths } from "./resources.js";

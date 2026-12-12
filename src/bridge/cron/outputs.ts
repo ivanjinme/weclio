@@ -1,9 +1,10 @@
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath } from "../../config.js";
+import { canonicalPath } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { MAX_CRON_JOBS } from "./delivery.js";
-import { optionalStat, readSafe, writePrivateJson } from "../secure-json-file.js";
+import { readSafe, writePrivateJson } from "../secure-json-file.js";
+import { optionalStat } from "../safe-io.js";
 import type { CronExecStatus } from "./scheduler.js";
 
 export const CRON_OUTPUTS_FILENAME = "cron-outputs.json";

@@ -10,30 +10,29 @@ type Graph = Map<string, Set<string>>;
 function dependencies(files: Map<string, string>) {
   const all: Graph = new Map(), runtime: Graph = new Map();
   for (const [file, text] of files) {
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
-    const imports = new Set<string>(), values = new Set<string>();
-    all.set(file, imports); runtime.set(file, values);
-    function edge(specifier: ts.Node | undefined, typeOnly = false) {
-      if (!specifier || !ts.isStringLiteralLike(specifier) || !specifier.text.startsWith(".")) return;
-      const target = posix.join(posix.dirname(file), specifier.text.replace(/\.js$/, ".ts"));
-      assert.ok(files.has(target), `Unresolved local import: ${file} -> ${target}`);
-      imports.add(target);
-      if (!typeOnly) values.add(target);
+    function scan(code: string, kind: ts.ScriptKind): Set<string> {
+      const imports = new Set<string>();
+      function edge(specifier: ts.Node | undefined) {
+        if (!specifier || !ts.isStringLiteralLike(specifier) || !specifier.text.startsWith(".")) return;
+        const target = posix.join(posix.dirname(file), specifier.text.replace(/\.js$/, ".ts"));
+        assert.ok(files.has(target), `Unresolved local import: ${file} -> ${target}`);
+        imports.add(target);
+      }
+      function visit(node: ts.Node) {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) edge(node.moduleSpecifier);
+        else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) edge(node.argument.literal);
+        else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) edge(node.arguments[0]);
+        ts.forEachChild(node, visit);
+      }
+      visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, false, kind));
+      return imports;
     }
-    function visit(node: ts.Node) {
-      if (ts.isImportDeclaration(node)) {
-        const clause = node.importClause, named = clause?.namedBindings;
-        edge(node.moduleSpecifier, clause?.isTypeOnly || (!clause?.name && named && ts.isNamedImports(named) &&
-          named.elements.length > 0 && named.elements.every(item => item.isTypeOnly)));
-      } else if (ts.isExportDeclaration(node)) {
-        const named = node.exportClause;
-        edge(node.moduleSpecifier, node.isTypeOnly || (named && ts.isNamedExports(named) &&
-          named.elements.length > 0 && named.elements.every(item => item.isTypeOnly)));
-      } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) edge(node.argument.literal, true);
-      else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) edge(node.arguments[0]);
-      ts.forEachChild(node, visit);
-    }
-    visit(source);
+    all.set(file, scan(text, ts.ScriptKind.TS));
+    // Let TypeScript elide type-only imports, including unmarked imports used
+    // exclusively in type positions. Preserve ESM and literal lazy imports.
+    const js = ts.transpileModule(text, { fileName: file,
+      compilerOptions: { target: ts.ScriptTarget.ES2024, module: ts.ModuleKind.ESNext } });
+    runtime.set(file, scan(js.outputText, ts.ScriptKind.JS));
   }
   return { all, runtime };
 }
@@ -66,7 +65,13 @@ function cycles(graph: Graph) {
 function violations(graph: Graph) {
   const result: string[] = [];
   for (const [from, imports] of graph) for (const to of imports) {
+    // The shared command implementations and runtime guards are also entry-only:
+    // moving them out of ops must not create a back door for business modules.
+    const entry = from === "cli.ts" || from === "index.ts" || from.startsWith("ops/");
     if ((!from.startsWith("ops/") && to.startsWith("ops/")) ||
+        (!entry && !from.startsWith("commands/") && to.startsWith("commands/")) ||
+        (!entry && !from.startsWith("commands/") && !from.startsWith("runtime/") && to.startsWith("runtime/")) ||
+        (from.startsWith("core/") && !to.startsWith("core/")) ||
         (/^(backend\/(?!agy\/)[^/]+\/|mcp\/)/.test(from) && to.startsWith("backend/agy/")) ||
         (from.startsWith("bridge/skills/") && to.startsWith("bridge/review/")) ||
         (from.startsWith("bridge/knowledge/") && to.startsWith("bridge/memory/"))) {
@@ -80,11 +85,29 @@ test("architecture check catches runtime cycles and type-only boundary leaks", (
   const { all, runtime } = dependencies(new Map([
     ["a.ts", `import { type T, b } from './b.js'; import type { Lock } from './ops/lock.js'; b();`],
     ["b.ts", `export * from './a.js'; export { type Lock } from './ops/lock.js';`],
-    ["ops/lock.ts", `import { type T } from '../a.js';`],
+    ["ops/lock.ts", `import { type T } from '../a.js'; import { b } from '../b.js'; type Handler = typeof b;`],
   ]));
   assert.deepEqual(cycles(runtime), [["a.ts", "b.ts"]]);
+  assert.deepEqual(runtime.get("ops/lock.ts"), new Set());
+  assert.deepEqual(runtime.get("b.ts"), new Set(["a.ts"]));
   assert.deepEqual(cycles(all), [["a.ts", "b.ts", "ops/lock.ts"]]);
   assert.deepEqual(violations(all), ["a.ts -> ops/lock.ts", "b.ts -> ops/lock.ts"]);
+});
+
+test("lazy imports and re-exports cannot bypass module boundaries", () => {
+  const { all, runtime } = dependencies(new Map([
+    ["backend/pi/client.ts", `const load = () => import('../agy/client.js');`],
+    ["backend/agy/client.ts", ""],
+    ["bridge/skills/audit.ts", `export * from '../review/format.js';`],
+    ["bridge/review/format.ts", ""],
+    ["bridge/knowledge/fs.ts", `type Row = import('../memory/history.js').HistoryRow;`],
+    ["bridge/memory/history.ts", ""],
+  ]));
+  assert.deepEqual(violations(runtime), [
+    "backend/pi/client.ts -> backend/agy/client.ts",
+    "bridge/skills/audit.ts -> bridge/review/format.ts",
+  ]);
+  assert.deepEqual(violations(all), [...violations(runtime), "bridge/knowledge/fs.ts -> bridge/memory/history.ts"].sort());
 });
 
 test("src dependency boundaries and runtime file cycles", t => {
@@ -92,51 +115,6 @@ test("src dependency boundaries and runtime file cycles", t => {
   const { all, runtime } = dependencies(new Map(files.map(file => [file.replaceAll("\\", "/"), readFileSync(`src/${file}`, "utf8")])));
   const count = (g: Graph) => [...g.values()].reduce((n, edges) => n + edges.size, 0);
   t.diagnostic(`${files.length} files; ${count(runtime)} runtime edges; ${count(all)} edges and ${cycles(all).length} SCCs including types`);
-  assert.deepEqual(cycles(runtime), [["bridge/memory/history-index-query.ts", "bridge/memory/history-index-source.ts",
-    "bridge/memory/history-index.ts", "bridge/memory/history.ts"]]);
-  // Exact pre-migration baseline; no new pairs, even within an existing directory.
-  assert.deepEqual(violations(all), [
-    "backend/agy/proxy.ts -> ops/process-fingerprint.ts",
-    "backend/agy/transport.ts -> ops/process-fingerprint.ts",
-    "backend/agy/usage.ts -> ops/process-fingerprint.ts",
-    "backend/claude/transport.ts -> backend/agy/transport.ts",
-    "backend/claude/transport.ts -> ops/process-fingerprint.ts",
-    "backend/codex/transport.ts -> backend/agy/transport.ts",
-    "backend/codex/transport.ts -> ops/process-fingerprint.ts",
-    "backend/pi/jsonl.ts -> backend/agy/transport.ts",
-    "backend/pi/rpc-client.ts -> ops/process-fingerprint.ts",
-    "backend/process-group.ts -> ops/process-fingerprint.ts",
-    "bridge/cron/preflight.ts -> ops/process-fingerprint.ts",
-    "bridge/knowledge/capture.ts -> bridge/memory/memory.ts",
-    "bridge/knowledge/capture.ts -> ops/process-fingerprint.ts",
-    "bridge/knowledge/fs.ts -> bridge/memory/history.ts",
-    "bridge/knowledge/fs.ts -> bridge/memory/memory.ts",
-    "bridge/knowledge/health.ts -> bridge/memory/history.ts",
-    "bridge/knowledge/links.ts -> bridge/memory/history.ts",
-    "bridge/knowledge/overview.ts -> bridge/memory/history.ts",
-    "bridge/knowledge/search.ts -> bridge/memory/history.ts",
-    "bridge/memory/store.ts -> ops/process-fingerprint.ts",
-    "bridge/review/claude.ts -> ops/process-fingerprint.ts",
-    "bridge/review/files.ts -> ops/process-fingerprint.ts",
-    "bridge/review/runner.ts -> ops/process-fingerprint.ts",
-    "bridge/skills/audit.ts -> bridge/review/format.ts",
-    "bridge/skills/ledger.ts -> bridge/review/files.ts",
-    "bridge/skills/ledger.ts -> bridge/review/review.ts",
-    "bridge/skills/proposal-format.ts -> bridge/review/format.ts",
-    "bridge/skills/proposal-format.ts -> bridge/review/review.ts",
-    "bridge/skills/proposals.ts -> bridge/review/files.ts",
-    "bridge/skills/proposals.ts -> bridge/review/review.ts",
-    "bridge/skills/proposals.ts -> ops/process-fingerprint.ts",
-    "bridge/skills/supporting-files.ts -> bridge/review/files.ts",
-    "bridge/skills/supporting-files.ts -> bridge/review/review.ts",
-    "bridge/skills/usage.ts -> bridge/review/review.ts",
-    "bridge/skills/usage.ts -> ops/process-fingerprint.ts",
-    "cli.ts -> ops/instance-lock.ts",
-    "cli.ts -> ops/paseo.ts",
-    "cli.ts -> ops/restart-guard.ts",
-    "cli.ts -> ops/service.ts",
-    "index.ts -> ops/instance-lock.ts",
-    "index.ts -> ops/restart-guard.ts",
-    "mcp/server.ts -> backend/agy/proxy.ts",
-  ]);
+  assert.deepEqual(cycles(runtime), []);
+  assert.deepEqual(violations(all), []);
 });

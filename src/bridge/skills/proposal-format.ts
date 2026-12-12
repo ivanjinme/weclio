@@ -1,6 +1,5 @@
 import type { Locale } from "../../i18n.js";
-import { hasUnsafeDisplayControl } from "../review/review.js";
-import { escapeUnsafeDisplayText } from "../review/format.js";
+import { escapeUnsafeDisplayText, hasUnsafeDisplayControl } from "../../core/display-safety.js";
 import { scanSkillScriptWarnings, type SkillScriptWarning } from "./supporting-files.js";
 import type { SkillLedgerKind } from "./ledger.js";
 import type { SkillLedgerEntryView, SkillProposal, SkillProposalAction } from "./proposals.js";

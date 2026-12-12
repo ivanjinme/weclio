@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { NdjsonDecoder } from "../../backend/agy/transport.js";
 import { PiJsonlDecoder, type PiFrame } from "../../backend/pi/jsonl.js";
 import { stopProcessGroup } from "../../backend/process-group.js";
-import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import type { JsonRpcMessage } from "../../backend/types.js";
 import { REVIEW_LIMITS } from "./history.js";
 import { ReviewError } from "./files.js";

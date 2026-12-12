@@ -1,7 +1,8 @@
 import type { SQLOutputValue, SQLInputValue } from "node:sqlite";
-import { redactSecrets } from "../../logger.js";
+import { redactSecrets } from "../../core/secrets.js";
 import { indexIdentifier, type HistoryIndex } from "./history-index.js";
-import { cleanHistoryField, type HistoryRow } from "./history.js";
+import { cleanHistoryField } from "../../core/text-redaction.js";
+import type { HistoryRow } from "./history-archive.js";
 
 type RecordRow = Record<string, SQLOutputValue>;
 function decode(r: RecordRow): HistoryRow {

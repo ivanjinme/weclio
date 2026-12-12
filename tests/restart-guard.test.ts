@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
-import { RestartGuard, restartGuardPath, RESTART_WINDOW_MS } from "../src/ops/restart-guard.js";
+import { RestartGuard, restartGuardPath, RESTART_WINDOW_MS } from "../src/runtime/restart-guard.js";
 import { runBotLifecycle, runGuardedRuntime as guardedRuntime, type BotLifecycleDeps } from "../src/index.js";
 const runGuardedRuntime = (...[run, guard, options]: Parameters<typeof guardedRuntime>) =>
   guardedRuntime(run, guard, { setExitCode: () => {}, ...options });

@@ -2,14 +2,14 @@ import { constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, open
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath, within } from "../../config.js";
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { canonicalPath, within } from "../../path-utils.js";
+import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
 import { isProtectedStatePath, protectedStatePaths, readFdBounded } from "../file-safety.js";
 import { closeQuietly, isMissing, PrivateStateFiles, verifyStagedFile as verifyStagedFileBase } from "../safe-io.js";
 import { cleanMemoryText, optionalMemoryStat, sameMemoryFile, scanMemory } from "../memory/memory.js";
-import { isSensitivePath } from "../outbound-files.js";
-import { canonicalReview, hasUnsafeDisplayControl } from "../review/review.js";
-import { hash } from "../review/files.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
+import { canonicalReview, hash } from "../../core/canonical-hash.js";
+import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
 import {
   appendLedgerEntry, checkedLedgerStore, ledgerEntryHasUnsafeControl, makeSkillLedgerEntry,
   SKILL_LEDGER_FILENAME, SkillLedgerError, SkillLedgerFiles, type SkillLedgerEntry, type LedgerFileChange,

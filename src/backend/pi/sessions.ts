@@ -3,7 +3,8 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import type { SessionInfo } from "../types.js";
 import { redact } from "../../logger.js";
-import { directories, optionalStat, same, verifyDirectories } from "../../bridge/secure-json-file.js";
+import { directories, verifyDirectories } from "../../bridge/secure-json-file.js";
+import { optionalStat, sameNode } from "../../bridge/safe-io.js";
 
 export const MAX_SESSION_HEADER_BYTES = 64 * 1024;
 export const MAX_SESSION_SCAN_BYTES = 256 * 1024;
@@ -27,7 +28,7 @@ export function ensurePiSessionDirectory(stateFile: string): string {
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!same(fstatSync(fd), dirs[0]!.stat)) fail();
+    if (!sameNode(fstatSync(fd), dirs[0]!.stat)) fail();
     verifyDirectories(dirs); fchmodSync(fd, 0o700);
   } finally { if (fd !== undefined) closeSync(fd); }
   return path;
@@ -40,7 +41,7 @@ function inspect(file: string): Scanned | undefined {
     if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) return;
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || !same(stat, before)) return;
+    if (!stat.isFile() || stat.nlink !== 1 || !sameNode(stat, before)) return;
     const data = Buffer.alloc(MAX_SESSION_SCAN_BYTES);
     let length = 0;
     while (length < data.length) {
@@ -74,7 +75,7 @@ function inspect(file: string): Scanned | undefined {
     }
     verifyDirectories(dirs);
     const end = fstatSync(fd), current = lstatSync(file);
-    if (!same(current, stat) || !current.isFile() || current.nlink !== 1 || end.nlink !== 1 ||
+    if (!sameNode(current, stat) || !current.isFile() || current.nlink !== 1 || end.nlink !== 1 ||
       end.size !== stat.size || end.mtimeMs !== stat.mtimeMs || end.ctimeMs !== stat.ctimeMs) return;
     const title = redact(name || excerpt || "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 120);
     return { file, info: { sessionId: header.id, cwd: header.cwd, ...(title ? { title } : {}), updatedAt: stat.mtime.toISOString() } };

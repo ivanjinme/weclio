@@ -5,10 +5,10 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { dirname, resolve } from "node:path";
-import { acquireInstanceLock, inspectInstanceLock, instanceLockPath, InstanceLockError } from "../src/ops/instance-lock.js";
-import { getOwnProcessFingerprint } from "../src/ops/process-fingerprint.js";
+import { acquireInstanceLock, inspectInstanceLock, instanceLockPath, InstanceLockError } from "../src/runtime/instance-lock.js";
+import { getOwnProcessFingerprint } from "../src/core/process-fingerprint.js";
 import { runGuardedRuntime } from "../src/index.js";
-import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
+import { RestartGuard, restartGuardPath } from "../src/runtime/restart-guard.js";
 import { temp, until } from "./helpers.js";
 
 function stale(state: string, extra = {}) {
@@ -106,7 +106,7 @@ test("runtime rejects a second start before guard.begin or any state writes and 
   assert.equal(inspectInstanceLock(state), "missing");
 });
 
-const entry = new URL("../src/ops/instance-lock.ts", import.meta.url).href;
+const entry = new URL("../src/runtime/instance-lock.ts", import.meta.url).href;
 function child(state: string, mode: "hold" | "race" = "hold") {
   return spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { acquireInstanceLock } from ${JSON.stringify(entry)};

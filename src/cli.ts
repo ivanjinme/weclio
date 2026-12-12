@@ -7,11 +7,12 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { Writable } from "node:stream";
-import { canonicalPath, expandPath, loadBrainConfig } from "./config.js";
+import { loadBrainConfig } from "./config.js";
+import { canonicalPath, expandPath } from "./path-utils.js";
 import {
   runService, createDependencies, parseArgs as parseServiceArgs, probeTelegramApi,
   type Dependencies, type ServiceResult, type TelegramProbeOutcome,
-} from "./ops/service.js";
+} from "./commands/service.js";
 import {
   BOTS_DIR_NAME, ProfileError, validateProfileName, resolveProfileLayout, resolveSharedDir, discoverProfiles, checkCrossProfileConflicts,
   guardProfileDirectory, inspectServiceEnvBinding, legacyProfileExists, requireProfile, readProfileEnv, profileServiceInstalled, rememberSensitive, redactProfileOutput,
@@ -23,8 +24,8 @@ import {
 import { log, registerSecret, setLogStream } from "./logger.js";
 import { launchPath, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome } from "./env-file.js";
 import { decodeRuntimeRouting, loadRuntimeLaunch, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
-import { RestartGuard } from "./ops/restart-guard.js";
-import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./ops/instance-lock.js";
+import { RestartGuard } from "./runtime/restart-guard.js";
+import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "./runtime/instance-lock.js";
 import { readWandaVersion } from "./version.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
@@ -808,7 +809,7 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
   }
 
   if (command === "paseo") {
-    const { parsePaseoArgs, runPaseoCommand, formatPaseoResult, PASEO_USAGE } = await import("./ops/paseo.js");
+    const { parsePaseoArgs, runPaseoCommand, formatPaseoResult, PASEO_USAGE } = await import("./commands/paseo.js");
     if (!args.length || help) {
       ctx.stdout(PASEO_USAGE);
       return 0;

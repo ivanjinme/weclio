@@ -1,13 +1,14 @@
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
-import { constants, closeSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
+import { constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { log } from "../../logger.js";
-import { hasUnsafeDisplayControl } from "../review/review.js";
-import { directories, optionalStat, readSafe, same, verifyDirectories } from "../secure-json-file.js";
+import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
+import { directories, readSafe, verifyDirectories } from "../secure-json-file.js";
+import { closeQuietly, optionalStat, sameNode } from "../safe-io.js";
 import { isValidSkillSupportingPath } from "./supporting-files.js";
 import { readBotSkill, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
 
@@ -38,7 +39,6 @@ const storeSchema = z.object({ version: z.literal(1), updatedAt: iso, skills: z.
 const empty = (): SkillUsageStore => ({ version: 1, updatedAt: "1970-01-01T00:00:00.000Z", skills: {} });
 function fail(): never { throw new Error("skill_usage_state_invalid"); }
 function reportInvalid(): void { try { log("skill_usage_state_invalid"); } catch { /* Observability never blocks a chat. */ } }
-function close(fd?: number): void { if (fd !== undefined) try { closeSync(fd); } catch { /* No raw diagnostics. */ } }
 
 /** Pure lexical extraction, not command execution or filesystem canonicalization. */
 export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Record<string, unknown>, allowedRoots?: string[], knowledgeRoot?: string): string[] {
@@ -116,7 +116,7 @@ function usagePath(options: SkillOptions, create = false): string {
 function load(path: string): { store: SkillUsageStore; stat?: Stats; data?: Buffer } {
   if (!optionalStat(path)) return { store: empty() };
   const snapshot = readSafe(path, MAX_SKILL_USAGE_BYTES), current = lstatSync(path);
-  if (!(snapshot.stat.mode & 0o444) || !same(current, snapshot.stat) || current.size !== snapshot.data.length ||
+  if (!(snapshot.stat.mode & 0o444) || !sameNode(current, snapshot.stat) || current.size !== snapshot.data.length ||
     current.mtimeMs !== snapshot.stat.mtimeMs || current.ctimeMs !== snapshot.stat.ctimeMs) fail();
   const store = storeSchema.parse(JSON.parse(snapshot.data.toString("utf8")));
   return { store, ...snapshot };
@@ -160,7 +160,7 @@ export function recordSkillUsage(options: SkillOptions, input: {
     const verify = () => {
       verifyDirectories(dirs!);
       const s = lstatSync(lockPath!);
-      if (!s.isFile() || s.nlink !== 1 || !same(s, lockStat!)) fail();
+      if (!s.isFile() || s.nlink !== 1 || !sameNode(s, lockStat!)) fail();
     };
     verify(); writeFileSync(lockFd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(lockFd);
     const before = load(path), store = before.store;
@@ -191,31 +191,31 @@ export function recordSkillUsage(options: SkillOptions, input: {
     if (data.length > MAX_SKILL_USAGE_BYTES) fail();
     const unchanged = () => {
       verify(); const current = load(path);
-      if (before.stat ? !current.stat || !same(before.stat, current.stat) || before.stat.size !== current.stat.size ||
+      if (before.stat ? !current.stat || !sameNode(before.stat, current.stat) || before.stat.size !== current.stat.size ||
         before.stat.mtimeMs !== current.stat.mtimeMs || before.stat.ctimeMs !== current.stat.ctimeMs || !before.data!.equals(current.data!) : current.stat !== undefined) fail();
     };
     unchanged();
     dirFd = openSync(dirname(path), constants.O_RDONLY | constants.O_NOFOLLOW);
-    if (!same(fstatSync(dirFd), dirs[0]!.stat)) fail();
+    if (!sameNode(fstatSync(dirFd), dirs[0]!.stat)) fail();
     fchmodSync(dirFd, 0o700);
     temp = path + ".tmp-" + randomUUID();
     tempFd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
     tempStat = fstatSync(tempFd);
     writeFileSync(tempFd, data); fsyncSync(tempFd);
     const staged = readSafe(temp, MAX_SKILL_USAGE_BYTES);
-    if (!same(staged.stat, tempStat) || !staged.data.equals(data)) fail();
+    if (!sameNode(staged.stat, tempStat) || !staged.data.equals(data)) fail();
     unchanged(); renameSync(temp, path); temp = undefined; fsyncSync(dirFd);
     const saved = readSafe(path, MAX_SKILL_USAGE_BYTES);
     verify();
-    if (!same(saved.stat, tempStat) || !saved.data.equals(data)) fail();
+    if (!sameNode(saved.stat, tempStat) || !saved.data.equals(data)) fail();
     return { kind: "ok" };
   } catch { reportInvalid(); return { kind: "degraded" }; }
   finally {
     // Never unlink a replacement or a hardlinked lock/temp, even on an error path.
     if (dirs) for (const [path, stat] of [[temp, tempStat], [lockPath, lockStat]] as const) {
       if (!path || !stat) continue;
-      try { verifyDirectories(dirs); const s = lstatSync(path); if (s.isFile() && s.nlink === 1 && same(s, stat)) unlinkSync(path); } catch { /* Fail closed. */ }
+      try { verifyDirectories(dirs); const s = lstatSync(path); if (s.isFile() && s.nlink === 1 && sameNode(s, stat)) unlinkSync(path); } catch { /* Fail closed. */ }
     }
-    close(tempFd); close(dirFd); close(lockFd);
+    closeQuietly(tempFd); closeQuietly(dirFd); closeQuietly(lockFd);
   }
 }

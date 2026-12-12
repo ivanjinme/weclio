@@ -1,12 +1,12 @@
 import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { PromptContentBlock } from "../../backend/types.js";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { loadLongTermMemory, MEMORY_FILENAME } from "../memory/memory.js";
 import { buildTopicMemoryContext } from "../memory/topics.js";
 import { buildActiveBotsRoster, loadSharedUserProfile } from "../shared-context.js";
 import { buildCrossCwdSkillIndex } from "../skills/skills.js";
-import { isSensitivePath } from "../outbound-files.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath, readFdBounded } from "../file-safety.js";
 
 export const BOT_INSTRUCTIONS_FILENAME = "BOT.md";

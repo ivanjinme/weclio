@@ -1,15 +1,13 @@
 import { INLINE_UNTIL_RE, isValidCalendarDate, MAX_MEMORY_BYTES, scanMemory } from "../memory/memory.js";
 import { previewMemoryWrite, type MemoryOperation } from "../memory/store.js";
 import { MAX_TOPIC_FRONTMATTER_BYTES, MAX_TOPIC_FRONTMATTER_LINES, parseTopicFrontmatter } from "../memory/topics.js";
-import { hash } from "./files.js";
-import { reviewClean, REVIEW_LIMITS, UNSAFE_DISPLAY_CONTROL_RE, type ReviewEvent } from "./history.js";
+import { canonicalReview, hash } from "../../core/canonical-hash.js";
+import { hasUnsafeDisplayControl, UNSAFE_DISPLAY_CONTROL_RE } from "../../core/display-safety.js";
+import { reviewClean, REVIEW_LIMITS, type ReviewEvent } from "./history.js";
 
 export type ProposalOperation = MemoryOperation | { op: "batch"; operations: MemoryOperation[] };
 
-// Shared with review-history.ts: reject C0/C1 control chars (except \n and \t), Unicode format/bidi
-// controls (except ZWJ \u200D for compound emoji), combining grapheme joiner, and Unicode line/paragraph separators.
-export { UNSAFE_DISPLAY_CONTROL_RE };
-export const hasUnsafeDisplayControl = (text: string): boolean => UNSAFE_DISPLAY_CONTROL_RE.test(text);
+export { canonicalReview, hasUnsafeDisplayControl, UNSAFE_DISPLAY_CONTROL_RE };
 /** Operation text may preserve literal disk CRLF (`\r\n`), while bare CR (`\r` not followed by `\n`) and all other controls remain forbidden. */
 export const hasUnsafeOperationControl = (text: string): boolean => UNSAFE_DISPLAY_CONTROL_RE.test(text.replace(/\r\n/g, "\n"));
 export function operationHasUnsafeControl(op: ProposalOperation): boolean {
@@ -17,13 +15,6 @@ export function operationHasUnsafeControl(op: ProposalOperation): boolean {
     (item.op !== "remove" && hasUnsafeOperationControl(item.text)) ||
     (item.op !== "add" && hasUnsafeOperationControl(item.oldText));
   return op.op === "batch" ? op.operations.some(check) : check(op);
-}
-
-/** Stable object-key canonicalization, preserving exact text bytes and array order. */
-export function canonicalReview(value: unknown): string {
-  if (Array.isArray(value)) return "[" + value.map(canonicalReview).join(",") + "]";
-  if (value && typeof value === "object") return "{" + Object.keys(value).sort().map(k => JSON.stringify(k) + ":" + canonicalReview((value as Record<string, unknown>)[k])).join(",") + "}";
-  return JSON.stringify(value);
 }
 
 export function proposalId(inputAnchors: string[], operation: ProposalOperation, topic?: string): string {

@@ -504,7 +504,7 @@ test("approval rejects absent, malformed, too short and stale digests without gr
 
 test("guarded same-profile concurrent startup executes a due at task exactly once", async t => {
   const { runGuardedRuntime } = await import("../src/index.js");
-  const { RestartGuard } = await import("../src/ops/restart-guard.js");
+  const { RestartGuard } = await import("../src/runtime/restart-guard.js");
   const { EventEmitter } = await import("node:events");
   const h = scheduling(t); h.put([{ id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" }]); h.approveAll();
   let finish!: () => void;

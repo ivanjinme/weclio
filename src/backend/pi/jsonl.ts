@@ -1,6 +1,6 @@
 import { JsonlDecoder } from "../jsonl.js";
-export { MAX_FRAME_BYTES } from "../agy/transport.js";
-import { MAX_FRAME_BYTES } from "../agy/transport.js";
+import { MAX_FRAME_BYTES } from "../framing.js";
+export { MAX_FRAME_BYTES };
 export type PiFrame = Record<string, unknown> & { type: string };
 
 export class PiJsonlDecoder extends JsonlDecoder {

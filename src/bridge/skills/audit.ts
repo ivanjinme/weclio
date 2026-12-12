@@ -1,9 +1,9 @@
 import { lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { Locale } from "../../i18n.js";
-import { escapeUnsafeDisplayText } from "../review/format.js";
+import { escapeUnsafeDisplayText } from "../../core/display-safety.js";
 import { checkedLedgerStore, SkillLedgerFiles, type SkillLedgerStore } from "./ledger.js";
-import { optionalStat } from "../secure-json-file.js";
+import { optionalStat } from "../safe-io.js";
 import { isValidSkillSupportingPath, readSupportingFile } from "./supporting-files.js";
 import { readSkillUsage, type SkillUsageRecord } from "./usage.js";
 import { checkBuiltinSkillManager, inspectSharedSkillsRoot, listBotSkills, parseSkillFrontmatter, readBotSkillSource, snapshotBotSkills,

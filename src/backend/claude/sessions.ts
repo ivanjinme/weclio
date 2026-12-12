@@ -2,7 +2,8 @@ import { constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realp
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { close, directories, optionalStat, readSafe, same, verifyDirectories, writePrivateJson } from "../../bridge/secure-json-file.js";
+import { directories, readSafe, verifyDirectories, writePrivateJson } from "../../bridge/secure-json-file.js";
+import { closeQuietly, optionalStat, sameNode } from "../../bridge/safe-io.js";
 import { validateCwd } from "../../config.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
@@ -26,7 +27,7 @@ function readWindow(fd: number, offset: number, length: number) {
 }
 
 function unchanged(before: Stats, after: Stats) {
-  return same(before, after) && after.isFile() && after.nlink === 1 && before.size === after.size &&
+  return sameNode(before, after) && after.isFile() && after.nlink === 1 && before.size === after.size &&
     before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
 }
 
@@ -63,7 +64,7 @@ function transcriptEdges(file: string, owner: Owner, budget: { remaining: number
       tailStart = tail.lastIndexOf(10, tailStart - 2) + 1;
     }
     return { stat, head: head.subarray(0, headEnd), tail: tail.subarray(tailStart) };
-  } finally { close(fd); }
+  } finally { closeQuietly(fd); }
 }
 
 /** Private receipts are the only discovery source. An encoded project path is neither

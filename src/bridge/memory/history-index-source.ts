@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, type BigIntStats } from "node:fs";
 import { resolve } from "node:path";
-import { historyLocation, parseHistoryRow, verifyHistoryFile, type HistoryRow } from "./history.js";
+import { historyLocation, parseHistoryRow, verifyHistoryFile, type HistoryRow } from "./history-archive.js";
 
 export type Archive = ReturnType<typeof historyLocation>;
 export interface Checkpoint {

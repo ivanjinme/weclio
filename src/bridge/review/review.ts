@@ -2,11 +2,13 @@ import { z } from "zod";
 import { memoryLocation, readMemoryFile, scanMemory, MAX_MEMORY_BYTES, type MemoryOptions } from "../memory/memory.js";
 import { memoryWrite, validMemoryWrite, previewMemoryWrite, type MemoryOperation } from "../memory/store.js";
 import { isTopicLocked, listTopicMemories, topicMemoryLocation, validTopicSlug } from "../memory/topics.js";
-import { ReviewFiles, ReviewError, hash, reviewFail } from "./files.js";
-import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, UNSAFE_DISPLAY_CONTROL_RE, type ReviewEvent } from "./history.js";
+import { canonicalReview, hash } from "../../core/canonical-hash.js";
+import { hasUnsafeDisplayControl, UNSAFE_DISPLAY_CONTROL_RE } from "../../core/display-safety.js";
+import { ReviewFiles, ReviewError, reviewFail } from "./files.js";
+import { anchorSchema, emptyReviewState, reviewStateSchema, reviewIncrement, reviewClean, REVIEW_LIMITS, type ReviewEvent } from "./history.js";
 import { runClaudeReviewModel, runCodexReviewModel, runPiReviewModel, runReviewModel } from "./runner.js";
 import {
-  canonicalReview, entryCoveredByOperations, findExpiredMemoryEntries, hasUnsafeDisplayControl, hasUnsafeOperationControl,
+  entryCoveredByOperations, findExpiredMemoryEntries, hasUnsafeOperationControl,
   operationHasUnsafeControl, preservesTopicFrontmatter, promptFor, proposalId, reviewWarnings,
   type ExpiredMemoryEntry, type ProposalOperation, type ReviewWarningSource, type UnlockedReviewTopic,
 } from "./anti-entropy.js";

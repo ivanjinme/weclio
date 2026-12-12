@@ -1,6 +1,8 @@
 import type { Locale } from "../../i18n.js";
 import type { MemoryOperation } from "../memory/store.js";
-import { hasUnsafeDisplayControl, proposalHasUnsafeControl, type ProposalOperation, type ReviewProposal } from "./review.js";
+import { escapeUnsafeDisplayText } from "../../core/display-safety.js";
+import { proposalHasUnsafeControl, type ProposalOperation, type ReviewProposal } from "./review.js";
+export { escapeUnsafeDisplayText };
 
 const statusLabels: Record<Locale, Record<ReviewProposal["status"], string>> = {
   zh: { pending: "待审批", approved: "已批准", rejected: "已拒绝", expired: "已过期" },
@@ -11,19 +13,6 @@ const opNames: Record<Locale, Record<MemoryOperation["op"], string>> = {
   zh: { add: "新增", patch: "替换", remove: "删除" },
   en: { add: "Add", patch: "Replace", remove: "Remove" },
 };
-
-const UNSAFE_CONTROL_GLOBAL_RE = /(?![\n\t\u200D])[\p{Cc}\p{Cf}\u034F\u2028\u2029]/gu;
-
-/** Defense-in-depth escaping: normalizes legitimate CRLF to LF for display, escapes bare CR and unsafe controls. */
-export function escapeUnsafeDisplayText(text: string): string {
-  const normalized = text.replace(/\r\n/g, "\n");
-  if (!hasUnsafeDisplayControl(normalized)) return normalized;
-  return normalized.replace(UNSAFE_CONTROL_GLOBAL_RE, ch => {
-    if (ch === "\r") return "\\r";
-    const code = ch.codePointAt(0)!;
-    return code <= 0xffff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\u{${code.toString(16)}}`;
-  });
-}
 
 export function formatProposalOpBadge(operation: ProposalOperation, locale: Locale): string {
   if (operation.op === "batch") {

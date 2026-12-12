@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
-import { MAX_FRAME_BYTES } from "../agy/transport.js";
+import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
+import { MAX_FRAME_BYTES } from "../framing.js";
 import { JsonlDecoder } from "../jsonl.js";
 import { stopProcessGroup } from "../process-group.js";
 import { BackendRpcError, type AcpCallOptions, type RpcId } from "../types.js";

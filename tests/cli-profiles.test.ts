@@ -12,7 +12,7 @@ import { parseProxyArgs } from "../src/backend/agy/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 import { log, setLogStream } from "../src/logger.js";
-import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
+import { RestartGuard, restartGuardPath } from "../src/runtime/restart-guard.js";
 import { appendHistory } from "../src/bridge/memory/history.js";
 
 const token = "123456:PROFILE_TEST_SECRET", ids = "876543219,765432198", apiKey = "PROFILE_TEST_OTHER_API_KEY";
@@ -639,7 +639,7 @@ test("ACP proxy forwards quiet-if-clean unchanged before and after --", async t 
 });
 
 test("foreground lock blocks run/reset and forced profile removal, preserving all profile data", async t => {
-  const { acquireInstanceLock, inspectInstanceLock } = await import("../src/ops/instance-lock.js");
+  const { acquireInstanceLock, inspectInstanceLock } = await import("../src/runtime/instance-lock.js");
   const h = fixture(t), p = h.configure("writing"), guard = new RestartGuard(p.stateFile);
   guard.failure(); const before = fs.readFileSync(restartGuardPath(p.stateFile));
   const lock = acquireInstanceLock(p.stateFile); t.after(() => lock.release());
@@ -672,7 +672,7 @@ for (const scenario of ["running", "unknown", "absent"]) test(`profile removal m
   assert.equal(fs.existsSync(p.serviceFile), scenario !== "absent");
 });
 test("foreground instance appearing during service uninstall prevents profile deletion", async t => {
-  const { acquireInstanceLock } = await import("../src/ops/instance-lock.js");
+  const { acquireInstanceLock } = await import("../src/runtime/instance-lock.js");
   const h = fixture(t), p = h.configure("writing"); h.install("writing");
   let lock: ReturnType<typeof acquireInstanceLock> | undefined;
   t.after(() => lock?.release());
@@ -686,7 +686,7 @@ test("foreground instance appearing during service uninstall prevents profile de
 
 
 for (const form of ["absolute", "tilde", "relative"] as const) test(`profile remove probes custom ${form} STATE_FILE without acquiring it`, async t => {
-  const { acquireInstanceLock } = await import("../src/ops/instance-lock.js");
+  const { acquireInstanceLock } = await import("../src/runtime/instance-lock.js");
   const h = fixture(t), external = resolve(form === "tilde" ? h.home : h.root, "external/state.json");
   const value = form === "absolute" ? external : form === "tilde" ? "~/external/state.json" : "external/state.json";
   const p = h.configure("writing", "STATE_FILE=" + value + "\n"), original = fs.readFileSync(p.envFile);
@@ -1106,7 +1106,7 @@ test("real wanda run entry: one profile snapshot drives instance lock, RestartGu
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { backendCli } from "./src/backend/registry.ts";
-    import { inspectInstanceLock } from "./src/ops/instance-lock.ts";
+    import { inspectInstanceLock } from "./src/runtime/instance-lock.ts";
     import { runCli } from "./src/cli.ts";
     const file = ${JSON.stringify(p.envFile)}, ino = fs.statSync(file).ino;
     const read = fs.readFileSync;

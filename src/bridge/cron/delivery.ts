@@ -1,10 +1,11 @@
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath } from "../../config.js";
+import { canonicalPath } from "../../path-utils.js";
 import { log, redact } from "../../logger.js";
-import { redactHistory } from "../memory/history.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import { extractOutboundFiles } from "../outbound-files.js";
-import { optionalStat, readSafe, writePrivateJson } from "../secure-json-file.js";
+import { readSafe, writePrivateJson } from "../secure-json-file.js";
+import { optionalStat } from "../safe-io.js";
 import type { CronJob } from "./scheduler.js";
 import type { IsolatedTaskResult } from "../session/manager.js";
 

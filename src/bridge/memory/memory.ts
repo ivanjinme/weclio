@@ -1,11 +1,11 @@
 import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
-import { isSensitivePath } from "../outbound-files.js";
+import { canonicalPath, within } from "../../path-utils.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
 import { optionalStat, readSafeUtf8Snapshot, sameNode } from "../safe-io.js";
-import { redactHistory } from "./history.js";
+import { redactHistory } from "../../core/text-redaction.js";
 
 export const MEMORY_FILENAME = "MEMORY.md";
 export const MAX_MEMORY_BYTES = 16 * 1024;

@@ -1,14 +1,16 @@
 import { constants, closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { historyLocation, parseHistoryRow, redactHistory, verifyHistoryFile, type HistoryOptions, type HistoryRow } from "../memory/history.js";
+import { redactHistory } from "../../core/text-redaction.js";
+import { historyLocation, parseHistoryRow, verifyHistoryFile, type HistoryOptions, type HistoryRow } from "../memory/history-archive.js";
 import { memoryLocation, optionalMemoryStat } from "../memory/memory.js";
-import { hash, reviewFail } from "./files.js";
+import { hash } from "../../core/canonical-hash.js";
+import { reviewFail } from "./files.js";
 
 export const REVIEW_LIMITS = Object.freeze({ events: 80, inputBytes: 128 * 1024, proposals: 8, timeoutMs: 120_000,
   scanBytes: 4 * 1024 * 1024, files: 240, outputBytes: 64 * 1024, contextBytes: 2048 });
 const hex = z.string().regex(/^[a-f0-9]{64}$/);
-export const UNSAFE_DISPLAY_CONTROL_RE = /(?![\n\t\u200D])[\p{Cc}\p{Cf}\u034F\u2028\u2029]/u;
+export { UNSAFE_DISPLAY_CONTROL_RE } from "../../core/display-safety.js";
 export const anchorSchema = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}\u034F\u2028\u2029]/u.test(s) && redactHistory(s) === s);
 export const referenceSchema = z.object({ anchor: anchorSchema, ts: z.string().max(64), role: z.enum(["user", "assistant"]),
   chatKey: z.string().max(128), sessionId: z.string().max(256).optional(), text: z.string().max(16000) }).strict();

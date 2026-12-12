@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { captureProcessFingerprint, getOwnProcessFingerprint, isSameProcess } from "../src/ops/process-fingerprint.js";
+import { captureProcessFingerprint, getOwnProcessFingerprint, isSameProcess } from "../src/core/process-fingerprint.js";
 
 const psTime = "Wed Dec  9 10:01:02 2026\n";
 const noPs = () => { assert.fail("procfs capture must not spawn ps"); };
@@ -73,9 +73,9 @@ test("a failed startup self capture is cached too, without later retry or startu
     return original(...args);
   });
   t.mock.method(childProcess, "execFileSync", () => { throw new Error("ps unavailable"); }); syncBuiltinESMExports();
-  let fresh: typeof import("../src/ops/process-fingerprint.js");
+  let fresh: typeof import("../src/core/process-fingerprint.js");
   try {
-    fresh = await import(new URL("../src/ops/process-fingerprint.ts?failed-startup-capture", import.meta.url).href);
+    fresh = await import(new URL("../src/core/process-fingerprint.ts?failed-startup-capture", import.meta.url).href);
     assert.equal(fresh.getOwnProcessFingerprint(), undefined);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   assert.equal(fresh!.getOwnProcessFingerprint(), undefined);

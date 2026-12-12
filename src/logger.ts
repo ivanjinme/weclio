@@ -1,5 +1,7 @@
 import { localizeRedactions, type Locale } from "./i18n.js";
 import { isValidVersionString } from "./version.js";
+import { redactSecrets } from "./core/secrets.js";
+export { registerSecret, redactSecrets, redactStreamingSecrets } from "./core/secrets.js";
 
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export const LOG_EVENTS = [
@@ -35,42 +37,6 @@ export function log(event: LogEvent, fields: { pid?: number; count?: number; att
     ...(event === "started" && isValidVersionString(fields.version) ? { version: fields.version.trim() } : {}) });
   if (logStream === "stderr") process.stderr.write(line + "\n");
   else console.log(line);
-}
-
-// Exact matching also protects nonstandard keys. Longest first avoids leaking suffixes.
-const registeredSecrets = new Set<string>();
-export function registerSecret(secret?: string): void {
-  if (!secret) return;
-  registeredSecrets.add(secret);
-  registeredSecrets.add(JSON.stringify(secret).slice(1, -1));
-}
-function secretPattern(): RegExp {
-  const exact = [...registeredSecrets].sort((a, b) => b.length - a.length)
-    .map(secret => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  // Match the credential itself, not its enclosing URL: normal links remain useful.
-  return new RegExp([...exact, String.raw`\bAIza[A-Za-z0-9_-]{20,}\b`].join("|"), "g");
-}
-/** Preserve ordinary URLs/content; suitable for history and handoff text. */
-export function redactSecrets(text: string): string {
-  return text.replace(secretPattern(), "[credential hidden]");
-}
-/** Withhold an ambiguous trailing prefix until the next chunk resolves it.
- * Even a one-character prefix is hidden temporarily; completed ordinary text uses redactSecrets.
- */
-export function redactStreamingSecrets(text: string): string {
-  let withheld = 0;
-  for (const secret of registeredSecrets) {
-    for (let length = Math.min(secret.length - 1, text.length); length > withheld; length--) {
-      if (text.endsWith(secret.slice(0, length))) { withheld = length; break; }
-    }
-  }
-  if (!withheld) return redactSecrets(text);
-  let start = text.length - withheld;
-  // Merge the withheld suffix with overlapping full matches. Otherwise periodic keys
-  // or a short key that prefixes a longer one could expose the unmatched half.
-  for (const match of text.matchAll(secretPattern()))
-    if (match.index < start && match.index + match[0].length > start) start = match.index;
-  return redactSecrets(text.slice(0, start)) + "[credential hidden]";
 }
 
 export function redact(text: string, locale: Locale = "en"): string {

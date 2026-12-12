@@ -1,7 +1,8 @@
 import { dirname, resolve } from "node:path";
-import { canonicalPath } from "../../config.js";
+import { canonicalPath } from "../../path-utils.js";
 import { log } from "../../logger.js";
-import { optionalStat, readSafe, writePrivateJson } from "../secure-json-file.js";
+import { readSafe, writePrivateJson } from "../secure-json-file.js";
+import { optionalStat } from "../safe-io.js";
 
 export const CRON_KV_FILENAME = "cron-kv.json";
 export const MAX_CRON_KV_BYTES = 256 * 1024;

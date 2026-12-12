@@ -1,12 +1,11 @@
-import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { canonicalPath, within } from "../../path-utils.js";
+import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
 import { PrivateStateFiles } from "../safe-io.js";
 import type { MemoryOptions } from "../memory/memory.js";
 
 export const MAX_REVIEW_STATE_BYTES = 8 * 1024 * 1024;
-export const hash = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
+export { hash } from "../../core/canonical-hash.js";
 export class ReviewError extends Error {
   constructor(readonly code: string) { super(code); }
 }

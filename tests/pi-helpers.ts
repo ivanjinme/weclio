@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { PiRpcClient, type PiRpcClientOptions } from "../src/backend/pi/rpc-client.js";
-import { captureProcessFingerprint } from "../src/ops/process-fingerprint.js";
+import { captureProcessFingerprint } from "../src/core/process-fingerprint.js";
 import { stopProcessGroup, type GroupStopOptions } from "../src/backend/process-group.js";
 import type { SessionUpdate } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";

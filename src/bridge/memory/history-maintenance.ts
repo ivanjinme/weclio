@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { Worker, parentPort, workerData } from "node:worker_threads";
 import { registerSecret } from "../../logger.js";
-import { historyLocation, type HistoryOptions } from "./history.js";
+import { historyLocation, type HistoryOptions } from "./history-archive.js";
 import { historyConnectionGuard, syncHistoryIndex } from "./history-index.js";
 
 /** Watch the authority, not just bot-local calls: proxy and CLI writers also append here. */

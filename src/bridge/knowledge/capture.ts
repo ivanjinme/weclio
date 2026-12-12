@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { redactSecrets } from "../../logger.js";
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
 import {
   isValidInboxRelativePath, KNOWLEDGE_TOOL_EXCLUDED, normalizeRelPosix, openKnowledgeContext,
   probeInboxDirectory, readSafeUtf8File, type KnowledgeBaseOptions,
 } from "./fs.js";
-import { optionalMemoryStat, sameMemoryFile } from "../memory/memory.js";
+import { optionalStat, sameNode } from "../safe-io.js";
 import { isNamedBotStateLayout } from "../../profiles.js";
 
 export type KnowledgeCaptureMode = "note" | "append";
@@ -263,7 +263,7 @@ function acquireCaptureLock(options: KnowledgeCaptureOptions, canonicalTargetKey
   const path = resolve(dir, `capture-${digest}.lock`), deadline = performance.now() + KNOWLEDGE_CAPTURE_LIMITS.lockWaitMs;
   const verifyParent = () => {
     const stat = lstatSync(rawDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameMemoryFile(parent, stat) || realpathSync(rawDir) !== dir) throw new Error("lock_unavailable");
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameNode(parent, stat) || realpathSync(rawDir) !== dir) throw new Error("lock_unavailable");
   };
   while (true) {
     verifyParent();
@@ -279,13 +279,13 @@ function acquireCaptureLock(options: KnowledgeCaptureOptions, canonicalTargetKey
     try { own = fstatSync(fd); }
     catch (error) { closeSync(fd); throw error; }
     const release = () => {
-      try { verifyParent(); const current = optionalMemoryStat(path); if (current?.isFile() && current.nlink === 1 && sameMemoryFile(current, own)) unlinkSync(path); }
+      try { verifyParent(); const current = optionalStat(path); if (current?.isFile() && current.nlink === 1 && sameNode(current, own)) unlinkSync(path); }
       catch { /* Conservative: never remove a changed lock. */ }
     };
     try {
       verifyParent();
       const current = lstatSync(path);
-      if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("lock_unavailable");
+      if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameNode(current, own)) throw new Error("lock_unavailable");
       writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n");
       fsyncSync(fd);
     } catch (error) { release(); throw error; }
@@ -295,7 +295,7 @@ function acquireCaptureLock(options: KnowledgeCaptureOptions, canonicalTargetKey
       verify() {
         verifyParent();
         const current = lstatSync(path);
-        if (!current.isFile() || current.nlink !== 1 || !sameMemoryFile(current, own)) throw new Error("lock_unavailable");
+        if (!current.isFile() || current.nlink !== 1 || !sameNode(current, own)) throw new Error("lock_unavailable");
       },
     };
   }
@@ -390,7 +390,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
           const own = fstatSync(fd);
           const beforeWrite = lstatSync(targetAbs);
           if (!own.isFile() || own.nlink !== 1 || !beforeWrite.isFile() || beforeWrite.nlink !== 1 ||
-            !sameMemoryFile(beforeWrite, own) || realpathSync(targetAbs) !== targetAbs) {
+            !sameNode(beforeWrite, own) || realpathSync(targetAbs) !== targetAbs) {
             throw new Error("capture_unsafe");
           }
           writeFileSync(fd, data);
@@ -398,7 +398,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
           verifyInbox();
           lock.verify();
           const afterWrite = lstatSync(targetAbs);
-          if (!afterWrite.isFile() || afterWrite.nlink !== 1 || !sameMemoryFile(afterWrite, own) || realpathSync(targetAbs) !== targetAbs) {
+          if (!afterWrite.isFile() || afterWrite.nlink !== 1 || !sameNode(afterWrite, own) || realpathSync(targetAbs) !== targetAbs) {
             throw new Error("capture_unsafe");
           }
           const rel = normalizeRelPosix(relative(ctx.root, targetAbs));
@@ -437,7 +437,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
         const own = fstatSync(fd);
         const beforeWrite = lstatSync(targetAbs);
         if (!own.isFile() || own.nlink !== 1 || !beforeWrite.isFile() || beforeWrite.nlink !== 1 ||
-          !sameMemoryFile(beforeWrite, own) || realpathSync(targetAbs) !== targetAbs) {
+          !sameNode(beforeWrite, own) || realpathSync(targetAbs) !== targetAbs) {
           throw new Error("capture_unsafe");
         }
         writeFileSync(fd, data);
@@ -445,7 +445,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
         verifyInbox();
         lock.verify();
         const afterWrite = lstatSync(targetAbs);
-        if (!afterWrite.isFile() || afterWrite.nlink !== 1 || !sameMemoryFile(afterWrite, own) || realpathSync(targetAbs) !== targetAbs) {
+        if (!afterWrite.isFile() || afterWrite.nlink !== 1 || !sameNode(afterWrite, own) || realpathSync(targetAbs) !== targetAbs) {
           throw new Error("capture_unsafe");
         }
         return { kind: "ok", path: normalizeRelPosix(relative(ctx.root, targetAbs)), mode: "append", created: true, inbox: probed.path, inboxSource, bytes: data.length };
@@ -477,7 +477,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
     const verifyTemp = () => {
       verifyInbox();
       const cur = lstatSync(tempPath);
-      if (!own.isFile() || own.nlink !== 1 || !cur.isFile() || cur.nlink !== 1 || !sameMemoryFile(cur, own) || realpathSync(tempPath) !== tempPath) {
+      if (!own.isFile() || own.nlink !== 1 || !cur.isFile() || cur.nlink !== 1 || !sameNode(cur, own) || realpathSync(tempPath) !== tempPath) {
         throw new Error("capture_unsafe");
       }
     };
@@ -490,7 +490,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
 
     const latestStat = lstatSync(targetAbs);
     if (!latestStat.isFile() || latestStat.isSymbolicLink() || latestStat.nlink !== 1 ||
-      !sameMemoryFile(loaded.value.stat, latestStat) || latestStat.size !== loaded.value.stat.size || latestStat.mtimeMs !== loaded.value.stat.mtimeMs) {
+      !sameNode(loaded.value.stat, latestStat) || latestStat.size !== loaded.value.stat.size || latestStat.mtimeMs !== loaded.value.stat.mtimeMs) {
       return failure("conflict", "Daily capture file changed concurrently; please retry.");
     }
     verifyInbox();

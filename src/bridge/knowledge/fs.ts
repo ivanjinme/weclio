@@ -5,11 +5,11 @@ import { validateKnowledgeRoot } from "../../config.js";
 import { isValidInboxRelativePath, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, within } from "../../path-utils.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
 import {
-  BinaryFileError, isProtectedStatePath, protectedStatePaths, readFdBounded, validateInboxPrefixChain,
+  isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain,
   type InboxChainStatus, type PrefixCheckFs,
 } from "../file-safety.js";
-import { redactHistory } from "../memory/history.js";
-import { sameMemoryFile } from "../memory/memory.js";
+import { redactHistory } from "../../core/text-redaction.js";
+import { BinaryFileError, readFdBounded, sameNode } from "../safe-io.js";
 
 export {
   isValidInboxRelativePath, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, validateInboxPrefixChain,
@@ -113,7 +113,7 @@ export function openKnowledgeContext(
   const excludedDirectory = (name: string) => excludedSet.has(name.toLowerCase()) || (!includeArchive && name.toLowerCase() === "archive");
   const verifyRoot = () => {
     if (validateKnowledgeRoot(options.knowledgeRoot!, options.allowedRoots, options.stateFile) !== root ||
-      !sameMemoryFile(rootStat, lstatSync(root)) || realpathSync(rawRoot) !== root) knowledgeUnsafe();
+      !sameNode(rootStat, lstatSync(root)) || realpathSync(rawRoot) !== root) knowledgeUnsafe();
   };
   const directories = (path: string) => {
     if (!within(path, root)) knowledgeUnsafe();
@@ -131,7 +131,7 @@ export function openKnowledgeContext(
       verifyRoot();
       for (const d of chain) {
         const now = lstatSync(d.path);
-        if (!now.isDirectory() || now.isSymbolicLink() || !sameMemoryFile(d.stat, now) || realpathSync(d.path) !== d.path || blocked(d.path)) knowledgeUnsafe();
+        if (!now.isDirectory() || now.isSymbolicLink() || !sameNode(d.stat, now) || realpathSync(d.path) !== d.path || blocked(d.path)) knowledgeUnsafe();
       }
     };
     verify();
@@ -249,7 +249,7 @@ export function readSafeUtf8File(
       verify();
       const stat = fstatSync(fd!), now = lstatSync(path);
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > allowance || !now.isFile() || now.nlink !== 1 ||
-        !sameMemoryFile(before, stat) || !sameMemoryFile(stat, now) || realpathSync(path) !== path) knowledgeUnsafe();
+        !sameNode(before, stat) || !sameNode(stat, now) || realpathSync(path) !== path) knowledgeUnsafe();
       return stat;
     };
     const stat = check();
@@ -289,7 +289,7 @@ export function readHeadUtf8File(ctx: KnowledgeContext, path: string, maxBytes: 
       verify();
       const stat = fstatSync(fd!), now = lstatSync(path);
       if (!stat.isFile() || stat.nlink !== 1 || !now.isFile() || now.nlink !== 1 ||
-        !sameMemoryFile(before, stat) || !sameMemoryFile(stat, now) || realpathSync(path) !== path) knowledgeUnsafe();
+        !sameNode(before, stat) || !sameNode(stat, now) || realpathSync(path) !== path) knowledgeUnsafe();
       return stat;
     };
     const stat = check();

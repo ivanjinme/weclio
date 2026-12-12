@@ -1,8 +1,8 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { within } from "../../config.js";
-import { redactHistory } from "../memory/history.js";
+import { within } from "../../path-utils.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import {
   buildLinkIndex, enumerateKnowledgeFiles, extractMarkdownLinks, formatUtcTimestamp,
   isValidRelativeKnowledgePath, KNOWLEDGE_TOOL_EXCLUDED, normalizeRelPosix, openKnowledgeContext,

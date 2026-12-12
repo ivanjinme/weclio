@@ -1,8 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import { MAX_FRAME_BYTES } from "../framing.js";
 import { rpcSchema, type JsonRpcMessage } from "../types.js";
 import { stopProcessGroup } from "../process-group.js";
-import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { registerSecret } from "../../logger.js";
 
@@ -14,7 +15,7 @@ export interface OwnedTransport {
   onError(handler: (reason: string) => void): () => void;
   close(): Promise<void>;
 }
-export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+export { MAX_FRAME_BYTES };
 export const hasLoginUrl = (text: string): boolean =>
   /https?:\/\/[^\s"<>]*(?:accounts\.google\.|\/o\/oauth|\/oauth2?\/|\/authorize\?|\/login\?)[^\s"<>]*/i.test(text);
 

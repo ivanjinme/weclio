@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { canonicalPath } from "../config.js";
-import { captureProcessFingerprint, getOwnProcessFingerprint, isSameProcess, type ProcessFingerprint } from "./process-fingerprint.js";
+import { canonicalPath } from "../path-utils.js";
+import { sameNode } from "../bridge/safe-io.js";
+import { captureProcessFingerprint, getOwnProcessFingerprint, isSameProcess, type ProcessFingerprint } from "../core/process-fingerprint.js";
 
 export interface InstanceLockRecord {
   version: 1; pid: number; startTime?: string; token: string; acquiredAt: string;
@@ -19,7 +20,6 @@ export class InstanceLockError extends Error {
   constructor(readonly reason: "occupied" | "unsafe") { super("Instance lock " + reason + "."); }
 }
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
-const same = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino;
 const unsafe = (): never => { throw new InstanceLockError("unsafe"); };
 export const instanceLockPath = (stateFile: string): string => resolve(dirname(canonicalPath(stateFile)), "wanda.lock");
 
@@ -39,7 +39,7 @@ function directory(stateFile: string, io: typeof fs, create: boolean) {
     checkRaw();
     for (const item of pinned) {
       const now = io.lstatSync(item.path);
-      if (!now.isDirectory() || now.isSymbolicLink() || !same(now, item.stat)) unsafe();
+      if (!now.isDirectory() || now.isSymbolicLink() || !sameNode(now, item.stat)) unsafe();
     }
   };
   for (const p of paths) {
@@ -67,7 +67,7 @@ function read(path: string, io: typeof fs, verify: () => void): { record: Instan
   const fd = io.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const opened = io.fstatSync(fd);
-    if (!same(before, opened) || !opened.isFile() || opened.nlink !== 1) unsafe();
+    if (!sameNode(before, opened) || !opened.isFile() || opened.nlink !== 1) unsafe();
     const buffer = Buffer.alloc(4097); let length = 0;
     while (length < buffer.length) {
       const n = io.readSync(fd, buffer, length, buffer.length - length, null);
@@ -77,7 +77,7 @@ function read(path: string, io: typeof fs, verify: () => void): { record: Instan
     verify();
     if (length > 4096 || length !== opened.size || after.size !== opened.size ||
       after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs || after.nlink !== 1 ||
-      !same(current, opened) || !current.isFile() || current.nlink !== 1) unsafe();
+      !sameNode(current, opened) || !current.isFile() || current.nlink !== 1) unsafe();
     const record = JSON.parse(buffer.subarray(0, length).toString("utf8")) as InstanceLockRecord;
     if (!record || record.version !== 1 || !Number.isSafeInteger(record.pid) || record.pid <= 0 ||
       typeof record.token !== "string" || !/^[a-f0-9-]{36}$/.test(record.token) ||
@@ -117,7 +117,7 @@ export function acquireInstanceLock(stateFile: string, deps: InstanceLockDepende
         stat = io.fstatSync(fd);
         d.verify();
         const now = io.lstatSync(path);
-        if (!same(stat, now) || !stat.isFile() || stat.nlink !== 1 || now.nlink !== 1) unsafe();
+        if (!sameNode(stat, now) || !stat.isFile() || stat.nlink !== 1 || now.nlink !== 1) unsafe();
         io.fchmodSync(fd, 0o600); io.writeFileSync(fd, JSON.stringify(record) + "\n"); io.fsyncSync(fd);
         d.verify();
       } finally { io.closeSync(fd); }
@@ -125,7 +125,7 @@ export function acquireInstanceLock(stateFile: string, deps: InstanceLockDepende
       const verify = () => {
         if (released) unsafe();
         const current = read(path, io, d.verify);
-        if (!current || !same(stat, current.stat) || current.record.token !== token) unsafe();
+        if (!current || !sameNode(stat, current.stat) || current.record.token !== token) unsafe();
       };
       verify();
       return { path, recovered, verify, release() {
@@ -151,7 +151,7 @@ export function acquireInstanceLock(stateFile: string, deps: InstanceLockDepende
     const claimStat = io.lstatSync(claim);
     try {
       const current = read(path, io, d.verify);
-      if (!current || !same(current.stat, old.stat) || current.record.token !== old.record.token ||
+      if (!current || !sameNode(current.stat, old.stat) || current.record.token !== old.record.token ||
         status(current.record, deps) !== "stale") throw new InstanceLockError("occupied");
       d.verify(); io.unlinkSync(path);
       try { return create(true); }
@@ -160,7 +160,7 @@ export function acquireInstanceLock(stateFile: string, deps: InstanceLockDepende
         throw error;
       }
     } finally {
-      try { d.verify(); if (same(claimStat, io.lstatSync(claim))) io.rmdirSync(claim); } catch { /* Fail closed on changed parents/claims. */ }
+      try { d.verify(); if (sameNode(claimStat, io.lstatSync(claim))) io.rmdirSync(claim); } catch { /* Fail closed on changed parents/claims. */ }
     }
   } catch (error) {
     if (error instanceof InstanceLockError) throw error;

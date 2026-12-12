@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { redactSecrets } from "../../logger.js";
+import { redactSecrets } from "../../core/secrets.js";
 import { ftsExpression, readHistoryIndex, type HistoryIndex } from "./history-index.js";
 import { anchors, candidates, neighbors, regexBudget, sessionEdges, type Eligibility } from "./history-index-query.js";
-import { cleanHistoryField, scanHistory, historyExcerpt, redactHistory, safeRegex, type HistoryOptions, type HistoryRow } from "./history.js";
+import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
+import { scanHistory, type HistoryOptions, type HistoryRow } from "./history-archive.js";
+import { historyExcerpt, safeRegex } from "./history.js";
 
 const identifier = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s));
 export const historyQuerySchema = z.object({

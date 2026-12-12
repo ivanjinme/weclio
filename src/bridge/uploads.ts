@@ -1,7 +1,7 @@
 import { constants, mkdirSync, lstatSync, realpathSync, openSync, writeFileSync, fchmodSync, fstatSync, closeSync, unlinkSync, type Stats } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
-import { within } from "../config.js";
+import { within } from "../path-utils.js";
 
 import { UiError, UiErrorCode } from "../i18n.js";
 

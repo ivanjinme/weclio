@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { canonicalPath, SKILL_NAME_PATTERN, within } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { cleanMemoryText, type MemoryOptions } from "../memory/memory.js";
-import { isSensitivePath } from "../outbound-files.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath, readFdBounded } from "../file-safety.js";
 import { inferWandaHome, resolveSharedDir } from "../../profiles.js";
 import { enumerateSkillSupportingFiles } from "./supporting-files.js";

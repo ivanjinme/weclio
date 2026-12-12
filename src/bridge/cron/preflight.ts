@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { stopProcessGroup } from "../../backend/process-group.js";
-import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { accessSync, constants, lstatSync } from "node:fs";
 import { dirname, extname, resolve } from "node:path";
-import { canonicalPath, validateCwd, within } from "../../config.js";
+import { validateCwd } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
-import { isSensitivePath } from "../outbound-files.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
 import { parseCronKvPatch, type CronKvPatch } from "./kv.js";
 
 export interface CronPreflightConfig {

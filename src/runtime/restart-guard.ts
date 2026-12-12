@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { closeQuietly, readSafeUtf8Snapshot, sameNode, snapshotDirChain, verifyDirChain } from "../bridge/safe-io.js";
 import { log } from "../logger.js";
-import { getOwnProcessFingerprint } from "./process-fingerprint.js";
+import { getOwnProcessFingerprint } from "../core/process-fingerprint.js";
 
 export const RESTART_WINDOW_MS = 300_000;
 export const RESTART_THRESHOLD = 3;
@@ -22,7 +22,6 @@ export interface RestartGuardOptions {
   log?: (event: GuardEvent) => void;
   fingerprint?: () => { pid: number; startTime?: string };
 }
-const same = sameNode;
 const guardFail = (): never => { throw new Error(); };
 const timestamp = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 function valid(v: unknown): v is RestartGuardState {
@@ -84,22 +83,22 @@ export class RestartGuard {
       verify = () => { verifyExisting(); verifyCreated(); }; verify();
       const unchanged = () => {
         verify!(); const current = this.read();
-        if (before.bytes ? !current.bytes || !current.stat || !same(before.stat!, current.stat) || !before.bytes.equals(current.bytes) : current.bytes !== undefined) throw new Error();
+        if (before.bytes ? !current.bytes || !current.stat || !sameNode(before.stat!, current.stat) || !before.bytes.equals(current.bytes) : current.bytes !== undefined) throw new Error();
       };
       dir = this.io.openSync(dirname(this.path), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      if (!same(this.io.fstatSync(dir), this.io.lstatSync(dirname(this.path)))) throw new Error();
+      if (!sameNode(this.io.fstatSync(dir), this.io.lstatSync(dirname(this.path)))) throw new Error();
       fd = this.io.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
       own = this.io.fstatSync(fd);
       const checkTemp = () => {
         verify!(); const a = this.io.fstatSync(fd!), b = this.io.lstatSync(temp);
-        if (!same(a, own!) || !same(a, b) || !a.isFile() || !b.isFile() || a.nlink !== 1 || b.nlink !== 1) throw new Error();
+        if (!sameNode(a, own!) || !sameNode(a, b) || !a.isFile() || !b.isFile() || a.nlink !== 1 || b.nlink !== 1) throw new Error();
       };
       checkTemp(); this.io.fchmodSync(fd, 0o600); this.io.writeFileSync(fd, JSON.stringify(next) + "\n"); this.io.fsyncSync(fd);
       checkTemp(); unchanged(); this.io.renameSync(temp, this.path); renamed = true; this.io.fsyncSync(dir);
       return true;
     } catch { this.bad(); return false; }
     finally {
-      if (!renamed && own) try { verify?.(); const current = this.io.lstatSync(temp); if (same(current, own) && current.isFile() && current.nlink === 1) this.io.unlinkSync(temp); } catch { /* Never remove a replacement. */ }
+      if (!renamed && own) try { verify?.(); const current = this.io.lstatSync(temp); if (sameNode(current, own) && current.isFile() && current.nlink === 1) this.io.unlinkSync(temp); } catch { /* Never remove a replacement. */ }
       for (const descriptor of [fd, dir]) closeQuietly(descriptor, this.io);
     }
   }

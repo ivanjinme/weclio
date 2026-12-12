@@ -3,7 +3,7 @@ import { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEA
 export { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
   KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "./tools.js";
 import type { Readable, Writable } from "node:stream";
-import { ndjsonFrames, writeSerial } from "../backend/agy/proxy.js";
+import { ndjsonFrames, writeSerial } from "../backend/framing.js";
 import { queryHistory } from "../bridge/memory/history-query.js";
 import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
 import type { HistoryOptions } from "../bridge/memory/history.js";

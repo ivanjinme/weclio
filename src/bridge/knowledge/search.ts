@@ -1,8 +1,8 @@
 import { lstatSync, opendirSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { performance } from "node:perf_hooks";
-import { within } from "../../config.js";
-import { redactHistory } from "../memory/history.js";
+import { within } from "../../path-utils.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import {
   extractNoteMetadata, formatUtcTimestamp, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SENSITIVE_GLOBS,
   openKnowledgeContext, readSafeUtf8File, rgExecutable, runRgFileList, type KnowledgeBaseOptions,

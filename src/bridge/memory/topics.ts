@@ -1,9 +1,9 @@
 import { lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { canonicalPath, expandPath, within } from "../../config.js";
+import { canonicalPath, expandPath, within } from "../../path-utils.js";
 import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
-import { isSensitivePath } from "../outbound-files.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
 import {
   cleanMemoryText, INLINE_UNTIL_RE, isValidCalendarDate, MAX_MEMORY_BYTES, optionalMemoryStat, readMemoryFile, sameMemoryFile, scanMemory, truncateUtf8Lines,
   type MemoryLocation, type MemoryOptions, type MemoryWarning, type RawMemory,

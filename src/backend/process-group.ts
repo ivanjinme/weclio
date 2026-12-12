@@ -1,4 +1,4 @@
-import { captureProcessFingerprint, isSameProcess } from "../ops/process-fingerprint.js";
+import { captureProcessFingerprint, isSameProcess } from "../core/process-fingerprint.js";
 import { log } from "../logger.js";
 
 export interface GroupStopOptions {

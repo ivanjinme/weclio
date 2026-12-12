@@ -4,7 +4,7 @@ import {
 } from "node:fs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { closeQuietly, fsyncDirectory as fsyncDirectoryBase, readSafeUtf8Snapshot } from "../safe-io.js";
 import { MAX_MEMORY_FILE_BYTES, optionalMemoryStat, sameMemoryFile, type MemoryOptions } from "./memory.js";
 import { validTopicSlug } from "./topics.js";

@@ -1,10 +1,10 @@
 import { constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
-import { getOwnProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { canonicalPath, within } from "../../path-utils.js";
+import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
 import { acquireExclusiveLock, closeQuietly, fsyncDirectory, type ExclusiveLockHandle } from "../safe-io.js";
-import { redactHistory } from "./history.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, sameMemoryFile,
   scanMemory, truncateMemory, type MemoryLocation, type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";
 import { createMemoryBackup, readMemoryBackup, type BackupEntry } from "./backups.js";

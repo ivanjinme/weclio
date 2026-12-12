@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { HistoryEntry } from "./history.js";
+import type { HistoryEntry } from "./history-archive.js";
 import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
 
 export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";

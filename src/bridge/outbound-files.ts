@@ -1,6 +1,6 @@
 import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { basename, extname, resolve } from "node:path";
-import { canonicalPath, expandPath, within } from "../config.js";
+import { canonicalPath, expandPath, within } from "../path-utils.js";
 import { redact } from "../logger.js";
 import { isSensitivePath } from "../sensitive-paths.js";
 export { isSensitivePath } from "../sensitive-paths.js";

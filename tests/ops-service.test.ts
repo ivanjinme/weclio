@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
-import { RestartGuard, restartGuardPath } from "../src/ops/restart-guard.js";
+import { RestartGuard, restartGuardPath } from "../src/runtime/restart-guard.js";
 import {
   childEnvironment, createDependencies, isTransient, parseArgs, parseDotEnv, persistentPath,
   probeTelegramApi, renderLaunchdPlist, renderSystemdUnit, resolvePersistentNode, runService, safeLogs,

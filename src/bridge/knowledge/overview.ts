@@ -1,7 +1,7 @@
 import { lstatSync, opendirSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
-import { redactHistory } from "../memory/history.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import {
   extractNoteMetadata, formatUtcTimestamp, isValidRelativeKnowledgePath, KNOWLEDGE_TOOL_EXCLUDED,
   normalizeRelPosix, openKnowledgeContext, probeInboxDirectory, readHeadUtf8File, type KnowledgeBaseOptions,

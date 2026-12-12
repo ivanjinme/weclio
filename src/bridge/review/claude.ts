@@ -8,7 +8,7 @@ import { claudeAuthEnvironment } from "../../backend/claude/environment.js";
 import { userMessage } from "../../backend/claude/protocol.js";
 import { JsonlDecoder } from "../../backend/jsonl.js";
 import { stopProcessGroup } from "../../backend/process-group.js";
-import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { ReviewError } from "./files.js";
 import { REVIEW_LIMITS } from "./history.js";
 import type { PiReviewRunnerOptions, ReviewRunnerEvidence } from "./runner.js";

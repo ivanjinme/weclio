@@ -2,7 +2,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import { z } from "zod";
 import { stopProcessGroup } from "../process-group.js";
-import { captureProcessFingerprint } from "../../ops/process-fingerprint.js";
+import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { sanitizeChildEnv } from "../../config.js";
 import { redact } from "../../logger.js";
 import { t, type Locale, type MessageKey } from "../../i18n.js";

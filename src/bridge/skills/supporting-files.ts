@@ -1,12 +1,13 @@
 import { lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import { resolve } from "node:path";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
 import { scanMemory, sameMemoryFile, type MemoryOptions } from "../memory/memory.js";
-import { isSensitivePath } from "../outbound-files.js";
-import { hasUnsafeDisplayControl } from "../review/review.js";
-import { hash } from "../review/files.js";
-import { readSafe, optionalStat } from "../secure-json-file.js";
+import { isSensitivePath } from "../../sensitive-paths.js";
+import { hash } from "../../core/canonical-hash.js";
+import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
+import { readSafe } from "../secure-json-file.js";
+import { optionalStat } from "../safe-io.js";
 
 export const SKILL_SUPPORTING_FILE_PATTERN = /^(?:scripts|references)\/[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*){0,2}$/;
 export const MAX_SKILL_PROPOSAL_FILES = 8;

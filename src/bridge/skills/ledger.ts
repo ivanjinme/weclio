@@ -1,10 +1,10 @@
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath, within } from "../../config.js";
+import { canonicalPath, within } from "../../path-utils.js";
 import { PrivateStateFiles } from "../safe-io.js";
 import { scanMemory } from "../memory/memory.js";
-import { canonicalReview, hasUnsafeDisplayControl } from "../review/review.js";
-import { hash } from "../review/files.js";
+import { canonicalReview, hash } from "../../core/canonical-hash.js";
+import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
 import { isValidSkillSupportingPath, supportingPathsUnique, supportingTextSafe } from "./supporting-files.js";
 import { MAX_SKILL_FILE_BYTES, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
 

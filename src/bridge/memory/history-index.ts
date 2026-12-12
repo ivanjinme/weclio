@@ -4,7 +4,8 @@ import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { workerData } from "node:worker_threads";
 import { acquireExclusiveLock, optionalStat, sameNode, snapshotDirChain, verifyDirChain } from "../safe-io.js";
-import { cleanHistoryField, historyLocation, redactHistory, type HistoryOptions } from "./history.js";
+import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
+import { historyLocation, type HistoryOptions } from "./history-archive.js";
 import { digest, months, openMonth, type Archive, type Checkpoint, type Entry } from "./history-index-source.js";
 
 let words: Intl.Segmenter | undefined;
