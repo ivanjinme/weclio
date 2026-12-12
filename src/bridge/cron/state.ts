@@ -76,7 +76,7 @@ export class CronStateStore {
   private activeIds?: Set<string>;
   private nowMs = Date.now();
   isWritable(): boolean { return this.writable; }
-  constructor(stateFile: string, private defaultKey = "agy:subscription") {
+  constructor(stateFile: string, private defaultKey: string | null = "agy:subscription") {
     this.file = resolve(dirname(stateFile), CRON_STATE_FILENAME);
     try {
       const parsed = readCronStateSnapshot(stateFile);
@@ -84,7 +84,7 @@ export class CronStateStore {
       this.backoffs = new Map(Object.entries(parsed.quotaBackoffs ?? {}));
       // The old singleton was the process subscription, never the foreground API.
       // Import once; the next durable write pins it to that identity.
-      if (parsed.quotaBackoff && !this.backoffs.has(this.defaultKey)) this.backoffs.set(this.defaultKey, parsed.quotaBackoff);
+      if (parsed.quotaBackoff && this.defaultKey && !this.backoffs.has(this.defaultKey)) this.backoffs.set(this.defaultKey, parsed.quotaBackoff);
     } catch { this.writable = false; log("cron_state_invalid"); }
   }
   get(id: string): CronJobState {
@@ -92,6 +92,7 @@ export class CronStateStore {
     return structuredClone(state);
   }
   getQuotaBackoff(key = this.defaultKey): CronQuotaBackoff | undefined {
+    if (!key) return undefined;
     const backoff = this.backoffs.get(key);
     return backoff && { ...backoff };
   }
@@ -99,7 +100,7 @@ export class CronStateStore {
     return Array.from(this.backoffs, ([key, backoff]) => [key, { ...backoff }]);
   }
   setQuotaBackoff(backoff: CronQuotaBackoff | undefined, key = this.defaultKey): boolean {
-    if (!this.writable || !targetKey.safeParse(key).success) return false;
+    if (!this.writable || !key || !targetKey.safeParse(key).success) return false;
     const parsed = quotaBackoffSchema.optional().safeParse(backoff);
     if (!parsed.success) return false;
     const previous = this.backoffs.get(key);

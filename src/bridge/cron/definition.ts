@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AGENT_BACKENDS, DEFAULT_BACKEND, capabilitiesFor, type AgentBackendKind } from "../../backend/types.js";
 import type { Config } from "../../config.js";
-import { resolveExecutionIdentity } from "../session/execution-target.js";
+import { piModelProvider, resolveExecutionIdentity } from "../session/execution-target.js";
 import { isValidTimeZone, parseCronExpression } from "./expr.js";
 
 export const MAX_CRON_JOBS = 50;
@@ -72,10 +72,12 @@ export function normalizeCronExecution(job: ParsedJob & { chatId: number; cwd: s
 
 export function piDefaultProvider(model?: string): string | undefined {
   // Do not turn an opaque CLI preference into a mandatory model selection.
-  return model?.match(/^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})\/.+/)?.[1];
+  return model && model.length > 120 ? undefined : piModelProvider(model);
 }
 
-export function quotaKey(job: Pick<CronJob, "backend" | "provider">): string {
+export function quotaKey(job: Pick<CronJob, "backend" | "provider">): string | undefined {
+  // A native Pi default has no known quota lane until get_state resolves a model.
+  if (job.backend === "pi" && !job.provider) return undefined;
   return (job.backend ?? DEFAULT_BACKEND) + ":" + (job.provider ?? "subscription");
 }
 

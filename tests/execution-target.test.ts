@@ -73,7 +73,7 @@ function fixture(t: TestContext) {
 test("same native IDs on four clients route text, approval, disconnect and cancellation independently", async t => {
   const h = fixture(t), controller = new AbortController();
   const running = AGENT_BACKENDS.map(kind => h.manager.runIsolatedTask({ ...h.options, backend: kind,
-    signal: kind === "pi" ? controller.signal : undefined }));
+    ...(kind === "pi" ? { model: "small/local", signal: controller.signal } : {}) }));
   assert.equal(h.fresh.length, AGENT_BACKENDS.length);
   await until(() => h.fresh.every(c => c.calls.includes("prompt")));
   for (const c of h.fresh) {
@@ -94,6 +94,13 @@ test("same native IDs on four clients route text, approval, disconnect and cance
     assert.deepEqual(c.calls.slice(-2), ["close:same", "dispose"]); assert.equal(c.subscriptions(), 0);
   }
   assert.deepEqual(h.main.calls, []);
+});
+
+test("unbound scheduled Pi requests cannot bypass the scheduler via direct isolated execution", async t => {
+  const h = fixture(t);
+  const result = await h.manager.runIsolatedTask({ ...h.options, backend: "pi" });
+  assert.equal(result.errorKind, "provider_unavailable");
+  assert.equal(h.fresh.length, 0);
 });
 
 test("an ownerless foreground card cannot authorize the currently active client", async t => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { PiRpcClient } from "../src/backend/pi/rpc-client.js";
 import { AGENT_BACKENDS, type AgentBackendKind, type JsonRpcMessage } from "../src/backend/types.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
+import { CronScheduler, jobDigest } from "../src/bridge/cron/scheduler.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { temp, until } from "./helpers.js";
 
@@ -24,7 +25,7 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
     const trace = resolve(root, name + ".jsonl");
     const script = fileURLToPath(new URL(`./fixture-${kind === "agy" ? "acp" : kind}.mjs`, import.meta.url));
     const launches: Array<{ args: string[]; piMode?: string }> = [], frames: JsonRpcMessage[] = [];
-    const options = { approvalMode: "auto" as const, env: { HOME: root, PI_FIXTURE_TRACE: trace },
+    const options = { approvalMode: "auto" as const, env: { HOME: root, PI_FIXTURE_TRACE: trace, PI_FIXTURE_MODE: scenario },
       spawn: ((_bin: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
         launches.push({ args, piMode: opts?.env?.WANDA_PI_APPROVAL_MODE });
         return spawn(process.execPath, [script, ...(kind === "pi" ? [] : [trace, scenario]), ...args], opts);
@@ -53,6 +54,50 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
   t.after(() => manager.dispose());
   return { manager, clients, events, cwd, main, config };
 }
+
+function cron(t: TestContext, h: ReturnType<typeof fixture>, piModel: string) {
+  writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1,
+    jobs: [{ id: "daily", cron: "* * * * *", prompt: "check" }] }));
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true,
+    cronMaxConcurrency: 1, piModel }, h.manager, async (_, result) => result.status);
+  t.after(() => scheduler.stop());
+  const view = () => scheduler.listJobs().jobs[0]!;
+  const idle = () => until(() => !view().running);
+  return { scheduler, view, idle };
+}
+
+test("Pi native default is manual-only and actual get_state provider owns the failure and backoff", async t => {
+  const h = fixture(t, "pi", "quota"), { scheduler, view, idle } = cron(t, h, "");
+  assert.equal(scheduler.approveJob("daily", jobDigest(view())).kind, "invalid");
+  scheduler.tick(); await idle(); assert.equal(h.main.launches.length, 0);
+  assert.equal(scheduler.triggerJob("daily"), "started"); await idle();
+  assert.equal(view().approved, false);
+  assert.equal(view().lastTarget, "pi:provider-a");
+  assert.equal(scheduler.getQuotaBackoff("pi:provider-a")?.reason, "rate_limited");
+  assert.equal(scheduler.getQuotaBackoff("pi:subscription"), undefined);
+  assert.equal(scheduler.getQuotaBackoff(), undefined);
+});
+
+test("Pi scheduled execution binds the reviewed provider through model selection and quota attribution", async t => {
+  const h = fixture(t, "pi", "quota"), { scheduler, view, idle } = cron(t, h, "provider-b/two");
+  assert.equal(scheduler.approveJob("daily", jobDigest(view())).kind, "ok");
+  scheduler.tick(); await idle();
+  assert.equal(view().approvedTarget, "pi:provider-b");
+  assert.equal(view().lastTarget, view().approvedTarget);
+  assert.equal(scheduler.getQuotaBackoff("pi:provider-b")?.reason, "rate_limited");
+  assert.equal(scheduler.getQuotaBackoff("pi:provider-a"), undefined);
+  const rows = h.main.rows();
+  assert.ok(rows.some(row => row.type === "set_model" && row.provider === "provider-b"));
+  assert.ok(rows.some(row => row.type === "prompt"));
+});
+
+test("Pi cannot use a different native provider after a nominally successful set_model", async t => {
+  const h = fixture(t, "pi", "ignore-model"), { scheduler, view, idle } = cron(t, h, "provider-b/two");
+  assert.equal(scheduler.approveJob("daily", jobDigest(view())).kind, "ok");
+  scheduler.tick(); await idle();
+  assert.equal(view().incident?.signature, "agent:provider_unavailable");
+  assert.ok(!h.main.rows().some(row => row.type === "prompt"));
+});
 
 test("same-backend /bg retains a live non-plan mode too, rather than forcing plan for every override", async t => {
   const h = fixture(t, "codex");

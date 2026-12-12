@@ -18,7 +18,7 @@ import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-gu
 import { MAX_TURN_TEXT_CHARS, turnText, type TurnTracker } from "./turn-tracker.js";
 import type { PermissionPolicy } from "../../backend/permission-policy.js";
 import { clientKey, type ClientLease } from "./client-lease.js";
-import { resolveExecutionIdentity, resolveExecutionTarget, TargetError,
+import { piModelProvider, resolveExecutionIdentity, resolveExecutionTarget, TargetError,
   type ExecutionIdentity, type ExecutionMode, type ExecutionSelection, type ExecutionTarget } from "./execution-target.js";
 
 export interface IsolatedTaskOptions extends ExecutionSelection {
@@ -38,6 +38,8 @@ export interface IsolatedTaskResult {
   sessionId?: string; cwd: string; durationMs: number;
   errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop" | "authentication_required" | TargetError["kind"];
   errorCode?: number; kvPatches?: CronKvPatch[];
+  /** Observed Pi provider, not a fallback inferred from the configured backend. */
+  piProvider?: string;
 }
 
 export interface IsolatedRun {
@@ -250,6 +252,8 @@ export class IsolatedRunner {
         ? { ...options, provider: "gemini_api" } : options;
       const piDefault = options.backend === "pi" && options.provider && !options.model ? options.backendDefaults?.model : undefined;
       const identity = resolveExecutionIdentity(piDefault ? { ...selection, model: piDefault } : selection, capabilitiesFor(base.capabilities).kind);
+      if (!side && options.source === "scheduled" && identity.backend === "pi" && !identity.provider)
+        throw new TargetError("provider_unavailable");
       const borrow = !side && options.borrowSubscription && identity.backend === capabilitiesFor(base.capabilities).kind &&
         (identity.provider === "subscription" || identity.backend === "pi");
       lease = this.host.acquire(identity, dedicated && !borrow, !!side);
@@ -265,6 +269,7 @@ export class IsolatedRunner {
     const started = Date.now();
     let status: IsolatedTaskResult["status"] = "ok", sessionId: string | undefined, cwd = options.cwd;
     let errorKind: IsolatedTaskResult["errorKind"], errorCode: number | undefined;
+    let piProvider: string | undefined;
     let aborted = false, timer: ReturnType<typeof setTimeout> | undefined;
     const failed = (error: unknown) => {
       if (aborted) return;
@@ -367,10 +372,13 @@ export class IsolatedRunner {
           throw new Error("background_mode_unavailable");
         // A Pi model preference may degrade, but not across an approved provider boundary.
         const currentModel = configOptions.find(o => o.id === "model")?.currentValue;
-        if (caps.kind === "pi" && options.provider && !target.explicitModel && !currentModel?.startsWith(target.provider + "/"))
-          throw new TargetError("provider_unavailable");
         if (target.explicitModel && currentModel !== target.model)
           throw new TargetError("unsupported_model");
+        if (caps.kind === "pi" && !side) {
+          const observed = piModelProvider(currentModel);
+          if (target.provider && observed !== target.provider) throw new TargetError("provider_unavailable");
+          piProvider = observed;
+        }
         if (target.explicitEffort && configOptions.find(o => o.id === "thought_level")?.currentValue !== target.effort)
           throw new TargetError("unsupported_effort");
         const instructions = buildSessionInstructions({ ...this.host.memoryOptions(), sessionCwd: cwd, indexLocalSkills: caps.kind === "claude", contextOnly: side?.kind === "btw" }).text;
@@ -413,7 +421,7 @@ export class IsolatedRunner {
       const text = withoutKv + (run.textTruncated ? "\n\n[output truncated]" : "");
       const extracted = extractOutboundFiles(text);
       if (!run.textTruncated && options.heartbeat && status === "ok" && !extracted.requests.length && !extracted.truncated && /^\[\[NO_NOTIFY\]\]$/i.test(extracted.text.trim())) status = "silent";
-      return { status, text, sessionId, cwd, durationMs: Date.now() - started, errorKind, errorCode, kvPatches: patches };
+      return { status, text, sessionId, cwd, ...(piProvider ? { piProvider } : {}), durationMs: Date.now() - started, errorKind, errorCode, kvPatches: patches };
     })();
     const pending = { client, abort, done }; this.isolatedPending.add(pending);
     void done.finally(() => this.isolatedPending.delete(pending)).catch(() => {});

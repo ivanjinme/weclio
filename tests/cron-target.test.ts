@@ -61,6 +61,28 @@ test("/cron show uses the SHA-256 payload; equivalent Pi spellings execute the r
   assert.equal(scheduler.listJobs().jobs[0]!.lastExecutionDigest, digest);
 });
 
+for (const piModel of ["", "opaque", "invalid/   "]) test(`Pi native default ${JSON.stringify(piModel)} cannot grant or replay automatic consent`, async t => {
+  const h = fixture(t); h.put(daily);
+  const old = h.create("pi", undefined, { piModel });
+  const approvedDigest = jobDigest(old.view()); await old.scheduler.stop();
+  const store = new CronStateStore(h.stateFile);
+  assert.ok(store.set("daily", { approvedDigest, approvedTarget: "pi:subscription" }));
+  const current = h.create("pi", undefined, { piModel });
+  assert.equal(current.view().approved, false);
+  assert.equal(current.scheduler.approveJob("daily", approvedDigest).kind, "invalid");
+  await current.tick(); assert.equal(h.starts.length, 0);
+  await current.manual();
+  assert.equal(h.starts[0]?.source, "manual");
+  assert.equal(current.view().lastTarget, undefined);
+  assert.equal(current.view().approved, false);
+});
+
+test("Pi scripts without an agent do not require a model provider", t => {
+  const h = fixture(t); h.put({ ...daily, backend: "pi", preflight: { command: "offline", noAgent: true } });
+  const current = h.create("pi"); current.approve();
+  assert.equal(current.view().approved, true);
+});
+
 test("unchanged schedules cannot replay a digest after a default backend or Pi provider change", async t => {
   const h = fixture(t); h.put(daily);
   const a = h.create("agy"); a.approve(); const digest = jobDigest(a.view()); await a.scheduler.stop();

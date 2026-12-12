@@ -8,13 +8,19 @@ export interface ExecutionSelection {
   effort?: string;
 }
 export type ExecutionMode = "full" | "auto" | "accept-edits" | "default" | "plan";
-export type ExecutionIdentity = Readonly<{ backend: AgentBackendKind; provider: string; model?: string }>;
+export type ExecutionIdentity = Readonly<{ backend: AgentBackendKind; provider?: string; model?: string }>;
 export type ExecutionTarget = ExecutionIdentity & Readonly<{
   effort?: string; explicitModel: boolean; explicitEffort: boolean;
   approvalMode?: string; approvedFull: boolean; autoApprovePermissions: boolean; permissionPolicy: PermissionPolicy;
 }>;
 export class TargetError extends Error {
   constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable" | "backend_unavailable") { super(kind); }
+}
+
+export function piModelProvider(model?: string): string | undefined {
+  if (!model) return undefined;
+  const prefix = model.match(/^([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})\//)?.[1];
+  return prefix && model.slice(prefix.length + 1).trim() ? prefix : undefined;
 }
 
 // A provider is an execution identity, never a credential or arbitrary env override.
@@ -36,7 +42,7 @@ export function resolveExecutionIdentity(input: ExecutionSelection, fallback: Ag
   } else if (provider !== undefined && provider !== "subscription" && !(backend === "agy" && provider === "gemini_api")) {
     throw new TargetError("provider_unavailable");
   }
-  return Object.freeze({ backend, provider: provider ?? "subscription", model });
+  return Object.freeze({ backend, provider: backend === "pi" ? provider : provider ?? "subscription", model });
 }
 
 export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readonly<BackendCapabilities>,

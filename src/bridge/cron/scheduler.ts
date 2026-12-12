@@ -21,7 +21,8 @@ export { SchedulesStore, SCHEDULES_FILENAME, MAX_SCHEDULES_BYTES, type CronOptio
 export { CronStateStore, MAX_CRON_STATE_BYTES, MAX_RECENT_SLOTS, CRON_STATE_FILENAME, type CronJobState, type CronIncident, type CronQuotaBackoff } from "./state.js";
 export const AT_MISFIRE_GRACE_MS = 5 * 60 * 1000;
 function matchesApproval(job: CronJob, state: CronJobState, digest: string): boolean {
-  if (!state.approvedDigest) return false;
+  // Even a matching historical v2 digest with provider:null is not authorization.
+  if (!state.approvedDigest || (!job.preflight?.noAgent && !quotaKey(job))) return false;
   if (state.approvedTarget) return state.approvedTarget === quotaKey(job) && state.approvedDigest === digest;
   if (job.preflight?.noAgent) return state.approvedDigest === digest;
   return !!job.approvalScope && job.approvalScope === job.backend && job.provider === "subscription" &&
@@ -91,7 +92,7 @@ export class CronScheduler {
     this.subscription = agentBackend ?? DEFAULT_BACKEND;
     this.schedules = new SchedulesStore({ ...config, allowedRoots: config.allowedCwdRoots }, { ...config, agentBackend });
     this.state = new CronStateStore(config.stateFile, quotaKey({ backend: this.subscription,
-      provider: this.subscription === "pi" ? piDefaultProvider(config.piModel) : undefined }));
+      provider: this.subscription === "pi" ? piDefaultProvider(config.piModel) : undefined }) ?? null);
     this.deliveries = new CronDeliveryStore(config.stateFile, () => this.now().getTime());
     this.kv = new CronKvStore(config.stateFile);
     this.outputs = new CronOutputStore(config.stateFile);
@@ -179,7 +180,9 @@ export class CronScheduler {
   getQuotaBackoff(key?: string): CronQuotaBackoff | undefined { return this.state.getQuotaBackoff(key); }
   quotaBackoffs() { return this.state.quotaBackoffs(); }
   private skipForBackoff(job: CronJob, source: "manual" | "scheduled"): boolean {
-    const key = quotaKey(job), backoff = this.state.getQuotaBackoff(key);
+    const key = quotaKey(job);
+    if (!key) return false;
+    const backoff = this.state.getQuotaBackoff(key);
     if (source !== "scheduled" || job.preflight?.noAgent || !backoff || this.now().getTime() >= Date.parse(backoff.until)) return false;
     if (this.loggedBackoffUntil.get(key) !== backoff.until) { log("cron_skipped_backoff"); this.loggedBackoffUntil.set(key, backoff.until); }
     return true;
@@ -223,10 +226,11 @@ export class CronScheduler {
     if (!job) return { kind: "missing" };
     const actual = jobDigest(job);
     if (!/^[a-f0-9]{64}$/i.test(expectedDigest) || actual !== expectedDigest.toLowerCase()) return { kind: "digest_mismatch" };
-    const found = { job };
-    if (!this.state.isWritable() || !this.state.set(found.job.id, { approvedDigest: actual, approvedTarget: quotaKey(job) })) return { kind: "state_invalid" };
-    this.unapproved.delete(found.job.id);
-    return { kind: "ok", job: this.view(found.job) };
+    const approvedTarget = quotaKey(job);
+    if (!approvedTarget && !job.preflight?.noAgent) return { kind: "invalid" };
+    if (!this.state.isWritable() || !this.state.set(job.id, { approvedDigest: actual, approvedTarget })) return { kind: "state_invalid" };
+    this.unapproved.delete(job.id);
+    return { kind: "ok", job: this.view(job) };
   }
   setJobEnabled(id: string, enabled: boolean): "ok" | "missing" | "invalid" {
     const result = this.schedules.setEnabled(id, enabled);
@@ -266,7 +270,8 @@ export class CronScheduler {
     const { job, controller } = run; log("cron_run_started");
     const start = this.now().getTime();
     let result: IsolatedTaskResult, preflightPatch: CronKvPatch | undefined, agentRan = false;
-    const key = quotaKey(job), digest = jobDigest(job);
+    const digest = jobDigest(job);
+    let key = quotaKey(job);
     let agentQuotaGeneration: number | undefined;
     let preflightFailed = false;
     const kv = this.kv.get(job.id), upstreamContexts = this.outputs.getMany(job.contextFrom ?? []);
@@ -295,12 +300,20 @@ export class CronScheduler {
       }
       if (completed) result = completed;
       else {
-        agentRan = true; agentQuotaGeneration = this.quotaGeneration.get(key);
+        agentRan = true;
+        // A native Pi manual run learns its lane only after opening. Retain the
+        // start generation so its success cannot clear a newer concurrent backoff.
+        const generations = key ? undefined : new Map(this.quotaGeneration);
+        if (key) agentQuotaGeneration = this.quotaGeneration.get(key);
         const approvedFull = !!job.approvalScope && this.approved(job, this.state.get(job.id), digest);
         result = await this.manager.runIsolatedTask({ ...job, approvedFull,
           borrowSubscription: job.backend === this.subscription && !(job.backend === "agy" && job.provider === "gemini_api"),
           source: run.source, now: this.now(),
           signal: controller.signal, kv: agentKv, preflightContext, upstreamContexts });
+        if (!key && run.source === "manual" && job.backend === "pi" && result.piProvider) {
+          key = quotaKey({ backend: "pi", provider: result.piProvider });
+          if (key) agentQuotaGeneration = generations?.get(key);
+        }
       }
     } catch {
       preflightFailed = !!job.preflight && !agentRan;
@@ -319,14 +332,14 @@ export class CronScheduler {
         kvState.lastKvError = kvError; kvState.lastKvErrorAt = kvError ? this.now().toISOString() : undefined;
       }
       // Script-only health is not evidence that the backend's quota has recovered.
-      if (agentRan && agentQuotaGeneration === this.quotaGeneration.get(key) && this.state.getQuotaBackoff(key)) this.state.setQuotaBackoff(undefined, key);
+      if (agentRan && key && agentQuotaGeneration === this.quotaGeneration.get(key) && this.state.getQuotaBackoff(key)) this.state.setQuotaBackoff(undefined, key);
       this.state.clearIncident(job.id);
       if (execStatus === "ok") this.outputs.set(job.id, { runId, finishedAt: this.now().toISOString(),
         text: extractOutboundFiles(result.text).text, truncated: result.text.includes("[output truncated]") });
     }
     let suppressed = false;
     if (execStatus === "error" || execStatus === "timeout") {
-      if (agentRan && (result.errorKind === "rate_limited" || result.errorKind === "overloaded")) {
+      if (agentRan && key && (result.errorKind === "rate_limited" || result.errorKind === "overloaded")) {
         const previous = this.state.getQuotaBackoff(key), reason = result.errorKind;
         const consecutive = previous?.reason === reason ? Math.min(Number.MAX_SAFE_INTEGER, previous.consecutive + 1) : 1;
         const minutes = reason === "rate_limited" ? [5, 15, 30, 60] : [2, 5, 15, 30];

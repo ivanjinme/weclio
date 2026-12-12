@@ -33,6 +33,7 @@ function reply(req) {
   }
   if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
   if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
+  if (req.type === "set_model" && mode === "ignore-model") return response(req, model);
   if (req.type === "set_model") { model = models.find(m => m.provider === req.provider && m.id === req.modelId) ?? model; return response(req, model); }
   if (req.type === "set_thinking_level") { thinking = req.level; return response(req); }
   if (req.type === "get_session_stats") {
@@ -59,7 +60,7 @@ function reply(req) {
   const text = req.message;
   if (text.startsWith("/wanda-internal-mode ")) return mode === "bad-mode-ack" ? response(req, { disposition: "started" }) : response(req, { disposition: "handled" });
   if (text.startsWith("error:")) return error(req, text.slice(6));
-  if (text === "reject") return error(req);
+  if (text === "reject" || mode === "quota") return error(req);
   if (text === "exit-before-ack") return process.exit(2);
   if (text === "hang-ack") return;
   if (text === "invalid") { process.stdout.write("{broken}\n"); return; }

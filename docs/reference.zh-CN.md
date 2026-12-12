@@ -307,7 +307,7 @@ wanda skills rollback <entryId> <digest>
 - 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。表达式空白规范化，时区／表达式／本地分钟槽组成的键最长 512 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
-- 可选 `backend` 为 `agy`、`pi`、`codex` 或 `claude`，默认使用配置的后端，不跟随前台切换。agy 支持 `provider: "subscription"` 或已配置密钥的 `"gemini_api"`。Pi 可用 `model: "provider/modelId"` 或同时指定匹配的 `provider` 和 `model`，不能只指定 provider。
+- 可选 `backend` 为 `agy`、`pi`、`codex` 或 `claude`，默认使用配置的后端，不跟随前台切换。agy 支持 `provider: "subscription"` 或已配置密钥的 `"gemini_api"`。Pi 可用 `model: "provider/modelId"` 或同时指定匹配的 `provider` 和 `model`，不能只指定 provider。Pi 自动执行审批要求任务 `model` 或 `PI_MODEL` 能明确解析出 Provider；否则仅可用 `/cron run` 手动执行，不授予自动权限。无 Agent 的纯脚本不受此限制。
 - Codex / Claude Code 的 `mode` 默认 `plan`。只有显式 `full` 且当前摘要已在当前后端下获批，才会按 `auto` 运行；包括手动触发在内，其余 Agent 任务均按 `plan` 执行。
 - agy / Pi 的 `mode` 默认 `full`，映射底层 `auto`。agy 的 `full` 自动审批仅选 `allow_once`（优先）或 `allow_always`；其他模式（`auto`、`accept-edits`、`default`、`plan`）拒绝交互审批请求。Pi 最终为 `auto`（含 `full`）时放行工具；隔离任务非 auto 全部拒绝，包含读取。所有模式拒绝交互提问。full/auto 相当于授权无人值守执行，不是沙箱。可选 `model`（≤120 字符）／`effort`（≤64），一旦显式指定，不支持或未生效即失败，不发送任务提示词。`timeoutSeconds` 默认 300，范围 30–3600。
 - `heartbeat: true` 仅当执行成功、无文件请求且 trim 后回复严格为 `[[NO_NOTIFY]]`（忽略大小写）时静默；自动运行不发消息、不归档，手动运行向命令来源聊天发简短提示。
