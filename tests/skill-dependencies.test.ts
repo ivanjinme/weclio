@@ -30,7 +30,7 @@ function doctorFixture(t: TestContext, platform: "darwin" | "linux" = "darwin") 
   fs.mkdirSync(state, { recursive: true });
   fs.writeFileSync(resolve(state, "state.json"), "{}", { mode: 0o600 });
   const envFile = resolve(repo, ".env");
-  fs.writeFileSync(envFile, `TELEGRAM_BOT_TOKEN=123456:TEST_TOKEN\nTELEGRAM_ALLOWED_USER_IDS=42\n`, { mode: 0o600 });
+  fs.writeFileSync(envFile, `TELEGRAM_BOT_TOKEN=123456:TEST_TOKEN\nTELEGRAM_ALLOWED_USER_IDS=987654321012\n`, { mode: 0o600 });
   const label = platform === "darwin" ? "com.wanda.service" : "wanda";
   const target = resolve(home, platform === "darwin" ? `Library/LaunchAgents/${label}.plist` : `.config/systemd/user/${label}.service`);
   fs.mkdirSync(dirname(target), { recursive: true });
@@ -154,7 +154,7 @@ for (const platform of ["darwin", "linux"] as const) {
 
     // 1. Missing rg warns with platform install hint and keeps exitCode 0 (read-only).
     const missingRes = await runService(["doctor", "--quiet-if-clean", "--env-file", h.envFile], h.makeDeps());
-    assert.equal(missingRes.exitCode, 0);
+    assert.equal(missingRes.exitCode, 0, missingRes.output);
     assert.equal(missingRes.hasWarnings, true);
     assert.match(missingRes.output, /\[WARN\] ripgrep \(rg\) not found/);
     assert.match(missingRes.output, platform === "darwin" ? /brew install ripgrep/ : /apt install ripgrep/);
