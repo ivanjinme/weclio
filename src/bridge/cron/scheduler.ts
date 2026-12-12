@@ -7,19 +7,47 @@ import { CronOutputStore } from "./outputs.js";
 import { CronBroadcastStore } from "./broadcasts.js";
 import { runCronPreflight } from "./preflight.js";
 import { matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./expr.js";
-import { CronDeliveryStore, createPendingDelivery, deliverySummary, MAX_AUTO_DELIVERY_RETRIES, AUTO_DELIVERY_RETRY_BACKOFF_MS, type PendingCronDelivery, type PendingCronDeliverySummary } from "./delivery.js";
+import { readCronDeliverySnapshot, CronDeliveryStore, createPendingDelivery, deliverySummary, MAX_AUTO_DELIVERY_RETRIES, AUTO_DELIVERY_RETRY_BACKOFF_MS, type PendingCronDelivery, type PendingCronDeliverySummary } from "./delivery.js";
 import type { OutboundFileRequest } from "../outbound-files.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/manager.js";
 
 import { DEFAULT_BACKEND, type AgentBackendKind } from "../../backend/types.js";
 import { jobDigest, legacyJobDigest, piDefaultProvider, quotaKey, type CronDefaults, type CronJob, type CronRunStatus } from "./definition.js";
-import { SchedulesStore, type SchedulesResult } from "./schedules-store.js";
-import { CronStateStore, cronSlot, slotIdentity, protectedSlots, type CronJobState, type CronIncident, type CronQuotaBackoff } from "./state.js";
+import { readSchedulesSnapshot, type CronOptions, SchedulesStore, type SchedulesResult } from "./schedules-store.js";
+import { readCronStateSnapshot, CronStateStore, cronSlot, slotIdentity, protectedSlots, type CronJobState, type CronIncident, type CronQuotaBackoff } from "./state.js";
 
 export { MAX_CRON_JOBS, jobDigest, legacyJobDigest, normalizeCronExecution, type CronJob, type CronExecStatus, type CronDeliveryStatus, type CronRunStatus } from "./definition.js";
 export { SchedulesStore, SCHEDULES_FILENAME, MAX_SCHEDULES_BYTES, type CronOptions, type SchedulesResult } from "./schedules-store.js";
 export { CronStateStore, MAX_CRON_STATE_BYTES, MAX_RECENT_SLOTS, CRON_STATE_FILENAME, type CronJobState, type CronIncident, type CronQuotaBackoff } from "./state.js";
 export const AT_MISFIRE_GRACE_MS = 5 * 60 * 1000;
+function matchesApproval(job: CronJob, state: CronJobState, digest: string): boolean {
+  if (!state.approvedDigest) return false;
+  if (state.approvedTarget) return state.approvedTarget === quotaKey(job) && state.approvedDigest === digest;
+  if (job.preflight?.noAgent) return state.approvedDigest === digest;
+  return !!job.approvalScope && job.approvalScope === job.backend && job.provider === "subscription" &&
+    !job.backendDefaults && state.approvedDigest === legacyJobDigest(job);
+}
+
+/** Cross-process observation only. Do not instantiate a scheduler or a recovering store here. */
+export function readCronSnapshot(options: CronOptions & CronDefaults, now = Date.now()) {
+  const schedules = readSchedulesSnapshot(options, options);
+  if (schedules.kind === "invalid") return schedules;
+  const { jobs } = readCronStateSnapshot(options.stateFile);
+  const deliveries = readCronDeliverySnapshot(options.stateFile);
+  return { kind: "ok" as const, jobs: schedules.config.jobs.map(job => {
+    const state = Object.hasOwn(jobs, job.id) ? jobs[job.id]! : {};
+    const record = Object.hasOwn(deliveries, job.id) ? deliveries[job.id] : undefined;
+    const digest = jobDigest(job);
+    return {
+      id: job.id, chatId: job.chatId,
+      pendingApproval: job.enabled && !matchesApproval(job, state, digest),
+      incident: !!state.incident && !state.incident.acked && state.incident.executionDigest === digest,
+      deliveryStatus: record && record.chatId === job.chatId && record.threadId === job.threadId &&
+        Date.parse(record.expiresAt) > now ? record.deliveryStatus : undefined,
+    };
+  }) };
+}
+
 export interface CronJobView extends CronJob, CronJobState {
   kvKeyCount: number; pendingDelivery?: PendingCronDeliverySummary; approved: boolean; pendingApproval: boolean;
   running: boolean; queued: boolean; nextRunAt?: string; expired: boolean; completed: boolean;
@@ -68,13 +96,14 @@ export class CronScheduler {
     this.kv = new CronKvStore(config.stateFile);
     this.outputs = new CronOutputStore(config.stateFile);
     this.broadcasts = new CronBroadcastStore(config.stateFile, () => this.now().getTime());
-    this.readSchedules();
+    this.reconcileSchedules();
   }
   start(): void {
     if (this.timer || this.stopped) return;
     this.tick(); this.timer = setInterval(() => this.tick(), this.options.tickIntervalMs ?? 15000); this.timer.unref();
   }
-  private readSchedules(kvCounts?: Map<string, number>): SchedulesResult {
+  // Owner-only refresh, including orphan cleanup. Cross-bot readers use readCronSnapshot instead.
+  private reconcileSchedules(kvCounts?: Map<string, number>): SchedulesResult {
     const current = this.schedules.read();
     if (current.kind === "ok") {
       const ids = new Set(current.config.jobs.map(job => job.id));
@@ -96,7 +125,7 @@ export class CronScheduler {
   tick(): void {
     this.deliveries.prune(); this.broadcasts.prune();
     if (this.stopped || !this.config.cronEnabled) return;
-    const current = this.readSchedules(); if (current.kind !== "ok") return;
+    const current = this.reconcileSchedules(); if (current.kind !== "ok") return;
     const now = this.now(), ms = now.getTime();
     if (this.deliveries.isWritable()) for (const record of this.deliveries.list()) {
       if (!record.mayDuplicate && (record.deliveryStatus === "pending" || record.deliveryStatus === "failed") &&
@@ -157,15 +186,11 @@ export class CronScheduler {
   }
   private busy(id: string): boolean { return this.running.has(id) || this.resending.has(id) || this.queue.some(r => r.job.id === id); }
   listJobs(): { enabled: boolean; configStatus: "ok" | "invalid"; jobs: CronJobView[] } {
-    const counts = new Map<string, number>(), current = this.readSchedules(counts);
+    const counts = new Map<string, number>(), current = this.reconcileSchedules(counts);
     return { enabled: this.config.cronEnabled, configStatus: current.kind, jobs: current.kind === "ok" ? current.config.jobs.map(j => this.view(j, counts.get(j.id) ?? 0)) : [] };
   }
   private approved(job: CronJob, state: CronJobState, digest = jobDigest(job)): boolean {
-    if (!this.state.isWritable() || !state.approvedDigest) return false;
-    if (state.approvedTarget) return state.approvedTarget === quotaKey(job) && state.approvedDigest === digest;
-    if (job.preflight?.noAgent) return state.approvedDigest === digest;
-    return !!job.approvalScope && job.approvalScope === job.backend && job.provider === "subscription" &&
-      !job.backendDefaults && state.approvedDigest === legacyJobDigest(job);
+    return this.state.isWritable() && matchesApproval(job, state, digest);
   }
   private view(job: CronJob, kvCount = this.kv.keyCount(job.id)): CronJobView {
     const state = this.state.get(job.id), now = this.now();
@@ -188,12 +213,12 @@ export class CronScheduler {
       activeKind, activeStartedAt, activeElapsedMs };
   }
   getJob(id: string): { kind: "ok"; job: CronJobView } | { kind: "missing" | "invalid" } {
-    const current = this.readSchedules(); if (current.kind !== "ok") return current;
+    const current = this.reconcileSchedules(); if (current.kind !== "ok") return current;
     const job = current.config.jobs.find(j => j.id === id.toLowerCase());
     return job ? { kind: "ok", job: this.view(job) } : { kind: "missing" };
   }
   approveJob(id: string, expectedDigest: string): { kind: "ok"; job: CronJobView } | { kind: "missing" | "invalid" | "state_invalid" | "digest_mismatch" } {
-    const current = this.readSchedules(); if (current.kind !== "ok") return current;
+    const current = this.reconcileSchedules(); if (current.kind !== "ok") return current;
     const job = current.config.jobs.find(j => j.id === id.toLowerCase());
     if (!job) return { kind: "missing" };
     const actual = jobDigest(job);
@@ -205,12 +230,12 @@ export class CronScheduler {
   }
   setJobEnabled(id: string, enabled: boolean): "ok" | "missing" | "invalid" {
     const result = this.schedules.setEnabled(id, enabled);
-    if (result === "ok") this.readSchedules();
+    if (result === "ok") this.reconcileSchedules();
     return result;
   }
   triggerJob(id: string, sourceChatKey?: string): "started" | "busy" | "missing" | "invalid" | "stopped" {
     if (this.stopped) return "stopped";
-    const current = this.readSchedules(); if (current.kind !== "ok") return current.kind;
+    const current = this.reconcileSchedules(); if (current.kind !== "ok") return current.kind;
     const job = current.config.jobs.find(j => j.id === id.toLowerCase());
     if (!job) return "missing";
     if (this.busy(job.id)) return "busy";

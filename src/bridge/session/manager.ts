@@ -584,6 +584,13 @@ export class SessionManager {
         excludeHandoffUserText: input.archiveText });
     }, undefined);
   }
+  /** No RPC IDs, tokens, request payloads or references to live cards escape. */
+  pendingInteractions() {
+    return [
+      ...Array.from(this.questions.values(), q => ({ kind: "question" as const, chatKey: q.chatId })),
+      ...Array.from(this.approvals.values(), a => ({ kind: "approval" as const, chatKey: a.chatId })),
+    ];
+  }
   onEvent(handler: (event: BridgeEvent) => void): () => void { this.listeners.add(handler); return () => this.listeners.delete(handler); }
   private emit(event: BridgeEvent): void { for (const handler of this.listeners) { try { handler(event); } catch { log("telegram_error"); } } }
   private runtime(chatKey: string): Runtime {

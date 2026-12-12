@@ -274,6 +274,18 @@ function buildExpiredProposals(
   return { proposals: out, supersededIds };
 }
 
+/** Resolve expiry in the returned copy only. Never recover the review cursor or take review.lock. */
+export function readReviewSnapshot(options: MemoryOptions, now = Date.now()) {
+  const files = new ReviewFiles(options), rawStore = files.load("review-proposals.json"), store = checkedStore(rawStore);
+  let readOnly = false;
+  try {
+    const state = reviewStateSchema.parse(files.load("review-state.json") ?? emptyReviewState());
+    if (!rawStore && canonicalReview(state) !== canonicalReview(emptyReviewState())) reviewFail();
+    if (store.commit && ![store.commit.beforeHash, hash(canonicalReview(store.commit.after))].includes(hash(canonicalReview(state)))) reviewFail();
+  } catch { readOnly = true; }
+  return { proposals: store.proposals.map(p => effective(p, now)), readOnly };
+}
+
 export class ReviewService {
   private degraded = false;
   constructor(readonly options: ReviewOptions, private dependencies: { model?: ReviewModel; env?: NodeJS.ProcessEnv; now?: () => Date; afterProposalsSaved?: () => void } = {}) {}
@@ -285,13 +297,9 @@ export class ReviewService {
   }
   list(all = false): ReviewResult {
     try {
-      const files = new ReviewFiles(this.options), rawStore = files.load("review-proposals.json"), store = checkedStore(rawStore);
-      try {
-        const state = reviewStateSchema.parse(files.load("review-state.json") ?? emptyReviewState());
-        if (!rawStore && canonicalReview(state) !== canonicalReview(emptyReviewState())) reviewFail();
-        if (store.commit && ![store.commit.beforeHash, hash(canonicalReview(store.commit.after))].includes(hash(canonicalReview(state)))) reviewFail();
-      } catch { this.degraded = true; }
-      const proposals = store.proposals.map(p => effective(p, this.now().getTime())).filter(p => all || p.status === "pending");
+      const snapshot = readReviewSnapshot(this.options, this.now().getTime());
+      this.degraded ||= snapshot.readOnly;
+      const proposals = snapshot.proposals.filter(p => all || p.status === "pending");
       return { kind: "ok", proposals, readOnly: this.degraded };
     } catch (e) { return this.failure(e); }
   }

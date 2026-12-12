@@ -71,6 +71,14 @@ export function createPendingDelivery(job: CronJob, result: IsolatedTaskResult, 
     textTruncated: text.length !== clean.length, files, filesTruncated: extracted.truncated + extracted.requests.length - files.length };
 }
 
+/** Raw, validated records. Only a running store may recover or expire them. */
+export function readCronDeliverySnapshot(stateFile: string): Record<string, PendingCronDelivery> {
+  const file = resolve(dirname(stateFile), CRON_DELIVERIES_FILENAME);
+  if (canonicalPath(file) === canonicalPath(stateFile)) throw new Error("state_collision");
+  if (!optionalStat(file)) return Object.create(null);
+  return schema.parse(JSON.parse(readSafe(file, MAX_CRON_DELIVERIES_BYTES).data.toString("utf8"))).deliveries;
+}
+
 export class CronDeliveryStore {
   readonly file: string;
   private records: Record<string, PendingCronDelivery> = Object.create(null);
@@ -79,9 +87,7 @@ export class CronDeliveryStore {
   constructor(stateFile: string, private now: () => number = Date.now) {
     this.file = resolve(dirname(stateFile), CRON_DELIVERIES_FILENAME);
     try {
-      if (canonicalPath(this.file) === canonicalPath(stateFile)) throw new Error("state_collision");
-      if (!optionalStat(this.file)) return;
-      this.records = schema.parse(JSON.parse(readSafe(this.file, MAX_CRON_DELIVERIES_BYTES).data.toString("utf8"))).deliveries;
+      this.records = readCronDeliverySnapshot(stateFile);
       let changed = this.clean();
       for (const r of Object.values(this.records)) if (r.deliveryStatus === "delivering") {
         r.deliveryStatus = "uncertain"; r.mayDuplicate = true; delete r.nextRetryAt; changed = true;

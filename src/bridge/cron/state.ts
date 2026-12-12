@@ -60,6 +60,14 @@ const jobStateSchema = z.object({
 const stateSchema = z.object({ version: z.literal(1), jobs: z.record(idSchema, jobStateSchema), quotaBackoff: quotaBackoffSchema.optional(),
   quotaBackoffs: z.record(targetKey, quotaBackoffSchema).optional(),
 }).strict();
+/** Missing state is empty. Invalid state is never mistaken for no approvals. */
+export function readCronStateSnapshot(stateFile: string): z.infer<typeof stateSchema> {
+  const file = resolve(dirname(stateFile), CRON_STATE_FILENAME);
+  if (canonicalPath(file) === canonicalPath(stateFile)) fail();
+  if (!optionalStat(file)) return { version: 1, jobs: Object.create(null) };
+  return stateSchema.parse(JSON.parse(readSafe(file, MAX_CRON_STATE_BYTES).data.toString("utf8")));
+}
+
 export class CronStateStore {
   readonly file: string;
   private jobs: Record<string, CronJobState> = Object.create(null);
@@ -71,10 +79,7 @@ export class CronStateStore {
   constructor(stateFile: string, private defaultKey = "agy:subscription") {
     this.file = resolve(dirname(stateFile), CRON_STATE_FILENAME);
     try {
-      // ENOENT is normal only if the file itself is absent, not a broken symlink.
-      if (canonicalPath(this.file) === canonicalPath(stateFile)) fail();
-      if (!optionalStat(this.file)) return;
-      const parsed = stateSchema.parse(JSON.parse(readSafe(this.file, MAX_CRON_STATE_BYTES).data.toString("utf8")));
+      const parsed = readCronStateSnapshot(stateFile);
       this.jobs = parsed.jobs;
       this.backoffs = new Map(Object.entries(parsed.quotaBackoffs ?? {}));
       // The old singleton was the process subscription, never the foreground API.

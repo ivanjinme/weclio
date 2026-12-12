@@ -27,27 +27,49 @@ function checkSchedulePath(options: CronOptions, path: string): void {
     if (dirname(p) === p) break;
   }
 }
+function readScheduleFile(options: CronOptions) {
+  const path = resolve(options.defaultCwd, SCHEDULES_FILENAME);
+  checkSchedulePath(options, path);
+  if (!optionalStat(path)) return;
+  const snapshot = readSafe(path, MAX_SCHEDULES_BYTES);
+  checkSchedulePath(options, path);
+  return snapshot;
+}
+function parseSchedules(data: Buffer, options: CronOptions, defaults: CronDefaults) {
+  const raw = JSON.parse(data.toString("utf8")), parsed = schedulesSchema.parse(raw);
+  const jobs = parsed.jobs.map(job => {
+    const chatId = job.chatId ?? options.allowedIds.values().next().value;
+    if (!chatId || !options.allowedIds.has(chatId)) fail();
+    return normalizeCronExecution({ ...job, chatId,
+      cwd: validateCwd(job.cwd ?? options.defaultCwd, options.allowedRoots, options.stateFile) }, defaults);
+  });
+  return { raw, jobs };
+}
+
+/** No scheduler, invalid-config logging, pruning, writable stores or locks. */
+export function readSchedulesSnapshot(options: CronOptions, defaults: CronDefaults = {}): SchedulesResult {
+  try {
+    const file = readScheduleFile(options);
+    if (!file) return { kind: "ok", config: { version: 1, jobs: [] }, exists: false };
+    const { data } = file;
+    const { jobs } = parseSchedules(data, options, defaults);
+    return { kind: "ok", config: { version: 1, jobs }, exists: true };
+  } catch { return { kind: "invalid" }; }
+}
+
 export class SchedulesStore {
   private signature = "";
   constructor(readonly options: CronOptions, private defaults: CronDefaults = {}) {}
   private readCurrent(): { result: Extract<SchedulesResult, { kind: "ok" }>; raw?: { version: 1; jobs: Array<Record<string, unknown>> }; stat?: Stats } {
-    const path = resolve(this.options.defaultCwd, SCHEDULES_FILENAME);
-    checkSchedulePath(this.options, path);
-    if (!optionalStat(path)) {
+    const file = readScheduleFile(this.options);
+    if (!file) {
       this.signature = "missing";
       return { result: { kind: "ok", config: { version: 1, jobs: [] }, exists: false } };
     }
-    const { data, stat } = readSafe(path, MAX_SCHEDULES_BYTES);
-    checkSchedulePath(this.options, path);
+    const { data, stat } = file;
     const signature = createHash("sha256").update(data).digest("hex");
     try {
-      const raw = JSON.parse(data.toString("utf8")), parsed = schedulesSchema.parse(raw);
-      const jobs = parsed.jobs.map(job => {
-        const chatId = job.chatId ?? this.options.allowedIds.values().next().value;
-        if (!chatId || !this.options.allowedIds.has(chatId)) fail();
-        return normalizeCronExecution({ ...job, chatId,
-          cwd: validateCwd(job.cwd ?? this.options.defaultCwd, this.options.allowedRoots, this.options.stateFile) }, this.defaults);
-      });
+      const { raw, jobs } = parseSchedules(data, this.options, this.defaults);
       this.signature = "ok:" + signature;
       return { result: { kind: "ok", config: { version: 1, jobs }, exists: true }, raw, stat };
     } catch { this.invalid(signature); throw new Error("invalid_cron_config_logged"); }

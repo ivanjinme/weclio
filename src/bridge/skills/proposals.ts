@@ -706,6 +706,14 @@ function reverseLedgerFiles(entry: SkillLedgerEntry, blobs: Readonly<Record<stri
   }));
 }
 
+/** A retained lock is a signal, never an invitation to clean up or acquire it. */
+export function readSkillProposalSnapshot(options: SkillOptions, now = Date.now()) {
+  const files = new SkillProposalFiles(options), store = checkedStore(files.load());
+  const proposals = store.proposals.map(p => effective(p, now));
+  const readOnly = optionalMemoryStat(resolve(files.directory, SKILL_LOCK_FILENAME)) !== undefined;
+  return { proposals, readOnly };
+}
+
 export class SkillProposalService {
   private degraded = false;
   private ledgerDegraded = false;
@@ -800,11 +808,9 @@ export class SkillProposalService {
   }
   list(all = false): SkillProposalResult {
     try {
-      const files = new SkillProposalFiles(this.options), store = checkedStore(files.load());
-      const now = this.now().getTime();
-      const proposals = store.proposals.map(p => effective(p, now)).filter(p => all || p.status === "pending");
-      const locked = optionalMemoryStat(resolve(files.directory, SKILL_LOCK_FILENAME)) !== undefined;
-      return { kind: "ok", proposals, readOnly: this.degraded || locked };
+      const snapshot = readSkillProposalSnapshot(this.options, this.now().getTime());
+      const proposals = snapshot.proposals.filter(p => all || p.status === "pending");
+      return { kind: "ok", proposals, readOnly: this.degraded || snapshot.readOnly };
     } catch (e) { return this.failure(e); }
   }
   show(id: string): SkillProposalResult {
