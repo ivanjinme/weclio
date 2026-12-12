@@ -161,6 +161,28 @@ test("a fresh session cannot silently ignore a selected model or cross an inheri
   assert.ok(!h.fresh[1]!.calls.includes("prompt"));
 });
 
+for (const reason of ["cancelled", "timeout"] as const) test(`late configuration authentication cannot replace ${reason}`, async t => {
+  const h = fixture(t), controller = new AbortController(), pending = Promise.withResolvers<AcpConfigOption[]>();
+  const configuring = Promise.withResolvers<void>();
+  const task = h.manager.runIsolatedTask({ ...h.options, backend: "claude", model: "local",
+    timeoutSeconds: reason === "timeout" ? 0.05 : 5, signal: controller.signal });
+  const child = h.fresh[0]!;
+  child.client.setConfigOption = () => { configuring.resolve(); return pending.promise; };
+  child.client.cancel = async () => {
+    child.disconnect("authentication_required");
+    pending.reject(BackendRpcError.from(401, "late"));
+  };
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    await configuring.promise;
+    if (reason === "cancelled") controller.abort();
+    const result = await task;
+    assert.equal(result.status, reason);
+    assert.equal(result.errorKind, reason === "timeout" ? "timeout" : undefined);
+    assert.ok(!child.calls.includes("prompt"));
+  } finally { clearInterval(keepAlive); }
+});
+
 test("startup authentication failure stays structured and releases all dedicated subscriptions", async t => {
   const h = fixture(t);
   const run = h.manager.runIsolatedTask({ ...h.options, backend: "claude" });

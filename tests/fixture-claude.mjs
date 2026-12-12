@@ -56,6 +56,11 @@ for await (const raw of createInterface({ input: process.stdin })) {
     const subtype = f.request.subtype;
     const reply = response => process.stdout.write(line({ type: "control_response", response: { subtype: "success", request_id: f.request_id, response } })
       .repeat(scenario === "duplicate" ? 2 : 1));
+    if (scenario === "auth-config" && (subtype === "set_model" || subtype === "apply_flag_settings")) {
+      send({ type: "control_response", response: { subtype: "error", request_id: f.request_id,
+        error: "authentication required: private fixture diagnostic" } });
+      continue;
+    }
     if (subtype === "initialize") {
       if (scenario === "stall") continue;
       if (scenario === "truncated") { process.stdout.write('{"type":', () => process.exit(1)); break; }

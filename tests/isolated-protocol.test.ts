@@ -67,6 +67,21 @@ function cron(t: TestContext, h: ReturnType<typeof fixture>, piModel = "", task:
   return { scheduler, view, idle };
 }
 
+for (const key of ["model", "effort"] as const) test(`Claude ${key} RPC authentication failure survives detach and session-scoped disconnect`, async t => {
+  const h = fixture(t, "claude", "auth-config"), disconnects: Array<[string, string | undefined]> = [];
+  h.main.client.onDisconnect((reason, id) => disconnects.push([reason, id]));
+  const result = await h.manager.runIsolatedTask({ id: "daily", name: "daily", cwd: h.cwd, mode: "plan",
+    source: "scheduled", prompt: "must not send", timeoutSeconds: 5, ...(key === "model" ? { model: "custom2" } : { effort: "high" }) });
+  assert.equal(result.status, "error");
+  assert.ok(result.sessionId);
+  const rows = h.main.rows();
+  assert.ok(rows.some(r => r.request?.subtype === (key === "model" ? "set_model" : "apply_flag_settings")));
+  assert.ok(!rows.some(r => r.type === "user"));
+  assert.equal(result.errorKind, "authentication_required");
+  assert.deepEqual(disconnects, [["authentication_required", result.sessionId]]);
+  assert.doesNotMatch(JSON.stringify(result), /private fixture diagnostic/);
+});
+
 for (const kind of ["codex", "claude"] as const) {
   test(`${kind}: the startup model cannot veto an inherited effort supported only by the selected model`, async t => {
     const defaults: CronDefaults = kind === "codex" ? { codexModel: "small", codexEffort: "xhigh" }

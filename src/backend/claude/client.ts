@@ -166,7 +166,12 @@ export class ClaudeCodeClient implements AgentBackend {
       }
       if (s.closing) throw unavailable();
       s.state = "idle"; return configOptions(s);
-    } catch (e) { this.detach(s); throw e; }
+    } catch (e) {
+      // Disconnect observers run before the rejected configuration promise resumes.
+      // Preserve the structured cause without forwarding any server diagnostics.
+      this.detach(s, e instanceof BackendRpcError && e.authenticationRequired ? "authentication_required" : "disconnected");
+      throw e;
+    }
   }
   async getSessionStats(id: string, options: AcpCallOptions = {}) {
     const proc = this.get(id).proc!;
