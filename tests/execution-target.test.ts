@@ -28,12 +28,18 @@ function backend(kind: AgentBackendKind) {
   let menu = [option("model", "old", "old", model), option("thought_level", "high", "high")];
   const client: AgentBackend = {
     capabilities: capabilitiesFor(kind), ensureConnected: async () => {},
-    newSession: async (_cwd, opts) => { opens.push(opts!); return { sessionId: "same", configOptions: menu }; },
+    newSession: async (_cwd, opts) => {
+      opens.push(opts!);
+      if (opts?.interactive && opts.approvalMode) menu.push(option("mode", opts.approvalMode, opts.approvalMode));
+      return { sessionId: "same", configOptions: menu };
+    },
     listSessions: async () => [], resumeSession: async () => assert.fail(), forceReset: async () => assert.fail(),
     setConfigOption: async (_id, key, value) => {
       calls.push(`${key}:${value}`);
+      const mode = menu.find(o => o.id === "mode");
       if (key === "model") menu = [option(key, value, value), option("thought_level", "", "low")];
       else menu = [menu[0]!, option(key, value, value)];
+      if (mode && key !== "mode") menu.push(mode);
       return menu;
     },
     prompt: () => { calls.push("prompt"); return { rpcId: 1, promise: prompt.promise }; },

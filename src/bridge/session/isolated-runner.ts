@@ -175,10 +175,13 @@ export class IsolatedRunner {
     // Reserve capacity before the first await (including session/new).
     this.sideRuns.set(id, run);
     const liveMode = r.options.find(o => o.id === "mode")?.currentValue;
-    const inheritedMode = capabilitiesFor(client.capabilities).scopedApprovalMode ? liveMode ?? state.preferredMode : state.preferredMode ?? liveMode;
-    const mode = kind === "btw" ? "plan"
-      : ["full", "auto", "accept-edits", "default", "plan"].includes(inheritedMode ?? "")
-        ? inheritedMode as IsolatedTaskOptions["mode"] : undefined;
+    // Model/provider overrides do not reset permissions. Modes are not portable
+    // between engines: never transfer auto/full or fall back to a looser process default.
+    const inheritedMode = liveMode ?? state.preferredMode;
+    const crossBackend = selection.backend !== undefined && selection.backend !== capabilitiesFor(client.capabilities).kind;
+    const mode = kind === "btw" || crossBackend ? "plan"
+      : inheritedMode === undefined ? undefined
+      : ["auto", "accept-edits", "default", "plan"].includes(inheritedMode) ? inheritedMode as ExecutionMode : "plan";
     const provider = this.host.provider();
     const model = provider === "gemini_api" ? state.apiPreferredModel ?? cfg.geminiFallbackModel : state.preferredModel;
     const effort = provider === "gemini_api" ? state.apiPreferredEffort ?? cfg.geminiFallbackEffort : state.preferredEffort;
@@ -194,7 +197,7 @@ export class IsolatedRunner {
     });
     if (kind === "bg") archive("user", `[bg #${id}] ${prompt}`);
     const custom = selection.backend !== undefined || selection.provider !== undefined;
-    run.done = this.runEphemeralSession({ ...selection, id, name: id, prompt, cwd, mode: custom ? undefined : mode,
+    run.done = this.runEphemeralSession({ ...selection, id, name: id, prompt, cwd, mode,
       source: "manual", timeoutSeconds: kind === "btw" ? 120 : cfg.bgTimeoutSeconds ?? 1200,
       signal: run.controller.signal }, { kind, info, context: sideContext,
         ...(custom ? {} : { model, effort: selection.model ? undefined : effort }) }).then(result => {
@@ -357,6 +360,11 @@ export class IsolatedRunner {
             configOptions = await client.setConfigOption(sessionId, id, desired, rpcOptions); check();
           }
         }
+        // ACP applies mode after opening; other adapters enforce it at creation.
+        // A dedicated target must prove the inherited/guarded mode before receiving input.
+        if (side?.kind === "bg" && approvalMode && (options.backend || options.provider || approvalMode === "plan") &&
+            configOptions.find(o => o.id === "mode")?.currentValue !== approvalMode)
+          throw new Error("background_mode_unavailable");
         // A Pi model preference may degrade, but not across an approved provider boundary.
         const currentModel = configOptions.find(o => o.id === "model")?.currentValue;
         if (caps.kind === "pi" && options.provider && !target.explicitModel && !currentModel?.startsWith(target.provider + "/"))
