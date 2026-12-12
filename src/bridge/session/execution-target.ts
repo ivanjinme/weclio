@@ -31,7 +31,7 @@ export function resolveExecutionIdentity(input: ExecutionSelection, fallback: Ag
       if (provider !== undefined && provider !== prefix) throw new TargetError("provider_unavailable");
       provider = prefix;
     } else if (provider && model) model = `${provider}/${model}`;
-    if (model !== undefined && (model.length > 120 || !provider || !model.slice(provider.length + 1))) throw new TargetError("unsupported_model");
+    if (model !== undefined && (model.length > 120 || !provider || !model.slice(provider.length + 1).trim())) throw new TargetError("unsupported_model");
     if (provider !== undefined && (!model || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(provider))) throw new TargetError("provider_unavailable");
   } else if (provider !== undefined && provider !== "subscription" && !(backend === "agy" && provider === "gemini_api")) {
     throw new TargetError("provider_unavailable");

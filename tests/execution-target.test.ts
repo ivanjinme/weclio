@@ -6,8 +6,13 @@ import { AGENT_BACKENDS, BackendRpcError, capabilitiesFor, type AcpConfigOption,
   type AgentBackendKind, type PermissionOutcome, type PromptResult, type SessionOpenOptions } from "../src/backend/types.js";
 import { SessionManager, type BridgeEvent, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
+import { resolveExecutionIdentity } from "../src/bridge/session/execution-target.js";
 import { parseBackgroundTask } from "../src/telegram/busy-ui.js";
 import { temp, until } from "./helpers.js";
+
+test("Pi rejects a whitespace-only model name after the provider separator", () => {
+  assert.throws(() => resolveExecutionIdentity({ model: "openai/   " }, "pi"), { kind: "unsupported_model" });
+});
 
 function option(id: string, currentValue: string, ...values: string[]): AcpConfigOption {
   return { id, name: id, type: "select", currentValue, options: values.map(value => ({ value, name: value })) };
