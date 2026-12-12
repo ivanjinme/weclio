@@ -120,5 +120,6 @@ test("src dependency boundaries and runtime file cycles", t => {
   t.diagnostic(`${files.length} files; ${count(runtime)} runtime edges; ${count(all)} edges and ${cycles(all).length} SCCs including types`);
   assert.deepEqual(cycles(runtime), []);
   assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("bridge/cron/"))), []);
+  assert.deepEqual(cycles(all).filter(group => group.some(path => path.startsWith("telegram/"))), []);
   assert.deepEqual(violations(all), []);
 });

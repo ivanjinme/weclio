@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
@@ -14,39 +13,21 @@ import type { createCronUi } from "./cron-ui.js";
 import { checkAbort, formatReplyFooter, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { ProgressRenderer } from "./progress-renderer.js";
 import type { createRetryUi } from "./retry-ui.js";
-import type { ProviderActionKind, ProviderActions } from "./provider-actions.js";
+import type { UiRegistry } from "./ui-registry.js";
+import type { OutputQueue } from "./output-queue.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
 import { isThreadNotFoundError } from "./topics.js";
-import { DeletedTopicError, MEMORY_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
-
-export interface BotMenu {
-  messageId: number; expires: number; version: number; sessionId?: string;
-  choices: Map<string, { id: string; value: string }>;
-}
-export interface BotSessionMenu {
-  messageId: number; expires: number; sessions: import("../backend/types.js").SessionInfo[]; version: number;
-}
-export interface BotMemoryAction {
-  chatKey: string; sessionId: string; messageId: number; text: string; expires: number;
-}
+import { DeletedTopicError, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
 
 export interface BotEventsDeps {
   host: TelegramUiHost;
-  getProviderEpoch: () => number;
-  bumpProviderEpoch: () => void;
+  registry: UiRegistry;
+  output: Pick<OutputQueue, "activity" | "forgetChat" | "trackFinal">;
   retryUi: ReturnType<typeof createRetryUi>;
-  providerActions: ProviderActions;
-  clearProviderCards: (chatKey?: string) => void;
-  providerCard: (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => Promise<void>;
   quotaProbe: QuotaProbe;
-  menus: Map<string, BotMenu>;
-  sessionMenus: Map<string, BotSessionMenu>;
-  memoryActions: Map<string, BotMemoryAction>;
   inboundFlights: Set<{ chatKey: string; invalidated: boolean }>;
-  finalJobs: Map<string, Promise<void>>;
   renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>;
-  chatActivity: Map<string, number>;
   batcher: { clearChat(chatKey: string): void };
   getScheduler: () => CronScheduler | undefined;
   busyUi: ReturnType<typeof createBusyUi>;
@@ -63,12 +44,11 @@ export interface BotEventsDeps {
 
 export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => void {
   const {
-    host, providerActions, clearProviderCards, providerCard, quotaProbe,
-    menus, sessionMenus, memoryActions, inboundFlights, finalJobs, renderers,
-    chatActivity, batcher, getScheduler, busyUi, cwdUi, cronUi, reviewUi, skillsUi,
+    host, registry, output, quotaProbe, inboundFlights, renderers, batcher,
+    getScheduler, busyUi, cwdUi, cronUi, reviewUi, skillsUi,
     telegramRetry, typing, deleteMessage, noticeKey, editMessage,
   } = deps;
-  const { config, manager, shutdownSignal, isTopicDeleted, tr, send, sendText, sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen, deliveryError, removeProviderButtons } = host;
+  const { config, manager, shutdownSignal, isTopicDeleted, tr, send, sendText, sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen, deliveryError, getFinalJob } = host;
 
   const replyFooter = (chatKey: string, startedAt: number) => {
     const { options, state, contextUsage } = manager.snapshot(chatKey);
@@ -147,10 +127,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
   // Both paths capture this turn's final job synchronously. Waiting inside ordered()
   // would deadlock the renderer when its last edit or file send needs the same lock.
   const deliverRecovery = (chatKey: string, offer?: RetryOffer, rate?: Extract<BridgeEvent, { kind: "rate-limit-detected" }>) => {
-    const final = finalJobs.get(chatKey), epoch = deps.getProviderEpoch();
+    const final = getFinalJob(chatKey), epoch = registry.getProviderEpoch();
     const probe = rate && config.geminiFallbackApiKey && manager.activeProvider() === "subscription" ? rate : undefined;
     if (!probe && !offer) return;
-    const live = () => !shutdownSignal.aborted && !isTopicDeleted(chatKey) && epoch === deps.getProviderEpoch() &&
+    const live = () => !shutdownSignal.aborted && !isTopicDeleted(chatKey) && epoch === registry.getProviderEpoch() &&
       (!probe || (manager.isRateLimitCurrent(chatKey, probe.revision) && (probe.expiresAt === undefined || probe.expiresAt > Date.now())));
     deliver(async () => {
       const [quota] = await Promise.all([probe && quotaProbe.probe(), final?.catch(() => {})]);
@@ -179,7 +159,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
           await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt, api: canRetry ? "retry" : "switch" });
         } else {
           // Standalone provider notifications without a turn-bound credential.
-          await providerCard(chatKey, text, canRetry ? ["retry", "api"] : ["api"], live, revision);
+          await registry.providerCard(chatKey, text, canRetry ? ["retry", "api"] : ["api"], live, revision);
         }
       });
     });
@@ -189,24 +169,18 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "retry-invalidated") { deps.retryUi.clear(e.chatKey); return; }
     if (e.kind === "provider-switched") {
       deps.retryUi.clear();
-      deps.bumpProviderEpoch(); clearProviderCards(); cwdUi.clear();
-      // Backend-independent proposal menus remain valid; session/model/effort/recovery menus do not.
-      for (const [chatKey, menu] of [...menus, ...sessionMenus]) deliver(() => removeProviderButtons(chatKey, menu.messageId));
-      menus.clear(); sessionMenus.clear();
-      for (const action of memoryActions.values()) deliver(() => removeProviderButtons(action.chatKey, action.messageId));
-      memoryActions.clear(); skillsUi.clearNudges();
+      registry.invalidateProvider(); cwdUi.clear();
+      registry.clearSessionCards(); skillsUi.clearNudges();
       return;
     }
     if (e.kind === "chat-deleted") {
       deps.retryUi.clear(e.chatKey);
-      providerActions.clear(e.chatKey); menus.delete(e.chatKey); sessionMenus.delete(e.chatKey);
+      registry.clearChat(e.chatKey);
       batcher.clearChat(e.chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       getScheduler()?.broadcasts.clearChat(e.chatKey);
-      for (const [token, action] of memoryActions) if (action.chatKey === e.chatKey) memoryActions.delete(token);
       cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
-      chatActivity.delete(e.chatKey);
-      finalJobs.delete(e.chatKey); return;
+      output.forgetChat(e.chatKey); return;
     }
     if (shutdownSignal.aborted || isTopicDeleted(e.chatKey)) return;
     if (e.kind === "bg-done" || e.kind === "queue-paused" || e.kind === "queue-dispatched") { busyUi.handleEvent(e); return; }
@@ -215,12 +189,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "context-warning") {
       // finish() queues its own ordered operations asynchronously, possibly many chunks/files.
       // Wait outside ordered() to avoid overtaking the final or deadlocking that queue.
-      const final = finalJobs.get(e.chatKey) ?? Promise.resolve();
+      const final = getFinalJob(e.chatKey) ?? Promise.resolve();
       deliver(() => final.then(() => ordered(e.chatKey, async () => {
         if (manager.snapshot(e.chatKey).state.activeSessionId !== e.sessionId) return;
-        for (const [token, action] of memoryActions) if (action.expires <= Date.now()) memoryActions.delete(token);
-        let token: string;
-        do { token = randomBytes(4).toString("hex"); } while (memoryActions.has(token));
+        const token = registry.newMemoryToken(), epoch = registry.getProviderEpoch();
         const tokens = (n: number) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
         const text = tr(e.chatKey, e.tier === 1 ? "contextWarning1" : "contextWarning2", {
           percent: e.usage.percent.toFixed(1), used: tokens(e.usage.used), size: tokens(e.usage.size),
@@ -228,11 +200,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         const message = await send(e.chatKey, text, new InlineKeyboard().text(tr(e.chatKey, "memoryButton"), "mem:" + token));
         // Deletion/session switch can happen while Telegram is sending the card.
         if (isTopicDeleted(e.chatKey)) return;
-        if (manager.snapshot(e.chatKey).state.activeSessionId !== e.sessionId) {
+        if (epoch !== registry.getProviderEpoch() || manager.snapshot(e.chatKey).state.activeSessionId !== e.sessionId) {
           await editMessage(e.chatKey, message.message_id, text, { reply_markup: { inline_keyboard: [] } }); return;
         }
-        memoryActions.set(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id,
-          text, expires: Date.now() + MEMORY_TTL });
+        registry.rememberMemory(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id, text });
       }))); return;
     }
     if (e.kind === "async-typing") {
@@ -297,7 +268,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
           : ordered(e.chatKey, action, options);
       renderers.set(id, { chatKey: e.chatKey, skillFlight, renderer: new ProgressRenderer({
         send: (text, mode, signal) => (inOutputLock ? Promise.resolve() : queueNotice).then(() => runOrdered(async () => {
-          const beforeSeq = chatActivity.get(e.chatKey) ?? 0;
+          const beforeSeq = output.activity(e.chatKey);
           const message = await sendText(e.chatKey, text, { parse_mode: mode }, signal);
           anchorSeq = beforeSeq + 1;
           return message.message_id;
@@ -310,7 +281,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
             if (signal?.aborted || shutdownSignal.aborted || error instanceof DeletedTopicError || isThreadNotFoundError(error)) throw error;
             return false;
           }),
-        isDisplaced: () => (chatActivity.get(e.chatKey) ?? 0) > anchorSeq,
+        isDisplaced: () => output.activity(e.chatKey) > anchorSeq,
         withOutputLock: (action, signal) => queueNotice.then(() => ordered(e.chatKey, async () => {
           inOutputLock = true;
           try { return await action(); }
@@ -328,8 +299,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         const footer = e.outcome === "completed" && (e.origin ?? "interactive") === "interactive" && manager.footerEnabled(e.chatKey)
           ? replyFooter(e.chatKey, e.turn.startedAt) : undefined;
         const final = entry.renderer.finish(e.turn, e.outcome, footer).finally(() => { renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight); });
-        finalJobs.set(e.chatKey, final);
-        void final.finally(() => { if (finalJobs.get(e.chatKey) === final) finalJobs.delete(e.chatKey); }).catch(deliveryError);
+        output.trackFinal(e.chatKey, final);
       }
       if (e.retryOffer && !e.rateLimitPending) deliverRecovery(e.chatKey, e.retryOffer);
     }

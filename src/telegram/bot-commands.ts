@@ -8,38 +8,26 @@ import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
 import { formatHistoryCards } from "./history-ui.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
-import type { FrontendProvider } from "../bridge/state-store.js";
 import { backendMessageKeys, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";
-import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
-import type { BotServices } from "./bot.js";
+import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import { formatContextUsage, renderTables, splitText, telegramError, type telegramRetry as retryFn } from "./formatter.js";
-import type { ProgressRenderer } from "./progress-renderer.js";
-import { parseProviderArgument, type ProviderActionKind, type ProviderActions } from "./provider-actions.js";
+import { parseProviderArgument } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
 import { encodeChatKey, isThreadNotFoundError, parseChatKey, sanitizeTopicName } from "./topics.js";
-import { MENU_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
+import type { BotServices, TelegramUiHost } from "./ui-host.js";
 import { readWandaVersion } from "../version.js";
 
 export interface BotCommandsDeps {
   host: TelegramUiHost;
   backend: () => { version: string; pid?: number; connected: boolean };
   services: BotServices;
-  getProviderEpoch: () => number;
-  providerName: (chatKey: string, provider?: FrontendProvider) => string;
-  clearProviderCards: (chatKey?: string) => void;
-  providerCard: (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => Promise<void>;
-  providerActions: ProviderActions;
+  registry: UiRegistry;
   sharedUsage: () => Promise<UsageResult>;
-  menus: Map<string, BotMenu>;
-  sessionMenus: Map<string, BotSessionMenu>;
-  memoryActions: Map<string, BotMemoryAction>;
-  renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>;
-  chatActivity: Map<string, number>;
-  finalJobs: Map<string, Promise<void>>;
+  clearRenderers: (chatKey: string) => void;
   batcher: { clearChat(chatKey: string): void; drop(chatKey: string): boolean };
   cwdUi: ReturnType<typeof createCwdUi>;
   cronUi: ReturnType<typeof createCronUi>;
@@ -50,15 +38,12 @@ export interface BotCommandsDeps {
 
 export function registerBotCommands(deps: BotCommandsDeps) {
   const wandaVersion = readWandaVersion();
-  const {
-    host, backend, services, getProviderEpoch, providerName, clearProviderCards,
-    providerCard, providerActions, sharedUsage, menus, sessionMenus, memoryActions,
-    renderers, chatActivity, finalJobs, batcher, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry,
-  } = deps;
+  const { host, backend, services, registry, sharedUsage, clearRenderers, batcher, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry } = deps;
+  const { getProviderEpoch, providerName, clearProviderCards, providerCard } = registry;
   const {
     bot, config, manager, shutdownSignal, isTopicDeleted, markTopicDeleted,
     key, tr, ct, argument, safe, reply, send, sendText, sendFormatted, sendFiles,
-    assertTopicOpen, deliveryError, removeProviderButtons, flushInbound,
+    assertTopicOpen, removeProviderButtons, flushInbound,
   } = host;
 
   const resolveSkillCommand = async (raw: string) => {
@@ -364,15 +349,9 @@ export function registerBotCommands(deps: BotCommandsDeps) {
         else { log("telegram_error"); await reply(ctx, ct(ctx, "topicDeleteFailed")); return; }
       }
       markTopicDeleted(chatKey);
-      batcher.clearChat(chatKey); menus.delete(chatKey); sessionMenus.delete(chatKey); providerActions.clear(chatKey);
-      for (const [token, action] of memoryActions) if (action.chatKey === chatKey) memoryActions.delete(token);
+      batcher.clearChat(chatKey); registry.clearChat(chatKey);
       cwdUi.clearChat(chatKey, false); cronUi.clearChat(chatKey); reviewUi.clearChat(chatKey); skillsUi.clearChat(chatKey);
-      chatActivity.delete(chatKey);
-      finalJobs.delete(chatKey);
-      for (const [id, entry] of renderers) {
-        if (entry.chatKey !== chatKey) continue;
-        void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight);
-      }
+      clearRenderers(chatKey);
       await manager.deleteChat(chatKey, true);
       return; // No confirmation to the deleted topic or main chat.
     }
@@ -449,14 +428,14 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       const messageId = await reply(ctx, (arg && matches.length === 0 ? ct(ctx, "noMatch") : "") + ct(ctx, "configCurrent", { id, value: option.currentValue }) +
         (filterHint ? "\n" + ct(ctx, "modelFilterHint") : ""), keyboard);
       if (epoch !== getProviderEpoch()) { await removeProviderButtons(chatKey, messageId); return; }
-      menus.set(chatKey, { messageId, expires: Date.now() + MENU_TTL, version: s.version, sessionId: s.state.activeSessionId, choices });
+      registry.rememberMenu(chatKey, { messageId, version: s.version, sessionId: s.state.activeSessionId, choices });
     }));
   }
 
   bot.command("sessions", safe(async ctx => {
     const chatKey = key(ctx), epoch = getProviderEpoch(), sessions = await manager.listSessions(chatKey, argument(ctx) === "all");
     if (epoch !== getProviderEpoch()) return;
-    if (!sessions.length) { sessionMenus.delete(chatKey); await reply(ctx, ct(ctx, "noSessions")); return; }
+    if (!sessions.length) { registry.removeSessions(chatKey); await reply(ctx, ct(ctx, "noSessions")); return; }
     const keyboard = new InlineKeyboard();
     const text = sessions.map((s, index) => {
       keyboard.text(ct(ctx, "resumeButton", { number: index + 1 }), "r:" + index).row();
@@ -464,11 +443,11 @@ export function registerBotCommands(deps: BotCommandsDeps) {
     }).join("\n\n");
     const messageId = await reply(ctx, text, keyboard);
     if (epoch !== getProviderEpoch()) { await removeProviderButtons(chatKey, messageId); return; }
-    sessionMenus.set(chatKey, { messageId, expires: Date.now() + MENU_TTL, sessions, version: manager.snapshot(chatKey).version });
+    registry.rememberSessions(chatKey, { messageId, sessions, version: manager.snapshot(chatKey).version });
   }));
 
   bot.command("resume", safe(async ctx => {
-    const chatKey = key(ctx), cached = sessionMenus.get(chatKey);
+    const chatKey = key(ctx), cached = registry.getSessions(chatKey);
     manager.userInput(chatKey); await flushInbound(chatKey);
     const session = await manager.resolveSession(chatKey, argument(ctx), cached && cached.expires > Date.now() ? cached.sessions : []);
     await manager.resumeSession(chatKey, session); await reply(ctx, ct(ctx, "resumed") + "\n" + summary(chatKey));

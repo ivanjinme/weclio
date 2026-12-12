@@ -1,35 +1,29 @@
-import { Bot, InlineKeyboard, type Context } from "grammy";
-import { loadLongTermMemory } from "../bridge/memory/memory.js";
+import { Bot, type InlineKeyboard, type Context } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { ReviewService } from "../bridge/review/review.js";
 import { SkillProposalService } from "../bridge/skills/proposals.js";
-import { searchHistory } from "../bridge/memory/history.js";
-import { knowledgeCapture } from "../bridge/knowledge/capture.js";
-import type { auditBotSkills } from "../bridge/skills/audit.js";
-import type { readSkillUsage } from "../bridge/skills/usage.js";
-import { listBotSkills, readBotSkill } from "../bridge/skills/skills.js";
+import { createOutputQueue } from "./output-queue.js";
+import { createUiRegistry } from "./ui-registry.js";
 import { chatKeyFromContext, isThreadNotFoundError, isServiceMessage, parseChatKey, threadOption } from "./topics.js";
 import type { SessionManager, InboundBatch } from "../bridge/session/manager.js";
 import { log, redactSecrets } from "../logger.js";
 import type { ProgressRenderer } from "./progress-renderer.js";
 import { estimateOutboundMediaGroupItemBytes, MAX_OUTBOUND_MEDIA_GROUP_BYTES, MAX_OUTBOUND_MEDIA_GROUP_ITEMS, OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES, OutboundFileError, safeOutboundFilename, type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
 import { sendOutboundFile, sendOutboundMediaGroup } from "./outbound.js";
-import { bridgeAbortSignal, type AbortSignalLike, abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
-import { quotaUsage, type QuotaQuery } from "../backend/usage.js";
-import { ProviderActions, type ProviderActionKind } from "./provider-actions.js";
-import type { FrontendProvider } from "../bridge/state-store.js";
+import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
+import { quotaUsage } from "../backend/usage.js";
 import { redactTelegramText } from "./provider-actions.js";
 import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
 import { backendMessageKeys, commands, t, resolveLocale, UiError, formatUiError, skillUsePrompt, type MessageKey } from "../i18n.js";
-import { DeletedTopicError, MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES, type SkillFlight, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
+import { DeletedTopicError, type BotServices, type SkillFlight, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
 import { createCwdUi } from "./cwd-ui.js";
 import { createBusyUi } from "./busy-ui.js";
 import { createReviewUi } from "./review-ui.js";
 import { createSkillsUi } from "./skills-ui.js";
 import { createCronUi, cronReferenceBlock, MAX_CRON_MIRROR_CONTEXT_BYTES, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
-import { createBotEventHandler, type BotMemoryAction, type BotMenu, type BotSessionMenu } from "./bot-events.js";
+import { createBotEventHandler } from "./bot-events.js";
 import { registerBotCommands } from "./bot-commands.js";
 import { createRetryUi } from "./retry-ui.js";
 import { registerBotCallbacks } from "./bot-callbacks.js";
@@ -42,20 +36,7 @@ export function isAuthorized(chat: { type: string } | undefined, from: { id: num
 }
 export const COMMANDS = commands("en");
 
-export interface BotServices {
-  fetch?: typeof globalThis.fetch;
-  queryUsage?: QuotaQuery;
-  loadLongTermMemory?: typeof loadLongTermMemory;
-  searchHistory?: typeof searchHistory;
-  knowledgeCapture?: typeof knowledgeCapture;
-  cron?: CronScheduler;
-  review?: ReviewService;
-  skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
-  auditBotSkills?: typeof auditBotSkills;
-  readSkillUsage?: typeof readSkillUsage;
-  listBotSkills?: typeof listBotSkills;
-  readBotSkill?: typeof readBotSkill;
-}
+export type { BotServices } from "./ui-host.js";
 
 export function createTelegramBot(config: TelegramBotConfig, manager: SessionManager,
   backend: () => { version: string; pid?: number; connected: boolean }, services: BotServices = {}) {
@@ -67,34 +48,10 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     agyBinary: config.agyBinary, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
     historyArchiveEnabled: config.historyArchiveEnabled });
   const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions(), { onLedgerError: () => log("skill_ledger_state_invalid") });
-  const providerActions = new ProviderActions();
-  let providerEpoch = 0;
-  const menus = new Map<string, BotMenu>();
-  const sessionMenus = new Map<string, BotSessionMenu>();
-  const memoryActions = new Map<string, BotMemoryAction>();
   const inboundFlights = new Set<{ chatKey: string; invalidated: boolean }>();
-  const finalJobs = new Map<string, Promise<void>>();
   const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>();
-  const chatActivity = new Map<string, number>();
-  // Tombstones suppress late updates, queued output and cancellation cards after confirmed deletion.
-  const deletedTopics = new Set<string>();
-  const bumpActivity = (chatKey: string) => {
-    if (deletedTopics.has(chatKey)) return 0;
-    const seq = (chatActivity.get(chatKey) ?? 0) + 1;
-    chatActivity.set(chatKey, seq);
-    return seq;
-  };
-  const assertTopicOpen = (chatKey: string) => {
-    if (deletedTopics.has(chatKey)) throw new DeletedTopicError();
-  };
-  const deliveryError = (error: unknown) => {
-    if (!usageAbort.signal.aborted && !(error instanceof DeletedTopicError) && !(error instanceof Error && error.name === "AbortError")) log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error");
-  };
-  const usageAbort = new AbortController();
-  const withShutdownSignal = async <T>(input: AbortSignalLike | undefined, action: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const { signal, cleanup } = bridgeAbortSignal(usageAbort.signal, input);
-    try { return await action(signal); } finally { cleanup(); }
-  };
+  const output = createOutputQueue();
+  const { ordered, deliver, deliveryError, withShutdownSignal, shutdownSignal, isTopicDeleted, assertTopicOpen, bumpActivity } = output;
   const telegramRetry: typeof retry = (action, delay, signal) => withShutdownSignal(signal, combined => retry(action, delay, combined));
   const sendFormatted: typeof formatted = (text, action, delay, signal) => withShutdownSignal(signal, combined => formatted(text, action, delay, combined));
   // Cover Context helpers and administrative APIs too, including grammY's polyfill polling signals.
@@ -102,43 +59,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     checkAbort(combined);
     return abortable(prev(method, redactTelegramText(payload), combined as unknown as typeof signal), combined);
   }));
-  const { sharedUsage, quotaProbe, pendingUsage } = quotaUsage(config, usageAbort.signal, services.queryUsage);
-  const deliveries = new Set<Promise<unknown>>();
-  const outputJobs = new Map<string, Promise<unknown>>();
-  const outputQueueDepth = new Map<string, number>();
-  let pendingOutputCount = 0;
-  const ordered = <T>(chatKey: string, action: () => Promise<T>, options: { signal?: AbortSignal; priority?: "best-effort" | "normal" } = {}): Promise<T> => withShutdownSignal(options.signal, signal => {
-    const depth = outputQueueDepth.get(chatKey) ?? 0;
-    if (signal.aborted) return Promise.reject(new DOMException("Stopped", "AbortError"));
-    if (depth >= MAX_OUTPUT_QUEUE_PER_CHAT || pendingOutputCount >= MAX_PENDING_DELIVERIES) {
-      if (options.priority === "best-effort") return Promise.resolve(undefined as T);
-      log("telegram_error"); return Promise.reject(new Error("output_queue_full"));
-    }
-    outputQueueDepth.set(chatKey, depth + 1); pendingOutputCount++;
-    // A cancelled queued item retains its bounded slot/barrier until its predecessor settles.
-    // Otherwise its rejection would let later output overtake a still-running predecessor.
-    const job = abortable((outputJobs.get(chatKey) ?? Promise.resolve()).catch(() => {}).then(() => {
-      checkAbort(signal); assertTopicOpen(chatKey); return action();
-    }), usageAbort.signal);
-    outputJobs.set(chatKey, job);
-    void job.finally(() => {
-      const remaining = outputQueueDepth.get(chatKey)! - 1;
-      if (remaining) outputQueueDepth.set(chatKey, remaining); else outputQueueDepth.delete(chatKey);
-      pendingOutputCount--;
-      if (outputJobs.get(chatKey) === job) outputJobs.delete(chatKey);
-    }).catch(() => {});
-    return abortable(job, signal);
-  });
-  // Admission must happen before creating work, not after starting a promise.
-  const deliver = (action: () => Promise<unknown>, priority: "best-effort" | "normal" = "normal"): boolean => {
-    if (usageAbort.signal.aborted) return false;
-    if (deliveries.size >= MAX_PENDING_DELIVERIES) { if (priority !== "best-effort") log("telegram_error"); return false; }
-    let job: Promise<unknown>;
-    try { job = action(); } catch (error) { deliveryError(error); return false; }
-    deliveries.add(job);
-    void job.catch(deliveryError).finally(() => deliveries.delete(job));
-    return true;
-  };
+  const { sharedUsage, quotaProbe, pendingUsage } = quotaUsage(config, shutdownSignal, services.queryUsage);
   const key = chatKeyFromContext;
   const tr = (chatKey: string, name: MessageKey, values?: Record<string, string | number>) => {
     assertTopicOpen(chatKey);
@@ -197,7 +118,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
     try { await handler(ctx); }
     catch (error) {
-      if (usageAbort.signal.aborted || deletedTopics.has(key(ctx))) return;
+      if (shutdownSignal.aborted || isTopicDeleted(key(ctx))) return;
       if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
       log("telegram_error");
       // Error messages are never trusted, including ones that resemble former Chinese UI prefixes.
@@ -213,7 +134,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   } as const satisfies Record<OutboundFileErrorCode, MessageKey>;
   const sendFiles = (chatKey: string, requests: OutboundFileRequest[], truncated: number, baseCwd?: string, strictTopic = false, signal?: AbortSignal) => withShutdownSignal(signal, async signal => {
     checkAbort(signal);
-    if (deletedTopics.has(chatKey)) return;
+    if (isTopicDeleted(chatKey)) return;
     baseCwd ??= manager.outboundBaseCwd(chatKey);
     let failed = false;
     // Check each API attempt, including retries/fallbacks after an in-flight upload.
@@ -245,7 +166,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     };
     const reportOutboundFailure = async (label: string, error: unknown): Promise<"stop" | "continue"> => {
       checkAbort(signal);
-      if (deletedTopics.has(chatKey) || error instanceof DeletedTopicError) return "stop";
+      if (isTopicDeleted(chatKey) || error instanceof DeletedTopicError) return "stop";
       if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return "stop"; }
       const blocked = error instanceof OutboundFileError;
       if (!blocked) failed = true;
@@ -257,11 +178,11 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         }), undefined, signal);
       } catch (noticeError) {
         checkAbort(signal);
-        if (deletedTopics.has(chatKey) || noticeError instanceof DeletedTopicError) return "stop";
+        if (isTopicDeleted(chatKey) || noticeError instanceof DeletedTopicError) return "stop";
         if (isThreadNotFoundError(noticeError)) { if (strictTopic) throw noticeError; log("topic_not_found"); return "stop"; }
         failed = true; log("telegram_error");
       } // Other failed notices must not stop the remaining files.
-      return deletedTopics.has(chatKey) ? "stop" : "continue";
+      return isTopicDeleted(chatKey) ? "stop" : "continue";
     };
     let pendingPhotos: Array<{ request: OutboundFileRequest; file: OutboundFile }> = [];
     let pendingPhotoBytes = 0;
@@ -271,7 +192,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       pendingPhotos = [];
       pendingPhotoBytes = 0;
       checkAbort(signal);
-      if (deletedTopics.has(chatKey)) return "stop";
+      if (isTopicDeleted(chatKey)) return "stop";
       if (batch.length === 1) {
         const { request, file } = batch[0]!;
         try {
@@ -279,7 +200,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         } catch (error) {
           return reportOutboundFailure(safeOutboundFilename(request.rawPath), error);
         }
-        return deletedTopics.has(chatKey) ? "stop" : "continue";
+        return isTopicDeleted(chatKey) ? "stop" : "continue";
       }
       try {
         const outcome = await sendOutboundMediaGroup(api, chatKey, batch.map(item => item.file), signal, async (_file, index, error) =>
@@ -289,11 +210,11 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         const label = batch.map(item => safeOutboundFilename(item.request.rawPath)).join(", ");
         return reportOutboundFailure(label, error);
       }
-      return deletedTopics.has(chatKey) ? "stop" : "continue";
+      return isTopicDeleted(chatKey) ? "stop" : "continue";
     };
     for (const request of requests) {
       checkAbort(signal);
-      if (deletedTopics.has(chatKey)) return;
+      if (isTopicDeleted(chatKey)) return;
       let file: OutboundFile;
       try {
         file = manager.prepareOutboundFile(chatKey, request.rawPath, request.caption === undefined ? undefined : redactSecrets(request.caption), baseCwd);
@@ -321,41 +242,12 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     }
     if (await flushPhotos() === "stop") return;
     checkAbort(signal);
-    if (truncated > 0 && !deletedTopics.has(chatKey)) await send(chatKey, tr(chatKey, "outboundTruncated", { count: truncated }), undefined, signal);
+    if (truncated > 0 && !isTopicDeleted(chatKey)) await send(chatKey, tr(chatKey, "outboundTruncated", { count: truncated }), undefined, signal);
     if (strictTopic && failed) throw new Error("cron_file_delivery_failed");
   });
   const removeProviderButtons = async (chatKey: string, messageId: number) => {
     try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, messageId, { reply_markup: { inline_keyboard: [] } }); }
     catch (error) { deliveryError(error); }
-  };
-  const clearProviderCards = (chatKey?: string) => {
-    const cards = providerActions.clear(chatKey), seen = new Set<string>();
-    for (const card of cards) {
-      const id = card.chatKey + ":" + card.messageId;
-      if (seen.has(id) || deletedTopics.has(card.chatKey)) continue;
-      seen.add(id); deliver(() => removeProviderButtons(card.chatKey, card.messageId));
-    }
-  };
-  const providerName = (chatKey: string, provider = manager.activeProvider()) => tr(chatKey, provider === "gemini_api" ? "providerApi" : "providerSubscription");
-  const providerCard = async (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => {
-    if (!live()) return;
-    const provider = manager.activeProvider(), epoch = providerEpoch;
-    const message = await send(chatKey, text);
-    if (!live() || epoch !== providerEpoch) return;
-    const keyboard = new InlineKeyboard();
-    const labels = { api: "providerApiButton", retry: "providerRetryButton", sub: "providerSubButton", keep: "providerKeepButton" } as const;
-    for (const kind of kinds) keyboard.text(tr(chatKey, labels[kind]), providerActions.add({
-      kind, chatKey, messageId: message.message_id, provider, epoch, revision,
-    })).row();
-    try {
-      await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, message.message_id, { reply_markup: keyboard });
-    } catch (error) {
-      providerActions.clear(chatKey, message.message_id); throw error;
-    }
-    if (!live() || epoch !== providerEpoch) {
-      providerActions.clear(chatKey, message.message_id);
-      await removeProviderButtons(chatKey, message.message_id);
-    }
   };
 
   interface InboundItem extends InboundEntry { text: string; source?: AttachmentSource; replyCronRunId?: string }
@@ -363,9 +255,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   let stopping = false;
   const inboundOrdered = (chatKey: string, action: () => Promise<void>): Promise<void> => {
     const job = (inboundJobs.get(chatKey) ?? Promise.resolve()).catch(() => {}).then(async () => {
-      if (!deletedTopics.has(chatKey)) await action();
+      if (!isTopicDeleted(chatKey)) await action();
     }).catch(async error => {
-      if (usageAbort.signal.aborted || deletedTopics.has(chatKey)) return;
+      if (shutdownSignal.aborted || isTopicDeleted(chatKey)) return;
       if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
       log("telegram_error");
       try { await send(chatKey, error instanceof UiError || error instanceof AttachmentError
@@ -377,7 +269,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     return job;
   };
   const submitInbound = async (chatKey: string, items: InboundItem[], flight: { invalidated: boolean }) => {
-    const cancelled = () => flight.invalidated || stopping || usageAbort.signal.aborted || deletedTopics.has(chatKey);
+    const cancelled = () => flight.invalidated || stopping || shutdownSignal.aborted || isTopicDeleted(chatKey);
     if (cancelled()) return;
     const batch: InboundBatch = { images: [], documents: [] };
     const texts = items.map(item => item.text).filter(Boolean);
@@ -391,8 +283,8 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       try {
         data = await downloadAttachment(config.token, source, {
           // grammy exposes legacy AbortSignal typings; Node implements the same listener contract.
-          getFile: fileId => bot.api.getFile(fileId, usageAbort.signal as unknown as Parameters<typeof bot.api.getFile>[1]),
-          fetch: services.fetch, signal: usageAbort.signal,
+          getFile: fileId => bot.api.getFile(fileId, shutdownSignal as unknown as Parameters<typeof bot.api.getFile>[1]),
+          fetch: services.fetch, signal: shutdownSignal,
         });
       } catch (error) {
         if (cancelled()) return;
@@ -453,16 +345,14 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
 
   const uiHost: TelegramUiHost = {
     bot, config, manager,
-    shutdownSignal: usageAbort.signal,
-    isTopicDeleted: chatKey => deletedTopics.has(chatKey),
-    markTopicDeleted: chatKey => { deletedTopics.add(chatKey); },
-    pendingDeliveries: () => deliveries.size,
-    getFinalJob: chatKey => finalJobs.get(chatKey),
+    shutdownSignal, isTopicDeleted, markTopicDeleted: output.markTopicDeleted,
+    pendingDeliveries: output.pendingDeliveries, getFinalJob: output.getFinalJob,
     key, tr, ct, argument, safe, reply, send, sendText, editText, sendPlainChunks,
     sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen,
     deliveryError, removeProviderButtons, flushInbound,
     hasPendingInbound: chatKey => batcher.hasPending(chatKey) || inboundJobs.has(chatKey),
   };
+  const registry = createUiRegistry(uiHost);
   const retryUi = createRetryUi(uiHost);
   const reviewUi = createReviewUi(uiHost, review);
   const skillsUi = createSkillsUi(uiHost, {
@@ -475,23 +365,22 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const cwdUi = createCwdUi(uiHost);
   const busyUi = createBusyUi(uiHost);
   const cronUi = createCronUi(uiHost, () => scheduler);
-  const cronActionTimer = setInterval(() => { cwdUi.prune(); cronUi.prune(); reviewUi.prune(); skillsUi.prune(); providerActions.prune(); retryUi.prune(); }, 60000); cronActionTimer.unref();
+  const uiPruneTimer = setInterval(() => {
+    cwdUi.prune(); cronUi.prune(); reviewUi.prune(); skillsUi.prune(); registry.prune(); retryUi.prune();
+  }, 60000);
+  uiPruneTimer.unref();
 
   const unsubscribe = manager.onEvent(createBotEventHandler({
-    host: uiHost,
-    getProviderEpoch: () => providerEpoch,
-    bumpProviderEpoch: () => { providerEpoch++; },
-    providerActions, clearProviderCards, providerCard, quotaProbe, retryUi,
-    menus, sessionMenus, memoryActions, inboundFlights, finalJobs, renderers,
-    chatActivity, batcher, getScheduler: () => scheduler,
+    host: uiHost, registry, output, quotaProbe, retryUi,
+    inboundFlights, renderers, batcher, getScheduler: () => scheduler,
     busyUi, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry, typing, deleteMessage, noticeKey,
     editMessage: editText,
   }));
 
   bot.use(async (ctx, next) => {
-    if (usageAbort.signal.aborted) return;
+    if (shutdownSignal.aborted) return;
     if (!isAuthorized(ctx.chat, ctx.from, config.allowedIds)) { log("unauthorized_blocked"); return; }
-    if (isServiceMessage(ctx.message) || deletedTopics.has(key(ctx))) return;
+    if (isServiceMessage(ctx.message) || isTopicDeleted(key(ctx))) return;
     if (ctx.message) bumpActivity(key(ctx));
     // Deletion must not create an empty topic's state or change existing state on API failure.
     const deleting = (!ctx.message || !hasForwardOrigin(ctx.message)) && ctx.hasCommand("topic") &&
@@ -511,7 +400,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   busyUi.register();
 
   const enqueue = (ctx: Context, source?: AttachmentSource) => {
-    if (stopping || deletedTopics.has(key(ctx))) return;
+    if (stopping || isTopicDeleted(key(ctx))) return;
     const chatKey = key(ctx), message = ctx.message!;
     manager.userInput(chatKey);
     const original = extractMessageContext(message, { locale: manager.locale(chatKey), botId: bot.isInited() ? bot.botInfo.id : undefined });
@@ -526,11 +415,13 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   };
 
   const { summary, buildMenuCommands, resolveSkillCommand } = registerBotCommands({
-    host: uiHost, backend, services,
-    getProviderEpoch: () => providerEpoch,
-    providerName, clearProviderCards, providerCard, providerActions, sharedUsage,
-    menus, sessionMenus, memoryActions, renderers, chatActivity, finalJobs, batcher,
-    cwdUi, cronUi, reviewUi, skillsUi, telegramRetry,
+    host: uiHost, registry, backend, services, sharedUsage, batcher, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry,
+    clearRenderers: chatKey => {
+      for (const [id, entry] of renderers) {
+        if (entry.chatKey !== chatKey) continue;
+        void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight);
+      }
+    },
   });
 
   const receiveText = async (ctx: Context) => {
@@ -562,10 +453,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   };
 
   registerBotCallbacks({
-    host: uiHost,
-    getProviderEpoch: () => providerEpoch,
-    retryUi, providerActions, providerName, menus, sessionMenus, memoryActions,
-    skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
+    host: uiHost, registry, retryUi, skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
   });
 
   bot.on("message:text", safe(receiveText));
@@ -598,15 +486,15 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         await telegramRetry(() => bot.api.setMyCommands(zhCommands, { language_code: "zh" }));
       }
     },
-    abortPendingOperations: () => { retryUi.clear(); stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); cwdUi.clear(); cronUi.abortPending(); },
-    outputQueueStats: () => ({ depths: new Map(outputQueueDepth), pending: pendingOutputCount, deliveries: deliveries.size }),
+    abortPendingOperations: () => { retryUi.clear(); stopping = true; batcher.dispose(); output.abort(); registry.abortPending(); cwdUi.clear(); cronUi.abortPending(); },
+    outputQueueStats: output.stats,
     dispose: async (timeoutMs = 5000) => {
-      retryUi.clear(); stopping = true; batcher.dispose(); usageAbort.abort(); providerActions.clear(); memoryActions.clear(); chatActivity.clear();
+      retryUi.clear(); stopping = true; batcher.dispose(); output.abort(); registry.dispose(); output.clearActivity();
       cwdUi.clear(); cronUi.dispose(); reviewUi.dispose(); skillsUi.dispose();
-      clearInterval(cronActionTimer); unsubscribe();
+      clearInterval(uiPruneTimer); unsubscribe();
       const activeReview = reviewUi.activeJob();
       const cleanup = Promise.allSettled([...inboundJobs.values(), pendingUsage(), ...(activeReview ? [activeReview] : []),
-        ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...deliveries, ...outputJobs.values(), ...finalJobs.values()]);
+        ...[...renderers.values()].map(({ renderer }) => renderer.dispose()), ...output.pendingJobs()]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([cleanup, new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); timer.unref(); })]);

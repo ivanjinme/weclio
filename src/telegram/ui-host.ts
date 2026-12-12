@@ -1,9 +1,34 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
+import type { loadLongTermMemory } from "../bridge/memory/memory.js";
+import type { CronScheduler } from "../bridge/cron/scheduler.js";
+import type { ReviewService } from "../bridge/review/review.js";
+import type { SkillProposalService } from "../bridge/skills/proposals.js";
+import type { searchHistory } from "../bridge/memory/history.js";
+import type { knowledgeCapture } from "../bridge/knowledge/capture.js";
+import type { auditBotSkills } from "../bridge/skills/audit.js";
+import type { readSkillUsage } from "../bridge/skills/usage.js";
+import type { listBotSkills, readBotSkill } from "../bridge/skills/skills.js";
+import type { QuotaQuery } from "../backend/usage.js";
 import type { Config } from "../config.js";
 import type { SessionManager } from "../bridge/session/manager.js";
 import type { OutboundFileRequest } from "../bridge/outbound-files.js";
 import type { AbortSignalLike, sendFormatted as formatted } from "./formatter.js";
 import type { MessageKey } from "../i18n.js";
+
+export interface BotServices {
+  fetch?: typeof globalThis.fetch;
+  queryUsage?: QuotaQuery;
+  loadLongTermMemory?: typeof loadLongTermMemory;
+  searchHistory?: typeof searchHistory;
+  knowledgeCapture?: typeof knowledgeCapture;
+  cron?: CronScheduler;
+  review?: ReviewService;
+  skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
+  auditBotSkills?: typeof auditBotSkills;
+  readSkillUsage?: typeof readSkillUsage;
+  listBotSkills?: typeof listBotSkills;
+  readBotSkill?: typeof readBotSkill;
+}
 
 export const MENU_TTL = 10 * 60 * 1000;
 export const MEMORY_TTL = 30 * 60 * 1000;

@@ -3,12 +3,11 @@ import { MEMORY_FILENAME } from "../bridge/memory/memory.js";
 import { sessionBackend, type FrontendProvider } from "../bridge/state-store.js";
 import { memoryConsolidationPrompt } from "../i18n.js";
 import { log } from "../logger.js";
-import type { BotMemoryAction, BotMenu, BotSessionMenu } from "./bot-events.js";
+import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import type { telegramRetry as retryFn } from "./formatter.js";
 import type { createRetryUi } from "./retry-ui.js";
-import type { ProviderActions } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
 import { isThreadNotFoundError } from "./topics.js";
@@ -16,13 +15,8 @@ import type { TelegramUiHost } from "./ui-host.js";
 
 export interface BotCallbacksDeps {
   host: TelegramUiHost;
-  getProviderEpoch: () => number;
+  registry: UiRegistry;
   retryUi: ReturnType<typeof createRetryUi>;
-  providerActions: ProviderActions;
-  providerName: (chatKey: string, provider?: FrontendProvider) => string;
-  menus: Map<string, BotMenu>;
-  sessionMenus: Map<string, BotSessionMenu>;
-  memoryActions: Map<string, BotMemoryAction>;
   skillsUi: ReturnType<typeof createSkillsUi>;
   reviewUi: ReturnType<typeof createReviewUi>;
   cwdUi: ReturnType<typeof createCwdUi>;
@@ -32,10 +26,8 @@ export interface BotCallbacksDeps {
 }
 
 export function registerBotCallbacks(deps: BotCallbacksDeps): void {
-  const {
-    host, getProviderEpoch, providerActions, providerName,
-    menus, sessionMenus, memoryActions, skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
-  } = deps;
+  const { host, registry, skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry } = deps;
+  const { getProviderEpoch, providerName } = registry;
   const {
     bot, manager, shutdownSignal, isTopicDeleted, key, ct, safe, reply,
     editText, deliveryError, removeProviderButtons, flushInbound,
@@ -49,7 +41,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     if (data.startsWith("cwd:")) return cwdUi.handleCallback(ctx, data.slice(4), ack);
     if (data.startsWith("pv:")) {
       // Validate binding, expiry and action; remove every sibling synchronously before the first await.
-      const action = providerActions.consume(data, chatKey, ctx.callbackQuery!.message?.message_id);
+      const action = registry.consumeProvider(data, chatKey, ctx.callbackQuery!.message?.message_id);
       if (!action) { await ack(ct(ctx, "menuExpired")); return; }
       const live = () => action.epoch === getProviderEpoch() && action.provider === manager.activeProvider() &&
         !shutdownSignal.aborted && !isTopicDeleted(chatKey) &&
@@ -79,7 +71,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     if (cronHandled) { await cronHandled; return; }
     const memory = /^mem:([a-f0-9]{8})$/.exec(data);
     if (memory) {
-      const token = memory[1]!, action = memoryActions.get(token), messageId = ctx.callbackQuery!.message?.message_id;
+      const token = memory[1]!, action = registry.getMemory(token), messageId = ctx.callbackQuery!.message?.message_id;
       const snapshot = manager.snapshot(chatKey);
       if (!action || action.chatKey !== chatKey || action.messageId !== messageId || action.expires <= Date.now() ||
         sessionBackend(snapshot.state) !== manager.backendKind() ||
@@ -87,7 +79,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
         action.sessionId !== snapshot.state.activeSessionId || shutdownSignal.aborted || isTopicDeleted(chatKey)) {
         // A forged cross-topic/message callback must never remove the valid card's button.
         if (action && action.chatKey === chatKey && action.messageId === messageId) {
-          memoryActions.delete(token);
+          registry.removeMemory(token);
           try { await editText(chatKey, action.messageId, action.text, { reply_markup: { inline_keyboard: [] } }); }
           catch (error) { deliveryError(error); }
         }
@@ -95,7 +87,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       }
       if (snapshot.turn) { await ack(ct(ctx, "memoryBusy")); return; }
       // Consume before the first await: simultaneous deliveries cannot start duplicate prompts.
-      memoryActions.delete(token);
+      registry.removeMemory(token);
       const locale = manager.locale(chatKey), prompt = memoryConsolidationPrompt(locale, resolve(manager.memoryOptions().defaultCwd, MEMORY_FILENAME));
       try { await editText(chatKey, action.messageId, action.text + "\n\n" + ct(ctx, "memoryPreparing"), { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { deliveryError(error); if (isThreadNotFoundError(error)) return; }
@@ -131,20 +123,20 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     if (shutdownSignal.aborted) return;
     const epoch = getProviderEpoch(), messageId = ctx.callbackQuery!.message?.message_id, s = manager.snapshot(chatKey);
     if (/^r:\d+$/.test(data)) {
-      const menu = sessionMenus.get(chatKey), session = menu?.sessions[Number(data.slice(2))];
+      const menu = registry.getSessions(chatKey), session = menu?.sessions[Number(data.slice(2))];
       if (!menu || !session || menu.messageId !== messageId || menu.expires <= Date.now() || menu.version !== s.version) { await ack(ct(ctx, "sessionsExpired")); return; }
       if (s.turn) { await ack(ct(ctx, "cancelFirst")); return; }
       manager.userInput(chatKey);
-      sessionMenus.delete(chatKey); await ack(ct(ctx, "resuming"));
+      registry.removeSessions(chatKey); await ack(ct(ctx, "resuming"));
       if (epoch !== getProviderEpoch()) { await reply(ctx, ct(ctx, "providerChanged")); return; }
       await manager.resumeSession(chatKey, session); await reply(ctx, ct(ctx, "resumed") + "\n" + summary(chatKey)); return;
     }
-    const menu = menus.get(chatKey), choice = menu?.choices.get(data);
+    const menu = registry.getMenu(chatKey), choice = menu?.choices.get(data);
     if (!menu || !choice || menu.messageId !== messageId || menu.expires <= Date.now() || menu.version !== s.version || menu.sessionId !== s.state.activeSessionId) {
       await ack(ct(ctx, "menuExpired")); return;
     }
     manager.userInput(chatKey);
-    menus.delete(chatKey); await ack(ct(ctx, "setting"));
+    registry.removeMenu(chatKey); await ack(ct(ctx, "setting"));
     if (epoch !== getProviderEpoch()) { await reply(ctx, ct(ctx, "providerChanged")); return; }
     await manager.setConfig(chatKey, choice.id, choice.value);
     await reply(ctx, ct(ctx, "configSet", { id: choice.id, value: choice.value, next: manager.snapshot(chatKey).turn ? ct(ctx, "nextTurn") : "" }));
