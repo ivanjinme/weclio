@@ -61,7 +61,7 @@ for await (const raw of createInterface({ input: process.stdin })) {
       if (scenario === "truncated") { process.stdout.write('{"type":', () => process.exit(1)); break; }
       reply({ current_permission_mode: scenario === "unsafe" ? "auto" : mode, capabilities: [], commands: [{ name: "compact" }],
         models: [{ value: "default", resolvedModel: "custom", displayName: "Default", supportsEffort: true, supportedEffortLevels: ["low", "high"] },
-          { value: "custom2", displayName: "Custom", supportsEffort: true, supportedEffortLevels: ["custom-effort"] }] });
+          { value: "custom2", displayName: "Custom", supportsEffort: true, supportedEffortLevels: scenario === "shared-effort" ? ["custom-effort", "high"] : ["custom-effort"] }] });
     } else if (subtype === "interrupt") {
       reply({}); result({ is_error: true, terminal_reason: "aborted_streaming" }); process.exitCode = 1; break;
     } else if (subtype === "get_context_usage") reply({ totalTokens: 120, maxTokens: 1000, percentage: 12 });

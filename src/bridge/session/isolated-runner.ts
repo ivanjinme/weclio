@@ -333,7 +333,8 @@ export class IsolatedRunner {
         check(); cwd = this.host.cwd(options.cwd);
         await client.ensureConnected(); check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guardedCron ? { approvedFull } : {}), approvalMode, onLateResult: result => {
+        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guardedCron ? { approvedFull } : {}),
+          ...(guardedCron && target.effort ? { deferEffort: true } : {}), approvalMode, onLateResult: result => {
           // Cleanup only needs the id; missing/invalid optional metadata must not leak an orphan.
           const parsed = sessionSchema.pick({ sessionId: true }).safeParse(result);
           if (parsed.success && !occupied(parsed.data.sessionId)) {

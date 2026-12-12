@@ -132,8 +132,9 @@ export class CodexAppServerClient implements AgentBackend {
       await server.call("thread/unsubscribe", { threadId }, { resetOnTimeout: false }).catch(() => {});
       throw invalid();
     }
+    const configuredEffort = unattended && options.deferEffort ? undefined : this.options.effort;
     const session: Session = { id: threadId, cwd, model, mode: mode as Mode, unattended, brain: brain && { ...brain, mcpEnabled: !!config },
-      effort: this.options.effort || (validId(data.reasoningEffort) ? data.reasoningEffort : this.models.get(model)?.defaultReasoningEffort) };
+      effort: configuredEffort || (validId(data.reasoningEffort) ? data.reasoningEffort : this.models.get(model)?.defaultReasoningEffort) };
     this.sessions.set(threadId, session);
     this.emit(threadId, { sessionUpdate: "available_commands_update", availableCommands: [] });
     return { sessionId: threadId, configOptions: configOptions(this.models, session) };

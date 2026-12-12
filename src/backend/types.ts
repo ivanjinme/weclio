@@ -176,6 +176,8 @@ export interface AccountRateLimits {
   credits?: { unlimited: boolean; balance?: string; hasCredits: boolean };
 }
 export interface SessionOpenOptions extends AcpCallOptions {
+  /** Unattended configuration will replay effort against the selected model, not the startup model. */
+  deferEffort?: boolean;
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export interface AgentBackend {

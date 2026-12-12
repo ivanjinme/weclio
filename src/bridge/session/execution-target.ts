@@ -46,7 +46,7 @@ export function resolveExecutionIdentity(input: ExecutionSelection, fallback: Ag
 }
 
 export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readonly<BackendCapabilities>,
-  input: ExecutionSelection & { mode?: ExecutionMode; approvedFull?: boolean }, permissionPolicy: PermissionPolicy,
+  input: ExecutionSelection & { mode?: ExecutionMode; approvedFull?: boolean; backendDefaults?: { effort?: string } }, permissionPolicy: PermissionPolicy,
   side?: { model?: string; effort?: string }): ExecutionTarget {
   if (caps.kind !== identity.backend) throw new TargetError("backend_unavailable");
   const guarded = !side && caps.requiresApprovedFull;
@@ -54,7 +54,10 @@ export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readon
   const approvalMode = approvedFull ? "auto" : guarded ? "plan" : input.mode;
   const model = identity.model ?? side?.model;
   const provider = caps.kind === "pi" && model?.includes("/") ? model.slice(0, model.indexOf("/")) : identity.provider;
-  return Object.freeze({ ...identity, provider, model, effort: input.effort ?? side?.effort,
+  // An explicit constraint is mandatory. A reviewed default is replayed when
+  // supported by the final model; absence of either leaves the native default.
+  const effort = input.effort ?? (side ? side.effort : input.backendDefaults?.effort);
+  return Object.freeze({ ...identity, provider, model, effort,
     explicitModel: input.model !== undefined, explicitEffort: input.effort !== undefined,
     permissionPolicy, approvalMode, approvedFull,
     autoApprovePermissions: approvedFull || (!side && !guarded && caps.autoApproveIsolatedAutoMode && approvalMode === "auto") });

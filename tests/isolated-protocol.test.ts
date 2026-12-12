@@ -11,13 +11,14 @@ import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { PiRpcClient } from "../src/backend/pi/rpc-client.js";
 import { AGENT_BACKENDS, type AgentBackendKind, type JsonRpcMessage } from "../src/backend/types.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
+import { approvalPayload, type CronDefaults } from "../src/bridge/cron/definition.js";
 import { CronScheduler, jobDigest } from "../src/bridge/cron/scheduler.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { temp, until } from "./helpers.js";
 
 // Only the external executables are replaced. Session creation, policy translation,
 // RPC, configuration replay, disconnects and lease teardown use production clients.
-function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "normal") {
+function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "normal", defaults: CronDefaults = {}) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
   mkdirSync(cwd);
   const clients = new Map<string, ReturnType<typeof adapter>>();
@@ -30,8 +31,8 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
         launches.push({ args, piMode: opts?.env?.WANDA_PI_APPROVAL_MODE });
         return spawn(process.execPath, [script, ...(kind === "pi" ? [] : [trace, scenario]), ...args], opts);
       }) as typeof spawn };
-    const client = kind === "codex" ? new CodexAppServerClient(options)
-      : kind === "claude" ? new ClaudeCodeClient(options)
+    const client = kind === "codex" ? new CodexAppServerClient({ ...options, model: defaults.codexModel, effort: defaults.codexEffort })
+      : kind === "claude" ? new ClaudeCodeClient({ ...options, model: defaults.claudeModel, effort: defaults.claudeEffort })
       : kind === "pi" ? new PiRpcClient({ ...options, stateFile, gracefulExitMs: 10 })
       : new RpcAcpClient(() => {
         const transport = new StdioTransport({ binary: process.execPath, args: [script], cwd });
@@ -43,7 +44,7 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
     return { client, launches, frames, rows };
   }
   const main = adapter(foreground, "main"), events: BridgeEvent[] = [];
-  const config = { defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: 2000,
+  const config = { ...defaults, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: 2000,
     quietNoticeMs: 0, historyArchiveEnabled: false, sessionInstructions: false };
   const manager = new SessionManager(main.client, new StateStore(stateFile), config, undefined, target => {
     const child = adapter(target.backend, target.backend);
@@ -55,15 +56,66 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
   return { manager, clients, events, cwd, main, config };
 }
 
-function cron(t: TestContext, h: ReturnType<typeof fixture>, piModel: string) {
+function cron(t: TestContext, h: ReturnType<typeof fixture>, piModel = "", task: { model?: string; effort?: string } = {}) {
   writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1,
-    jobs: [{ id: "daily", cron: "* * * * *", prompt: "check" }] }));
+    jobs: [{ id: "daily", cron: "* * * * *", prompt: "check", ...task }] }));
   const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true,
     cronMaxConcurrency: 1, piModel }, h.manager, async (_, result) => result.status);
   t.after(() => scheduler.stop());
   const view = () => scheduler.listJobs().jobs[0]!;
   const idle = () => until(() => !view().running);
   return { scheduler, view, idle };
+}
+
+for (const kind of ["codex", "claude"] as const) {
+  test(`${kind}: the startup model cannot veto an inherited effort supported only by the selected model`, async t => {
+    const defaults: CronDefaults = kind === "codex" ? { codexModel: "small", codexEffort: "xhigh" }
+      : { claudeModel: "default", claudeEffort: "custom-effort" };
+    const h = fixture(t, kind, "normal", defaults);
+    const { scheduler, view, idle } = cron(t, h, "", { model: kind === "codex" ? "large" : "custom2" });
+    assert.equal(scheduler.approveJob("daily", jobDigest(view())).kind, "ok");
+    scheduler.tick(); await idle();
+    assert.equal(view().lastExecStatus, "ok");
+    const rows = h.main.rows();
+    if (kind === "codex") assert.equal(rows.find(r => r.method === "turn/start").params.effort, "xhigh");
+    else assert.deepEqual(rows.filter(r => r.type === "control_request").map(r => r.request.subtype === "apply_flag_settings"
+      ? r.request.settings.effortLevel : r.request.subtype).slice(0, 3), ["initialize", "set_model", "custom-effort"]);
+  });
+
+  for (const preference of ["supported", "unavailable", "explicit", "native"] as const) {
+    test(`${kind}: cron model switch applies ${preference} effort against the new menu on the wire`, async t => {
+      const model = kind === "codex" ? "large" : "custom2";
+      const inherited = kind === "codex" ? "low" : "high";
+      const effort = preference === "native" ? undefined : inherited;
+      const h = fixture(t, kind, preference === "supported" ? "shared-effort" : "normal",
+        kind === "codex" ? { codexModel: "small", codexEffort: effort } : { claudeModel: "default", claudeEffort: effort });
+      const { scheduler, view, idle } = cron(t, h, "", { model, effort: preference === "explicit" ? inherited : undefined });
+      const job = view(), payload = approvalPayload(job);
+      assert.equal(job.backendDefaults?.effort, preference === "explicit" ? undefined : effort);
+      assert.equal(payload.effort, preference === "explicit" ? inherited : null);
+      assert.equal(scheduler.approveJob("daily", jobDigest(job)).kind, "ok");
+      scheduler.tick(); await idle();
+      const rows = h.main.rows();
+      const prompt = rows.findIndex(row => row.type === "user" || row.method === "turn/start");
+      if (preference === "explicit") {
+        assert.equal(view().incident?.signature, "agent:unsupported_effort");
+        assert.equal(prompt, -1);
+        return;
+      }
+      assert.equal(view().lastExecStatus, "ok");
+      assert.ok(prompt >= 0);
+      if (kind === "codex") {
+        assert.equal(rows[prompt].params.model, model);
+        assert.equal(rows[prompt].params.effort, preference === "supported" ? inherited : "high");
+      } else {
+        const change = rows.findIndex(row => row.request?.subtype === "set_model" && row.request.model === model);
+        assert.ok(change >= 0 && change < prompt);
+        const flags = rows.slice(change + 1, prompt).filter(row => row.request?.subtype === "apply_flag_settings")
+          .map(row => row.request.settings.effortLevel).filter(level => level !== null);
+        assert.deepEqual(flags, preference === "supported" ? [inherited] : []);
+      }
+    });
+  }
 }
 
 test("Pi native default is manual-only and actual get_state provider owns the failure and backoff", async t => {

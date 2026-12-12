@@ -75,7 +75,7 @@ export class ClaudeCodeClient implements AgentBackend {
     if (this.disposed || !isAbsolute(cwd) || !modes.includes(mode as Mode) || this.sessions.has(id)) throw unavailable();
     if (this.sessions.size >= (this.options.maxSessions ?? 8)) throw new Error("claude_pool_full");
     const s: Session = { id, cwd, ephemeral, unattended, brain: this.brain, state: "starting", mode: mode as Mode,
-      models: new Map(), model: this.options.model || "", effort: this.options.effort || undefined, requests: new Set() };
+      models: new Map(), model: this.options.model || "", effort: unattended && options.deferEffort ? undefined : this.options.effort || undefined, requests: new Set() };
     // Reserve before any await. Keep this slot through restarts and until group teardown succeeds.
     this.sessions.set(id, s);
     try {

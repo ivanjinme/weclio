@@ -9,7 +9,7 @@ const record = data => appendFileSync(trace, JSON.stringify(data) + "\n", { mode
 const send = f => process.stdout.write(JSON.stringify(f) + "\n");
 const event = (method, params) => send({ method, params });
 const models = ["small", "large"].map((model, i) => ({ id: model, model, displayName: model.toUpperCase(),
-  defaultReasoningEffort: i ? "high" : "low", supportedReasoningEfforts: (i ? ["high", "xhigh"] : ["low"]).map(reasoningEffort => ({ reasoningEffort })), isDefault: !i }));
+  defaultReasoningEffort: i ? "high" : "low", supportedReasoningEfforts: (i ? ["high", "xhigh", ...(scenario === "shared-effort" ? ["low"] : [])] : ["low"]).map(reasoningEffort => ({ reasoningEffort })), isDefault: !i }));
 const first = !existsSync(trace);
 let sessions = 0, turns = 0, rpc = 0;
 const pending = new Map(), steered = Promise.withResolvers();
