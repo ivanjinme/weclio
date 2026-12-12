@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync, openSync, closeSync, statSync, unlinkSync, readdirSync } from "node:fs";
+import fs, { existsSync, readFileSync, writeFileSync, openSync, closeSync, statSync, unlinkSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Api, Context } from "grammy";
 import type { Update } from "grammy/types";
@@ -586,12 +586,20 @@ test("StateStore.delete is atomic, preserves other keys and permissions, and mis
 test("StateStore.delete preserves memory/disk on failed exclusive temporary-file creation", t => {
   const h = setup(t), state = { defaultCwd: h.cwd, updatedAt: "old" };
   h.store.set("1:10", state); const before = readFileSync(h.stateFile, "utf8");
-  const stale = h.stateFile + ".tmp." + process.pid;
-  writeFileSync(stale, "do not overwrite", { mode: 0o600 });
+  // Simulate an actual collision at the randomly selected exclusive path.
+  let stale = "";
+  const open = fs.openSync;
+  const collision = t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
+    if (!stale && String(args[0]).startsWith(h.stateFile + ".tmp.")) {
+      stale = String(args[0]);
+      writeFileSync(stale, "do not overwrite", { mode: 0o600 });
+    }
+    return open(...args);
+  });
   assert.throws(() => h.store.delete("1:10"), { code: "EEXIST" });
   assert.deepEqual(h.store.get("1:10"), state); assert.equal(readFileSync(h.stateFile, "utf8"), before);
   assert.equal(readFileSync(stale, "utf8"), "do not overwrite");
-  unlinkSync(stale); assert.equal(h.store.delete("1:10"), true);
+  collision.mock.restore(); unlinkSync(stale); assert.equal(h.store.delete("1:10"), true);
 });
 test("deleteChat never creates an absent runtime and deletes unloaded persisted ownership without opening ACP", async t => {
   const h = setup(t), reset = t.mock.method(h.manager["asyncOutput"], "resetSession");

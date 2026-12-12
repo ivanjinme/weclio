@@ -10,7 +10,7 @@ export const LOG_EVENTS = [
   "bot_instructions_skipped", "shared_user_skipped", "shared_user_truncated", "memory_skipped", "memory_truncated", "topic_memory_skipped", "history_write_failed",
   "mcp_mount_conflict", "mcp_mount_unavailable", "skill_seed_failed", "backend_reset",
   "telegram_error", "startup_failed", "shutdown_failed", "started",
-  "stopped", "state_invalid", "stall_detected", "stall_recovery",
+  "stopped", "state_invalid", "state_commit_uncertain", "stall_detected", "stall_recovery",
   "provider_switched", "provider_fallback_key_missing", "session_hibernated", "restart_circuit_open",
   "restart_guard_state_invalid", "pid_reuse_avoided", "review_run_started", "review_run_completed",
   "review_run_failed", "review_state_invalid", "review_auto_started", "review_auto_skipped_limit",
