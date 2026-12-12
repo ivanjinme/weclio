@@ -375,7 +375,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     inboundFlights, renderers, batcher, getScheduler: () => scheduler,
     busyUi, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry, typing, deleteMessage, noticeKey,
     editMessage: editText,
-  }));
+  }), () => log("telegram_error"));
 
   bot.use(async (ctx, next) => {
     if (shutdownSignal.aborted) return;
