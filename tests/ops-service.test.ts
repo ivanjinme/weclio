@@ -663,6 +663,7 @@ test("safeLogs returns actual last lines including stack traces and redacts know
   assert.equal(logs.split("\n").length, 2);
   assert.ok(logs.startsWith("Error:") && logs.endsWith(stack));
   assert.doesNotMatch(logs, /omit|TEST_ONLY|hidden value/);
+  assert.doesNotMatch(safeLogs("123456:TEST_ONLY_TOKEN", 1), /TEST_ONLY_TOKEN/);
   const unknown = '{"event":"unknown","reason":"bad config"}';
   assert.equal(safeLogs(unknown, 1), unknown);
   assert.doesNotMatch(safeLogs("Authorization: Bearer test-opaque-key\nAPI_KEY=unsafe", 2), /test-opaque-key|unsafe/);
