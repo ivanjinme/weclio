@@ -124,7 +124,8 @@ export function createBusyUi(host: TelegramUiHost) {
             const header = host.tr(e.chatKey, result.status === "ok" ? "bgDone" : result.status === "cancelled" ? "bgCancelled" :
               result.status === "timeout" ? "bgTimeout" : result.errorKind === "tool_loop" ? "bgToolLoop" : "bgError", { id: task.id, seconds: Math.round(result.durationMs / 1000) });
             const { text, requests, truncated } = extractOutboundFiles(redactSecrets(result.text));
-            const reason = result.errorKind && result.errorKind !== "tool_loop" ? " (" + result.errorKind + ")" : "";
+            const reason = result.errorKind === "backend_version_check_failed" ? "\n" + host.tr(e.chatKey, "backendVersionFailed")
+              : result.errorKind && result.errorKind !== "tool_loop" ? " (" + result.errorKind + ")" : "";
             await formatted(e.chatKey, header + reason + (text.trim() ? "\n\n" + text : ""));
             if (!flight.invalidated && result.status === "ok" && (requests.length || truncated)) {
               const paths = host.manager.memoryOptions();

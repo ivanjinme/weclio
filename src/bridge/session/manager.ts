@@ -135,7 +135,8 @@ export class SessionManager {
   constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
     private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
     private apiClientFactory?: () => CompatibleAgentBackend,
-    private isolatedClientFactory?: IsolatedClientFactory) {
+    private isolatedClientFactory?: IsolatedClientFactory,
+    checkTaskVersion?: (kind: AgentBackendKind) => Promise<string>) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
     this.provider = store.activeProvider();
@@ -194,7 +195,7 @@ export class SessionManager {
       emit: event => this.emit(event),
     });
     this.isolatedRunner = new IsolatedRunner({
-      subscriptionClient,
+      subscriptionClient, checkTaskVersion,
       client: () => this.client,
       provider: () => this.provider,
       permissionPolicy: () => this.permissionPolicy(),

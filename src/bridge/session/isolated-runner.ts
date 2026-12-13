@@ -66,6 +66,7 @@ export interface IsolatedRunnerHost {
   client(): CompatibleAgentBackend;
   provider(): FrontendProvider;
   permissionPolicy(): PermissionPolicy;
+  checkTaskVersion?(kind: ExecutionIdentity["backend"]): Promise<string>;
   acquire(identity: ExecutionIdentity, dedicated: boolean, side: boolean): ClientLease;
   isFrontendClient(client: CompatibleAgentBackend): boolean;
   isStopping(): boolean;
@@ -332,6 +333,12 @@ export class IsolatedRunner {
       try {
         check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
+        // Client construction is lazy. Probe before any connection, within the task's cancellation/deadline fence.
+        if (this.host.checkTaskVersion && caps.kind !== capabilitiesFor(this.host.subscriptionClient.capabilities).kind) {
+          try { await this.host.checkTaskVersion(caps.kind); }
+          catch { throw new TargetError("backend_version_check_failed"); }
+          check();
+        }
         await client.ensureConnected(); check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guardedCron ? { approvedFull } : {}),

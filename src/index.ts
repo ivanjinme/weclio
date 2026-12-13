@@ -7,7 +7,7 @@ import { expandPath } from "./path-utils.js";
 import { log, registerSecret } from "./logger.js";
 import { createSessionClient } from "./backend/factory.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
-import { backendCli } from "./backend/registry.js";
+import { backendCli, checkTaskBackendVersion } from "./backend/registry.js";
 import { DEFAULT_BACKEND } from "./backend/types.js";
 import { startHistoryMaintenance } from "./bridge/memory/history-maintenance.js";
 import { StateStore } from "./bridge/state-store.js";
@@ -155,7 +155,8 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   const manager = new SessionManager(client, store, config, client.capabilities.providerFallback && config.geminiFallbackApiKey
     ? () => createSessionClient(kind, config, routing, launch.env, "gemini_api") : undefined,
     target => createSessionClient(target.backend, config, routing, launch.env,
-      target.backend === "agy" && target.provider === "gemini_api" ? "gemini_api" : "subscription"));
+      target.backend === "agy" && target.provider === "gemini_api" ? "gemini_api" : "subscription"),
+    backend => checkTaskBackendVersion(backend, backendCli[backend].binary(config)));
   const review = new ReviewService({
     ...manager.memoryOptions(),
     agyBinary: config.agyBinary,

@@ -14,7 +14,7 @@ export type ExecutionTarget = ExecutionIdentity & Readonly<{
   approvalMode?: string; approvedFull: boolean; autoApprovePermissions: boolean; permissionPolicy: PermissionPolicy;
 }>;
 export class TargetError extends Error {
-  constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable" | "backend_unavailable") { super(kind); }
+  constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable" | "backend_unavailable" | "backend_version_check_failed") { super(kind); }
 }
 
 export function isPiProvider(provider?: string): provider is string {

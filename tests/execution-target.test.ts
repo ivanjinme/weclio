@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { AGENT_BACKENDS, BackendRpcError, capabilitiesFor, type AcpConfigOption, type AgentBackend,
   type AgentBackendKind, type PermissionOutcome, type PromptResult, type SessionOpenOptions } from "../src/backend/types.js";
+import { backendCli, checkTaskBackendVersion } from "../src/backend/registry.js";
 import { SessionManager, type BridgeEvent, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { resolveExecutionIdentity } from "../src/bridge/session/execution-target.js";
@@ -61,18 +62,58 @@ function backend(kind: AgentBackendKind) {
     withdraw: () => withdraw("same", 9), disconnect: (reason = "lost") => disconnect(reason),
     finish: () => prompt.resolve({ stopReason: "end_turn" }), reject: prompt.reject };
 }
-function fixture(t: TestContext) {
+function fixture(t: TestContext, checkVersion?: (kind: AgentBackendKind) => Promise<string>) {
   const root = temp(t), cwd = join(root, "work"), stateFile = join(root, "state/state.json"); mkdirSync(cwd);
   const main = backend("agy"), api = backend("agy"), fresh: ReturnType<typeof backend>[] = [], events: BridgeEvent[] = [];
   const store = new StateStore(stateFile);
   const manager = new SessionManager(main.client, store, { defaultCwd: cwd, allowedCwdRoots: [root], stateFile,
     cancelTimeoutMs: 100, quietNoticeMs: 0, historyArchiveEnabled: false, geminiFallbackApiKey: "offline" }, () => api.client,
-    target => { const instance = backend(target.backend); fresh.push(instance); return instance.client; });
+    target => { const instance = backend(target.backend); fresh.push(instance); return instance.client; }, checkVersion);
   manager.onEvent(e => events.push(e));
   const options: IsolatedTaskOptions = { id: "daily", name: "daily", cwd, mode: "full", prompt: "job", timeoutSeconds: 20, source: "scheduled" };
   t.after(() => manager.dispose());
   return { main, api, manager, fresh, events, options, store };
 }
+
+test("task version admission coalesces probes and caches only successful (kind, binary) pairs", async t => {
+  const gate = Promise.withResolvers<string>(), calls: string[] = [];
+  for (const kind of ["codex", "pi"] as const) t.mock.method(backendCli[kind], "checkVersion", (binary: string) => {
+    calls.push(kind + ":" + binary);
+    return gate.promise;
+  });
+  const p = checkTaskBackendVersion("codex", "one"), q = checkTaskBackendVersion("codex", "one");
+  assert.equal(p, q); assert.deepEqual(calls, ["codex:one"]);
+  gate.resolve("9.0.0"); await Promise.all([p, q]);
+  assert.equal(await checkTaskBackendVersion("codex", "one"), "9.0.0");
+  await checkTaskBackendVersion("pi", "one"); await checkTaskBackendVersion("codex", "two");
+  assert.deepEqual(calls, ["codex:one", "pi:one", "codex:two"]);
+});
+
+test("failed target check rejects Cron and bg without connecting, fallback or poisoning the primary", async t => {
+  let checks = 0, outdated = true;
+  const original = backendCli.codex.checkVersion;
+  t.mock.method(backendCli.codex, "checkVersion", (binary: string) => {
+    checks++;
+    return original(binary, async () => outdated ? "codex-cli 0.0.1" : "codex-cli 9.0.0");
+  });
+  const h = fixture(t, kind => checkTaskBackendVersion(kind, "probe"));
+  const cron = h.manager.runIsolatedTask({ ...h.options, backend: "codex" });
+  h.manager.startBackgroundTask("1", "test", { backend: "codex" });
+  const opens = h.fresh.map(c => t.mock.method(c.client, "ensureConnected"));
+  assert.equal((await cron).errorKind, "backend_version_check_failed");
+  await until(() => h.events.some(e => e.kind === "bg-done"));
+  assert.ok(h.events.some(e => e.kind === "bg-done" && e.result.errorKind === "backend_version_check_failed"));
+  assert.equal(checks, 1); assert.ok(opens.every(m => m.mock.callCount() === 0));
+  assert.deepEqual(h.main.calls, []); assert.ok(h.fresh.every(c => c.subscriptions() === 0));
+  const main = h.manager.runIsolatedTask(h.options);
+  await until(() => h.main.calls.includes("prompt")); h.main.finish();
+  assert.equal((await main).status, "ok"); assert.equal(checks, 1);
+  outdated = false;
+  const retry = h.manager.runIsolatedTask({ ...h.options, backend: "codex" });
+  const fresh = h.fresh.at(-1)!;
+  await until(() => fresh.calls.includes("prompt")); fresh.finish();
+  assert.equal((await retry).status, "ok"); assert.equal(checks, 2);
+});
 
 test("same native IDs on four clients route text, approval, disconnect and cancellation independently", async t => {
   const h = fixture(t), controller = new AbortController();

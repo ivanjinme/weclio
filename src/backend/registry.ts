@@ -35,3 +35,17 @@ export const backendCli: Readonly<Record<AgentBackendKind, BackendCli>> = {
     binary: (config, env) => config?.piBinary ?? (env?.PI_BINARY?.trim() || "pi"),
   },
 };
+
+// A pending probe is shared too. Failed checks are retryable after an operator fixes the CLI.
+const taskVersions = new Map<string, Promise<string>>();
+export function checkTaskBackendVersion(kind: AgentBackendKind, binary: string): Promise<string> {
+  const key = JSON.stringify([kind, binary]);
+  const cached = taskVersions.get(key);
+  if (cached) return cached;
+  const probe = backendCli[kind].checkVersion(binary).catch(error => {
+    taskVersions.delete(key);
+    throw error;
+  });
+  taskVersions.set(key, probe);
+  return probe;
+}
