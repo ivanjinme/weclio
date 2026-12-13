@@ -52,7 +52,7 @@ function harness(t: TestContext, options: { configured?: boolean; locale?: Local
   const calls: TelegramCall[] = [];
   ui.bot.api.config.use(async (_prev, method, payload) => {
     const data = payload as unknown as Record<string, unknown>;
-    calls.push({ method, payload: structuredClone(data) });
+    calls.push({ method, payload: structuredClone(data), resultId: method === "sendMessage" ? nextId : undefined });
     await options.intercept?.(method, data);
     const result = method === "sendMessage" ? { message_id: nextId++, date: 0, chat: { id: data.chat_id, type: "private" }, text: data.text } : true;
     return { ok: true, result } as Awaited<ReturnType<typeof _prev>>;
@@ -66,9 +66,11 @@ function harness(t: TestContext, options: { configured?: boolean; locale?: Local
   const callback = (data: string, messageId: number, user = 1, thread?: number) => ui.bot.handleUpdate({ update_id: ++updateId,
     callback_query: { id: String(updateId), chat_instance: "fixture", from: from(user), data,
       message: { message_id: messageId, date: 0, ...chat(user, thread), text: "card" } } } as Update);
-  const buttons = () => calls.filter(c => c.method === "editMessageReplyMarkup").flatMap(c => {
+  // Our mock short-circuits grammY; keep the production outbound middleware outside it.
+  ui.bot.api.config.use(ui.bot.api.config.installedTransformers()[0]!);
+  const buttons = () => calls.filter(c => c.method === "sendMessage" && c.payload.reply_markup).flatMap(c => {
     const rows = (c.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard;
-    return rows.flat().filter(b => b.callback_data.startsWith("pv:")).map(b => ({ ...b, messageId: Number(c.payload.message_id) }));
+    return rows.flat().filter(b => b.callback_data.startsWith("pv:")).map(b => ({ ...b, messageId: c.resultId! }));
   });
   const sends = () => calls.filter(c => c.method === "sendMessage").map(c => String(c.payload.text));
   return { ...h, ui, message, callback, calls, buttons, sends, switches, retries, change,
@@ -193,10 +195,10 @@ test("stale revision and provider changes invalidate already delivered cards", a
   assert.equal(h.switches.length, 0);
 });
 
-test("in-flight card loses its buttons if provider changes while Telegram is editing", async t => {
+test("in-flight card loses its buttons if provider changes while Telegram is sending", async t => {
   const edit = deferred<void>(); let block = true;
   const h = harness(t, { intercept: async (method, payload) => {
-    if (block && method === "editMessageReplyMarkup" && JSON.stringify(payload.reply_markup).includes("pv:")) { block = false; await edit.promise; }
+    if (block && method === "sendMessage" && JSON.stringify(payload.reply_markup ?? {}).includes("pv:")) { block = false; await edit.promise; }
   } });
   const pending = h.message("/provider"); await until(() => h.buttons().length === 1);
   h.change("gemini_api"); edit.resolve(); await pending;

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { BUILTIN_SKILL_MANAGER_MD, parseSkillFrontmatter, SKILL_MANAGER_NAME } from "../src/bridge/skills/skills.js";
 import { McpSession } from "../src/mcp/server.js";
-import { skillDraftPrompt } from "../src/i18n.js";
+import { skillDraftPrompt } from "../src/bridge/session/prompts.js";
 
 // Growth-budget ceilings guard Wanda's lightweight positioning across both channels and MCP.
 const MAX_TELEGRAM_BUILTIN_BYTES = 7168;

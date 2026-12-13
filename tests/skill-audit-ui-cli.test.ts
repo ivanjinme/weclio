@@ -7,7 +7,7 @@ import { parseSkillsArgs } from "../src/bridge/skills/cli.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { BUILTIN_SKILL_MANAGER_MD } from "../src/bridge/skills/skills.js";
 import { recordSkillUsage } from "../src/bridge/skills/usage.js";
-import { skillDraftPrompt } from "../src/i18n.js";
+import { skillDraftPrompt } from "../src/bridge/session/prompts.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { temp } from "./helpers.js";
 

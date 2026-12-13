@@ -39,6 +39,25 @@ export class CardActionStore<T extends BoundCardAction> {
     return token;
   }
 
+  /** Local to one send. A failed or invalidated send never publishes tokens. */
+  draft(chatKey: string, expiresAt?: number) {
+    type Item = DistributiveOmit<T, keyof BoundCardAction>;
+    const pending = new Map<string, Item>();
+    return {
+      get size() { return pending.size; },
+      add: (item: Item) => {
+        const token = this.reserveToken(new Set(pending.keys()));
+        pending.set(token, item);
+        return token;
+      },
+      bind: (messageId: number) => {
+        for (const [token, item] of pending) this.remember(token,
+          { ...item, chatKey, messageId } as DistributiveOmit<T, "expires">, { expiresAt, evictMessage: true });
+        pending.clear();
+      },
+    };
+  }
+
   remember(
     token: string,
     action: DistributiveOmit<T, "expires">,

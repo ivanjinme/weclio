@@ -68,10 +68,6 @@ export function createBusyUi(host: TelegramUiHost) {
           new InlineKeyboard().text(host.ct(ctx, "bgCancel", { id: task.id }), "bg:c:" + task.id));
       });
     }));
-    host.bot.callbackQuery(/^bg:c:[a-f0-9]{4}$/, host.safe(async ctx => {
-      const count = host.manager.cancelBackgroundTask(host.key(ctx), ctx.callbackQuery!.data!.slice(5));
-      await ctx.answerCallbackQuery({ text: host.ct(ctx, "bgCancelResult", { count }) });
-    }));
     host.bot.command("queue", host.safe(async ctx => {
       const chatKey = host.key(ctx), arg = host.argument(ctx);
       if (!arg || arg === "list") return showQueue(ctx);
@@ -83,13 +79,17 @@ export function createBusyUi(host: TelegramUiHost) {
       if (result?.item) await host.reply(ctx, host.ct(ctx, "queueAdded", { position: result.position, preview: result.item.preview }),
         new InlineKeyboard().text(host.ct(ctx, "queueView"), "qu:l").text(host.ct(ctx, "queueDelete", { n: result.position }), "qu:d:" + result.item.id));
     }));
-    host.bot.callbackQuery(/^qu:(?:[lrc]|d:[a-f0-9]{8})$/, host.safe(async ctx => {
-      const key = host.key(ctx), data = ctx.callbackQuery!.data!;
+  };
+  const handleCallback = async (ctx: Context, data: string) => {
+      const key = host.key(ctx);
+      if (/^bg:c:[a-f0-9]{4}$/.test(data)) {
+        const count = host.manager.cancelBackgroundTask(key, data.slice(5));
+        await ctx.answerCallbackQuery({ text: host.ct(ctx, "bgCancelResult", { count }) }); return;
+      }
       if (data === "qu:c") host.manager.clearQueue(key);
       else if (data === "qu:r") host.manager.resumeQueue(key);
       else if (data.startsWith("qu:d:")) host.manager.removeQueuedTask(key, data.slice(5));
       await ctx.answerCallbackQuery(); await showQueue(ctx);
-    }));
   };
   const handleEvent = (e: BridgeEvent): boolean => {
     if (e.kind === "bg-done") {
@@ -130,5 +130,5 @@ export function createBusyUi(host: TelegramUiHost) {
     });
     return true;
   };
-  return { register, handleEvent, clearChat, beforeTurnOutput: (chatKey: string) => queueNotices.get(chatKey) ?? Promise.resolve() };
+  return { register, handleCallback, handleEvent, clearChat, beforeTurnOutput: (chatKey: string) => queueNotices.get(chatKey) ?? Promise.resolve() };
 }

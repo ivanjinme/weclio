@@ -17,7 +17,7 @@ const botInfo: Bot["botInfo"] = { id: 42, is_bot: true, first_name: "fixture", u
   can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false,
   has_topics_enabled: false, allows_users_to_create_topics: false, supports_guest_queries: false,
   needs_inline_query_location: false, has_topic_sidebar: false, can_manage_bots: false, supports_join_request_queries: false };
-export interface TelegramCall { method: string; payload: Record<string, unknown> }
+export interface TelegramCall { resultId?: number; method: string; payload: Record<string, unknown> }
 export interface TelegramMockOptions {
   cwdBookmarks?: CwdBookmark[];
   hasTopicsEnabled?: boolean;
@@ -43,7 +43,7 @@ export function mockTelegram(t: TestContext, services: BotServices = {}, mode = 
   ui.bot.api.config.use(async (_prev, method, payload, signal) => {
     const record = payload as unknown as Record<string, unknown>;
     // Copy mutable inline keyboards so assertions see what was actually sent.
-    calls.push({ method, payload: structuredClone(record) });
+    calls.push({ method, payload: structuredClone(record), ...(method === "sendMessage" ? { resultId: next } : {}) });
     const intercepted = await options.api?.(method, record, signal as AbortSignal | undefined);
     if (intercepted !== undefined) return { ok: true, result: intercepted } as Awaited<ReturnType<typeof _prev>>;
     let result: unknown = true;

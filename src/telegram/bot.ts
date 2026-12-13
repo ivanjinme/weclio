@@ -16,7 +16,8 @@ import { redactTelegramText } from "./provider-actions.js";
 import { AttachmentError, downloadAttachment, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
-import { backendMessageKeys, commands, t, resolveLocale, UiError, formatUiError, skillUsePrompt, type MessageKey } from "../i18n.js";
+import { skillUsePrompt } from "../bridge/session/prompts.js";
+import { backendMessageKeys, commands, commandRegistry, t, resolveLocale, UiError, formatUiError, type MessageKey } from "../i18n.js";
 import { DeletedTopicError, type BotServices, type SkillFlight, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
 import { createCwdUi } from "./cwd-ui.js";
 import { createBusyUi } from "./busy-ui.js";
@@ -71,7 +72,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const sendText = (chatKey: string, text: string, options: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard } = {}, signal?: AbortSignal) => withShutdownSignal(signal, async signal => {
     checkAbort(signal); assertTopicOpen(chatKey);
     const { chatId, threadId } = parseChatKey(chatKey);
-    const message = await abortable(bot.api.sendMessage(chatId, redactSecrets(text), { ...threadOption(threadId), ...options },
+    const message = await abortable(bot.api.sendMessage(chatId, text, { ...threadOption(threadId), ...options },
       signal as unknown as Parameters<typeof bot.api.sendMessage>[3]), signal);
     bumpActivity(chatKey);
     return message;
@@ -96,7 +97,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const editText = (chatKey: string, messageId: number, text: string,
     options?: Parameters<typeof bot.api.editMessageText>[3], extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal => {
     checkAbort(signal); assertTopicOpen(chatKey);
-    return abortable(bot.api.editMessageText(parseChatKey(chatKey).chatId, messageId, redactSecrets(text), options,
+    return abortable(bot.api.editMessageText(parseChatKey(chatKey).chatId, messageId, text, options,
       signal as unknown as Parameters<typeof bot.api.editMessageText>[4]), signal);
   });
   const send = (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal =>
@@ -365,12 +366,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     const deleting = (!ctx.message || !hasForwardOrigin(ctx.message)) && ctx.hasCommand("topic") &&
       /^delete(?:\s|$)/i.test(argument(ctx));
     await safe(async () => {
-      // Active /skills draft and /skills use persist locale only after validation succeeds.
-      const busyRead = ctx.callbackQuery?.data === "qu:l" || !hasForwardOrigin(ctx.message ?? {}) &&
-        (ctx.hasCommand("queue") || ctx.hasCommand("bg")) && /^(?:list)?$/.test(argument(ctx));
-      const localRead = busyRead || /^(?:fr|cwd|sp|sh):/.test(ctx.callbackQuery?.data ?? "") || /^ca:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[arsx]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
-        !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("footer") || ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
-      if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
+      const command = ctx.message?.text?.match(/^\/(\w+)(?:@\w+)?(?:\s|$)/)?.[1];
+      const spec = command && Object.hasOwn(commandRegistry, command) ? commandRegistry[command as keyof typeof commandRegistry] : undefined;
+      if (!deleting && !spec?.local && !ctx.callbackQuery) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // An entity may cover only the first segment of a path (e.g. /help/index).
       if (ctx.message?.text && (hasForwardOrigin(ctx.message) ||
         (ctx.message.text.startsWith("/") && !SLASH_COMMAND.test(ctx.message.text)))) await receiveText(ctx);
@@ -431,7 +429,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   };
 
   registerBotCallbacks({
-    host: uiHost, registry, retryUi, skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
+    host: uiHost, registry, retryUi, busyUi, skillsUi, reviewUi, cwdUi, cronUi, summary, telegramRetry,
   });
 
   bot.on("message:text", safe(receiveText));

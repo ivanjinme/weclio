@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, resolve } from "node:path";
 import { mockTelegram } from "./telegram-helpers.js";
 import { setup, until } from "./helpers.js";
-import { cleanSkillFocus, skillDraftPrompt, skillUsePrompt, t as text } from "../src/i18n.js";
+import { cleanSkillFocus, skillDraftPrompt, skillUsePrompt } from "../src/bridge/session/prompts.js";
+import { t as text } from "../src/i18n.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 
 const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
@@ -23,12 +24,12 @@ for (const locale of ["en", "zh"] as const) {
   test("draft no session and busy are local rejections: " + locale, async t => {
     const h = mockTelegram(t, {}, "normal", { languageCode: locale, messageBatchMs: 60_000 });
     await h.message("queued input");
-    const stateBefore = readFileSync(h.stateFile);
+    assert.equal(existsSync(h.stateFile), false);
     h.setLanguage(locale === "en" ? "zh" : "en");
     await h.message("/skills draft");
     assert.equal(sends(h).at(-1)!.payload.text, text(locale === "en" ? "zh" : "en", "skillDraftNoSession"));
     assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.deepEqual(history(h), []);
-    assert.deepEqual(readFileSync(h.stateFile), stateBefore);
+    assert.equal(existsSync(h.stateFile), false);
     h.setLanguage(locale);
     await h.manager.prompt("1", "silent-hold");
     const turn = h.manager.snapshot("1").turn!, before = h.sent.length, stateRunning = readFileSync(h.stateFile);
@@ -78,10 +79,10 @@ for (const locale of ["en", "zh"] as const) {
       assert.equal(sends(h).at(-1)!.payload.text, text(locale, key));
       assert.equal(existsSync(h.stateFile), false); assert.equal(h.launches(), 0);
     }
-    await h.message("queued"); const state = readFileSync(h.stateFile);
+    await h.message("queued"); assert.equal(existsSync(h.stateFile), false);
     h.setLanguage(locale === "en" ? "zh" : "en");
     await h.message("/skills use missing"); await h.message("/skills use");
-    assert.deepEqual(readFileSync(h.stateFile), state); assert.equal(h.sent.length, 0);
+    assert.equal(existsSync(h.stateFile), false); assert.equal(h.sent.length, 0);
   });
   test("use invokes selected path, not body, for new and existing sessions: " + locale, async t => {
     const h = mockTelegram(t, {}, "normal", { languageCode: locale, sessionInstructions: true });

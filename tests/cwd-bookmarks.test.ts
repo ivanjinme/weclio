@@ -23,12 +23,10 @@ async function card(h: Harness, thread?: number) {
   const start = h.calls.length;
   await h.message("/cwd", 1, "private", thread);
   const calls = h.calls.slice(start), sent = calls.find(c => c.method === "sendMessage")!;
-  assert.ok(sent); assert.equal(sent.payload.reply_markup, undefined);
-  const edit = calls.find(c => c.method === "editMessageReplyMarkup" && c.payload.message_id === h.lastId());
-  assert.ok(edit);
-  const rows = (edit.payload.reply_markup as { inline_keyboard: Button[][] }).inline_keyboard;
+  assert.ok(sent); assert.ok(!calls.some(c => c.method === "editMessageReplyMarkup" && c.payload.message_id === h.lastId()));
+  const rows = (sent.payload.reply_markup as { inline_keyboard: Button[][] }).inline_keyboard;
   assert.ok(rows.every(row => row.length > 0 && row.length <= 2));
-  const buttons = rows.flat(), id = Number(edit.payload.message_id);
+  const buttons = rows.flat(), id = h.lastId();
   for (const button of buttons) assert.match(button.callback_data, /^cwd:[a-f0-9]{16}$/);
   return { id, body: sent.payload.text, labels: buttons.map(b => b.text), token: (i: number) => buttons[i]!.callback_data,
     click: (i: number) => h.callback(buttons[i]!.callback_data, id, 1, undefined, thread) };
@@ -144,7 +142,7 @@ for (const change of ["missing", "retarget", "sensitive"] as const) test(`revali
   if (change === "missing") rmdirSync(target);
   else { unlinkSync(alias); symlinkSync(change === "retarget" ? h.other : dir(h.root, ".ssh"), alias); }
   await menu.click(1);
-  assert.equal(h.manager.snapshot("1").state.defaultCwd, h.cwd); assert.equal(h.store.get("1")!.defaultCwd, h.cwd);
+  assert.equal(h.manager.snapshot("1").state.defaultCwd, h.cwd); assert.equal(h.store.get("1"), undefined);
   assert.ok(String(h.calls.find(c => c.method === "editMessageText")?.payload.text).endsWith(text("zh", "operationExpired")));
 });
 
@@ -169,7 +167,7 @@ test("forged tokens, other users/topics/messages, unchanged and replayed sibling
   await menu.click(1); await menu.click(0);
   assert.equal(await h.manager.setCwdBookmark("1:7", h.cwd, h.cwd), "unchanged");
   for (const method of [prompt, input, locale, save]) assert.equal(method.mock.callCount(), 0);
-  assert.equal(h.store.get("1:7")!.locale, "zh"); assert.equal(h.store.get("1:7")!.defaultCwd, h.cwd);
+  assert.equal(h.manager.locale("1:7"), "zh"); assert.equal(h.store.get("1:7"), undefined);
   assert.equal(h.store.get("1:8"), undefined); assert.equal(h.store.get("2:7"), undefined);
 });
 
@@ -181,7 +179,7 @@ test("TTL expires the whole card before any await or side effect", async t => {
   const prompt = t.mock.method(h.manager, "prompt", async () => {});
   await menu.click(1);
   assert.equal(h.calls.at(-1)!.payload.text, text("en", "menuExpired")); assert.equal(prompt.mock.callCount(), 0);
-  assert.equal(h.store.get("1")!.locale, "zh"); assert.equal(h.store.get("1")!.defaultCwd, h.cwd);
+  assert.equal(h.manager.locale("1"), "zh"); assert.equal(h.store.get("1"), undefined);
 });
 
 test("double click consumes the entire message synchronously, before ACK completes", async t => {
@@ -202,7 +200,7 @@ for (const replace of ["view", "path", "reset"]) test(`old keyboard invalidated 
   await h.message(replace === "view" ? "/cwd" : replace === "reset" ? "/cwd reset" : "/cwd " + h.other);
   assert.ok(h.calls.some(c => c.method === "editMessageReplyMarkup" && c.payload.message_id === old.id &&
     (c.payload.reply_markup as { inline_keyboard: unknown[] }).inline_keyboard.length === 0));
-  await old.click(1); assert.equal(h.store.get("1")!.defaultCwd, replace === "path" ? h.other : h.cwd);
+  await old.click(1); assert.equal(h.store.get("1")?.defaultCwd, replace === "path" ? h.other : replace === "reset" ? h.cwd : undefined);
   await other.click(1); assert.equal(h.store.get("1:7")!.defaultCwd, h.config.knowledgeRoot);
 });
 
@@ -220,7 +218,7 @@ for (const event of ["delete", "provider", "shutdown"] as const) test(`${event} 
   assert.equal(save.mock.callCount(), 0);
   if (event === "delete") {
     assert.equal(h.store.get("1:7"), undefined); assert.ok(!h.manager["runtimes"].has("1:7"));
-  } else assert.equal(h.store.get("1:7")!.defaultCwd, h.cwd);
+  } else assert.equal(h.store.get("1:7"), undefined);
 });
 
 test("deletion starting during ACK suppresses pending input even before chat-deleted is emitted", async t => {
@@ -262,11 +260,12 @@ test("shutdown while a valid callback waits inside the control queue cancels its
   const apply = t.mock.method(h.manager, "setCwdBookmark");
   const pending = menu.click(1); await until(() => apply.mock.callCount() === 1);
   h.ui.abortPendingOperations(); gate.resolve(); await blocker; await pending;
-  assert.equal(h.store.get("1")!.defaultCwd, h.cwd);
+  assert.equal(h.store.get("1"), undefined);
 });
 
 test("manual and bookmark save failures restore the original state object including updatedAt", async t => {
   const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true });
+  h.manager.setFooterEnabled("1", true);
   const menu = await card(h), runtime = h.manager["runtimes"].get("1")!, original = runtime.state, before = { ...original };
   const save = t.mock.method(h.store, "set", () => { throw new Error("write failed"); });
   const future = Date.now() + 1000;

@@ -22,11 +22,10 @@ export function createReviewUi(host: TelegramUiHost, review: ReviewService) {
   async function render(key: string, locale: Locale, result: ReviewResult, title: MessageKey, signal?: AbortSignal) {
     const flight = { key };
     const live = () => !signal?.aborted && !host.shutdownSignal.aborted && !host.isTopicDeleted(key) && flights.has(flight);
-    const pending = new Map<string, Pick<Action, "kind" | "ids">>();
+    const pending = actions.draft(key);
     const keyboard = new InlineKeyboard();
     function token(kind: Action["kind"], ids: string[]) {
-      const value = actions.reserveToken(new Set(pending.keys()));
-      pending.set(value, { kind, ids }); return value;
+      return pending.add({ kind, ids });
     }
     let body: string;
     if (result.kind === "error") body = t(locale, errors[result.error] ?? "reviewFailed");
@@ -49,7 +48,7 @@ export function createReviewUi(host: TelegramUiHost, review: ReviewService) {
     try {
       if (!live()) return;
       const messageId = await host.sendPlainChunks(key, body, pending.size ? keyboard : undefined, signal);
-      if (live()) for (const [id, action] of pending) actions.remember(id, { ...action, chatKey: key, messageId });
+      if (live()) pending.bind(messageId);
     } finally { flights.delete(flight); }
   }
 

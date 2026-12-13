@@ -17,7 +17,7 @@ import { sessionBackend, StateStore, type FrontendProvider } from "../state-stor
 import { buildHandoff } from "./handoff.js";
 import { FailedInputs, RETRY_TTL, type FailedInput } from "./failed-inputs.js";
 import { TurnTracker, turnText, type ActiveTurn, type CancelSource } from "./turn-tracker.js";
-import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus } from "../../i18n.js";
+import { reservedCommands, t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus } from "../../i18n.js";
 import { saveUpload, UPLOAD_FAILED } from "../uploads.js";
 import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../skills/usage.js";
 import { extractSkillProposalDirectives } from "../skills/store.js";
@@ -41,9 +41,6 @@ export type { PendingQuestion } from "./questions.js";
 export type { PendingApproval } from "./interactions.js";
 export type { BackgroundTaskInfo, IsolatedTaskOptions, IsolatedTaskResult } from "./isolated-runner.js";
 export { MAX_TASK_QUEUE_SIZE, MAX_TASK_TEXT_CHARS, type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask } from "./types.js";
-const RESERVED_COMMANDS = new Set([
-  "help", "new", "cancel", "cwd", "status", "footer", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "skills", "cron", "review", "queue", "btw", "bg",
-]);
 
 function cleanMime(mime: string): string {
   return mime.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
@@ -508,6 +505,7 @@ export class SessionManager {
       } catch { failed(); }
     }
   }
+  private readonly transientLocales = new Map<string, Locale>();
   private runtime(chatKey: string): Runtime {
     let r = this.runtimes.get(chatKey);
     if (!r) {
@@ -521,6 +519,9 @@ export class SessionManager {
           Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
         }
       }
+      const locale = this.transientLocales.get(chatKey);
+      if (locale) state.locale = locale;
+      this.transientLocales.delete(chatKey);
       // A legacy auto preference is not permission to grant a different backend full access.
       const caps = this.backendCapabilities();
       if ((caps.approval === "guarded" || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
@@ -644,7 +645,7 @@ export class SessionManager {
       for (const command of update.availableCommands) {
         if (!command || typeof command !== "object") continue;
         const { name, description } = command as { name?: unknown; description?: unknown };
-        if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(name) || name.toLowerCase() === "compact" || RESERVED_COMMANDS.has(name.toLowerCase()) || commands.has(name.toLowerCase())) continue;
+        if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(name) || reservedCommands.has(name.toLowerCase()) || commands.has(name.toLowerCase())) continue;
         // Redact before truncation too: cutting a quoted credential could otherwise expose its prefix.
         const clean = typeof description === "string"
           ? redact(description.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim()).slice(0, 120) : "";
@@ -660,15 +661,23 @@ export class SessionManager {
   }
   private cwd(path: string): string { return validateCwd(path, this.config.allowedCwdRoots, this.config.stateFile); }
   locale(chatKey: string): Locale {
-    return resolveLocale(undefined, this.config.locale ?? "auto", this.runtime(chatKey).state.locale);
+    const saved = (key: string) => this.runtimes.get(key)?.state.locale ?? this.store.get(key)?.locale ?? this.transientLocales.get(key);
+    const parent = parentChatKey(chatKey);
+    return resolveLocale(undefined, this.config.locale ?? "auto", saved(chatKey) ?? (parent ? saved(parent) : undefined));
   }
   setLocale(chatKey: string, locale: Locale): void {
-    const r = this.runtime(chatKey);
+    const r = this.runtimes.get(chatKey), state = r?.state ?? this.store.get(chatKey);
     const resolved = resolveLocale(locale, this.config.locale ?? "auto");
-    if (r.state.locale === resolved) return;
-    const previous = r.state;
-    r.state = { ...previous, locale: resolved };
-    try { this.save(chatKey, r); } catch (error) { r.state = previous; throw error; }
+    if (!state) {
+      if (this.transientLocales.size >= 256) this.transientLocales.delete(this.transientLocales.keys().next().value!);
+      this.transientLocales.set(chatKey, resolved);
+      return;
+    }
+    if (state.locale === resolved) return;
+    if (r && !this.store.get(chatKey)) { r.state.locale = resolved; return; }
+    const next = { ...state, locale: resolved };
+    this.save(chatKey, { state: next });
+    if (r) r.state = next;
   }
   footerEnabled(chatKey: string): boolean {
     return this.runtime(chatKey).state.footerEnabled ?? this.config.replyFooterEnabled ?? true;
@@ -939,7 +948,7 @@ export class SessionManager {
   }
   nativeCommand(chatKey: string, text: string): Promise<boolean> {
     const name = /^\/([A-Za-z][A-Za-z0-9_-]*)(?:\s|$)/.exec(text)?.[1];
-    if (!name || RESERVED_COMMANDS.has(name.toLowerCase())) return Promise.resolve(false);
+    if (!name || (name.toLowerCase() !== "compact" && reservedCommands.has(name.toLowerCase()))) return Promise.resolve(false);
     if (name.toLowerCase() === "compact") {
       const suffix = text.slice(name.length + 1), arg = suffix.trim(), flag = /^--(?:skip-flush|no-flush)(?:\s|$)/.exec(arg);
       const instructions = flag ? arg.slice(flag[0].length).trim() : arg;
@@ -1048,6 +1057,7 @@ export class SessionManager {
         }
         this.runtimes.delete(chatKey);
       } else this.asyncOutput.resetSession(chatKey);
+      this.transientLocales.delete(chatKey);
       try { this.store.delete(chatKey); } catch { log("state_invalid"); }
       this.emit({ kind: "chat-deleted", chatKey });
     }).finally(finishDeletion);

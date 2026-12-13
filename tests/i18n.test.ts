@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { commands, help, messages, resolveLocale, t as text, UiError, UiErrorCode, formatUiError, formatCardStatus, memoryConsolidationPrompt,
-  type Locale, type MessageKey, type CardStatus } from "../src/i18n.js";
+import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
+import { commands, help, messages, resolveLocale, t as text, UiError, UiErrorCode, formatUiError, formatCardStatus, type Locale, type MessageKey, type CardStatus } from "../src/i18n.js";
 import { loadConfig } from "../src/config.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
@@ -87,7 +87,7 @@ test("dictionaries cover all keys, matching placeholders and all structured erro
     }
     assert.equal(formatUiError("https://secret.invalid/token" as UiErrorCode, locale), text(locale, "genericError"));
     assert.ok(text(locale, "genericError").includes(locale === "zh" ? "请在宿主机终端运行 agy 或 agy acp --login" : 'run "agy" or "agy acp --login" in your host terminal'));
-    assert.equal(commands(locale).length, 25);
+    assert.equal(commands(locale).length, 26);
     for (const name of ["memory", "history", "note", "skills", "cron", "review", "provider", "queue", "btw", "bg"]) assert.ok(commands(locale).some(c => c.command === name));
     assert.match(commands(locale).find(c => c.command === "provider")!.description, /\[api\|sub\]/);
     assert.ok(help(locale).includes("/provider [api|sub]"));
@@ -129,20 +129,21 @@ for (const locale of locales) test("forced locale overrides Telegram messages an
   await h.message("/help"); assert.equal(lastText(h), help(locale));
   await h.callback("p:deadbeef:0", 1);
   assert.equal(h.calls.findLast(c => c.method === "answerCallbackQuery")?.payload.text, text(locale, "approvalExpired"));
-  assert.equal(h.manager.locale("1"), locale); assert.equal(h.store.get("1")?.locale, locale);
+  assert.equal(h.manager.locale("1"), locale); assert.equal(h.store.get("1"), undefined);
 });
 test("authorized interactions persist only locale changes; missing codes reuse history; unauthorized updates do not write", async t => {
   const h = mockTelegram(t), save = t.mock.method(h.store, "set");
   h.setLanguage(undefined); await h.message("/help"); assert.equal(lastText(h), help("en"));
-  assert.equal(save.mock.callCount(), 1);
-  await h.message("/status"); assert.equal(save.mock.callCount(), 1);
+  assert.equal(save.mock.callCount(), 0); assert.equal(h.manager["runtimes"].size, 0);
   h.setLanguage("zh-hans"); await h.message("/help"); assert.equal(lastText(h), help("zh"));
-  assert.equal(save.mock.callCount(), 2);
+  assert.equal(save.mock.callCount(), 0);
   h.setLanguage(undefined); await h.message("/help"); assert.equal(lastText(h), help("zh"));
+  await h.manager.ensureSession("1"); const writes = save.mock.callCount();
+  assert.equal(h.store.get("1")?.locale, "zh");
   h.setLanguage("en"); await h.message("/help", 2); await h.callback("p:deadbeef:0", 1, 2); await h.message("/help", 1, "group");
-  assert.equal(save.mock.callCount(), 2); assert.equal(h.store.get("2"), undefined); assert.equal(h.manager.locale("1"), "zh");
-  await h.callback("p:deadbeef:0", 1); assert.equal(h.store.get("1")?.locale, "en");
-  assert.equal(save.mock.callCount(), 3);
+  assert.equal(save.mock.callCount(), writes); assert.equal(h.store.get("2"), undefined); assert.equal(h.manager.locale("1"), "zh");
+  await h.message("/help"); await h.message("/help"); assert.equal(h.store.get("1")?.locale, "en");
+  assert.equal(save.mock.callCount(), writes + 1);
 });
 test("old version 1 state stays compatible; locale writes preserve every session preference", async t => {
   const h = setup(t);
@@ -159,7 +160,7 @@ test("old version 1 state stays compatible; locale writes preserve every session
   assert.throws(() => new StateStore(h.stateFile));
 });
 test("failed locale persistence rolls back memory and returns a sanitized message in the requested language", async t => {
-  const h = mockTelegram(t); h.manager.setLocale("1", "en");
+  const h = mockTelegram(t); h.manager.setFooterEnabled("1", false); h.manager.setLocale("1", "en");
   t.mock.method(h.store, "set", () => { throw new Error("token=NEVER https://private.invalid"); });
   await h.message("/help"); assert.equal(lastText(h), text("zh", "genericError"));
   assert.equal(h.manager.locale("1"), "en"); assert.equal(h.launches(), 0);

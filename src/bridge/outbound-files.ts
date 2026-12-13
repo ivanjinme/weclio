@@ -1,3 +1,4 @@
+import { fenceScanner } from "../core/fences.js";
 import { FilePolicyError, readBoundedFile } from "../core/safe-fs.js";
 import { basename, extname, resolve } from "node:path";
 import { expandPath } from "../path-utils.js";
@@ -56,19 +57,11 @@ export function parseOutboundRequest(body: string): OutboundFileRequest {
 export function extractOutboundFiles(text: string): { text: string; requests: OutboundFileRequest[]; truncated: number } {
   const requests: OutboundFileRequest[] = [];
   const lines: Array<{ raw: string; blank: boolean; removed?: boolean }> = [];
-  let fence: { char: string; length: number } | undefined, truncated = 0, removed = false;
+  const fenced = fenceScanner();
+  let truncated = 0, removed = false;
   for (const raw of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const line = raw.replace(/\r?\n$/, "");
-    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      lines.push({ raw, blank: false }); // Code, including its whitespace, is immutable.
-      if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
-      continue;
-    }
-    if (marker) {
-      fence = { char: marker[1]![0]!, length: marker[1]!.length };
-      lines.push({ raw, blank: false }); continue;
-    }
+    if (fenced(line)) { lines.push({ raw, blank: false }); continue; }
     const match = /^\[\[send-file:\s*(.+?)\s*\]\]$/.exec(line.trim());
     if (match) {
       const request = parseOutboundRequest(match[1]!);

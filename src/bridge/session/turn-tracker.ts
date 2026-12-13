@@ -38,9 +38,9 @@ export type TurnOutcome = "completed" | "cancelled" | "failed";
 export function rawTurnText(turn: ActiveTurn): string {
   return [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
 }
-export function turnText(turn: ActiveTurn): string {
+export function turnText(turn: ActiveTurn, streaming = false): string {
   const text = rawTurnText(turn);
-  return (turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
+  return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
 export class TurnTracker {

@@ -1,3 +1,4 @@
+import { fenceScanner } from "../../core/fences.js";
 import { randomBytes } from "node:crypto";
 import { chmodSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -299,19 +300,11 @@ export function extractSkillProposalDirectives(text: string): { text: string; pr
   const proposalIds: string[] = [];
   const seen = new Set<string>();
   const lines: Array<{ raw: string; blank: boolean; removed?: boolean }> = [];
-  let fence: { char: string; length: number } | undefined, truncated = 0, removed = false;
+  const fenced = fenceScanner();
+  let truncated = 0, removed = false;
   for (const raw of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const line = raw.replace(/\r?\n$/, "");
-    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      lines.push({ raw, blank: false });
-      if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
-      continue;
-    }
-    if (marker) {
-      fence = { char: marker[1]![0]!, length: marker[1]!.length };
-      lines.push({ raw, blank: false }); continue;
-    }
+    if (fenced(line)) { lines.push({ raw, blank: false }); continue; }
     const match = /^\[\[skill-proposal:\s*([a-f0-9]{8})\s*\]\]$/i.exec(line.trim());
     if (match) {
       const id = match[1]!.toLowerCase();

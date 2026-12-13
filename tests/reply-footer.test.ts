@@ -30,14 +30,14 @@ test("REPLY_FOOTER_ENABLED defaults on and accepts only exact boolean strings", 
 for (const locale of ["zh", "en"] as const) test(`/footer is local, bilingual and leaves pending input alone: ${locale}`, async t => {
   const h = mockTelegram(t, {}, "phase2", { languageCode: locale, messageBatchMs: 60_000 });
   await h.message("still pending");
-  const before = readFileSync(h.stateFile, "utf8");
+  assert.equal(h.store.get("1"), undefined);
   await h.message("/footer StAtUs");
   assert.equal(last(h), text(locale, "footerOn"));
   for (const arg of ["other", "on off"]) {
     await h.message("/footer " + arg);
     assert.match(last(h), locale === "zh" ? /^用法：\/footer/ : /^Usage: \/footer/);
   }
-  assert.equal(readFileSync(h.stateFile, "utf8"), before);
+  assert.equal(h.store.get("1"), undefined);
   for (const [command, enabled] of [["/footer", false], ["/footer STATUS", false], ["/footer", true], ["/footer OFF", false], ["/footer On", true]] as const) {
     await h.message(command);
     assert.equal(last(h), text(locale, enabled ? "footerOn" : "footerOff"));

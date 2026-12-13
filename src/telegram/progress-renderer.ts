@@ -1,5 +1,7 @@
+import { displayWidth } from "./markdown.js";
+import { fenceScanner } from "../core/fences.js";
 import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
-import { log, redact, redactSecrets, redactStreamingSecrets } from "../logger.js";
+import { log, redact } from "../logger.js";
 import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
 import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/session/turn-tracker.js";
 import { abortable, sendFormatted, replyChunks, telegramError, telegramRetry, type FormattedChunk } from "./formatter.js";
@@ -20,50 +22,17 @@ export interface ProgressPort {
 // Keep fenced examples untouched, including longer backtick and tilde fences.
 function hidePartialSkillDirective(text: string): string {
   const lines = text.split("\n");
-  let fence: { char: string; length: number } | undefined;
+  const fenced = fenceScanner();
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!, marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker && marker[1]![0] === fence.char && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = undefined;
-      continue;
-    }
-    if (marker) { fence = { char: marker[1]![0]!, length: marker[1]!.length }; continue; }
-    if (i !== lines.length - 1) continue;
+    const line = lines[i]!;
+    if (fenced(line) || i !== lines.length - 1) continue;
     const value = line.trim().toLowerCase(), prefix = "[[skill-proposal:";
     if (value.length >= 2 && (prefix.startsWith(value) || /^\[\[skill-proposal:\s*[a-f0-9]{0,8}\s*\]?$/.test(value)))
       lines[i] = "";
   }
   return lines.join("\n");
 }
-// Redact the whole payload before extraction, trimming, table conversion or Telegram splitting.
-// Keep the truncation marker outside the scanner so it cannot conceal a cut-off key prefix.
-function safeTurnText(turn: ActiveTurn, streaming: boolean): string {
-  const text = turnText({ ...turn, textTruncated: false });
-  return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
-    (turn.textTruncated ? "\n\n[output truncated]" : "");
-}
 const PROGRESS_TITLE_MAX_COLS = 30;
-function charDisplayWidth(ch: string): number {
-  const code = ch.codePointAt(0)!;
-  return (
-    (code >= 0x1100 && code <= 0x115f) ||
-    code === 0x2329 || code === 0x232a ||
-    (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
-    (code >= 0xac00 && code <= 0xd7a3) ||
-    (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xfe10 && code <= 0xfe19) ||
-    (code >= 0xfe30 && code <= 0xfe6f) ||
-    (code >= 0xff00 && code <= 0xff60) ||
-    (code >= 0xffe0 && code <= 0xffe6) ||
-    (code >= 0x1f300 && code <= 0x1faff) ||
-    (code >= 0x20000 && code <= 0x3fffd)
-  ) ? 2 : 1;
-}
-function displayWidth(text: string): number {
-  let cols = 0;
-  for (const ch of text) cols += charDisplayWidth(ch);
-  return cols;
-}
 export function truncateProgressTitle(raw: string, maxCols = PROGRESS_TITLE_MAX_COLS): string {
   const text = raw.replace(/\s+/g, " ").trim();
   if (!text) return "";
@@ -71,7 +40,7 @@ export function truncateProgressTitle(raw: string, maxCols = PROGRESS_TITLE_MAX_
   const budget = Math.max(1, maxCols - 1);
   let out = "", cols = 0, lastSpaceOut = "", nextCh = "";
   for (const ch of text) {
-    const w = charDisplayWidth(ch);
+    const w = displayWidth(ch);
     if (cols + w > budget) { nextCh = ch; break; }
     if (ch === " " && cols >= Math.floor(budget * 0.6)) lastSpaceOut = out;
     out += ch;
@@ -174,7 +143,7 @@ export class ProgressRenderer {
       if (summary.length) status += "\n" + summary.join(" · ");
     }
     const steer = turn.steerCount ? t(locale, "steerProgress", { count: turn.steerCount }) : "";
-    return status + steer + "\n\n" + extractOutboundFiles(extractSkillProposalDirectives(hidePartialSkillDirective(safeTurnText(turn, true))).text).text.slice(-3200);
+    return status + steer + "\n\n" + extractOutboundFiles(extractSkillProposalDirectives(hidePartialSkillDirective(turnText(turn, true))).text).text.slice(-3200);
   }
   update(turn: ActiveTurn): void { this.turn = turn; }
   flush(): void {
@@ -242,7 +211,7 @@ export class ProgressRenderer {
     if (this.typingTimer) clearInterval(this.typingTimer);
     this.work = this.work.then(async () => {
       if (this.terminated) return;
-      const proposals = extractSkillProposalDirectives(safeTurnText(turn, outcome !== "completed"));
+      const proposals = extractSkillProposalDirectives(turnText(turn, outcome !== "completed"));
       const text = proposals.text;
       const outbound = outcome === "completed" ? extractOutboundFiles(text) : undefined;
       const locale = this.locale(), status = t(locale, turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :

@@ -277,10 +277,10 @@ test("byte budget counts archive and base64, rejects >10 MiB and evicts oldest a
 });
 
 interface Button { text: string; callback_data: string }
-const cards = (h: { calls: TelegramCall[] }) => h.calls.flatMap(({ method, payload }) => {
+const cards = (h: { calls: TelegramCall[] }) => h.calls.flatMap(({ method, payload, resultId }) => {
   const rows = (payload.reply_markup as { inline_keyboard?: Button[][] } | undefined)?.inline_keyboard;
   const buttons = rows?.flat().filter(b => b.callback_data?.startsWith("fr:"));
-  return buttons?.length ? [{ method, buttons, id: Number(payload.message_id), text: String(payload.text) }] : [];
+  return buttons?.length ? [{ method, buttons, id: resultId ?? Number(payload.message_id), text: String(payload.text) }] : [];
 });
 const texts = (h: { calls: TelegramCall[] }) => h.calls.map(c => String(c.payload.text)).join("\n");
 

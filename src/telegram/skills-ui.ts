@@ -8,7 +8,8 @@ import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills/
 import { sessionBackend } from "../bridge/state-store.js";
 import { redactSecrets } from "../logger.js";
 import { checkAbort, splitText, splitPlainText, renderTables } from "./formatter.js";
-import { t, resolveLocale, cleanSkillFocus, skillDraftPrompt, skillUsePrompt, type Locale, type MessageKey } from "../i18n.js";
+import { cleanSkillFocus, skillDraftPrompt, skillUsePrompt } from "../bridge/session/prompts.js";
+import { t, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { CardActionStore, clearCardButtons } from "./action-store.js";
 import { MENU_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
 
@@ -63,12 +64,11 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     const detail = result.proposal ?? result.entry, group = history ? "sh" : "sp";
     const rows = detail ? [detail] : result.entries ?? result.proposals ?? [];
     if (!rows.length) return sendSkillChunks(flight, t(locale, history ? "skillHistoryEmpty" : "skillProposalsEmpty"));
-    const keyboard = new InlineKeyboard(), bindings = new Map<string, Change>();
+    const keyboard = new InlineKeyboard(), bindings = actions.draft(flight.chatKey);
     const lines = [t(locale, history ? "skillHistoryTitle" : "skillProposalsTitle")];
     const limit = history ? 10 : 20;
     for (const row of rows.slice(0, limit)) {
-      const token = actions.reserveToken(new Set(bindings.keys()));
-      bindings.set(token, row);
+      const token = bindings.add({ group, id: changeId(row), decision: !!detail });
       if (!detail) {
         const label = summary(row, locale);
         lines.push(label);
@@ -80,8 +80,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       t(locale, "skillProposalsListTruncated", { count: rows.length - limit }));
     lines.push(t(locale, history ? "skillHistoryHint" : "skillProposalsHint"));
     const messageId = await sendSkillChunks(flight, detail ? details(detail, locale, false) : lines.join("\n"), keyboard);
-    if (messageId && isFlightLive(flight)) for (const [token, row] of bindings)
-      actions.remember(token, { chatKey: flight.chatKey, messageId, group, id: changeId(row), decision: !!detail });
+    if (messageId && isFlightLive(flight)) bindings.bind(messageId);
   }
 
   const sendSkillProposals = async (chatKey: string, ids: string[], truncated: number, signal?: AbortSignal, parentFlight?: SkillFlight) => {

@@ -4,7 +4,8 @@ import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { mockTelegram, type TelegramCall } from "./telegram-helpers.js";
 import { until, sleep } from "./helpers.js";
-import { t as text, memoryConsolidationPrompt } from "../src/i18n.js";
+import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
+import { t as text } from "../src/i18n.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import { MAX_MEMORY_BYTES } from "../src/bridge/memory/memory.js";
 import { appendHistory } from "../src/bridge/memory/history.js";
@@ -47,11 +48,11 @@ for (const locale of ["en", "zh"] as const) test("Telegram history relaxed match
   assert.ok(output.includes(text(locale, "historyHeader", { query: "alpha absent", count: 1, unit: text(locale, "historyTurnOne") })));
   assert.ok(output.includes(text(locale, "historyRelaxed")));
   assert.ok(output.includes("<b>alpha</b>-only result")); assert.equal(existsSync(h.stateFile), false);
-  await h.message("queued input"); const state = readFileSync(h.stateFile);
+  await h.message("queued input"); assert.equal(existsSync(h.stateFile), false);
   for (const query of ["alpha", "alpha result", "/alpha/i", "absent missing"]) {
     await h.message("/history " + query); assert.ok(!String(sends(h).at(-1)!.payload.text).includes(text(locale, "historyRelaxed")));
   }
-  assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.deepEqual(readFileSync(h.stateFile), state);
+  assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0); assert.equal(existsSync(h.stateFile), false);
 });
 
 test("memory uses configured default root, renders tables/Markdown, splits safely and never writes", async t => {

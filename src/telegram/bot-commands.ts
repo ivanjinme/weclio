@@ -8,7 +8,7 @@ import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
 import { historyCards } from "./history-ui.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
-import { backendMessageKeys, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
+import { backendMessageKeys, t, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
@@ -57,7 +57,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   };
 
   const buildMenuCommands = async (locale: Locale) => {
-    const base = commands(locale), seen = new Set(["footer", ...base.map(c => c.command)]);
+    const base = commands(locale), seen = new Set(base.map(c => c.command));
     const listing = await (services.listBotSkills ?? listBotSkills)(manager.memoryOptions());
     for (const skill of listing.skills) {
       if (skill.skipped || skill.name === SKILL_MANAGER_NAME || base.length >= 100) continue;
@@ -65,7 +65,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       if (!/^[a-z0-9_]{1,32}$/.test(command) || seen.has(command)) continue;
       seen.add(command);
       const prefix = skill.source === "knowledge"
-        ? (locale === "zh" ? "[知识库] " : "[knowledge] ") : (locale === "zh" ? "[技能] " : "[skill] ");
+        ? t(locale, "knowledgeLabel") : t(locale, "skillLabel");
       const summaryText = skillDescription(skill.description) || skill.name;
       base.push({ command, description: Array.from(prefix + summaryText).slice(0, 250).join("") });
     }
@@ -372,7 +372,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
         (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
       ct(ctx, "permissionPolicyStatus", { policy: manager.permissionPolicy() }) + "\n" + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
-      (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? `${knowledgeSkills.length} ${resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))) === "zh" ? "项白名单" : "selected"}` : "NONE"}` : ""));
+      (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? ct(ctx, "selectedCount", { n: knowledgeSkills.length }) : "NONE"}` : ""));
   }));
 
   for (const [command, id, prefix] of [["model", "model", "m"], ["effort", "thought_level", "e"], ["mode", "mode", "md"]] as const) {

@@ -72,20 +72,18 @@ export function createCwdUi(host: TelegramUiHost) {
       await host.flushInbound(chatKey);
       if (!live(chatKey, card)) return;
       const current = manager.snapshot(chatKey).state.defaultCwd, bookmarks = bookmarksFor(ctx);
-      const messageId = await reply(ctx, renderCwdView(ctx));
-      if (!live(chatKey, card)) return;
-      if (!bookmarks.some(b => b.path !== current)) { cards.delete(chatKey); return; }
-      card.messageId = messageId;
-      card.expires = Date.now() + MENU_TTL;
+      if (!bookmarks.some(b => b.path !== current)) { cards.delete(chatKey); await reply(ctx, renderCwdView(ctx)); return; }
+      const draft = actions.draft(chatKey, card.expires);
       const labels = buttonLabels(bookmarks, current, manager.locale(chatKey));
       const keyboard = new InlineKeyboard();
       bookmarks.forEach(({ rawPath, path }, i) => {
-        const token = actions.add({ chatKey, messageId, rawPath, path }, { evictMessage: true, expiresAt: card.expires });
+        const token = draft.add({ rawPath, path });
         if (i % 2 === 0 && i > 0) keyboard.row();
         keyboard.text(labels[i]!, "cwd:" + token);
       });
-      await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, messageId, { reply_markup: keyboard });
-      if (!live(chatKey, card) && !shutdownSignal.aborted && !isTopicDeleted(chatKey)) await clearCardButtons(host, chatKey, messageId);
+      const messageId = await reply(ctx, renderCwdView(ctx), keyboard);
+      if (live(chatKey, card)) { card.messageId = messageId; draft.bind(messageId); }
+      else if ( !shutdownSignal.aborted && !isTopicDeleted(chatKey)) await clearCardButtons(host, chatKey, messageId);
     } catch (error) {
       if (cards.get(chatKey) === card) clearChat(chatKey, false);
       throw error;
