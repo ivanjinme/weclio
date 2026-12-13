@@ -185,6 +185,19 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
   }
 });
 
+test("conflicting or incomplete ACP tool inputs never get a session grant", () => {
+  for (const call of [
+    { name: "read_file", rawInput: {} },
+    { name: "bash", args: { command: "ls" } },
+    { name: "bash", rawInput: { command: "ls" }, args: { command: "rm -rf old" } },
+    { name: "edit", rawInput: { path: "ok" }, args: { path: "BOT.md" } },
+  ]) {
+    const result = classifyAcpPermissionToolCall(call);
+    assert.equal(result.sensitive, true);
+    assert.equal(result.sessionKey, undefined);
+  }
+});
+
 test("agy relaxed mode auto-approves ordinary tools & external MCP with allow_once, while gating redlines once-only", async t => {
   const h = setup(t, { permissionPolicy: "relaxed" });
   await h.manager.prompt("1", "hold");

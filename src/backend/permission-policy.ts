@@ -62,13 +62,15 @@ function protectedDestination(args: string[], destinationOnly: boolean): boolean
 function segmentRisk(part: LexedSegment, nested = false): boolean {
   for (const word of [...part.words, ...part.inputRedirects, ...part.outputRedirects]) {
     const path = word.replace(/[,;:]+$/, "");
-    if (isSensitiveCredentialPath(path) || isSensitiveCredentialPath(path.slice(path.indexOf("=") + 1))) return true;
+    const eq = path.indexOf("=");
+    if (isSensitiveCredentialPath(path) || (eq >= 0 && isSensitiveCredentialPath(path.slice(eq + 1)))) return true;
   }
   if (part.outputRedirects.some(isSensitiveWritePath)) return true;
   const exec = unwrapCommand(part.words);
   if (!exec) return false;
   const { cmd, args } = exec;
-  if (dangerous.has(cmd) || cmd.startsWith("mkfs") || args.some(arg => dangerousArgs.get(cmd)?.test(arg))) return true;
+  const risk = dangerousArgs.get(cmd);
+  if (dangerous.has(cmd) || cmd.startsWith("mkfs") || (risk && args.some(arg => risk.test(arg)))) return true;
   if (shells.has(cmd)) {
     if (part.pipedIn) return true;
     // Codex commonly wraps a simple command in /bin/zsh -lc. Never descend past one script.
@@ -158,6 +160,8 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
       const target = COMMAND_KEYS.includes(field) ? commands : PATH_KEYS.includes(field) ? paths : undefined;
       if (!target) continue;
       if (typeof value !== "string" || !value.trim()) return gate("malformed_input");
+      // Supplemental args can veto approval, but cannot supply missing primary targets.
+      if (source !== call.rawInput && !target.length) return gate("ambiguous_input");
       target.push(value);
     }
   }
@@ -168,6 +172,7 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   if (paths.some(isSensitiveReadPath)) return gate("sensitive_read");
   if (shell) return ordinary("ordinary_command", "tool:" + (label || "execute"));
   if (write) return ordinary("ordinary_write", "tool:" + (label || "edit"));
+  if (["read", "read_file", "view_file"].includes(label) && !paths.length) return gate("sensitive_read");
   if (["read", "search", "fetch", "think"].includes(kind) || matches(READ_TOOL_NAMES))
     return ordinary("ordinary_read", "tool:" + (label || "read"));
   if (paths.some(isSensitiveWritePath)) return gate("sensitive_path_other");

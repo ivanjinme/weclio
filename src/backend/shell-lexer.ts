@@ -82,7 +82,7 @@ export function parseShellSegments(command: string, depth = 0, budget: ParseBudg
       if (!redirect && /^\d+$/.test(word)) { started = false; word = ""; }
       flush();
       if (redirect) return fail();
-      redirect = c === "<" ? part.inputRedirects : part.outputRedirects;
+      redirect = c === "<" && next !== ">" ? part.inputRedirects : part.outputRedirects;
       if (c === "&") i++;
       if (/[>&|]/.test(command[i + 1] ?? "")) i++;
       continue;
