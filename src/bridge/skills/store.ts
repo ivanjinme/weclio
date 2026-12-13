@@ -2,11 +2,11 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { acquireLock, LockError, optionalStat, PrivateJsonStore, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock, LockError, PrivateJsonStore, writeFileAtomic } from "../../core/safe-fs.js";
 import { canonicalPath, within } from "../../core/paths.js";
 import { hash } from "../../core/canonical-hash.js";
 import { enumerateSkillSupportingFiles, isValidSkillSupportingPath, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
-  MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES, parseSkillFrontmatter, readSupportingFile, resolveSafeSkillPath,
+  MAX_SKILL_PROPOSAL_FILES, MAX_SKILL_PROPOSAL_TOTAL_BYTES, MAX_SKILL_SUPPORTING_FILES, parseSkillFrontmatter, readSupportingFile, resolveSafeSkillPath,
   SKILL_FILENAME as main, SKILL_NAME_PATTERN, supportingPathsUnique, supportingTextSafe,
   type SkillOptions } from "./skills.js";
 
@@ -35,7 +35,7 @@ const queue = z.strictObject({ version: z.literal(2), proposals: z.array(proposa
 const history = z.strictObject({ version: z.literal(1), entries: z.array(entry).max(50) });
 export type SkillProposalResult = { kind: "error"; error: string; message: string } |
   { kind: "ok"; proposals?: SkillProposal[]; proposal?: SkillProposal; entries?: SkillHistoryEntry[];
-    entry?: SkillHistoryEntry; deduplicated?: boolean };
+    entry?: SkillHistoryEntry; decision?: "approved" | "rejected"; deduplicated?: boolean };
 
 class Failure extends Error {}
 function fail(code: string): never { throw new Failure(code); }
@@ -43,7 +43,8 @@ function attempt(fn: () => SkillProposalResult): SkillProposalResult {
   try { return fn(); }
   catch (e) {
     const error = e instanceof Failure ? e.message : e instanceof LockError && e.reason === "occupied" ? "busy" : "state_invalid";
-    return { kind: "error", error, message: "Skill operation failed: " + error };
+    return { kind: "error", error, message: error === "applied_queue_unsaved" ?
+      "Files and history saved; pending list not updated. Inspect history before retrying." : "Skill operation failed: " + error };
   }
 }
 export const normalizeSkillText = (text: string): string => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
@@ -58,13 +59,12 @@ export function scanSkillRegressionWarnings(before: string, after: string): ("co
   return warnings;
 }
 
-
 function fingerprint(s: Snapshot) {
   return hash(JSON.stringify(Object.keys(s.files).sort().map(k => [k, s.files[k]?.content ?? null, !!s.files[k]?.executable])));
 }
 function safe(s: Snapshot) {
   const paths = Object.keys(s.files).filter(k => k !== main);
-  if (!Object.hasOwn(s.files, main) || paths.length > 32 || !supportingPathsUnique(paths)) fail("invalid_input");
+  if (!Object.hasOwn(s.files, main) || paths.length > MAX_SKILL_SUPPORTING_FILES || !supportingPathsUnique(paths)) fail("invalid_input");
   let bytes = 0;
   for (const [key, v] of Object.entries(s.files)) if (v) {
     bytes += Buffer.byteLength(v.content);
@@ -111,7 +111,7 @@ function prepare(o: SkillOptions, raw: unknown, now: number): SkillProposal {
     } else {
       if (f.content === undefined || Buffer.byteLength(f.content) > MAX_SKILL_BYTES ||
           f.executable && !f.path.startsWith("scripts/")) fail("invalid_input");
-      after.files[f.path] = { content: f.content, executable: f.executable ?? prev?.executable ?? false };
+      after.files[f.path] = { content: f.content, executable: f.executable === true };
     }
   }
   safe(after);
@@ -136,7 +136,7 @@ function upgrade(o: SkillOptions, raw: unknown, now: number) {
       const next = prepare(o, { name: p.name, action: p.action, rationale: p.rationale, content: p.content, files }, Date.parse(p.createdAt));
       const matches = (key: string, h: string) => (next.before.files[key] ? hash(next.before.files[key]!.content) : "missing") === h;
       if (!matches(main, p.baseSkillHash) || p.files?.some(f => !matches(f.path, f.baseHash) ||
-          f.baseExecutable !== undefined && f.baseExecutable !== next.before.files[f.path]?.executable)) continue;
+          !!f.baseExecutable !== !!next.before.files[f.path]?.executable)) continue;
       if (p.action === "delete" && Object.keys(next.before.files).length !== 1 + (p.files?.length ?? 0)) continue;
       proposals.push({ ...next, proposalId: p.proposalId.slice(0, 8) });
     } catch (e) { if (!(e instanceof Failure)) throw e; }
@@ -191,6 +191,7 @@ function publish(o: SkillOptions, name: string, from: Snapshot, to: Snapshot, sa
     for (const key of done.reverse()) set(key, to, from);
     throw e;
   }
+  if (!done.some(key => !to.files[key])) return;
   const dir = dirname(resolveSafeSkillPath(o, name));
   for (const key of done) if (!to.files[key]) {
     for (let p = dirname(resolve(dir, key)); within(p, dir); p = dirname(p)) {
@@ -233,7 +234,10 @@ export class SkillProposalService {
     const store = new PrivateJsonStore(resolve(this.dir, SKILL_HISTORY_FILENAME), history, limit);
     const { entries } = store.read() ?? oldHistory(this.dir);
     if (new Set(entries.map(e => e.entryId)).size !== entries.length) fail("state_invalid");
-    return { entries, save: (e: SkillHistoryEntry) => store.write({ version: 1, entries: [...entries, e].slice(-50) }) };
+    return { entries, save: (e: SkillHistoryEntry) => {
+      while (entries.some(prev => prev.entryId === e.entryId)) e.entryId = id();
+      store.write({ version: 1, entries: [...entries, e].slice(-50) });
+    } };
   }
   list() { return attempt(() => ({ kind: "ok", proposals: this.pending().proposals.reverse() })); }
   show(id: string) {
@@ -262,8 +266,10 @@ export class SkillProposalService {
         publish(this.options, p.name, p.before, p.after, () => ledger.save({ entryId: id(), name: p.name, kind: p.action,
           rationale: p.rationale, before: p.before, after: p.after, recordedAt: new Date(this.now()).toISOString() }));
       }
-      proposals.splice(i, 1); save();
-      return { kind: "ok", proposal: p };
+      proposals.splice(i, 1);
+      try { save(); }
+      catch { fail(apply ? "applied_queue_unsaved" : "state_invalid"); }
+      return { kind: "ok", proposal: p, decision: apply ? "approved" : "rejected" };
     });
   }
   history(skill?: string, count = 50) {

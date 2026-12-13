@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { syncBuiltinESMExports } from "node:module";
 import fs, { chmodSync, existsSync, linkSync, statSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { body, error, fixture, ok } from "./skill-lifecycle-helpers.js";
@@ -18,7 +19,7 @@ test("consent, file-only update, exact snapshot rollback, executable bit and del
   const digest = () => snapshotBotSkills(f.options)!.get("demo")!.digest, before = digest();
   assert.equal(statSync(f.path(script)).mode & 0o777, 0o700);
   f.approve({ ...base, action: "update", files: [
-    { path: script, action: "update", content: "echo ok\n", executable: false }, { path: reference, action: "delete" },
+    { path: script, action: "update", content: "echo ok\n" }, { path: reference, action: "delete" },
   ] });
   assert.equal(existsSync(f.path(reference)), false); assert.notEqual(digest(), before);
   assert.equal(statSync(f.path(script)).mode & 0o777, 0o600);
@@ -55,7 +56,31 @@ test("mid-write failure restores earlier files and releases lock", t => {
     if (b === f.path(reference)) throw new Error("disk full");
     original(a, b);
   });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   error(f.service.approve(p.proposalId));
   assert.ok(!existsSync(f.path())); assert.ok(!existsSync(f.path(script)));
   assert.ok(!existsSync(resolve(f.state, "skills.lock"))); assert.equal(ok(f.service.list()).proposals!.length, 1);
+});
+
+test("a pending-list failure after approval reports committed changes and never reapplies them", t => {
+  const f = fixture(t), p = ok(f.service.propose(create)).proposal!, rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (a: string, b: string) => {
+    if (b === resolve(f.state, "skill-proposals.json")) throw new Error("queue unavailable");
+    rename(a, b);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  error(f.service.approve(p.proposalId), "applied_queue_unsaved");
+  assert.equal(f.read(script), "echo ok\n");
+  error(f.service.approve(p.proposalId), "conflict");
+  assert.equal(ok(f.service.history()).entries!.length, 1);
+  assert.ok(!existsSync(resolve(f.state, "skills.lock")));
+});
+test("routine scans skip local caches without authorizing their deletion", t => {
+  const f = fixture(t); f.approve(create);
+  f.put("scripts/.DS_Store", "local"); f.put("scripts/__pycache__/example.pyc", "local");
+  assert.ok(snapshotBotSkills(f.options)?.has("demo"));
+  error(f.service.propose({ ...base, action: "delete" }));
+  assert.equal(f.read("scripts/.DS_Store"), "local");
 });

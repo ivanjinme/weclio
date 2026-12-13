@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { chmodSync, existsSync, linkSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import { spawn } from "node:child_process";
+import { chmodSync, existsSync, linkSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { extractSkillNamesFromToolUpdate, readSkillUsage, recordSkillUsage, MAX_SKILL_USAGE_BYTES, MAX_SKILL_USAGE_ENTRIES } from "../src/bridge/skills/usage.js";

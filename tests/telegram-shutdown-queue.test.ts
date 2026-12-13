@@ -4,8 +4,7 @@ import { getEventListeners } from "node:events";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES } from "../src/telegram/bot.js";
-import { createSkillsUi } from "../src/telegram/skills-ui.js";
-import type { TelegramUiHost } from "../src/telegram/ui-host.js";
+
 import type { Update } from "grammy/types";
 import { bridgeAbortSignal, type AbortSignalLike } from "../src/telegram/formatter.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";

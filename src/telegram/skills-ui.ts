@@ -42,6 +42,7 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     for (const f of inFlightSkillSends) if (f.chatKey === chatKey) f.invalidated = true;
   };
   const errorKey = (result: Extract<SkillProposalResult, { kind: "error" }>, history: boolean): MessageKey => {
+    if (result.error === "applied_queue_unsaved") return "skillQueueUnsaved";
     if (result.error === "busy") return "skillProposalBusy";
     if (result.error === "conflict") return history ? "skillLedgerConflict" : "skillProposalConflict";
     if (result.error === "missing") return history ? "skillLedgerMissing" : "skillProposalMissing";

@@ -1,13 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { redactHistory } from "../src/bridge/memory/history.js";
-import { canonicalReview } from "../src/core/canonical-hash.js";
 import { scanSkillScriptWarnings } from "../src/bridge/skills/skills.js";
 import { scanSkillRegressionWarnings, SkillProposalService } from "../src/bridge/skills/store.js";
 import { details } from "../src/bridge/skills/format.js";
-import { fixture, body, ok as skillOk, sha, epoch } from "./skill-lifecycle-helpers.js";
+import { fixture, body, ok as skillOk, epoch } from "./skill-lifecycle-helpers.js";
 
 for (const [marked, value] of [
   ["api_key=sk_live_abcdefgh99", "sk_live_abcdefgh99"],

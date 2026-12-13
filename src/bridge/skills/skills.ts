@@ -284,6 +284,7 @@ export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, str
     const path = resolve(dir, sub);
     if (!lstatSync(path).isDirectory()) unsafe();
     for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (!strict && (entry.name === "__pycache__" && entry.isDirectory() || entry.name === ".DS_Store" && entry.isFile())) continue;
       const child = sub + "/" + entry.name;
       if (!isValidSkillSupportingPath(child)) unsafe();
       if (entry.isDirectory()) walk(child);

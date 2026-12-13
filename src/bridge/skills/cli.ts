@@ -117,6 +117,10 @@ export function executeSkillsArgs(
 export function formatSkillsCliResult(result: SkillProposalResult, locale: Locale = "en"): string {
   if (result.kind === "error") return `Error (${result.error}): ${result.message}`;
   const item = result.entry ?? result.proposal;
+  if (result.decision && item) {
+    const label = locale === "en" ? result.decision : result.decision === "approved" ? "已批准" : "已拒绝";
+    return label + " · " + summary(item, locale);
+  }
   if (item) return details(item, locale);
   const list = result.entries ?? result.proposals ?? [];
   if (list.length) return list.map(row => summary(row, locale)).join("\n");

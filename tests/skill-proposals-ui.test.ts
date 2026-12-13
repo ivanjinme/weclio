@@ -1,12 +1,10 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import type { InlineKeyboardMarkup, Update } from "grammy/types";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { mockTelegram, emitUpdate } from "./telegram-helpers.js";
 import { temp, until } from "./helpers.js";
-import { Watch } from "../src/bridge/session/watch.js";
-import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult, type SkillProposal } from "../src/bridge/skills/store.js";
+import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult } from "../src/bridge/skills/store.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { t as text } from "../src/i18n.js";
