@@ -287,11 +287,10 @@ test("proposal state, lock, and temporary aliases are protected", t => {
   }
 });
 
-// Cooperative locking also covers separate processes and never takes over stale locks.
-for (const kind of ["stale", "symlink", "hardlink"])
+for (const kind of ["live", "symlink", "hardlink"])
   test("existing cooperative lock is never stolen: " + kind, t => {
     const f = fixture(t), s = f.service(), p = proposal(s.propose(input()));
-    const marker = '{"pid":99999999,"createdAt":"2000-01-01T00:00:00.000Z"}\n';
+    const marker = JSON.stringify({ pid: kind === "live" ? process.pid : 99999999, createdAt: "2000-01-01T00:00:00.000Z" });
     writeFileSync(f.lock, marker, { mode: 0o600 });
     utimesSync(f.lock, new Date(0), new Date(0));
     if (kind === "symlink") { renameSync(f.lock, f.lock + ".owner"); symlinkSync(f.lock + ".owner", f.lock); }

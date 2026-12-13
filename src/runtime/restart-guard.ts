@@ -1,122 +1,59 @@
-import * as fs from "node:fs";
-import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { closeQuietly, readSafeUtf8Snapshot, sameNode, snapshotDirChain, verifyDirChain } from "../bridge/safe-io.js";
+import { z } from "zod";
+import { PrivateJsonStore, type FileIO } from "../core/safe-fs.js";
 import { log } from "../logger.js";
 import { getOwnProcessFingerprint } from "../core/process-fingerprint.js";
 
 export const RESTART_WINDOW_MS = 300_000;
 export const RESTART_THRESHOLD = 3;
 export const RESTART_TRIPPED_MESSAGE = "Restart circuit breaker tripped (3 abnormal restarts within 5 minutes); inspect logs then run start/restart to resume";
-export interface RestartGuardState {
-  version: 1;
-  failures: string[];
-  trippedAt?: string;
-  lastStart?: { pid: number; startTime?: string; startedAt: string };
-}
+const timestamp = z.iso.datetime({ precision: 3 });
+const schema = z.strictObject({
+  version: z.literal(1), failures: z.array(timestamp).max(100), trippedAt: timestamp.optional(),
+  lastStart: z.strictObject({ pid: z.int().positive(), startTime: z.string().min(1).max(256).optional(), startedAt: timestamp }).optional(),
+});
+export type RestartGuardState = z.infer<typeof schema>;
+export type RestartGuardIO = FileIO;
 type GuardEvent = "restart_guard_state_invalid" | "restart_circuit_open";
-export type RestartGuardIO = Pick<typeof fs, "lstatSync" | "realpathSync" | "mkdirSync" | "openSync" | "closeSync" | "fstatSync" | "readSync" | "writeFileSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
 export interface RestartGuardOptions {
   fs?: RestartGuardIO;
   now?: () => number;
   log?: (event: GuardEvent) => void;
   fingerprint?: () => { pid: number; startTime?: string };
 }
-const guardFail = (): never => { throw new Error(); };
-const timestamp = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
-function valid(v: unknown): v is RestartGuardState {
-  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-  const s = v as RestartGuardState;
-  return Object.keys(s).every(key => ["version", "failures", "trippedAt", "lastStart"].includes(key)) &&
-    s.version === 1 && Array.isArray(s.failures) && s.failures.length <= 100 && s.failures.every(timestamp) &&
-    (s.trippedAt === undefined || timestamp(s.trippedAt)) && (s.lastStart === undefined ||
-      !!s.lastStart && typeof s.lastStart === "object" && !Array.isArray(s.lastStart) &&
-      Object.keys(s.lastStart).every(key => ["pid", "startTime", "startedAt"].includes(key)) && Number.isSafeInteger(s.lastStart.pid) && s.lastStart.pid > 0 && timestamp(s.lastStart.startedAt) &&
-      (s.lastStart.startTime === undefined || typeof s.lastStart.startTime === "string" && s.lastStart.startTime.length > 0 && s.lastStart.startTime.length <= 256));
-}
-export const restartGuardPath = (stateFile: string): string => resolve(dirname(stateFile), "restart-guard.json");
+export const restartGuardPath = (file: string) => resolve(dirname(file), "restart-guard.json");
 
-/** Optimistic, private atomic state. Invalid/unreadable/raced state is never repaired implicitly. */
 export class RestartGuard {
   readonly path: string;
   invalid = false;
-  private io: RestartGuardIO;
-  private now: () => number;
-  private emit: (event: GuardEvent) => void;
-  constructor(stateFile: string, private options: RestartGuardOptions = {}) {
-    this.path = restartGuardPath(stateFile);
-    this.io = options.fs ?? fs; this.now = options.now ?? Date.now; this.emit = options.log ?? log;
-  }
-  private bad(): void {
-    if (!this.invalid) this.emit("restart_guard_state_invalid");
-    this.invalid = true;
-  }
-  private directories(create: boolean): () => void {
-    const directory = dirname(this.path);
-    if (create) this.io.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const dirs = snapshotDirChain(directory, guardFail, { allowMissingAncestors: !create, io: this.io });
-    return () => verifyDirChain(dirs, guardFail, this.io);
-  }
-  private read(): { state: RestartGuardState; bytes?: Buffer; stat?: fs.Stats } {
-    const verify = this.directories(false);
-    const snap = readSafeUtf8Snapshot(this.path, 32 * 1024, verify, guardFail, { requireReadableMode: true, io: this.io });
-    if (!snap) return { state: { version: 1, failures: [] } };
-    const state: unknown = JSON.parse(snap.text);
-    if (!valid(state)) throw new Error();
-    return { state, bytes: snap.data, stat: snap.stat };
-  }
-  inspect(): RestartGuardState | undefined {
-    if (this.invalid) return undefined;
-    try { return this.read().state; } catch { this.bad(); return undefined; }
-  }
-  private change(update: (s: RestartGuardState) => RestartGuardState, create = true): boolean {
-    if (this.invalid) return false;
-    let fd: number | undefined, dir: number | undefined, own: fs.Stats | undefined;
-    let verify: (() => void) | undefined, renamed = false;
-    const temp = this.path + ".tmp-" + randomUUID();
+  constructor(file: string, private options: RestartGuardOptions = {}) { this.path = restartGuardPath(file); }
+  private emit(event: GuardEvent) { (this.options.log ?? log)(event); }
+  private access(update?: (s: RestartGuardState) => RestartGuardState, create = true): RestartGuardState | undefined {
+    if (this.invalid) return;
     try {
-      const verifyExisting = this.directories(false), before = this.read();
-      if (!create && !before.bytes) return true;
-      const next = update(before.state);
-      verifyExisting();
-      const verifyCreated = this.directories(true);
-      verify = () => { verifyExisting(); verifyCreated(); }; verify();
-      const unchanged = () => {
-        verify!(); const current = this.read();
-        if (before.bytes ? !current.bytes || !current.stat || !sameNode(before.stat!, current.stat) || !before.bytes.equals(current.bytes) : current.bytes !== undefined) throw new Error();
-      };
-      dir = this.io.openSync(dirname(this.path), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      if (!sameNode(this.io.fstatSync(dir), this.io.lstatSync(dirname(this.path)))) throw new Error();
-      fd = this.io.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-      own = this.io.fstatSync(fd);
-      const checkTemp = () => {
-        verify!(); const a = this.io.fstatSync(fd!), b = this.io.lstatSync(temp);
-        if (!sameNode(a, own!) || !sameNode(a, b) || !a.isFile() || !b.isFile() || a.nlink !== 1 || b.nlink !== 1) throw new Error();
-      };
-      checkTemp(); this.io.fchmodSync(fd, 0o600); this.io.writeFileSync(fd, JSON.stringify(next) + "\n"); this.io.fsyncSync(fd);
-      checkTemp(); unchanged(); this.io.renameSync(temp, this.path); renamed = true; this.io.fsyncSync(dir);
-      return true;
-    } catch { this.bad(); return false; }
-    finally {
-      if (!renamed && own) try { verify?.(); const current = this.io.lstatSync(temp); if (sameNode(current, own) && current.isFile() && current.nlink === 1) this.io.unlinkSync(temp); } catch { /* Never remove a replacement. */ }
-      for (const descriptor of [fd, dir]) closeQuietly(descriptor, this.io);
-    }
+      const store = new PrivateJsonStore(this.path, schema, 32 * 1024, { io: this.options.fs });
+      const state = store.read();
+      const current = state ?? { version: 1, failures: [] };
+      if (!update || (!create && !state)) return current;
+      return store.write(update(current)).value;
+    } catch { this.invalid = true; this.emit("restart_guard_state_invalid"); }
   }
+  inspect() { return this.access(); }
   begin(): boolean {
     if (this.inspect()?.trippedAt) { this.emit("restart_circuit_open"); return false; }
     const fingerprint = this.options.fingerprint?.() ?? getOwnProcessFingerprint() ?? { pid: process.pid };
-    this.change(s => ({ ...s, lastStart: { ...fingerprint, startedAt: new Date(this.now()).toISOString() } }));
+    this.access(s => ({ ...s, lastStart: { ...fingerprint, startedAt: new Date((this.options.now ?? Date.now)()).toISOString() } }));
     return true;
   }
   failure(): 0 | 1 {
-    let tripped = false;
-    this.change(s => {
-      const now = this.now(), failures = s.failures.filter(time => now - Date.parse(time) >= 0 && now - Date.parse(time) <= RESTART_WINDOW_MS);
-      failures.push(new Date(now).toISOString()); tripped = failures.length >= RESTART_THRESHOLD;
-      return { ...s, failures, ...(tripped ? { trippedAt: new Date(now).toISOString() } : {}) };
+    const now = (this.options.now ?? Date.now)(), stamp = new Date(now).toISOString();
+    const state = this.access(s => {
+      const failures = s.failures.filter(t => Date.parse(t) <= now && Date.parse(t) >= now - RESTART_WINDOW_MS);
+      failures.push(stamp);
+      return { ...s, failures, trippedAt: failures.length >= RESTART_THRESHOLD ? stamp : s.trippedAt };
     });
-    if (tripped && !this.invalid) { this.emit("restart_circuit_open"); return 0; }
+    if (state?.trippedAt) { this.emit("restart_circuit_open"); return 0; }
     return 1;
   }
-  reset(): boolean { return this.change(s => ({ version: 1, failures: [], ...(s.lastStart ? { lastStart: s.lastStart } : {}) }), false); }
+  reset() { return !!this.access(s => ({ version: 1, failures: [], lastStart: s.lastStart }), false); }
 }

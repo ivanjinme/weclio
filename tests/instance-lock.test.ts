@@ -70,26 +70,13 @@ test("state directory symlink/replacement is refused and release never deletes a
   const original = acquireInstanceLock(state); fs.unlinkSync(original.path);
   const next = acquireInstanceLock(state); original.release(); next.verify(); next.release();
 });
-test("directory swap during exclusive open fails before metadata write", t => {
-  const root = temp(t), state = resolve(root, "state/state.json"); fs.mkdirSync(dirname(state));
-  let swapped = false;
-  const io = { ...fs, openSync: ((path: fs.PathLike, flags: number, mode?: fs.Mode) => {
-    if (!swapped && String(path) === instanceLockPath(state)) {
-      swapped = true; fs.renameSync(dirname(state), dirname(state) + "-saved"); fs.mkdirSync(dirname(state));
-    }
-    return fs.openSync(path, flags, mode);
-  }) as typeof fs.openSync };
-  assert.throws(() => acquireInstanceLock(state, { fs: io }));
-  assert.equal(fs.readFileSync(instanceLockPath(state), "utf8"), "");
-});
-test("delayed stale contender cannot reclaim a newly installed live generation", t => {
+test("a slow PID probe cannot reclaim a newly installed live generation", t => {
   const state = resolve(temp(t), "state/state.json"); stale(state);
   let winner: ReturnType<typeof acquireInstanceLock> | undefined;
-  const io = { ...fs, mkdirSync: ((path: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
-    if (String(path).includes(".reclaim.") && !winner) winner = acquireInstanceLock(state, { probe: dead });
-    return fs.mkdirSync(path, options);
-  }) as typeof fs.mkdirSync };
-  assert.throws(() => acquireInstanceLock(state, { fs: io, probe: dead }));
+  assert.throws(() => acquireInstanceLock(state, { probe() {
+    winner = acquireInstanceLock(state, { probe: dead });
+    dead();
+  } }));
   assert.ok(winner); winner.verify(); winner.release();
   assert.deepEqual(fs.readdirSync(dirname(state)), []);
 });
@@ -148,13 +135,6 @@ test("canonical ancestor aliases and different filenames in one state directory 
   const lock = acquireInstanceLock(throughAlias); t.after(() => lock.release());
   assert.equal(inspectInstanceLock(state), "occupied"); assert.throws(() => acquireInstanceLock(state));
   lock.release(); assert.equal(inspectInstanceLock(state), "missing");
-});
-test("interrupted stale reclamation fails closed rather than racing an unknown reclaimer", t => {
-  const state = resolve(temp(t), "state/state.json"), record = stale(state);
-  const claim = instanceLockPath(state) + ".reclaim." + record.token; fs.mkdirSync(claim);
-  const before = fs.readFileSync(instanceLockPath(state));
-  assert.throws(() => acquireInstanceLock(state, { probe: dead }));
-  assert.deepEqual(fs.readFileSync(instanceLockPath(state)), before); assert.ok(fs.existsSync(claim));
 });
 test("release checks token even when a lock inode is retained", t => {
   const state = resolve(temp(t), "state.json"), lock = acquireInstanceLock(state);

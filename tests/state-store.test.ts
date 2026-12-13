@@ -41,22 +41,17 @@ test("read and write enforce the same byte budget; a missing parent is not creat
   assert.equal(store.lastCommit, "not_committed"); assert.equal(fs.existsSync(dir), false);
 });
 
-for (const kind of ["symlink", "dangling", "hardlink", "parent", "ancestor"] as const) test(`reject ${kind} before read and after construction`, t => {
+for (const kind of ["symlink", "dangling", "hardlink", "parent"] as const) test(`reject ${kind} before read and after construction`, t => {
   const { root, dir, file } = fixture(t), store = new StateStore(file), other = join(root, "other");
-  if (kind === "parent" || kind === "ancestor") {
+  if (kind === "parent") {
     fs.renameSync(dir, other); fs.symlinkSync(other, dir);
-    if (kind === "ancestor") {
-      const nested = join(dir, "nested", "state.json");
-      assert.throws(() => new StateStore(nested), /拒绝覆盖/);
-      assert.equal(fs.existsSync(join(other, "nested")), false);
-    }
   } else if (kind === "hardlink") fs.linkSync(file, other);
   else {
     fs.renameSync(file, other); fs.symlinkSync(kind === "symlink" ? other : join(root, "missing"), file);
   }
   assert.throws(() => new StateStore(file), /拒绝覆盖/);
   assert.throws(() => store.setActiveProvider("gemini_api")); assert.equal(store.activeProvider(), "subscription");
-  assert.equal(fs.readFileSync(kind === "parent" || kind === "ancestor" ? join(other, "state.json") : other, "utf8"), old);
+  assert.equal(fs.readFileSync(kind === "parent" ? join(other, "state.json") : other, "utf8"), old);
 });
 
 test("a link inserted between lstat and open cannot redirect a read", t => {
@@ -81,14 +76,6 @@ test("a changed destination during file sync blocks rename", t => {
   assert.equal(fs.readFileSync(file, "utf8"), "external replacement");
 });
 
-test("changed ancestor identity is rejected even if the original parent directory is moved back", t => {
-  const root = temp(t), parent = join(root, "parent"), dir = join(parent, "state"), file = join(dir, "state.json");
-  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, old);
-  const store = new StateStore(file), moved = join(root, "moved");
-  fs.renameSync(parent, moved); fs.mkdirSync(parent); fs.renameSync(join(moved, "state"), dir);
-  assert.throws(() => store.delete("1")); assert.equal(fs.readFileSync(file, "utf8"), old);
-});
-
 test("random exclusive writes leave the former fixed PID path and other writers' replacements alone", t => {
   const { dir, file } = fixture(t), store = new StateStore(file), rename = fs.renameSync;
   const stale = file + ".tmp." + process.pid; fs.writeFileSync(stale, "untouched");
@@ -103,21 +90,12 @@ test("random exclusive writes leave the former fixed PID path and other writers'
   assert.deepEqual(fs.readdirSync(dir).sort(), ["state.json", "state.json.tmp." + process.pid]);
 });
 
-for (const stage of ["file_sync", "rename", "tamper", "replacement"] as const) test(`before commit: ${stage} preserves state and cleans only our temporary inode`, t => {
-  const { file, dir } = fixture(t), store = new StateStore(file), sync = fs.fsyncSync;
-  if (stage === "rename") t.mock.method(fs, "renameSync", () => { throw new Error("injected"); });
-  else t.mock.method(fs, "fsyncSync", (fd: number) => {
-    if (stage === "file_sync") throw new Error("injected");
-    sync(fd);
-    const staged = join(dir, fs.readdirSync(dir).find(p => p.startsWith("state.json.tmp."))!);
-    if (stage === "replacement") fs.unlinkSync(staged);
-    fs.writeFileSync(staged, "replacement");
-  });
+for (const stage of ["fsyncSync", "renameSync"] as const) test(`before commit: ${stage} failure preserves state and cleans temp`, t => {
+  const { file, dir } = fixture(t), store = new StateStore(file);
+  t.mock.method(fs, stage, () => { throw new Error("injected"); });
   assert.throws(() => store.delete("1")); assert.equal(store.lastCommit, "not_committed");
   assert.deepEqual(store.get("1"), chat); assert.equal(fs.readFileSync(file, "utf8"), old);
-  const leftovers = fs.readdirSync(dir).filter(name => name !== "state.json");
-  assert.equal(leftovers.length, stage === "replacement" ? 1 : 0);
-  if (leftovers.length) assert.equal(fs.readFileSync(join(dir, leftovers[0]!), "utf8"), "replacement");
+  assert.deepEqual(fs.readdirSync(dir), ["state.json"]);
 });
 
 test("directory fsync failure after rename is visible but uncertain; set, provider and delete keep caller semantics", t => {

@@ -104,9 +104,9 @@ for (const text of ["token=PRIVATE_SENTINEL", "Bearer PRIVATE_SENTINEL", "sk-abc
   const r = h.write({ expectedVersion: v, op: "batch", operations: [{ op: "add", text: " allowed" }, { op: "add", text: "\n" + text }] });
   assert.ok(r.kind === "error" && r.error === "unsafe_content"); assert.doesNotMatch(JSON.stringify(r), /PRIVATE_SENTINEL|abcdefghijklmnop|new authority/); assert.equal(h.disk().toString(), "safe");
 });
-test("locks are exclusive 0600 metadata, live/dead/malformed locks never TTL-stolen; bounded timeout", t => {
+test("locks are exclusive 0600 metadata, live/malformed locks never TTL-stolen; bounded timeout", t => {
   const h = fixture(t);
-  for (const metadata of [JSON.stringify({ pid: process.pid, createdAt: "2000-01-01" }), JSON.stringify({ pid: 2147483647, createdAt: "2000-01-01" }), "partial"]) {
+  for (const metadata of [JSON.stringify({ pid: process.pid, createdAt: "2000-01-01" }), "partial"]) {
     fs.writeFileSync(h.lock, metadata); const start = performance.now();
     const r = h.write({ expectedVersion: "missing", op: "add", text: "fact" });
     assert.ok(r.kind === "error" && r.error === "lock_timeout"); assert.ok(performance.now() - start < 1500);

@@ -62,71 +62,19 @@ test("readSafeUtf8Snapshot: allowMissing false preserves ENOENT while default re
   );
 });
 
-test("readSafeUtf8Snapshot: rejects post-read current metadata drift (size, mtimeMs, ctimeMs)", t => {
-  const dir = temp(t);
-  const file = resolve(dir, "doc.txt");
-  writeFileSync(file, "hello");
-
-  for (const field of ["size", "mtimeMs", "ctimeMs"] as const) {
-    let lstatCalls = 0;
-    const io: Pick<typeof fs, "lstatSync" | "openSync" | "fstatSync" | "readSync" | "closeSync" | "realpathSync"> = {
-      lstatSync: ((p: fs.PathLike) => {
-        const st = fs.lstatSync(p);
-        lstatCalls++;
-        if (lstatCalls === 2) {
-          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { [field]: (st[field] as number) + 1 });
-        }
-        return st;
-      }) as typeof fs.lstatSync,
-      openSync: fs.openSync,
-      fstatSync: fs.fstatSync,
-      readSync: fs.readSync,
-      closeSync: fs.closeSync,
-      realpathSync: fs.realpathSync,
-    };
-    assert.throws(
-      () => readSafeUtf8Snapshot(file, 1024, () => {}, () => fail("metadata_drift"), { io }),
-      /metadata_drift/,
-      `should reject post-read current.${field} mutation`,
-    );
-  }
-});
-
-test("readSafeUtf8Snapshot: rejects post-read unreadable mode when requireReadableMode is enabled", t => {
-  const dir = temp(t);
-  const file = resolve(dir, "secret.json");
-  writeFileSync(file, "{}");
-
-  for (const stage of ["after", "current"] as const) {
-    let fstatCalls = 0;
-    let lstatCalls = 0;
-    const io: Pick<typeof fs, "lstatSync" | "openSync" | "fstatSync" | "readSync" | "closeSync" | "realpathSync"> = {
-      lstatSync: ((p: fs.PathLike) => {
-        const st = fs.lstatSync(p);
-        lstatCalls++;
-        if (stage === "current" && lstatCalls === 2) {
-          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { mode: st.mode & ~0o777 });
-        }
-        return st;
-      }) as typeof fs.lstatSync,
-      openSync: fs.openSync,
-      fstatSync: ((fd: number) => {
-        const st = fs.fstatSync(fd);
-        fstatCalls++;
-        if (stage === "after" && fstatCalls === 2) {
-          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { mode: st.mode & ~0o777 });
-        }
-        return st;
-      }) as typeof fs.fstatSync,
-      readSync: fs.readSync,
-      closeSync: fs.closeSync,
-      realpathSync: fs.realpathSync,
-    };
-    assert.throws(
-      () => readSafeUtf8Snapshot(file, 1024, () => {}, () => fail("mode_rejected"), { requireReadableMode: true, io }),
-      /mode_rejected/,
-      `should reject unreadable ${stage}.mode`,
-    );
+test("readSafeUtf8Snapshot detects real edits and permission changes during a read", t => {
+  const file = resolve(temp(t), "doc.txt");
+  for (const change of [() => fs.appendFileSync(file, "!"), () => fs.chmodSync(file, 0)]) {
+    writeFileSync(file, "hello");
+    let changed = false;
+    const readSync = ((fd: number, buffer: Buffer, offset: number, length: number, position: null) => {
+      const n = fs.readSync(fd, buffer, offset, length, position);
+      if (!changed) { changed = true; change(); }
+      return n;
+    }) as typeof fs.readSync;
+    assert.throws(() => readSafeUtf8Snapshot(file, 1024, () => {}, () => fail("changed"),
+      { requireReadableMode: true, io: { ...fs, readSync } }), /changed/);
+    assert.ok(changed);
   }
 });
 

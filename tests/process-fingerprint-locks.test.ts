@@ -33,14 +33,17 @@ for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lo
       assert.ok(observed > 0); assert.equal(fs.existsSync(path), false);
     } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   });
-  test(`${name} never reclaims another owner's lock with an obsolete fingerprint`, t => {
+  test(`${name} handles an obsolete fingerprint`, t => {
     const f = fixture(t), path = resolve(f.state, name);
     const metadata = JSON.stringify({ pid: process.pid, startTime: "obsolete", createdAt: "2000-01-01T00:00:00.000Z" });
     fs.writeFileSync(path, metadata); t.mock.method(console, "log", () => {});
-    if (name === "memory.lock") assert.equal(memoryWrite(f.options, { op: "add", text: "fact", expectedVersion: "missing" }).kind, "error");
-    if (name === "review.lock") assert.throws(() => new ReviewFiles(f.options, true).lock(), /busy/);
-    if (name === "skills.lock") assert.equal(f.service.propose({ name: "demo", action: "create", rationale: "Verified workflow", content: body() }).kind, "error");
-    if (name === "skill-usage.lock") assert.equal(recordSkillUsage(f.options, { skills: ["demo"], channel: "acp", hadFailure: false, waitForLock: false }).kind, "degraded");
-    assert.equal(fs.readFileSync(path, "utf8"), metadata);
+    if (name === "memory.lock") assert.equal(memoryWrite(f.options, { op: "add", text: "fact", expectedVersion: "missing" }).kind, "ok");
+    if (name === "review.lock") new ReviewFiles(f.options, true).lock().release();
+    if (name === "skills.lock") assert.equal(f.service.propose({ name: "demo", action: "create", rationale: "Verified workflow", content: body() }).kind, "ok");
+    if (name === "skill-usage.lock") {
+      // Telemetry still has its own lock until the Skills migration.
+      assert.equal(recordSkillUsage(f.options, { skills: ["demo"], channel: "acp", hadFailure: false, waitForLock: false }).kind, "degraded");
+      assert.equal(fs.readFileSync(path, "utf8"), metadata);
+    } else assert.equal(fs.existsSync(path), false);
   });
 }

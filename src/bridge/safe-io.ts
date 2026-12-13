@@ -1,83 +1,11 @@
 import fs, { type Stats } from "node:fs";
-import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-
-export class FileReadLimitError extends Error {
-  constructor() { super("file_read_limit"); }
-}
-export class BinaryFileError extends Error {
-  constructor(readonly bytesRead: number) { super("binary_file"); }
-}
-
-/** Never trust fstat.size: a file can grow in place after it was checked. */
-export function readFdBounded(
-  fd: number,
-  limit: number,
-  options: { rejectBinary?: boolean; io?: Pick<typeof fs, "readSync"> } = {},
-): Buffer {
-  if (!Number.isSafeInteger(limit) || limit < 0) throw new FileReadLimitError();
-  const io = options.io ?? fs;
-  const chunks: Buffer[] = [];
-  let length = 0;
-  while (true) {
-    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit + 1 - length));
-    const count = io.readSync(fd, chunk, 0, chunk.length, null);
-    if (!count) return Buffer.concat(chunks, length);
-    length += count;
-    if (length > limit) throw new FileReadLimitError();
-    if (options.rejectBinary && chunk.subarray(0, count).includes(0)) throw new BinaryFileError(length);
-    chunks.push(chunk.subarray(0, count));
-  }
-}
-
-export const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === "ENOENT";
-export const sameNode = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino;
-
-export function optionalStat(path: string, io: Pick<typeof fs, "lstatSync"> = fs): Stats | undefined {
-  try { return io.lstatSync(path); }
-  catch (error) { if (isMissing(error)) return undefined; throw error; }
-}
-
-export function closeQuietly(fd?: number, io: Pick<typeof fs, "closeSync"> = fs): void {
-  if (fd !== undefined) {
-    try { io.closeSync(fd); } catch { /* Suppress native diagnostics. */ }
-  }
-}
-
-export const UNSUPPORTED_DIR_FSYNC_CODES = new Set(["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
-
-/** Sync a directory entry table to disk. Degrades for unsupported-dir-fsync errno codes;
- * when `bestEffort` is false (default), propagates real I/O/permission failures via `onError` (or rethrows). */
-export function fsyncDirectory(
-  dir: string | number,
-  options: { onError?: () => never; bestEffort?: boolean; io?: Pick<typeof fs, "openSync" | "fsyncSync" | "closeSync"> } = {},
-): void {
-  const io = options.io ?? fs;
-  let fd: number | undefined;
-  try {
-    const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (fs.constants.O_DIRECTORY ?? 0);
-    if (typeof dir === "number") io.fsyncSync(dir);
-    else {
-      fd = io.openSync(dir, flags);
-      io.fsyncSync(fd);
-    }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (options.bestEffort || (code && UNSUPPORTED_DIR_FSYNC_CODES.has(code))) return;
-    if (options.onError) options.onError();
-    throw error;
-  } finally {
-    closeQuietly(fd, io);
-  }
-}
+import { acquireLock, BinaryFileError, FilePolicyError, FileReadLimitError, readBoundedFile, closeQuietly, isMissing, LockError, optionalStat, readFdBounded, sameNode, writeFileAtomic } from "../core/safe-fs.js";
+export { BinaryFileError, closeQuietly, FileReadLimitError, fsyncDirectory, isMissing, optionalStat, readFdBounded, sameNode } from "../core/safe-fs.js";
 
 /** The replacement is visible; callers must keep the new snapshot but stop authorizing writes. */
 export class CommitUncertainError extends Error {
   constructor() { super("state_commit_uncertain"); }
-}
-
-export function syncPublishedDirectory(fd: number): void {
-  fsyncDirectory(fd, { onError: () => { throw new CommitUncertainError(); } });
 }
 
 export interface DirChainEntry {
@@ -148,36 +76,21 @@ export function readSafeUtf8Snapshot(
 ): SafeReadSnapshot | undefined {
   const io = options.io ?? fs;
   verify();
-  const before = options.allowMissing === false ? io.lstatSync(path) : optionalStat(path, io);
-  if (!before) return undefined;
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > limit ||
-    (options.requireReadableMode && !(before.mode & 0o444))) fail();
-  if (options.rejectEmpty && before.size === 0) (options.onEmpty ?? fail)();
-
-  let fd: number | undefined;
+  if (options.allowMissing !== false && !optionalStat(path, io)) return undefined;
   try {
-    fd = io.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    const stat = io.fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit || !sameNode(before, stat) ||
-      (options.requireReadableMode && !(stat.mode & 0o444))) fail();
-    if (options.checkCanonical) {
-      const pre = io.lstatSync(path);
-      verify();
-      if (!pre.isFile() || pre.isSymbolicLink() || pre.nlink !== 1 || !sameNode(stat, pre) || String(io.realpathSync(path)) !== path) fail();
-    }
-    const data = readFdBounded(fd, limit, { io });
-    if (options.rejectEmpty && data.length === 0) (options.onEmpty ?? fail)();
-    const after = io.fstatSync(fd), current = io.lstatSync(path);
+    const { data, stat, canonical } = readBoundedFile(path, limit, { io, noFollow: true, singleLink: true, rejectBinary: true });
+    if (options.rejectEmpty && !data.length) (options.onEmpty ?? fail)();
     verify();
-    if (!sameNode(stat, current) || !current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || after.nlink !== 1 ||
-      (options.requireReadableMode && (!(after.mode & 0o444) || !(current.mode & 0o444))) ||
-      stat.size !== data.length || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs ||
-      current.size !== after.size || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs ||
-      data.includes(0) || (options.checkCanonical && String(io.realpathSync(path)) !== path)) fail();
+    const current = io.lstatSync(path);
+    if ((options.checkCanonical && canonical !== path) || !sameNode(current, stat) || current.nlink !== 1 ||
+        (options.requireReadableMode && !(current.mode & 0o444)) || data.length !== stat.size ||
+        stat.size !== current.size || stat.mtimeMs !== current.mtimeMs || stat.ctimeMs !== current.ctimeMs) fail();
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: options.ignoreBOM }).decode(data);
-    return { data, stat: after, text };
-  } finally {
-    closeQuietly(fd, io);
+    return { data, stat, text };
+  } catch (error) {
+    if (isMissing(error)) throw error;
+    if (error instanceof FilePolicyError || error instanceof BinaryFileError || error instanceof FileReadLimitError) fail();
+    throw error;
   }
 }
 
@@ -209,58 +122,25 @@ export interface ExclusiveLockHandle {
   release(): void;
 }
 
-/** Conservative cooperative lock via `O_CREAT | O_EXCL | O_NOFOLLOW` (0600).
- * Never reclaims a leftover lock by TTL; only unlinks if inode still matches `own`. */
+/** Legacy callers can still supply their payload, contention timeout and error vocabulary. */
 export function acquireExclusiveLock(
-  path: string,
-  verifyParent: () => void,
+  path: string, verifyParent: () => void,
   options: { busy: () => never; fail: () => never; waitMs?: number; payload?: string | (() => string) },
 ): ExclusiveLockHandle {
-  const deadline = options.waitMs ? performance.now() + options.waitMs : 0;
+  const deadline = performance.now() + (options.waitMs ?? 0);
   while (true) {
     verifyParent();
-    let fd: number;
     try {
-      fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+      const lock = acquireLock(path, { payload: options.payload });
+      return {
+        verify() { verifyParent(); try { lock.verify(); } catch { options.fail(); } },
+        release: lock.release,
+      };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        if (options.waitMs && performance.now() < deadline) {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-          continue;
-        }
-        options.busy();
-      }
-      throw error;
+      if (!(error instanceof LockError)) throw error;
+      if (performance.now() >= deadline) options.busy();
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
-    let own: Stats;
-    try { own = fs.fstatSync(fd); }
-    catch (error) { closeQuietly(fd); throw error; }
-    const verify = () => {
-      verifyParent();
-      const current = fs.lstatSync(path);
-      if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameNode(current, own)) options.fail();
-    };
-    const release = () => {
-      try {
-        verifyParent();
-        const current = optionalStat(path);
-        if (current?.isFile() && current.nlink === 1 && sameNode(current, own)) fs.unlinkSync(path);
-      } catch { /* Conservative ownership check: never unlink a replacement. */ }
-    };
-    try {
-      verify();
-      const payload = typeof options.payload === "function"
-        ? options.payload()
-        : (options.payload ?? (JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) + "\n"));
-      fs.writeFileSync(fd, payload);
-      fs.fsyncSync(fd);
-    } catch (error) {
-      release();
-      throw error;
-    } finally {
-      closeQuietly(fd);
-    }
-    return { verify, release };
   }
 }
 
@@ -337,47 +217,21 @@ export class PrivateStateFiles {
     if (!this.dirs.length || !this.snapshots.has(name) || !Number.isSafeInteger(options.maxBytes) || options.maxBytes < 0) this.fail();
     const data = JSON.stringify(value) + "\n";
     if (Buffer.byteLength(data, "utf8") > options.maxBytes) this.fail(options.budgetCode);
-    const unchanged = () => this.assertUnchanged(name, options.maxBytes);
+    const expected = Buffer.from(data);
     const path = resolve(this.directory, name);
-    const temp = path + ".tmp-" + randomUUID();
-    let fd: number | undefined, dir: number | undefined, own: Stats | undefined, renamed = false;
-    const verifyTemp = () => {
-      this.verify();
-      const stat = fs.lstatSync(temp);
-      if (!own || !stat.isFile() || stat.nlink !== 1 || !sameNode(stat, own) || fs.fstatSync(fd!).nlink !== 1) this.fail();
-    };
-    try {
-      unchanged();
-      dir = fs.openSync(this.directory, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-      if (!sameNode(fs.fstatSync(dir), this.dirs[0]!.stat)) this.fail();
-      fd = fs.openSync(temp, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW, 0o600);
-      own = fs.fstatSync(fd);
-      verifyTemp();
-      fs.writeFileSync(fd, data);
-      fs.fsyncSync(fd);
-      verifyTemp();
-      unchanged();
-      const expected = Buffer.from(data, "utf8");
-      if (options.verifyStaged) {
-        verifyStagedFile(temp, own, expected, options.maxBytes, () => this.fail());
-        verifyTemp();
-      }
-      own = fs.fstatSync(fd);
-      fs.renameSync(temp, path);
-      renamed = true;
-      this.snapshots.set(name, { data: expected, stat: own });
-      this.uncertain = true;
-      syncPublishedDirectory(dir);
-      // Keep the no-follow post-publication read even for callers that skip byte comparison.
-      const saved = this.readSnapshot(name, options.maxBytes);
-      if (!saved.stat || !sameNode(saved.stat, own) || (options.verifySaved && !saved.data?.equals(expected))) this.fail();
-      this.snapshots.set(name, saved);
-      this.uncertain = false;
-    } finally {
-      if (!renamed && own) { try { verifyTemp(); fs.unlinkSync(temp); } catch { /* Never unlink a replacement. */ } }
-      closeQuietly(fd);
-      closeQuietly(dir);
-    }
+    const result = writeFileAtomic(path, data, {
+      expectedStat: this.snapshots.get(name)!.stat ?? null,
+      beforePublish: (temp, stat) => {
+        this.assertUnchanged(name, options.maxBytes);
+        // Only the unmigrated proposal protocol requests staged verification.
+        if (options.verifyStaged) verifyStagedFile(temp, stat, expected, options.maxBytes, () => this.fail());
+      },
+    });
+    this.snapshots.set(name, { data: expected, stat: result.stat });
+    this.uncertain = true;
+    if (result.uncertain) throw new CommitUncertainError();
+    if (options.verifySaved) this.assertUnchanged(name, options.maxBytes);
+    this.uncertain = false;
   }
 
   lock(lockName: string, busyCode = "busy", payload?: string | (() => string)): ExclusiveLockHandle {
