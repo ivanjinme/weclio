@@ -20,7 +20,7 @@ function isAgentTool(update: SessionUpdate): boolean {
   return [update.name, update.kind, update.title].some(value => typeof value === "string" &&
     (collaborationTool.test(value) || collaborationTitle.test(value.trim())));
 }
-export type CancelSource = "user" | "recovery" | "loop" | "permission" | "lifecycle";
+export type CancelSource = "user" | "loop" | "permission" | "lifecycle";
 export interface ActiveTurn {
   cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required";
   replayRisk: boolean; hadToolCalls: boolean;

@@ -16,7 +16,7 @@ const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: Ru
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
   }), config.startupTimeoutMs, config.geminiFallbackApiKey
-    ? () => new AgyBackend(() => createGeminiApiTransport(config, runtimeRouting, env), config.startupTimeoutMs) : undefined),
+    ? () => new AgyBackend(() => createGeminiApiTransport(config, runtimeRouting, env), config.startupTimeoutMs, undefined, config) : undefined, config),
   claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
     runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
@@ -38,5 +38,5 @@ export function createSessionClient(kind: AgentBackendKind, config: Config, rout
   env: NodeJS.ProcessEnv, provider: "subscription" | "gemini_api" = "subscription"): AgentBackend {
   if (provider === "subscription") return createClient[kind](config, routing, env);
   if (kind !== "agy" || !config.geminiFallbackApiKey) throw new Error("provider_unavailable");
-  return new AgyBackend(() => createGeminiApiTransport(config, routing, env), config.startupTimeoutMs);
+  return new AgyBackend(() => createGeminiApiTransport(config, routing, env), config.startupTimeoutMs, undefined, config);
 }

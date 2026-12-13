@@ -33,7 +33,7 @@ for (const kind of ["agy", "pi"] as const) for (const fault of ["⚠ agent execu
     await settle(h);
     const ended = h.events.find(e => e.kind === "turn-end");
     assert.equal(ended?.kind === "turn-end" && ended.outcome, kind === "agy" ? "failed" : "completed");
-    assert.equal(turn.failureKind, kind === "agy" && fault.includes("429") ? "rate_limited" : undefined);
+    assert.equal(turn.failureKind, kind === "agy" ? fault.includes("429") ? "rate_limited" : "unknown" : undefined);
     assert.equal(h.manager.listQueue("1").paused, kind === "agy");
     assert.equal(h.events.some(e => e.kind === "context-warning"), kind === "pi");
     assert.equal(h.events.some(e => e.kind === "skill-nudge"), kind === "pi");
@@ -59,7 +59,7 @@ for (const kind of ["agy", "pi"] as const) for (const source of ["cron", "bg", "
     const result = done ? await done : (await until(() => h.events.some(e => e.kind === "bg-done")), h.events.find(e => e.kind === "bg-done")!).result;
     assert.equal(result.status, kind === "agy" ? "error" : "ok");
     assert.equal(result.errorKind, kind === "agy" ? source === "btw" ? "rate_limited" : "unknown" : undefined);
-    assert.deepEqual(h.closed, [id]); assert.equal(h.manager["backgroundTasks"].size, 0);
+    assert.deepEqual(h.closed, [id]); assert.equal(h.agy.tasks.size, 0);
   });
 }
 test("non-end_turn and quoted non-limit executor text remain successful", async t => {
@@ -94,11 +94,11 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: mock relay updates don
   const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
   assert.equal(await h.manager.approve("1", approval.approval.token, 0), true);
   assert.deepEqual(h.permissions, [{ id: relay, outcome: { outcome: "selected", optionId: "yes" } }]);
-  assert.equal(h.manager["backgroundTasks"].get(turn.sessionId)?.size ?? 0, 0);
+  assert.equal(h.agy.tasks.get(turn.sessionId)?.size ?? 0, 0);
   await settle(h);
   h.update(turn.sessionId, tool(relay + "late", "invoke_subagent", { status: "in_progress" }));
   assert.equal(h.manager["asyncOutput"].hasActiveTools("1", turn.sessionId), kind === "pi");
-  assert.equal(h.manager["backgroundTasks"].get(turn.sessionId)?.size ?? 0, 0);
+  assert.equal(h.agy.tasks.get(turn.sessionId)?.size ?? 0, 0);
 });
 test("MCP observers preserve fail-closed permission checks and exact request data", async t => {
   const h = busySetup(t); h.manager["config"].permissionPolicy = "strict";
@@ -122,14 +122,13 @@ test("MCP observers preserve fail-closed permission checks and exact request dat
 for (const kind of ["agy", "pi"] as const) test(`${kind}: completed launchers block Watch quiet/stall and recovery only on agy`, async t => {
   const h = busySetup(t, kind); await h.manager.prompt("1", "task");
   const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!, watch = h.manager["watch"];
-  watch["options"].quietNoticeMs = 1; watch["options"].stallTimeoutMs = 1;
+  watch["options"].quietNoticeMs = 1;
   h.update(id, tool("bg"));
   assert.equal(h.manager["busy"](r), kind === "agy");
-  assert.equal(!!h.manager["recoveryRuntime"]("1", id), kind === "pi");
   const now = watch["now"](); watch["now"] = () => now + 10; watch.tick();
   assert.equal(h.events.some(e => e.kind === "notice" && e.code === "quietNotice"), kind === "pi");
   await settle(h); await h.manager.prompt("1", "next");
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size ?? 0, 0);
+  assert.equal(h.agy.tasks.get(id)?.size ?? 0, 0);
 });
 const backgroundPermission = (sessionId: string, toolCallId = "daemon", name = "run_command"): PermissionRequest => ({
   ...permission(sessionId, toolCallId), toolCall: { toolCallId, name, kind: "execute", title: name,
@@ -143,7 +142,7 @@ for (const state of ["idle", "canceling"] as const) for (const name of ["run_com
   h.permission(backgroundPermission(id, "denied", name));
   assert.deepEqual(h.permissions, [{ id: "denied", outcome: { outcome: "cancelled" } }]);
   assert.equal(h.events.some(e => e.kind === "approval"), false);
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size ?? 0, 0);
+  assert.equal(h.agy.tasks.get(id)?.size ?? 0, 0);
   if (state === "canceling") await settle(h, 0, "cancelled");
   await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
@@ -153,17 +152,15 @@ for (const rejected of ["reject_once", "reject_always"] as const) for (const nam
   const req = backgroundPermission(id, "denied", name); req.options[1]!.kind = rejected;
   h.permission(req);
   const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.agy.tasks.get(id)?.size, 0);
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 1);
   assert.equal(h.manager["busy"](r), true);
-  assert.equal(h.manager["recoveryRuntime"]("1", id), undefined);
   assert.equal(h.manager["canHibernate"]("1", r), false);
   assert.equal(await h.manager.approve("1", approval.approval.token, 1), true);
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.agy.tasks.get(id)?.size, 0);
   assert.equal(h.manager["busy"](r), false);
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, false);
-  assert.equal(h.manager["recoveryRuntime"]("1", id), r);
   await settle(h); await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
 for (const mode of ["automatic", "manual", "session"] as const) test(`allowed daemon permission protects before Watch activity: ${mode}`, async t => {
@@ -172,23 +169,23 @@ for (const mode of ["automatic", "manual", "session"] as const) test(`allowed da
   const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
   h.permission(backgroundPermission(id));
   if (mode !== "automatic") {
-    assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+    assert.equal(h.agy.tasks.get(id)?.size, 0);
     const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
     assert.equal(mode === "manual" ? await h.manager.approve("1", approval.approval.token, 0) :
       await h.manager.approveSession("1", approval.approval.token), true);
   }
   assert.deepEqual(h.permissions, [{ id: "daemon", outcome: { outcome: "selected", optionId: "yes" } }]);
-  assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
-  assert.equal(h.manager["backgroundTasks"].get(h.prompts[1]!.id)?.size, 0);
+  assert.equal(h.agy.tasks.get(id)?.counts().transport, 1);
+  assert.equal(h.agy.tasks.get(h.prompts[1]!.id)?.size, 0);
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
   assert.equal(h.manager["busy"](r), true);
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
   if (mode === "session") {
     h.update(id, { sessionUpdate: "tool_call_update", toolCallId: "daemon", status: "completed", rawOutput: { exit_code: 0 } });
-    assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+    assert.equal(h.agy.tasks.get(id)?.size, 0);
     h.permission(backgroundPermission(id, "next-daemon"));
     assert.equal(h.events.filter(e => e.kind === "approval").length, 1, "session grant auto-allows without another card");
-    assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
+    assert.equal(h.agy.tasks.get(id)?.counts().transport, 1);
     assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
   }
   await settle(h); assert.equal(h.manager["canHibernate"]("1", r), false);
@@ -204,46 +201,23 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: exact background tool 
     sessionUpdate: "tool_call", toolCallId: title, title, status: "completed", rawInput: {},
   });
   h.update(id, tool("explicit", "read_file", { title: "run_command", rawInput: { IsDaemon: true } }));
-  assert.deepEqual(h.manager["backgroundTasks"].get(id)?.counts(), kind === "agy" ? { total: 3, turn: 1, transport: 2 } : undefined);
-  if (kind === "agy") assert.equal(h.manager["backgroundTasks"].get(id)!["pending"].get("run_command")?.kind, "command");
+  assert.deepEqual(h.agy.tasks.get(id)?.counts(), kind === "agy" ? { total: 3, turn: 1, transport: 2 } : undefined);
+  if (kind === "agy") assert.equal(h.agy.tasks.get(id)!["pending"].get("run_command")?.kind, "command");
 });
-for (const ending of ["completed", "user", "recovery", "failed", "unconfirmed", "internal"] as const) test(`background turn release boundary: ${ending}`, async t => {
+for (const ending of ["completed", "user", "failed", "unconfirmed", "internal"] as const) test(`background turn release boundary: ${ending}`, async t => {
   const h = busySetup(t); await h.manager.prompt("1", "task");
   const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
   h.update(id, tool("bg"));
   if (ending === "completed") await settle(h);
   else if (ending === "failed") { h.prompts[0]!.reject(new Error("offline")); await until(() => !r.tracker.activeTurn); }
   else if (ending === "unconfirmed") {
-    h.client.cancel = async () => { h.prompts[0]!.resolve({ stopReason: "end_turn" }); };
+    h.client.cancel = async () => { h.agy.cancel(id, true); h.prompts[0]!.resolve({ stopReason: "end_turn" }); };
     await h.manager.cancel("1");
   } else if (ending === "user") await h.manager.cancel("1");
-  else await h.manager["cancelRuntime"]("1", r, ending === "recovery" ? "recovery" : undefined);
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 1);
+  else await h.manager["cancelRuntime"]("1", r);
+  assert.equal(h.agy.tasks.get(id)?.size, 1);
   await h.manager.prompt("1", "next");
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, ending === "completed" || ending === "user" ? 0 : 1);
-});
-test("real Recovery refuses to continue when background evidence arrives during cancellation", async t => {
-  const h = busySetup(t); await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id;
-  const recovery = h.manager["recovery"]; recovery["enabled"] = true; recovery["base"] = 0;
-  h.client.cancel = async () => {
-    h.update(id, tool("late-launch"));
-    h.prompts[0]!.resolve({ stopReason: "cancelled" });
-  };
-  recovery.stall("1", id);
-  await until(() => h.events.some(e => e.kind === "notice" && e.code === "stallAborted"));
-  assert.equal(h.prompts.length, 1);
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 1);
-  await h.manager.prompt("1", "next");
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 1);
-});
-test("Recovery cancellation stays unsafe even after user invalidates the recovery chain", async t => {
-  const h = busySetup(t); await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
-  h.client.cancel = async () => {};
-  const cancelled = h.manager["cancelRuntime"]("1", r, "recovery");
-  h.update(id, tool("late-launch"));
-  h.manager.userInput("1");
-  h.prompts[0]!.resolve({ stopReason: "cancelled" }); await cancelled;
-  await h.manager.prompt("1", "next"); assert.equal(h.manager["backgroundTasks"].get(id)?.size, 1);
+  assert.equal(h.agy.tasks.get(id)?.size, ending === "completed" || ending === "user" ? 0 : 1);
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: persistent tasks block hibernation until terminal exit`, async t => {
   const h = busySetup(t, kind), tick = idleClock(h.manager);
@@ -254,11 +228,11 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: persistent tasks block
     h.update(id, { sessionUpdate: "tool_call_update", toolCallId: "daemon", status: "completed", rawOutput: { exit_code: 0 } });
     await tick(5); assert.equal(h.manager.snapshot("1").loaded, false);
   }
-  assert.equal(h.manager["backgroundTasks"].size, 0);
+  assert.equal(h.agy.tasks.size, 0);
 });
 for (const operation of ["new", "resume", "delete", "disconnect", "global-disconnect", "hibernate", "dispose"] as const) test(`background guards cleaned on ${operation}`, async t => {
   const h = busySetup(t); await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id;
-  h.update(id, tool("bg")); await settle(h); assert.equal(h.manager["backgroundTasks"].get(id)?.size, 1);
+  h.update(id, tool("bg")); await settle(h); assert.equal(h.agy.tasks.get(id)?.size, 1);
   if (operation === "new") await h.manager.newSession("1");
   else if (operation === "resume") await h.manager.resumeSession("1", { sessionId: "different", cwd: h.cwd });
   else if (operation === "delete") await h.manager.deleteChat("1");
@@ -266,6 +240,6 @@ for (const operation of ["new", "resume", "delete", "disconnect", "global-discon
   else if (operation === "global-disconnect") h.disconnect();
   else if (operation === "hibernate") await idleClock(h.manager)();
   else await h.manager.dispose();
-  assert.equal(h.manager["backgroundTasks"].has(id), false);
-  h.update(id, tool("late")); assert.equal(h.manager["backgroundTasks"].has(id), false);
+  assert.equal(h.agy.tasks.has(id), false);
+  h.update(id, tool("late")); assert.equal(h.agy.tasks.has(id), false);
 });

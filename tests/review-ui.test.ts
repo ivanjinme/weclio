@@ -54,7 +54,7 @@ test("review during a running turn leaves guarded recovery intact", async t => {
   await h.message("silent-hold"); const turn = h.manager.snapshot("1").turn!, watch = h.manager["watch"], entry = watch["entries"].get(turn.sessionId)!;
   const state = readFileSync(h.stateFile), activity = entry.activity, sent = h.sent.length;
   await h.message("/review"); await h.message("/review list");
-  assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); assert.equal(h.manager.snapshot("1").turn, turn);
+  assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(h.manager.snapshot("1").turn, turn);
   assert.equal(h.sent.length, sent); assert.deepEqual(readFileSync(h.stateFile), state);
 });
 for (const locale of ["en", "zh"] as const) for (const decision of ["approve", "reject"] as const) test(`review one-shot full-digest binding, wrong chat/topic/message isolation: ${locale} ${decision}`, async t => {
@@ -452,7 +452,7 @@ test("reviewShowActions (256 cap), reviewMenus (128 cap), empty list clearing, T
   const runningBtn = viewButton(h).callback_data, runningMsgId = h.lastId();
   const stateBefore = readFileSync(h.stateFile), activity = entry.activity, sentBefore = h.sent.length;
   await h.callback(runningBtn, runningMsgId, 1, undefined, 600);
-  assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false);
+  assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false);
   assert.equal(h.manager.snapshot("1:600").turn, turn);
   assert.equal(h.sent.length, sentBefore); assert.deepEqual(readFileSync(h.stateFile), stateBefore);
 
@@ -624,7 +624,7 @@ for (const mode of ["queued", "running"] as const) test(`batch callbacks do not 
   await h.callback(c.reject, c.messageId);
   assert.deepEqual(readFileSync(h.stateFile), state); assert.equal(h.sent.length, sent); assert.equal(h.launches(), launches);
   assert.equal(h.manager.snapshot("1").turn, turn);
-  if (entry) { assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); }
+  if (entry) { assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); }
 });
 
 for (const locale of ["zh", "en"] as const) test(`list cannot approve batches; detail handles conflict and uncertain write: ${locale}`, async t => {

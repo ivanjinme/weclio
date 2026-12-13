@@ -1,3 +1,4 @@
+import { agyFixture } from "./agy-fixture.js";
 import type { TestContext } from "node:test";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -33,12 +34,13 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
     onSessionUpdate: f => { updates.push(f); return () => {}; }, onPermissionRequest: f => { requests.push(f); return () => {}; },
     onElicitationRequest: () => () => {}, onDisconnect: f => { disconnects.push(f); return () => {}; }, forceReset: async () => {}, dispose: async () => {},
   };
+  const agy = agyFixture(client);
   const store = new StateStore(stateFile);
   const manager = new SessionManager(client, store, { defaultCwd: cwd, allowedCwdRoots: [root], stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0 });
   manager.onEvent(e => events.push(e));
   const alive = setInterval(() => {}, 1000);
   t.after(async () => { await manager.dispose(); clearInterval(alive); });
-  return { manager, client, store, cwd, root, stateFile, events, prompts, closed, cancelled, compacts, steers, sessions, permissions,
+  return { manager, client, agy, store, cwd, root, stateFile, events, prompts, closed, cancelled, compacts, steers, sessions, permissions,
     update: (id: string, u: SessionUpdate) => updates.forEach(f => f(id, u)),
     permission: (r: PermissionRequest) => requests.forEach(f => f(r)),
     disconnect: (id?: string, reason = "test") => disconnects.forEach(f => f(reason, id)) };

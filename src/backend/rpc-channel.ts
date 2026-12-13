@@ -1,4 +1,4 @@
-import type { AcpCallOptions, SessionUpdate, PermissionRequest, ElicitationRequest, RpcId } from "./types.js";
+import type { BackendNotice, AcpCallOptions, SessionUpdate, PermissionRequest, ElicitationRequest, RpcId } from "./types.js";
 import { CONSECUTIVE_DENY_LIMIT } from "./permission-policy.js";
 import { DeliveryError } from "./stdio-process.js";
 
@@ -10,6 +10,8 @@ export class DenyCircuitBreaker {
 
 function listen<T>(set: Set<T>, fn: T) { set.add(fn); return () => { set.delete(fn); }; }
 export class BackendEvents {
+  protected notices = new Set<BackendNotice>();
+  onNotice(fn: BackendNotice) { return listen(this.notices, fn); }
   protected updates = new Set<(id: string, update: SessionUpdate) => void>();
   protected permissions = new Set<(req: PermissionRequest) => void>();
   protected questions = new Set<(req: ElicitationRequest) => void>();

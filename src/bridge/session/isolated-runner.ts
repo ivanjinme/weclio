@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { classifyExecutorFailureForBackend } from "../../backend/quirks.js";
 import {
   BackendRpcError, capabilitiesFor, sessionSchema,
   type AcpConfigOption, type AgentBackend, type NativeModel,
@@ -44,7 +43,7 @@ export interface IsolatedTaskResult {
 
 export interface IsolatedRun {
   active: boolean; lease: ClientLease; target: ExecutionTarget; chatKey?: string; bgTaskId?: string;
-  readOnly?: boolean; approvalMode?: string; consecutivePermissionDenies: number;
+  readOnly?: boolean; approvalMode?: string;
   guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean;
   text: string; maxOutputChars: number; textTruncated: boolean;
   abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void;
@@ -285,7 +284,7 @@ export class IsolatedRunner {
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
     const guardedCron = !side && caps.guardedApproval;
     const run: IsolatedRun = { active: true, lease, target, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
-      readOnly: side?.kind === "btw", approvalMode, consecutivePermissionDenies: 0, guard: new ToolLoopGuard(), hint: action => {
+      readOnly: side?.kind === "btw", approvalMode, guard: new ToolLoopGuard(), hint: action => {
       if (!sessionId || !run.active || !caps.steer) return;
       try {
         if (client.steer) void client.steer(sessionId, toolLoopHint(action), rpcOptions).then(result => {
@@ -413,13 +412,12 @@ export class IsolatedRunner {
           scheduledTaskReferences(options);
         check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const result = await client.prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, rpcOptions).promise;
+        const result = await client.prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, {
+          ...rpcOptions, onPermissionAbort: () => abort("cancelled"),
+        }).promise;
         check();
         if (result.stopReason === "cancelled") abort("cancelled");
-        else if (result.stopReason === "end_turn") {
-          const failure = classifyExecutorFailureForBackend(caps, run.text);
-          if (failure) { status = "error"; errorKind = failure; }
-        }
+
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.
     };
     options.signal?.addEventListener("abort", externalAbort, { once: true });

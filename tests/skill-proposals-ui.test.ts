@@ -85,7 +85,7 @@ test("skill list show tokens, topic-scoped #index, no mutation during guarded re
   await Promise.all([h.callback(show, id, 1, "first", 10), h.callback(show, id, 1, "replay", 10)]); assert.ok(last(h).includes(p.proposalId.slice(0, 8)));
   const afterShow = sends(h).length; await h.callback(show, id, 1, undefined, 10); assert.equal(sends(h).length, afterShow);
   await h.message("/skills show 1", 1, "private", 10); assert.ok(last(h).includes(p.proposalId.slice(0, 8)));
-  assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); assert.equal(h.manager.snapshot("1:10").turn, turn);
+  assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(h.manager.snapshot("1:10").turn, turn);
   assert.equal(h.sent.length, sent); assert.deepEqual(readFileSync(h.stateFile), state);
   await h.message("/skills reject " + p.proposalId, 1, "private", 10); assert.equal(last(h), text("en", "skillProposalRejected"));
   await h.message("/skills show " + p.proposalId, 1, "private", 10); assert.equal(buttons(h).length, 0); assert.ok(!last(h).includes("/skills approve"));

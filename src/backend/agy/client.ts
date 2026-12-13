@@ -2,7 +2,8 @@ import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
 import { readWandaVersion } from "../../version.js";
 import { z } from "zod";
-import { isRelayedToolUpdate } from "./quirks.js";
+import { AgySessions } from "./sessions.js";
+import type { RecoveryOptions } from "./recovery.js";
 import { normalizeSessionCwds } from "./session-cwd.js";
 import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
 import type { OwnedTransport } from "./transport.js";
@@ -28,9 +29,17 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   get pid(): number | undefined { return this.transport?.pid; }
   get connected(): boolean { return this.transport?.usable === true; }
   readonly providerControl: AgyProviders;
-  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend) {
+  readonly sessions: AgySessions;
+  hasBackgroundWork: AgySessions["hasBackgroundWork"];
+  reviewPermission: AgySessions["reviewPermission"];
+  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend, options: RecoveryOptions = {}) {
     super();
     this.providerControl = new AgyProviders(this, createApi);
+    this.sessions = new AgySessions(this, (...args) => {
+      for (const fn of this.notices) fn(...args);
+    }, options, id => this.cancelWire(id));
+    this.hasBackgroundWork = this.sessions.hasBackgroundWork;
+    this.reviewPermission = this.sessions.reviewPermission;
   }
   ensureConnected(): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("client_disposed"));
@@ -77,7 +86,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     try {
       if (frame.method === "session/update") {
         const params = z.object({ sessionId: z.string(), update: updateSchema }).parse(frame.params);
-        if (isRelayedToolUpdate(params.update)) return;
+        if (!this.sessions.update(params.sessionId, params.update)) return;
         for (const handler of this.updates) handler(params.sessionId, params.update);
       } else if (frame.method === "session/request_permission" && frame.id !== undefined) {
         const req = { ...permissionSchema.parse(frame.params), rpcId: frame.id };
@@ -87,7 +96,10 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
         const parsed = elicitationSchema.safeParse(frame.params);
         if (!parsed.success || !this.questions.size) {
           void this.respondElicitation(frame.id, { action: "decline" }).catch(() => {});
-        } else for (const handler of this.questions) handler({ ...parsed.data, rpcId: frame.id });
+        } else {
+          this.sessions.question(parsed.data.sessionId, frame.id);
+          for (const handler of this.questions) handler({ ...parsed.data, rpcId: frame.id });
+        }
       } else if (frame.method && frame.id !== undefined) {
         void this.transport?.send({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "Method not supported" } }).catch(() => {});
       } else if (!frame.method && frame.id !== undefined) {
@@ -109,32 +121,44 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
       throw new Error("session_mismatch");
     return sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId });
   }
-  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { await this.call("session/close", { sessionId }, options); }
+  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { this.sessions.clear(sessionId); await this.call("session/close", { sessionId }, options); }
   async listSessions(cwd?: string): Promise<SessionInfo[]> {
     return normalizeSessionCwds(z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions);
   }
   async setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]> {
+    if (configId === "mode") this.sessions.modeChanged(sessionId);
     return z.object({ configOptions: z.array(configOptionSchema) }).parse(
       await this.call("session/set_config_option", { sessionId, configId, value }, options)).configOptions;
   }
-  prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> } {
+  prompt(...args: Parameters<AgentBackend["prompt"]>) {
+    return this.sessions.prompt(this.sendPrompt.bind(this), ...args);
+  }
+  private sendPrompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> } {
     const prompt = typeof content === "string" ? [{ type: "text", text: content }] : content;
     const request = this.request("session/prompt", { sessionId, prompt }, { ...options, timeout: options?.timeoutMs ?? 0 });
     return { rpcId: request.rpcId, promise: request.promise.then(result => z.object({ stopReason: z.string(), usage: z.unknown().optional() }).parse(result)) };
   }
-  async cancel(sessionId: string): Promise<void> {
+  cancel(sessionId: string, user?: boolean) {
+    this.sessions.cancel(sessionId, user);
+    return this.cancelWire(sessionId);
+  }
+  private async cancelWire(sessionId: string): Promise<void> {
     if (!this.transport?.usable) throw new Error("backend_unavailable");
     await this.transport.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
   }
-  async respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void> {
+  async respondPermission(rpcId: RpcId, outcome: PermissionOutcome, sessionGrant?: boolean): Promise<void> {
     if (!this.transport?.usable) throw new Error("backend_unavailable");
-    await this.transport.send({ jsonrpc: "2.0", id: rpcId, result: { outcome } });
+    const trip = this.sessions.decision(rpcId, outcome, sessionGrant);
+    try { await this.transport.send({ jsonrpc: "2.0", id: rpcId, result: { outcome } }); }
+    finally { trip?.(); }
   }
   async respondElicitation(rpcId: RpcId, result: ElicitationResult): Promise<void> {
     if (!this.transport?.usable) throw new Error("backend_unavailable");
+    this.sessions.answered(rpcId);
     await this.transport.send({ jsonrpc: "2.0", id: rpcId, result });
   }
   forceReset(reason: string): Promise<void> {
+    this.sessions.clear();
     this.rpc.rejectAll("backend_reset");
     const old = this.transport;
     this.transport = undefined;

@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { setup, until } from "./helpers.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { Watch } from "../src/bridge/session/watch.js";
-import { continuationPrompt } from "../src/bridge/session/recovery.js";
+import { continuationPrompt } from "../src/backend/agy/recovery.js";
 
 const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt")
   .map(f => (f.params as { prompt: PromptContentBlock[] }).prompt.filter(b => b.type === "text").map(b => b.text).join("\n"));
@@ -50,7 +50,7 @@ test("Telegram actual auto-recovery skips delta and the next user turn receives 
   const h = setup(t, { sessionInstructions: true, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0 });
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
   await h.manager.prompt("1", "first"); await idle(h);
-  await h.manager.prompt("1", "silent-hold"); put(h); now += 1000; watch.tick();
+  await h.manager.prompt("1", "silent-hold"); put(h); h.client.sessions.turns.values().next().value!.recovery!.tick(now + 1100);
   await until(() => prompts(h).includes(continuationPrompt(1))); await idle(h);
   assert.equal(prompts(h)[2], continuationPrompt(1));
   await h.manager.prompt("1", "continue"); await idle(h); assert.match(prompts(h)[3]!, /added: demo/);

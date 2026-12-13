@@ -185,7 +185,7 @@ test("async parse failure falls back to the prepared table, not the original pip
   assert.equal(sends(h)[0]!.payload.parse_mode, undefined);
 });
 test("multi-step wakeup waits for tools, throttles typing and sends one complete segmented result", async t => {
-  const h = mockTelegram(t, {}, "normal", { asyncOutput: { ...fast, typingIntervalMs: 1000 }, stallRecoveryEnabled: true, stallTimeoutMs: 20 });
+  const h = mockTelegram(t, {}, "normal", { asyncOutput: { ...fast, typingIntervalMs: 1000 }, stallRecoveryEnabled: true, stallTimeoutMs: 1000 });
   await idle(h);
   await emitUpdate(h, thought("thinking")); await emitUpdate(h, message("stage one"));
   await emitUpdate(h, { ...tool("background", "running"), sessionUpdate: "tool_call" });
@@ -196,7 +196,7 @@ test("multi-step wakeup waits for tools, throttles typing and sends one complete
   await until(() => sends(h).length === 1);
   assert.equal(sends(h)[0]?.payload.text, "stage one\n\nstage two");
   assert.equal(h.manager["watch"]["entries"].size, 0);
-  assert.equal(h.manager["recovery"]["chains"].size, 0);
+  assert.equal(h.client.sessions.turns.size, 0);
   assert.equal(h.events.some(e => e.kind === "notice"), false);
 });
 for (const locale of ["en", "zh"] as const) test("async files use safe validation, strip directives and localize file-only summary: " + locale, async t => {
@@ -350,14 +350,13 @@ test("async activity does not suspend or rearm an existing Recovery backoff", as
   const h = setup(t, { asyncOutput: fast, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 60_000 });
   await h.manager.prompt("1", "silent-hold");
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
-  now += 1000; watch.tick(); await until(() => !h.manager.snapshot("1").turn);
-  const chains = h.manager["recovery"]["chains"], chain = chains.get("1"); assert.ok(chain?.timer);
-  const timer = chain.timer;
+  const chain = h.client.sessions.turns.values().next().value!.recovery!;
+  chain.tick(now + 1100); await until(() => !!chain["wake"]);
+  const timer = chain["wake"];
   await emitUpdate(h, tool("async-work", "running")); await emitUpdate(h, message("async result"));
   await emitUpdate(h, tool("async-work", "completed")); await emitUpdate(h, usage);
-  await until(() => asyncEvents(h).length === 1);
-  assert.equal(chains.get("1"), chain); assert.equal(chain.timer, timer);
-  assert.equal(watch["entries"].size, 0);
+  assert.equal(chain["wake"], timer);
+  assert.equal(watch["entries"].size, 1); // still the same logical prompt
   assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
 });
 test("async HTML parse fallback, typing failure and failed delivery do not poison the next output", async t => {

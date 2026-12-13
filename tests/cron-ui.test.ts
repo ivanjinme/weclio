@@ -236,7 +236,7 @@ test("fresh /cron and show do not write chat state, start ACP, flush inbound or 
   const snapshot = h.manager.snapshot("1"), turn = snapshot.turn!, watch = h.manager["watch"], entry = watch["entries"].get(turn.sessionId)!;
   const state = readFileSync(h.stateFile), activity = entry.activity, sent = h.sent.length;
   await h.message("/cron"); await h.message("/cron show daily");
-  assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); assert.equal(h.manager.snapshot("1").turn, turn);
+  assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(h.manager.snapshot("1").turn, turn);
   assert.equal(h.sent.length, sent); assert.deepEqual(readFileSync(h.stateFile), state);
 });
 for (const source of ["scheduled", "manual"] as const) test("scheduled Markdown/table/files retain scheduled origin: " + source, async t => {

@@ -1,3 +1,4 @@
+import { relayedSubagentToolCallId } from "./quirks.js";
 export const MAX_BACKGROUND_TOOL_IDS = 2048;
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -72,6 +73,13 @@ export class BackgroundTasks {
       if (this.tools.size <= MAX_BACKGROUND_TOOL_IDS) break;
       if (!this.pending.has(id)) this.tools.delete(id);
     }
+  }
+  update(update: Record<string, unknown>, turnId?: string) {
+    const id = update.toolCallId;
+    if (typeof id !== "string" || relayedSubagentToolCallId.test(id)) return;
+    const name = typeof update.name === "string" ? update.name
+      : typeof update.title === "string" && ["run_command", "invoke_subagent", "schedule"].includes(update.title) ? update.title : undefined;
+    this.observe(id, name, update, turnId, typeof update.kind === "string" ? update.kind : undefined);
   }
   observe(
     id: string,

@@ -51,7 +51,6 @@ export interface SessionLifecycleHost {
   clearQueue(chatKey: string, notify?: boolean): void;
   flushAndResetAsyncOutput(chatKey: string): void;
   resetAsyncOutput(chatKey: string): void;
-  deleteBackgroundTasks(sessionId: string): void;
   invalidateApprovals(chatKey: string, status: CardStatus): void;
   invalidateQuestions(chatKey: string, status: CardStatus): void;
   cancelRuntime(chatKey: string, r: Runtime): Promise<boolean>;
@@ -116,12 +115,11 @@ export class SessionLifecycle {
     // ID/options/metadata through r, even while replay awaits backend configuration.
     const candidate: Runtime = { ...r, state: { ...r.state }, options: structuredClone(r.options),
       contextUsage: r.contextUsage && { ...r.contextUsage }, availableCommands: new Map(r.availableCommands),
-      sessionAllowedPermissions: new Set(r.sessionAllowedPermissions), commandsWaiters: new Set() };
+      commandsWaiters: new Set() };
     // Explicit /resume never re-injects first-turn instructions; lazy wake-up preserves them.
     // Clear only the candidate so a failed resume retains the original retryable state.
     if (explicitResume) delete candidate.state.sessionInstructionsPending;
     this.host.resetAsyncOutput(chatKey);
-    if (r.state.activeSessionId) this.host.deleteBackgroundTasks(r.state.activeSessionId);
     r.loaded = false; this.host.adjustOpeningSessions(1);
     try {
       // Scoped modes must be in effect at thread creation, before preference replay.
@@ -178,7 +176,7 @@ export class SessionLifecycle {
     // Publish only session binding/metadata, not mutable turn/queue/input bookkeeping.
     const keys = ["state", "options", "version", "compactFlushPending", "idleMs", "lastSkillNudgeAt", "lastSkillNudgeSkill",
       "skillSnapshot", "skillSnapshotPending", "sessionEpoch", "instructionsInFlight", "contextWarnTier", "contextUsage",
-      "lastTurnUsage", "availableCommands", "commandsReady", "sessionAllowedPermissions", "consecutivePermissionDenies", "modeRevision"] as const;
+      "lastTurnUsage", "availableCommands", "commandsReady", "modeRevision"] as const;
     Object.assign(r, Object.fromEntries(keys.map(key => [key, candidate[key]])));
     r.loaded = true; r.idleMs = 0;
     for (const done of [...r.commandsWaiters]) done();
@@ -207,7 +205,6 @@ export class SessionLifecycle {
     r.loaded = false; // Ignore late updates while session/close is in flight.
     this.host.invalidateApprovals(chatKey, { code: "closed" });
     this.host.invalidateQuestions(chatKey, { code: "closed" });
-    if (r.state.activeSessionId) this.host.deleteBackgroundTasks(r.state.activeSessionId);
     if (!preserveBinding) this.host.clearMetadata(r);
     if (r.state.activeSessionId && wasLoaded) {
       // A missing close acknowledgement must not reset other topics on the shared transport.
@@ -339,8 +336,6 @@ export class SessionLifecycle {
       if (caps.guardedApproval) r.state.preferredModeBackend = caps.kind;
       else delete r.state.preferredModeBackend;
       r.modeRevision++;
-      r.sessionAllowedPermissions.clear();
-      r.consecutivePermissionDenies = 0;
       this.host.invalidateApprovals(chatKey, { code: "cancelled" });
     }
     this.host.save(chatKey, r);

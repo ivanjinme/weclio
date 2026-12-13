@@ -237,15 +237,15 @@ test("delete during native-command metadata wait cannot send a prompt", async t 
 for (const status of ["in_progress", "running", "pending"]) test("Recovery aborts at backoff expiry while background tool is " + status, async t => {
   const h = setup(t, { stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 200, asyncOutput: { maxBufferChars: 8 } });
   await h.manager.prompt("1", "silent-hold"); const watch = h.manager["watch"];
-  let now = Date.now(); watch["now"] = () => now; now += 1000; watch.tick();
-  await until(() => !h.manager.snapshot("1").turn);
+  let now = Date.now(); watch["now"] = () => now; const recovery = h.client.sessions.turns.values().next().value!.recovery!;
+  recovery.tick(now + 1100); await until(() => !!recovery["wake"]);
   const id = h.manager.snapshot("1").state.activeSessionId!;
   await emitUpdate(h, { sessionUpdate: "tool_call_update", toolCallId: "background", status });
   await emitUpdate(h, message("text exceeds maxBufferChars"));
   assert.equal(h.manager["asyncOutput"]["pending"].has("1"), false);
-  assert.equal(h.manager["asyncOutput"].hasActiveTools("1", id), true);
+  assert.equal(h.client.sessions.turns.get(id)!.active.has("background"), true);
   assert.equal(h.manager["asyncOutput"].hasActiveTools("1", "other"), false);
-  await until(() => h.manager["recovery"]["chains"].size === 0);
+  await until(() => h.client.sessions.turns.size === 0);
   assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
   assert.ok(h.events.some(e => e.kind === "notice" && e.code === "stallAborted"));
 });

@@ -192,7 +192,6 @@ const gates: Record<string, (h: H) => () => void> = {
   question: h => { h.manager["questions"].set("q", { token: "q", chatId: "1", sessionId: "s-1", text: "", selected: new Set(), seenCallbacks: new Set(), request: { rpcId: 1, sessionId: "s-1", mode: "form", message: "", requestedSchema: {} }, form: { kind: "text", field: "answer", minLength: 0, maxLength: 100 } }); return () => { h.manager["questions"].clear(); }; },
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },
-  recovery: h => { h.manager["recovery"]["chains"].set("1", { sessionId: "s-1", turnId: "t", attempts: 1, waitingCancel: false, continueAfterCancel: true }); return () => h.manager["recovery"].invalidate("1"); },
   instructions: h => { h.runtime().instructionsInFlight = Symbol(); return () => { h.runtime().instructionsInFlight = undefined; }; },
   queue: h => { h.manager["queues"].set("1", Promise.resolve()); return () => { h.manager["queues"].delete("1"); }; },
   switching: h => { h.manager["switching"] = Promise.resolve(true); return () => { h.manager["switching"] = undefined; }; },
@@ -220,17 +219,6 @@ test("background output and approval/question callbacks reset idle synchronously
   gates.approval!(h); const a = h.manager["approvals"].get("a")!; a.request.options.push({ optionId: "allow", name: "Allow", kind: "allow_once" });
   h.runtime().idleMs = 2000; await h.manager.approve("1", "a", 0); assert.equal(h.runtime().idleMs, 0);
   gates.question!(h); h.runtime().idleMs = 2000; await h.manager.answerQuestion("1", "q", "cancel"); assert.equal(h.runtime().idleMs, 0);
-});
-test("a genuine stall recovery backoff keeps the idle session awake until invalidated", async t => {
-  const h = harness(t, "agy", { stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 60_000 });
-  await h.manager.prompt("1", "hold");
-  const recovery = h.manager["recovery"];
-  assert.equal(recovery.isActive("1"), false);
-  recovery.stall("1", h.runtime().state.activeSessionId!); await drain();
-  assert.equal(recovery.isActive("1"), true); assert.equal(h.runtime().tracker.activeTurn, undefined);
-  await h.advance(10); assert.equal(h.closed.length, 0); assert.equal(h.runtime().idleMs, 0);
-  h.manager.userInput("1"); assert.equal(recovery.isActive("1"), false);
-  await h.advance(); assert.equal(h.closed.length, 1);
 });
 for (const race of ["unloaded", "missing-id"] as const) test(`hibernation rechecks ${race} after admission`, async t => {
   const h = harness(t); await h.manager.ensureSession("1"); await h.advance(2); h.tick();

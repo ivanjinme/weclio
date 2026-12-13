@@ -61,7 +61,7 @@ export interface Runtime {
   instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
-  sessionAllowedPermissions: Set<string>; consecutivePermissionDenies: number; modeRevision: number;
+  input?: AbortController; modeRevision: number;
 }
 
 export class StaleChatOperation extends Error {}

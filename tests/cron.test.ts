@@ -443,10 +443,10 @@ for (const stage of ["ensureConnected", "newSession"] as const) test("disconnect
 });
 test("isolated completion preserves active chat runtime, persisted state and recovery", async t => {
   const h = setup(t, { stallRecoveryEnabled: true, stallTimeoutMs: 60000 }); await h.manager.prompt("1", "silent-hold");
-  const state = fs.readFileSync(h.stateFile), runtime = h.manager["runtimes"].get("1"), recovery = h.manager["recovery"], events = h.events.length;
+  const state = fs.readFileSync(h.stateFile), runtime = h.manager["runtimes"].get("1"), recovery = h.client.sessions.turns, events = h.events.length;
   const result = await h.manager.runIsolatedTask({ id: "daily", name: "Daily", cwd: h.cwd, prompt: "check", source: "manual", mode: "full", timeoutSeconds: 30 });
   assert.equal(result.status, "ok"); assert.deepEqual(fs.readFileSync(h.stateFile), state); assert.equal(h.manager["runtimes"].get("1"), runtime);
-  assert.equal(h.manager["recovery"], recovery); assert.equal(h.events.length, events); assert.ok(h.manager.snapshot("1").turn);
+  assert.equal(h.client.sessions.turns, recovery); assert.equal(h.events.length, events); assert.ok(h.manager.snapshot("1").turn);
   assert.ok(h.sent.some(f => f.method === "session/close" && (f.params as { sessionId: string }).sessionId === result.sessionId));
 });
 

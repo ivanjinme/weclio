@@ -10,7 +10,6 @@ import {
 export interface TaskQueueHost {
   isStopping(): boolean;
   isSwitching(): boolean;
-  isRecoveryActive(chatKey: string): boolean;
   getRuntime(chatKey: string): Runtime | undefined;
   runtime(chatKey: string): Runtime;
   generation(chatKey: string): number;
@@ -37,7 +36,7 @@ export class SessionTaskQueue {
     this.host.resetIdle(chatKey);
     return this.host.guarded(chatKey, async gen => {
       const r = this.host.runtime(chatKey);
-      if (!r.tracker.activeTurn && !r.compactFlushPending && !this.host.isRecoveryActive(chatKey) && !r.taskQueue.length && !r.queuePaused) {
+      if (!r.tracker.activeTurn && !r.compactFlushPending && !r.taskQueue.length && !r.queuePaused) {
         await this.host.ensure(r, chatKey, gen); this.host.checkGeneration(chatKey, gen);
         this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, text);
         return { position: 0 };
@@ -76,7 +75,7 @@ export class SessionTaskQueue {
 
   schedule(chatKey: string, r: Runtime): void {
     const ready = () => !this.host.isStopping() && !this.host.isSwitching() && this.host.getRuntime(chatKey) === r &&
-      !r.tracker.activeTurn && !r.compactFlushPending && !this.host.isRecoveryActive(chatKey) && !r.queuePaused && !!r.taskQueue.length;
+      !r.tracker.activeTurn && !r.compactFlushPending && !r.queuePaused && !!r.taskQueue.length;
     if (r.queueDrain || !ready()) return;
     const token = Symbol(), gen = this.host.generation(chatKey); r.queueDrain = token;
     setImmediate(() => {

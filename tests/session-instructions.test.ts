@@ -13,7 +13,7 @@ import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import type { JsonRpcMessage, PromptContentBlock } from "../src/backend/types.js";
-import { continuationPrompt } from "../src/bridge/session/recovery.js";
+import { continuationPrompt } from "../src/backend/agy/recovery.js";
 import { applyMessageContext, extractMessageContext } from "../src/telegram/context.js";
 import { documentPrompt, t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import { safeLogs } from "../src/ops/service.js";

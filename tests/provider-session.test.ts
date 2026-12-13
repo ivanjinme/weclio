@@ -1,3 +1,4 @@
+import { agyFixture } from "./agy-fixture.js";
 import { AgyProviders } from "../src/backend/agy/providers.js";
 import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
@@ -49,6 +50,7 @@ class FakeClient implements AgentBackend {
   readonly sessions = new Map<string, AcpConfigOption[]>();
   ensured = 0; disposed = 0; brainConfigured = 0; autoAck = true; fixedId?: string;
   ensureGate?: Promise<void>; newGate?: Promise<void>;
+  readonly agy = agyFixture(this);
   constructor(readonly name: string, readonly api = false) {}
   configureBrain(): void { this.brainConfigured++; }
   async ensureConnected(): Promise<void> { assert.equal(this.disposed, 0, "disposed clients cannot restart"); this.ensured++; await this.ensureGate; }
@@ -135,7 +137,7 @@ for (const provider of ["subscription", "gemini_api"] as const) for (const fault
   client.chunk(client.last.sessionId, fault); await h.finish(client);
   const event = h.events.find(e => e.kind === "turn-end");
   assert.equal(event?.kind === "turn-end" && event.outcome, "failed");
-  assert.equal(event?.kind === "turn-end" && event.turn.failureKind, fault.includes("429") ? "rate_limited" : undefined);
+  assert.equal(event?.kind === "turn-end" && event.turn.failureKind, fault.includes("429") ? "rate_limited" : "unknown");
   assert.equal(h.manager.listQueue("1").paused, true);
   assert.equal(h.rateEvents().length, provider === "subscription" && fault.includes("429") ? 1 : 0);
   assert.equal(h.manager.canRetryLastFailed("1"), provider === "subscription" && fault.includes("429"));
@@ -145,12 +147,12 @@ test("provider switching clears persistent background guards, including collidin
   const id = h.subscription.last.sessionId;
   h.subscription.update(id, { sessionUpdate: "tool_call", toolCallId: "daemon", name: "run_command", rawInput: { IsDaemon: true }, status: "completed" });
   await h.finish();
-  assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
-  await h.manager.switchProvider("gemini_api"); assert.equal(h.manager["backgroundTasks"].size, 0);
+  assert.equal(h.subscription.agy.tasks.get(id)?.counts().transport, 1);
+  await h.manager.switchProvider("gemini_api"); assert.equal(h.subscription.agy.tasks.size, 0);
   h.api().fixedId = id; await h.manager.prompt("1", "next");
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.api().agy.tasks.get(id)?.size, 0);
   h.subscription.update(id, { sessionUpdate: "tool_call", toolCallId: "late", name: "invoke_subagent" });
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.api().agy.tasks.get(id)?.size, 0);
 });
 
 const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });

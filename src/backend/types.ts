@@ -27,7 +27,8 @@ export const sessionInfoSchema = z.object({
 export type SessionInfo = z.infer<typeof sessionInfoSchema>;
 export type PromptContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export interface ContextUsage { used: number; size: number }
-export interface PromptResult { stopReason: string; usage?: unknown }
+export type BackendNotice = (sessionId: string, code: import("../i18n.js").NoticeCode, values?: Record<string, number>) => void;
+export interface PromptResult { stopReason: string; interrupted?: boolean; usage?: unknown }
 export const elicitationSchema = z.object({
   sessionId: z.string(), mode: z.string(), message: z.string(), requestedSchema: z.unknown(),
 });
@@ -75,36 +76,33 @@ export interface BackendCapabilities {
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
   listSessionsScope: "cwd" | "all";
-  backgroundTaskTransport: boolean;
-  acpPermissionPolicy: boolean;
   autoApproveIsolatedAutoMode: boolean;
-  agyQuirks: boolean;
   guardedApproval: boolean;
 }
 export const AGY_CAPABILITIES = Object.freeze({
   kind: "agy", steer: true, usageQuery: "quota",
-  cancelResetScope: "transport", listSessionsScope: "cwd", backgroundTaskTransport: true,
-  acpPermissionPolicy: true, autoApproveIsolatedAutoMode: false, agyQuirks: true,
+  cancelResetScope: "transport", listSessionsScope: "cwd",
+  autoApproveIsolatedAutoMode: false,
   guardedApproval: false,
 } satisfies BackendCapabilities);
 export const PI_CAPABILITIES = Object.freeze({
   kind: "pi", steer: true, usageQuery: "session_stats",
-  cancelResetScope: "session", listSessionsScope: "all", backgroundTaskTransport: false,
-  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
+  cancelResetScope: "session", listSessionsScope: "all",
+  autoApproveIsolatedAutoMode: true,
   guardedApproval: false,
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
   kind: "codex", steer: true, usageQuery: "rate_limits",
-  cancelResetScope: "transport", listSessionsScope: "all", backgroundTaskTransport: false,
-  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
+  cancelResetScope: "transport", listSessionsScope: "all",
+  autoApproveIsolatedAutoMode: true,
   guardedApproval: true,
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
   kind: "claude", steer: false, usageQuery: "session_stats",
-  cancelResetScope: "session", listSessionsScope: "cwd", backgroundTaskTransport: false,
-  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
+  cancelResetScope: "session", listSessionsScope: "cwd",
+  autoApproveIsolatedAutoMode: true,
   guardedApproval: true,
 } satisfies BackendCapabilities);
 
@@ -127,6 +125,7 @@ export function authenticationRequired(text: string): boolean {
   return /\b(?:401|unauthenticated|unauthorized|authentication[ _-](?:required|error|failed)|invalid[ _-]api[ _-]key|not logged in|expired[ _-]token|token[ _-]expired)\b/i.test(text);
 }
 export class BackendRpcError extends Error {
+  interrupted = false;
   static from(code: number, message: string, data?: unknown): BackendRpcError {
     const text = errorText(message, data), kind = backendErrorKind(text);
     // Do not retain the remote message or data: either may contain user input or secrets.
@@ -148,6 +147,8 @@ export interface AcpCallOptions {
   onLateResult?: (result: unknown) => void; onSent?: () => void;
   /** Local safety circuit: notify before responding/interrupting, even if the transport fails. */
   onPermissionAbort?: () => void;
+  /** Superseding input invalidates autonomous follow-ups, not the in-flight reply. */
+  superseded?: AbortSignal;
 }
 export type SteerResult =
   | { status: "delivered"; disposition: "queued" | "handled" | "started"; rpcId?: RpcId; promise?: Promise<PromptResult> }
@@ -182,6 +183,11 @@ export interface ProviderControl {
   dispose(): Promise<void>;
 }
 export interface AgentBackend {
+  hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
+  onNotice?(handler: BackendNotice): () => void;
+  reviewPermission?(request: PermissionRequest, context: {
+    plan: boolean; background: boolean; relaxed: boolean; memory: boolean; knowledge: boolean;
+  }): { allow?: boolean; deny?: boolean; onceOnly?: boolean; sessionGrantKey?: string };
   readonly providerControl?: ProviderControl;
   readonly capabilities: BackendCapabilities;
   readonly pid?: number; readonly connected?: boolean;
@@ -199,8 +205,8 @@ export interface AgentBackend {
   compact?(sessionId: string, instructions?: string, options?: AcpCallOptions): Promise<CompactResult>;
   getRateLimits?(options?: AcpCallOptions): Promise<AccountRateLimits>;
   getSessionStats?(sessionId: string, options?: AcpCallOptions): Promise<SessionUsageStats>;
-  cancel(sessionId: string): Promise<void>;
-  respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void>;
+  cancel(sessionId: string, user?: boolean): Promise<void>;
+  respondPermission(rpcId: RpcId, outcome: PermissionOutcome, sessionGrant?: boolean): Promise<void>;
   onSessionUpdate(handler: (sessionId: string, update: SessionUpdate) => void): () => void;
   onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
   onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void;

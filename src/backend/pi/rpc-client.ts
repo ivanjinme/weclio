@@ -1,6 +1,6 @@
 import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
-import { RpcChannel, BackendEvents } from "../rpc-channel.js";
+import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { z } from "zod";
 import type { AcpConfigOption, ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
@@ -74,6 +74,7 @@ export function formatPiToolTitle(toolName: string, args: unknown): string {
 interface Turn {
   rpcId: number; promise: Promise<PromptResult>; resolve(result: PromptResult): void; reject(error: Error): void;
   failure?: BackendRpcError; retryFailure?: BackendRpcError; aborted?: boolean; usage?: unknown; cleanup(): void;
+  denies: DenyCircuitBreaker; onPermissionAbort?: () => void;
   buffered: boolean; updates: SessionUpdate[]; bytes: number;
 }
 interface ProcessSession {
@@ -384,7 +385,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     void promise.catch(() => {}); // A started steer can settle before its acknowledgement is consumed.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abort = () => { reject(new Error("rpc_aborted")); void this.cancel(p.sessionId!).catch(() => {}); };
-    const turn: Turn = { rpcId, promise, resolve, reject, buffered, updates: [], bytes: 0,
+    const turn: Turn = { denies: new DenyCircuitBreaker(), onPermissionAbort: options.onPermissionAbort, rpcId, promise, resolve, reject, buffered, updates: [], bytes: 0,
       cleanup: () => { clearTimeout(timer); options.signal?.removeEventListener("abort", abort); } };
     p.turn = turn; options.signal?.addEventListener("abort", abort, { once: true });
     if (options.timeoutMs && options.timeoutMs > 0) {
@@ -457,6 +458,9 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     this.uiRequests.delete(id); clearTimeout(pending.timer);
     const result = outcome.outcome === "selected" && pending.dialog.choices.includes(outcome.optionId)
       ? { value: outcome.optionId } : { cancelled: true };
+    const turn = pending.process.turn;
+    if (turn && result.value === "deny" && turn.denies.deny()) turn.onPermissionAbort?.();
+    else if (result.value && result.value !== "deny") turn?.denies.reset();
     await pending.process.proc.send({ type: "extension_ui_response", id, ...result });
   }
   async respondElicitation(id: RpcId, result: ElicitationResult): Promise<void> {

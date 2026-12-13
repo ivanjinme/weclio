@@ -7,7 +7,7 @@ import { AgyBackend } from "../src/backend/agy/client.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
-import type { RecoveryOptions } from "../src/bridge/session/recovery.js";
+import type { RecoveryOptions } from "../src/backend/agy/recovery.js";
 import type { JsonRpcMessage } from "../src/backend/types.js";
 import type { PermissionPolicy } from "../src/backend/permission-policy.js";
 export const fixture = fileURLToPath(new URL("./fixture-acp.mjs", import.meta.url));
@@ -52,7 +52,7 @@ export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; 
     transport.send = frame => { sent.push(frame); return send(frame); };
     transport.onMessage(frame => received.push(frame));
     return transport;
-  }, 2000);
+  }, 2000, undefined, options);
   const store = new StateStore(stateFile);
   // fixture-acp.mjs relies on exact magic words such as "hold", "silent-hold" and "permission".
   const config = { geminiFallbackApiKey: options.geminiFallbackApiKey, knowledgeRoot, knowledgeSkills: options.knowledgeSkills, skillNudgeMinTools: options.skillNudgeMinTools, historyArchiveEnabled: options.historyArchiveEnabled, mcpEnabled: options.mcpEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,

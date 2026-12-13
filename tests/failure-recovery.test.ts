@@ -117,14 +117,14 @@ test("lifecycle, user, loop and permission stops are not upstream failures", asy
 });
 
 for (const mode of ["recovery-error", "recovery-no-progress"]) test(`automatic recovery never offers manual replay: ${mode}`, async t => {
-  const h = setup(t, { mode, stallRecoveryEnabled: true, stallMaxRetries: 1, stallBackoffBaseMs: 0 });
+  const h = setup(t, { mode, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallMaxRetries: 1, stallBackoffBaseMs: 0 });
   await h.manager.prompt("1", "silent-hold");
   const id = h.manager.snapshot("1").turn!.sessionId;
-  h.manager["recovery"].stall("1", id);
-  await until(() => h.events.filter(e => e.kind === "turn-start").length === 2);
-  if (mode === "recovery-no-progress") h.manager["recovery"].stall("1", id);
-  await until(() => ends(h).length === 2);
-  assert.equal(ends(h)[0]!.turn.cancelSource, "recovery"); assert.ok(ends(h).every(e => !e.retryOffer));
+  h.client.sessions.turns.get(id)!.recovery!.tick(Date.now() + 1100);
+  await until(() => h.sent.filter(e => e.method === "session/prompt").length === 2);
+  if (mode === "recovery-no-progress") h.client.sessions.turns.get(id)!.recovery!.tick(Date.now() + 1100);
+  await until(() => ends(h).length === 1);
+  assert.equal(ends(h)[0]!.turn.cancelSource, "lifecycle"); assert.ok(ends(h).every(e => !e.retryOffer));
 });
 
 test("steer, memory consolidation, native commands, compact, auth reset and synchronous startup errors release snapshots", async t => {

@@ -341,7 +341,7 @@ test("resend/discard local controls do not flush input, write chat state or dist
   await h.message("/cron show daily"); const show = card(h);
   const discard = show.keyboard.inline_keyboard.flat().find(b => b.callback_data.startsWith("cr:d:"))!;
   await h.callback(discard.callback_data, show.id);
-  assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); assert.equal(h.manager.snapshot("1").turn, turn);
+  assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(h.manager.snapshot("1").turn, turn);
   assert.equal(h.sent.length, sent); assert.deepEqual(fs.readFileSync(h.stateFile), state);
 });
 

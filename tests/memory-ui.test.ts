@@ -274,13 +274,13 @@ test("memory/history queries and invalid callbacks preserve guarded recovery and
   now += 900;
   for (const command of ["/memory", "/history", "/history keyword", "/history /[/"]) {
     await h.message(command);
-    assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false);
+    assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false);
     assert.equal(h.manager.snapshot("1").turn, turn);
   }
   await h.callback("mem:deadbeef", 123);
-  assert.equal(entry.recoverySuspended, false); assert.equal(entry.activity, activity);
-  now += 100; watch.tick(); assert.equal(turn.canceling, true);
-  await until(() => h.events.filter(e => e.kind === "turn-end").length === 2);
+  assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(entry.activity, activity);
+  h.client.sessions.turns.get(turn.sessionId)!.recovery!.tick(Date.now() + 1100); assert.ok(h.sent.some(f => f.method === "session/cancel"));
+  await until(() => h.events.filter(e => e.kind === "turn-end").length === 1);
 });
 
 test("read-only commands do not flush a queued user message", async t => {
@@ -351,7 +351,7 @@ test("busy action waits without consuming token or invalidating recovery", async
   const entry = h.manager["watch"]["entries"].get(turn.sessionId)!, activity = entry.activity;
   await h.callback(data, id);
   assert.equal(answers(h).at(-1)?.payload.text, text("zh", "memoryBusy"));
-  assert.equal(entry.recoverySuspended, false); assert.equal(entry.activity, activity); assert.equal(prompts(h).length, 1);
+  assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(entry.activity, activity); assert.equal(prompts(h).length, 1);
   await h.message("/cancel"); await until(() => !h.manager.snapshot("1").turn);
   await h.callback(data, id); assert.equal(prompts(h).length, 2);
 });

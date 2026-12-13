@@ -328,10 +328,10 @@ test("/send during a running turn preserves its silence deadline and automatic c
   await h.message("silent-hold");
   const turn = h.manager.snapshot("1").turn!, entry = watch["entries"].get(turn.sessionId)!, activity = entry.activity;
   now += 900; await h.message("/send file.txt"); await h.message("/send missing.txt"); await h.message("/send");
-  assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false); assert.equal(h.manager.snapshot("1").turn, turn);
-  assert.equal(mediaCalls(h).length, 1); now += 100; watch.tick(); assert.equal(turn.canceling, true);
-  await until(() => h.events.filter(e => e.kind === "turn-end").length === 2);
-  assert.deepEqual(h.events.filter(e => e.kind === "turn-end").map(e => e.outcome), ["cancelled", "completed"]);
+  assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(h.manager.snapshot("1").turn, turn);
+  assert.equal(mediaCalls(h).length, 1); h.client.sessions.turns.get(turn.sessionId)!.recovery!.tick(Date.now() + 1100); assert.ok(h.sent.some(f => f.method === "session/cancel"));
+  await until(() => h.events.filter(e => e.kind === "turn-end").length === 1);
+  assert.deepEqual(h.events.filter(e => e.kind === "turn-end").map(e => e.outcome), ["completed"]);
 });
 test("unauthorized and non-private /send is ignored before reading files or contacting ACP/Telegram", async t => {
   const h = mockTelegram(t), prepare = t.mock.method(h.manager, "prepareOutboundFile");

@@ -47,7 +47,7 @@ test("audit segments long untrusted findings safely and does not invalidate guar
     findings: Array.from({ length: 150 }, (_, i) => ({ code: "broken_reference" as const, severity: "warning" as const, skill: "skill-" + i, path: "references/<unsafe>.md" })) }) }, "stall-recovery", { stallRecoveryEnabled: true, stallTimeoutMs: 60_000, languageCode: "en" });
   await h.manager.prompt("1", "silent-hold");
   const turn = h.manager.snapshot("1").turn, before = readFileSync(h.stateFile), sent = h.sent.length;
-  const invalidate = t.mock.method(h.manager["recovery"], "invalidate"); const start = h.calls.length;
+  const invalidate = t.mock.method(h.manager, "userInput"); const start = h.calls.length;
   await h.message("/skills audit");
   assert.equal(invalidate.mock.callCount(), 0); assert.equal(h.sent.length, sent); assert.equal(h.manager.snapshot("1").turn, turn);
   assert.deepEqual(readFileSync(h.stateFile), before);
