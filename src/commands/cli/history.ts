@@ -15,7 +15,7 @@ export async function runHistoryCommand(args: string[], ctx: CliContext, help: b
       if (force) rest.splice(rest.indexOf("--rebuild"), 1);
       if (rest.length && (rest.length !== 2 || rest[0] !== "--env-file" || !rest[1] || rest[1].startsWith("--"))) throw new Error();
       const { options } = loadCliBrainConfig(ctx, rest[1]);
-      const { syncHistoryIndex } = await import("../../bridge/memory/history-index.js");
+      const { syncHistoryIndex } = await import("../../bridge/memory/history-db.js");
       if (!syncHistoryIndex(options, force)) throw new Error();
       ctx.stdout("History index updated.");
       return 0;

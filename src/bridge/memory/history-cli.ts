@@ -1,8 +1,8 @@
 import { z } from "zod";
-import type { HistoryEntry } from "./history-archive.js";
+import type { HistoryEntry } from "./history-db.js";
 import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
 
-export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
+export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --chat-key KEY --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
 
 const appendInputSchema = z.object({
   role: z.enum(["user", "assistant"]),
@@ -55,7 +55,7 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
   if (!["search", "scroll", "sessions"].includes(mode ?? "")) throw new Error("invalid_arguments");
   const input: HistoryQuery = {}, positional: string[] = [], seen = new Set<string>();
   let json = false, envFile: string | undefined;
-  const keys = { "--query": "query", "--session-id": "sessionId", "--anchor": "anchor", "--window": "window",
+  const keys = { "--chat-key": "chatKey", "--query": "query", "--session-id": "sessionId", "--anchor": "anchor", "--window": "window",
     "--limit": "limit", "--after": "after", "--before": "before", "--exclude-session-id": "excludeSessionId" } as const;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;

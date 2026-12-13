@@ -3,7 +3,6 @@ import type { loadLongTermMemory } from "../bridge/memory/memory.js";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import type { ReviewService } from "../bridge/review/review.js";
 import type { SkillProposalService } from "../bridge/skills/proposals.js";
-import type { searchHistory } from "../bridge/memory/history.js";
 import type { knowledgeCapture } from "../bridge/knowledge/capture.js";
 import type { auditBotSkills } from "../bridge/skills/audit.js";
 import type { readSkillUsage } from "../bridge/skills/usage.js";
@@ -19,7 +18,6 @@ export interface BotServices {
   fetch?: typeof globalThis.fetch;
   queryUsage?: QuotaQuery;
   loadLongTermMemory?: typeof loadLongTermMemory;
-  searchHistory?: typeof searchHistory;
   knowledgeCapture?: typeof knowledgeCapture;
   cron?: CronScheduler;
   review?: ReviewService;

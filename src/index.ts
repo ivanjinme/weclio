@@ -9,7 +9,6 @@ import { createSessionClient } from "./backend/factory.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
 import { backendCli, checkTaskBackendVersion } from "./backend/registry.js";
 import { DEFAULT_BACKEND } from "./backend/types.js";
-import { startHistoryMaintenance } from "./bridge/memory/history-maintenance.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
 import { ReviewService } from "./bridge/review/review.js";
@@ -192,10 +191,7 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
       },
     },
   );
-  const stopMaintenance = startHistoryMaintenance({ defaultCwd: config.defaultCwd, allowedRoots: config.allowedCwdRoots,
-    stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled });
-  try { await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks); }
-  finally { await stopMaintenance(); }
+  await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks);
 }
 
 export interface BotLifecycleDeps {

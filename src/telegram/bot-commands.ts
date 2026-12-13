@@ -2,18 +2,17 @@ import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
 import { formatUsageResult, type UsageResult } from "./usage.js";
-import { searchHistory } from "../bridge/memory/history.js";
 import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
 import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js";
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
-import { formatHistoryCards } from "./history-ui.js";
+import { historyCards } from "./history-ui.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
 import { backendMessageKeys, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
-import { formatContextUsage, renderTables, splitText, telegramError, type telegramRetry as retryFn } from "./formatter.js";
+import { formatContextUsage, renderTables, splitText, sendFormatted, type telegramRetry as retryFn } from "./formatter.js";
 import { parseProviderArgument } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
@@ -111,27 +110,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("history", safe(async ctx => {
-    const rawQuery = argument(ctx);
-    const result = await (services.searchHistory ?? searchHistory)(manager.memoryOptions(), rawQuery);
-    if (result.kind !== "ok") { await reply(ctx, ct(ctx, result.kind === "usage" ? "historyUsage" : "historyInvalidRegex")); return; }
-    if (!result.matches.length) {
-      const parts = [ct(ctx, "historyEmpty"), ...(result.budgetReached ? [ct(ctx, "historyBudget")] : [])];
-      await reply(ctx, parts.join("\n\n"));
-      return;
-    }
-    const chunks = formatHistoryCards(rawQuery, result, (code, params) => ct(ctx, code, params));
-    for (const chunk of chunks) {
-      try {
-        await telegramRetry(() => sendText(key(ctx), chunk.html, { parse_mode: "HTML" }));
-      } catch (error) {
-        const e = telegramError(error);
-        if (e.error_code === 400 && /parse entities|entity|unsupported start tag/i.test(e.description ?? "")) {
-          await telegramRetry(() => sendText(key(ctx), chunk.plain));
-        } else {
-          throw error;
-        }
-      }
-    }
+    for (const chunk of historyCards(manager.memoryOptions(), argument(ctx), (code, params) => ct(ctx, code, params)))
+      await sendFormatted(chunk, (body, mode) => sendText(key(ctx), body, mode ? { parse_mode: mode } : undefined));
   }));
 
   bot.command("note", safe(async ctx => {
