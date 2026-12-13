@@ -1,3 +1,4 @@
+import { memoryWrite } from "../src/bridge/memory/store.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -66,4 +67,24 @@ test("CLI defaults to list, rejects digests, approves or rejects by eight charac
   assert.equal(await cli("approve", p.proposalId), 0);
   assert.equal(await cli("reject-all"), 0);
   assert.equal(await cli("run"), 0);
+});
+
+test("a concurrent legal Memory write during the model call keeps cursor and queue unchanged", async t => {
+  const f = reviewFixture(t); f.archive([f.row("new")]);
+  const service = f.service(async () => {
+    assert.equal(memoryWrite(f.options, { op: "add", expectedVersion: "missing", text: "Changed" }).kind, "ok");
+    return { proposals: [f.candidate(["new"])] };
+  });
+  err(await service.run(), "conflict");
+  assert.deepEqual(ok(service.list()).proposals, []);
+  assert.equal(ok(await f.service().run()).consumed, 1);
+});
+test("same-target additions merge evidence and approve in a single batch", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a"), f.row("b")]);
+  const service = f.service(async () => ({ proposals: [f.candidate(["a"], "One\n"), f.candidate(["b"], "Two\n")] }));
+  const all = ok(await service.run()).proposals!;
+  assert.equal(all.length, 1); assert.equal(all[0]!.operation.op, "batch");
+  assert.deepEqual(all[0]!.sourceAnchors, ["a", "b"]);
+  ok(service.approve(all[0]!.proposalId));
+  assert.match(readFileSync(resolve(f.brain, "MEMORY.md"), "utf8"), /One\s+Two/);
 });

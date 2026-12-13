@@ -99,7 +99,7 @@ export class ReviewService {
 
   async run({ signal }: { signal?: AbortSignal } = {}): Promise<ReviewResult> {
     if (this.options.historyArchiveEnabled === false) return error("disabled");
-    let lock;
+    let lock, memoryLock;
     try {
       lock = acquireLock(resolve(this.dir, "review.lock"));
       const { state, store } = this.open(), today = this.now().toISOString().slice(0, 10);
@@ -151,6 +151,24 @@ export class ReviewService {
         if (!covered && changes.length < 8) changes.push({ operation: { op: "remove", oldText }, topic: topic || undefined,
           rationale: "Expired · until", uncertainty: "", sourceAnchors: [] });
       }
+      // Independent additions to one version must be approved as one atomic write.
+      const grouped = new Map<string, typeof changes>();
+      for (const change of changes) {
+        const key = change.topic ?? "";
+        const group = grouped.get(key) ?? [];
+        group.push(change); grouped.set(key, group);
+      }
+      for (const group of grouped.values()) {
+        const adds = group.filter(c => c.operation.op === "add");
+        if (adds.length < 2) continue;
+        const first = adds[0]!;
+        first.operation = { op: "batch", operations: adds.map(c => single.parse(c.operation)) };
+        first.sourceAnchors = [...new Set(adds.flatMap(c => c.sourceAnchors))];
+        for (const key of ["rationale", "uncertainty"] as const)
+          first[key] = [...new Set(adds.map(c => c[key]).filter(Boolean))].join("\n");
+        if (!candidate.safeParse(first).success) return error("invalid_response");
+        for (const other of adds.slice(1)) changes.splice(changes.indexOf(other), 1);
+      }
       for (const change of changes) {
         const target = targets.get(change.topic ?? "");
         if (!target) return error("invalid_target");
@@ -161,13 +179,20 @@ export class ReviewService {
         proposals.push({ ...change, proposalId, expectedVersion });
       }
       if (!events.length && !proposals.length) return { kind: "ok", noNew: true, proposals: [] };
+      // Do not hold the writer lock across model I/O. Revalidate the model's
+      // entire input snapshot (even a no-op response can consume history).
+      memoryLock = acquireLock(resolve(this.dir, "memory.lock"));
+      for (const [topic, original] of targets) {
+        const current = memoryRead(this.options, topic || undefined);
+        if (current.kind !== "ok" || current.version !== original.version) return error("conflict");
+      }
       state.lastReviewedTs = events.at(-1)?.ts ?? state.lastReviewedTs;
       state.pending.push(...proposals);
       lock.verify();
       if (store.write(state).uncertain) return error("state_invalid");
       return { kind: "ok", consumed: events.length, proposals, budgetReached: history.hasMore };
     } catch (e) { return failed(e); }
-    finally { lock?.release(); }
+    finally { memoryLock?.release(); lock?.release(); }
   }
 }
 
