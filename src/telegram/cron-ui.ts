@@ -95,7 +95,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       if (!job) lines.push(...(jobs.length ? jobs.map(entry) : [host.ct(ctx, "cronEmpty")]), host.ct(ctx, "cronUsage"));
       else {
         const args = job.preflight?.args?.map((v, i, a) => i && /--?\S*(token|password|secret|key|auth|cookie)/i.test(a[i - 1]!) ? "[redacted]" : v);
-        lines.push(entry(job), JSON.stringify({ ...job.definition, preflight: job.preflight && { ...job.preflight, args } },
+        lines.push(entry(job), JSON.stringify({ ...job.definition, preflight: job.preflight && { ...job.preflight, args, resolved: scheduler.preflightTarget(job.definition) } },
           (_, value) => typeof value === "string" ? redactDiagnostics(value) : value, 2));
         if (job.preflight) lines.push(host.ct(ctx, "cronPreflightApprovalHint"));
       }

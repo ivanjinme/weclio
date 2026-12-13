@@ -21,6 +21,7 @@ for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation an
   h.ui.setCronScheduler(scheduler); t.after(() => scheduler.stop());
   await h.message("/cron"); assert.match(last(h), /daily/);
   await h.message("/cron show daily", 1, "private", 10);
+  assert.match(last(h), /"resolved": "\/.*\/echo"/);
   assert.doesNotMatch(last(h), /private-value|[a-f0-9]{64}/);
   const a = cronCard(h); assert.match(a.token, /^ca:[a-f0-9]{16}$/);
   put("changed"); await h.callback(a.token, a.id, 1, undefined, 10);

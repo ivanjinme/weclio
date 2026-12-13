@@ -23,7 +23,7 @@ export function validatePreflightCommand(command: string, cwd: string, roots: st
   const fail = (): never => { throw new Error("invalid_preflight_command"); };
   if (!command.trim() || /[\x00-\x1f\x7f]/.test(command)) fail();
   const local = resolve(cwd, command);
-  const usePath = !command.includes("/") && !optionalStat(local);
+  const usePath = !command.includes("/");
   const path = usePath ? (process.env.PATH ?? "").split(delimiter).filter(p => isAbsolute(p))
     .map(p => resolve(p, command)).find(p => optionalStat(p)?.isFile() || optionalStat(p)?.isSymbolicLink()) ?? fail() : local;
   const real = canonicalPath(path), states = protectedStatePaths(stateFile);

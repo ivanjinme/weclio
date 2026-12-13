@@ -8,7 +8,7 @@ import { extractOutboundFiles } from "../outbound-files.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/isolated-runner.js";
 import { jobHash, schedules, type CronJob } from "./definition.js";
 import { matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./expr.js";
-import { runCronPreflight } from "./preflight.js";
+import { runCronPreflight, validatePreflightCommand } from "./preflight.js";
 import { CronState, modelSchema, type CronJobState, type CronModel, type CronRunStatus } from "./state.js";
 
 export type { CronJob };
@@ -71,6 +71,11 @@ export class CronScheduler {
   }
   private interval(job: CronJob, state: CronJobState) {
     return (state.lastRunAt ? Date.parse(state.lastRunAt) : this.started) + job.everyMinutes! * minute;
+  }
+  preflightTarget(job: CronJob) {
+    if (!job.preflight) return;
+    try { return validatePreflightCommand(job.preflight.command, job.cwd, this.config.allowedCwdRoots, this.config.stateFile); }
+    catch { return; }
   }
   listJobs() {
     const { jobs, state, hash } = this.definitions(), now = this.now();

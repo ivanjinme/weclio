@@ -17,7 +17,7 @@ function fixture(t: TestContext) {
   mkdirSync(cwd); mkdirSync(resolve(root, "state"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const options: CronPreflightOptions = {
-    config: { command: "check.mjs", timeoutSeconds: 5, noAgent: true },
+    config: { command: "./check.mjs", timeoutSeconds: 5, noAgent: true },
     jobId: "daily", cwd, allowedRoots: [root], stateFile: resolve(root, "state/state.json"),
     source: "scheduled", time: "2026-06-03T01:02:03Z",
   };
@@ -58,7 +58,7 @@ test("sensitive ancestors and protected state aliases are rejected under both pa
   const h = fixture(t);
   for (const name of [".ssh/x.mjs", ".env/x.mjs", ".npmrc/x.mjs", ".config/gcloud/x.mjs", "secret.key/x.mjs"]) {
     h.script("", name);
-    assert.throws(() => validatePreflightCommand(name, h.cwd, [h.root], h.options.stateFile));
+    assert.throws(() => validatePreflightCommand(name.includes("/") ? name : "./" + name, h.cwd, [h.root], h.options.stateFile));
   }
   symlinkSync(resolve(h.cwd, ".ssh"), resolve(h.cwd, "innocent"));
   assert.throws(() => validatePreflightCommand("innocent/x.mjs", h.cwd, [h.root], h.options.stateFile));
@@ -81,10 +81,10 @@ test("symlink commands, hardlinks, directories, and non-executable non-JS files 
   mkdirSync(resolve(h.cwd, "directory.mjs"));
   h.script("", "check.sh"); h.script("", "check.cjs");
   for (const name of ["link.mjs", "broken.mjs", "directory.mjs", "check.sh", "check.cjs"]) {
-    assert.throws(() => validatePreflightCommand(name, h.cwd, [h.root], h.options.stateFile));
+    assert.throws(() => validatePreflightCommand(name.includes("/") ? name : "./" + name, h.cwd, [h.root], h.options.stateFile));
   }
   linkSync(file, resolve(h.cwd, "hard.mjs"));
-  for (const name of ["check.mjs", "hard.mjs"]) assert.throws(() => validatePreflightCommand(name, h.cwd, [h.root], h.options.stateFile));
+  for (const name of ["check.mjs", "hard.mjs"]) assert.throws(() => validatePreflightCommand(name.includes("/") ? name : "./" + name, h.cwd, [h.root], h.options.stateFile));
 });
 
 test("a replaced cwd cannot redirect an approved absolute script outside its workspace or into state", async t => {
@@ -108,20 +108,24 @@ test("non-executable .js/.mjs use Node; executable files spawn directly without 
   for (const name of ["check.js", "check.mjs"]) {
     h.script("console.log(process.argv.slice(2).join('|'))", name);
     const args = ["$(touch leaked)", "a; touch leaked", "two words", "--literal"];
-    assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: name, args } }),
+    assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: "./" + name, args } }),
       { outcome: "ok", text: args.join("|") });
     assert.equal(existsSync(resolve(h.cwd, "leaked")), false);
   }
   if (process.platform !== "win32") {
     for (const name of ["check.sh", "executable.mjs", "literal; command.sh"]) {
       h.script("#!/bin/sh\nprintf direct", name, 0o700);
-      assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: name } }), { outcome: "ok", text: "direct" });
+      assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: "./" + name } }), { outcome: "ok", text: "direct" });
     }
   }
 });
 
 test("bare PATH command, literal arguments and no inherited secrets", async t => {
-  const { options } = fixture(t);
+  const { options, script } = fixture(t);
+  const target = () => validatePreflightCommand("node", options.cwd, options.allowedRoots, options.stateFile);
+  const before = target(); script("#!/bin/sh\necho hijacked", "node", 0o700);
+  assert.equal(target(), before);
+  assert.notEqual(validatePreflightCommand("./node", options.cwd, options.allowedRoots, options.stateFile), before);
   const result = await runCronPreflight({ ...options, config: { ...options.config, command: "node",
     args: ["-e", "console.log(JSON.stringify([process.argv[1],process.env.WANDA_CRON_JOB_ID,process.env.TELEGRAM_BOT_TOKEN]))", "$(echo bad)"] } });
   assert.deepEqual(result, { outcome: "ok", text: '["$(echo bad)","daily",null]' });
@@ -165,7 +169,7 @@ test("validation/spawn/signalled exits return only closed errors, never raw erro
   assert.deepEqual(await runCronPreflight({ ...h.options, cwd: resolve(h.root, "missing"), config: { ...h.options.config, command: resolve(h.cwd, "check.mjs") } }), error);
   if (process.platform !== "win32") {
     h.script("#!/definitely/not/an/interpreter\n", "bad.sh", 0o700);
-    assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: "bad.sh" } }), error);
+    assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: "./bad.sh" } }), error);
     assert.deepEqual(await h.run("process.kill(process.pid, 'SIGKILL')"), error);
   }
   assert.deepEqual(await h.run("console.error('private stderr'); console.log('private stdout'); process.exitCode=3"), { ...error, errorCode: 3, stderr: "private stderr" });

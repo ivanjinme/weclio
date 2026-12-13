@@ -60,7 +60,7 @@ test("only latest 30 broadcasts, chat scoped; persisted overrides apply across j
 
 for (const noAgent of [true, false]) test("preflight routes raw output: noAgent=" + noAgent, async t => {
   const sent: string[] = [];
-  const h = fixture(t, async (_, r) => { sent.push(r.text); return "ok"; }, { preflight: { command: "check.mjs", noAgent } });
+  const h = fixture(t, async (_, r) => { sent.push(r.text); return "ok"; }, { preflight: { command: "./check.mjs", noAgent } });
   const file = resolve(h.cwd, "check.mjs");
   writeFileSync(file, "console.log('output')"); await h.tick(0);
   assert.deepEqual(sent, [noAgent ? "output" : "answer"]);
@@ -92,7 +92,7 @@ test("legacy state keeps completed times but requires new consent, and drops obs
 
 test("preflight timeout retains the timeout kind and redacted diagnostics", async t => {
   let sent: IsolatedTaskResult | undefined;
-  const h = fixture(t, async (_, result) => { sent = result; return "ok"; }, { preflight: { command: "slow.mjs", timeoutSeconds: 1 } });
+  const h = fixture(t, async (_, result) => { sent = result; return "ok"; }, { preflight: { command: "./slow.mjs", timeoutSeconds: 1 } });
   writeFileSync(resolve(h.cwd, "slow.mjs"), "console.error('token=private-value slow'); setInterval(()=>{}, 1000)");
   await h.tick(0); assert.equal(sent?.errorKind, "timeout");
   assert.match(sent.text, /slow/); assert.doesNotMatch(sent.text, /private-value/);
