@@ -367,3 +367,30 @@ test("Claude /usage reads existing session only, contextualizes estimated cost a
   assert.match(last(), /Weekly: 46.5%/); assert.match(last(), /120 \/ 1000/); assert.match(last(), /Estimated session cost/);
   assert.doesNotMatch(last(), /Messages:|undefined/);
 });
+
+test("v2.2 receipt upgrade: discover only verified private owners, resume after idle close and restart", async t => {
+  const h = setup(t), dir = h.brain.stateFile + ".claude-sessions";
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(h.file("x")), { recursive: true });
+  const receipt = (kind: string) => {
+    const id = randomUUID(), file = h.file(id);
+    writeFileSync(file, JSON.stringify({ type: "user", sessionId: id, cwd: h.cwd }) + "\n");
+    const stat = statSync(file);
+    const row = { id, cwd: h.cwd, sent: kind !== "unsent", identity: kind === "replaced" ? "0:1" : stat.dev + ":" + stat.ino };
+    if (kind !== "foreign") writeFileSync(resolve(dir, kind === "wrong-id" ? randomUUID() : id), JSON.stringify(row), { mode: kind === "public" ? 0o644 : 0o600 });
+    return id;
+  };
+  const id = receipt("valid"), bad = ["foreign", "unsent", "replaced", "public", "wrong-id"].map(receipt);
+  assert.deepEqual((await h.client.listSessions()).map(s => s.sessionId), [id]);
+  assert.equal(statSync(dir + ".json").mode & 0o777, 0o600);
+  for (const other of bad) await assert.rejects(h.client.resumeSession(other, h.cwd));
+  await h.client.resumeSession(id, h.cwd); await h.client.closeSession(id);
+  await h.client.resumeSession(id, h.cwd, { requireExisting: true });
+  assert.equal(arg(h.launches.at(-1)!, "--resume"), id);
+  await h.client.dispose();
+  renameSync(dir, dir + ".old");
+  const restarted = new ClaudeCodeClient({ env: { HOME: h.root }, spawn: ((_bin: string, args: string[], options: Parameters<typeof spawn>[2]) =>
+    spawn(process.execPath, [fixture, resolve(h.root, "trace"), "normal", ...args], options)) as typeof spawn });
+  t.after(() => restarted.dispose()); restarted.configureBrain(h.brain);
+  assert.equal((await restarted.resumeSession(id, h.cwd, { requireExisting: true })).sessionId, id);
+});

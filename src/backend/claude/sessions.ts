@@ -1,7 +1,8 @@
+import { opendirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { optionalStat, PrivateJsonStore } from "../../core/safe-fs.js";
+import { optionalStat, PrivateJsonStore, readBoundedFile } from "../../core/safe-fs.js";
 import { transcript } from "../transcript.js";
 import { validateCwd } from "../../config.js";
 import { redact } from "../../logger.js";
@@ -33,7 +34,32 @@ export class ClaudeSessions {
     if (!this.store) return this.memory;
     const stat = optionalStat(this.store.path);
     if (stat && (stat.mode & 0o077)) throw invalid();
-    try { return this.store.read() ?? {}; } catch { throw invalid(); }
+    try {
+      const rows = this.store.read();
+      if (rows) return rows;
+      const dir = resolve(this.brain!.stateFile + ".claude-sessions"), stat = optionalStat(dir);
+      if (!stat) return {};
+      if (!stat.isDirectory() || realpathSync(dir) !== dir || stat.mode & 0o022 ||
+          process.getuid && stat.uid !== process.getuid()) throw invalid();
+      const migrated: Record<string, Owner> = {}, entries = opendirSync(dir);
+      try {
+        for (let entry; (entry = entries.readSync());) {
+          if (!entry.isFile() || !uuid.test(entry.name)) continue;
+          try {
+            const { data, stat } = readBoundedFile(resolve(dir, entry.name), 16 * 1024,
+              { noFollow: true, singleLink: true, rejectBinary: true });
+            if (stat.mode & 0o077 || process.getuid && stat.uid !== process.getuid()) continue;
+            const row = record.parse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(data)));
+            if (row.id !== entry.name) continue;
+            if (row.sent) this.inspect(row);
+            else if (row.identity || optionalStat(this.file(row.id, row.cwd))) continue;
+            migrated[row.id] = row;
+          } catch { /* One bad receipt must not hide other sessions. */ }
+        }
+      } finally { entries.closeSync(); }
+      if (this.store.write(migrated).uncertain) throw invalid();
+      return migrated;
+    } catch { throw invalid(); }
   }
   private save(rows: Record<string, Owner>, row: Owner) {
     rows[row.id] = row;
