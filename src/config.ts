@@ -114,7 +114,7 @@ const envSchema = z.object({
     .pipe(z.number().int().refine(value => value === 0 || (value >= 3 && value <= 50))).default(6),
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
-  REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("false"),
+  REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("true"),
   BOT_LOCALE: z.enum(["auto", "en", "zh"]).default("auto"),
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),

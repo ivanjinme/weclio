@@ -20,9 +20,9 @@ async function finish(h: Harness) {
   await until(() => !h.manager.snapshot("1").turn);
 }
 
-test("REPLY_FOOTER_ENABLED defaults off and accepts only exact boolean strings", t => {
+test("REPLY_FOOTER_ENABLED defaults on and accepts only exact boolean strings", t => {
   const home = temp(t), env = { TELEGRAM_BOT_TOKEN: TEST_TOKEN, TELEGRAM_ALLOWED_USER_IDS: "1" };
-  assert.equal(loadConfig(env, home).replyFooterEnabled, false);
+  assert.equal(loadConfig(env, home).replyFooterEnabled, true);
   for (const value of ["true", "false"]) assert.equal(loadConfig({ ...env, REPLY_FOOTER_ENABLED: value }, home).replyFooterEnabled, value === "true");
   for (const value of ["", "TRUE", "1", "off", " true "]) assert.throws(() => loadConfig({ ...env, REPLY_FOOTER_ENABLED: value }, home));
 });
@@ -32,13 +32,13 @@ for (const locale of ["zh", "en"] as const) test(`/footer is local, bilingual an
   await h.message("still pending");
   const before = readFileSync(h.stateFile, "utf8");
   await h.message("/footer StAtUs");
-  assert.equal(last(h), text(locale, "footerOff"));
+  assert.equal(last(h), text(locale, "footerOn"));
   for (const arg of ["other", "on off"]) {
     await h.message("/footer " + arg);
     assert.match(last(h), locale === "zh" ? /^用法：\/footer/ : /^Usage: \/footer/);
   }
   assert.equal(readFileSync(h.stateFile, "utf8"), before);
-  for (const [command, enabled] of [["/footer", true], ["/footer STATUS", true], ["/footer", false], ["/footer On", true], ["/footer OFF", false]] as const) {
+  for (const [command, enabled] of [["/footer", false], ["/footer STATUS", false], ["/footer", true], ["/footer OFF", false], ["/footer On", true]] as const) {
     await h.message(command);
     assert.equal(last(h), text(locale, enabled ? "footerOn" : "footerOff"));
     assert.equal(h.manager.footerEnabled("1"), enabled);
@@ -51,9 +51,12 @@ for (const locale of ["zh", "en"] as const) test(`/footer is local, bilingual an
 
 test("legacy v1 state falls back to config; topics inherit only the initial preference, including explicit false", async t => {
   const h = mockTelegram(t);
-  Object.assign(h.config, { replyFooterEnabled: true });
   h.store.set("1", { defaultCwd: h.cwd, updatedAt: new Date().toISOString() });
   assert.equal(new StateStore(h.stateFile).get("1")?.footerEnabled, undefined);
+  assert.equal(h.manager.footerEnabled("1"), true);
+  Object.assign(h.config, { replyFooterEnabled: false });
+  assert.equal(h.manager.footerEnabled("1"), false);
+  Object.assign(h.config, { replyFooterEnabled: true });
   assert.equal(h.manager.footerEnabled("1"), true);
   await h.message("/footer off");
   assert.equal(h.manager.footerEnabled("1:10"), false);
@@ -83,11 +86,11 @@ test("/footer bypasses an in-flight session open and survives adoption", async t
   const opening = h.manager.newSession("1");
   try {
     await until(() => open.mock.callCount() === 1);
-    await h.message("/footer on");
-    assert.equal(h.manager.footerEnabled("1"), true);
+    await h.message("/footer off");
+    assert.equal(h.manager.footerEnabled("1"), false);
   } finally { gate.resolve(); await opening; }
-  assert.equal(h.manager.footerEnabled("1"), true);
-  assert.equal(new StateStore(h.stateFile).get("1")?.footerEnabled, true);
+  assert.equal(h.manager.footerEnabled("1"), false);
+  assert.equal(new StateStore(h.stateFile).get("1")?.footerEnabled, false);
 });
 
 test("duration, optional effort and percentage-only context are compact and redacted", () => {
@@ -101,6 +104,7 @@ test("duration, optional effort and percentage-only context are compact and reda
 
 test("toggling during a turn neither interrupts nor prompts; footer is absent from history and the next disabled turn", async t => {
   const h = mockTelegram(t, {}, "phase2", { languageCode: "en" });
+  await h.message("/footer off");
   await h.message("hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText === "partial");
   const turn = h.manager.snapshot("1").turn, count = h.sent.length;

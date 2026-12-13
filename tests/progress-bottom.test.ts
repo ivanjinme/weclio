@@ -563,7 +563,7 @@ test("bot race #2: in-flight ordered notice ahead of finish() triggers bottom re
   await until(() => h.calls.filter(c => c.method === "sendMessage").length >= 3);
 
   const sends = h.calls.filter(c => c.method === "sendMessage");
-  assert.equal(String(sends.at(-1)!.payload.text), "partial");
+  assert.match(String(sends.at(-1)!.payload.text), /^partial\n\n<i>⏱ /);
   assert.ok(!h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === progressId && String(c.payload.text).includes("partial")));
 });
 
@@ -585,11 +585,11 @@ test("bot integration: approval card stays at bottom across refresh, then final 
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 2);
 
   await h.callback(approveData, approvalMsgId);
-  await until(() => h.calls.some(c => c.method === "sendMessage" && String(c.payload.text) === "approved"));
+  await until(() => h.calls.some(c => c.method === "sendMessage" && /^approved\n\n<i>⏱ /.test(String(c.payload.text))));
 
   assert.ok(h.calls.some(c => c.method === "deleteMessage" && c.payload.message_id === progressMsgId));
   const sends = h.calls.filter(c => c.method === "sendMessage");
-  assert.equal(String(sends.at(-1)!.payload.text), "approved");
+  assert.match(String(sends.at(-1)!.payload.text), /^approved\n\n<i>⏱ /);
 });
 
 test("bot integration: callback_query, typing, unauthorized, and service messages do not displace anchored progress bar", async t => {
@@ -630,7 +630,7 @@ test("bot integration: callback_query, typing, unauthorized, and service message
   const sid = h.manager.snapshot("1").state.activeSessionId!;
   await h.transports.at(-1)!.send({ jsonrpc: "2.0", id: "finish-negative", method: "test/finish", params: { sessionId: sid } });
   await until(() => !h.manager.snapshot("1").turn);
-  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === progressId && String(c.payload.text) === "partial"));
+  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === progressId && /^partial\n\n<i>⏱ /.test(String(c.payload.text))));
 
   assert.equal(h.calls.filter(c => c.method === "deleteMessage").length, 0);
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 1);
@@ -770,7 +770,7 @@ test("bot race #3: media upload completing while finish() in-place edit is in fl
   await until(() => h.calls.filter(c => c.method === "sendMessage").length >= 2);
 
   const sends = h.calls.filter(c => c.method === "sendMessage");
-  assert.equal(String(sends.at(-1)!.payload.text), "partial");
+  assert.match(String(sends.at(-1)!.payload.text), /^partial\n\n<i>⏱ /);
 });
 
 test("bot integration: flush() 429 retry does not hold chat output queue or block subsequent notices", async t => {

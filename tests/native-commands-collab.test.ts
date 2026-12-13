@@ -281,7 +281,7 @@ test("/swarm collaboration closes the main turn and automatically delivers backg
   await h.client["request"]("test/finish", { sessionId: turn.sessionId }).promise;
   await until(() => h.events.some(e => e.kind === "async-output") && h.calls.some(c => c.payload.text === "Background subagent result"));
   assert.equal(h.manager.snapshot("1").turn, undefined); assert.equal(prompts(h).length, 1);
-  assert.ok(h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === progressCall.payload.message_id && c.payload.text === "Main turn finished"));
+  assert.ok(h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === progressCall.payload.message_id && /^Main turn finished\n\n<i>⏱ /.test(String(c.payload.text))));
   assert.equal(h.calls.filter(c => c.method === "sendMessage" && c.payload.text === "Background subagent result").length, 1);
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 2);
 });

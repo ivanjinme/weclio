@@ -217,7 +217,7 @@ test("main chat and two topics isolate cwd, preferences, menus, new sessions and
   for (const id of [undefined, 10, 20]) {
     const sent = sends(h).find(c => c.payload.message_thread_id === id); assert.ok(sent); assertRoute(sent, id);
   }
-  assert.deepEqual(edits.map(c => c.payload.text).sort(), keys.map(k => "ONLY-" + k).sort());
+  assert.deepEqual(edits.map(c => String(c.payload.text).replace(/\n\n<i>⏱ [^<]+<\/i>$/, "")).sort(), keys.map(k => "ONLY-" + k).sort());
 });
 test("input batches and async buffers/typing remain independent per topic", async t => {
   const h = mockTelegram(t, {}, "phase2", { hasTopicsEnabled: true, messageBatchMs: 50,

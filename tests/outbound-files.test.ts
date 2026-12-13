@@ -287,8 +287,10 @@ test("Agent completed turn sends clean text then media, truncates, continues aft
   const media = mediaCalls(h);
   assert.deepEqual(media.map(c => c.method), ["sendMediaGroup"]);
   assert.equal((media[0]!.payload.media as unknown[]).length, 8);
-  assert.ok(h.calls.some(c => c.method === "editMessageText" && c.payload.text === "Ready\n"));
-  const finalIndex = h.calls.findIndex(c => c.method === "editMessageText" && c.payload.text === "Ready\n");
+  const isFinalReady = (c: { method: string; payload: Record<string, unknown> }) =>
+    c.method === "editMessageText" && /^Ready\n\n\n<i>⏱ /.test(String(c.payload.text));
+  assert.ok(h.calls.some(isFinalReady));
+  const finalIndex = h.calls.findIndex(isFinalReady);
   assert.ok(h.calls.findIndex(c => c.method === "sendMediaGroup") > finalIndex);
   assert.doesNotMatch(JSON.stringify(h.calls), /send-file|SECRET|https:\/\/private/);
   assert.ok(!JSON.stringify(h.calls).includes(h.cwd));

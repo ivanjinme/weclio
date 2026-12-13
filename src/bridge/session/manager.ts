@@ -791,7 +791,7 @@ export class SessionManager {
     try { this.save(chatKey, r); } catch (error) { r.state = previous; throw error; }
   }
   footerEnabled(chatKey: string): boolean {
-    return this.runtime(chatKey).state.footerEnabled ?? this.config.replyFooterEnabled ?? false;
+    return this.runtime(chatKey).state.footerEnabled ?? this.config.replyFooterEnabled ?? true;
   }
   setFooterEnabled(chatKey: string, enabled: boolean): boolean {
     const r = this.runtime(chatKey), previous = r.state;
