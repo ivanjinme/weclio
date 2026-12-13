@@ -240,14 +240,20 @@ export function planPaseo(input: PlanInput) {
     const matches = (entry: unknown, kind: ProviderMode) => isPlainObject(entry) && (isHookMode(kind)
       ? entry.extends === kind && entry.command === undefined
       : entry.extends === (kind === "acp" ? "acp" : undefined) && equal(entry.command, command));
+    // v2.2 had no owner row. Only sync may claim an exact launch/binding;
+    // status is observational and unlink must never infer deletion rights.
+    const legacy = (id: string) => !owners[id] && matches(providers[id], mode) && (isHookMode(mode)
+      ? bound(id, profile) : id === expectedProviderIdFor(profile, mode) && !(id in bindings));
     if (args.action === "status") {
       const id = managed.includes(expected) ? expected : managed[0] ?? expected;
       const entry = providers[id], mapped = bound(id, profile), owner = owners[id];
       const actual = owner?.mode ?? (isPlainObject(entry) && isHookMode(entry.extends) ? entry.extends : mode);
-      const status = !entry ? owner || mapped ? "drift" : "unlinked" : actual !== mode && (isHookMode(actual) || isHookMode(mode))
-        ? "backend_mismatch" : owner?.paseoHome !== home || owner.profile !== profile || !matches(entry, actual) ||
+      const disabled = isPlainObject(entry) && entry.enabled === false;
+      const note = disabled ? "Provider is disabled in Paseo." : legacy(id) ? "Exact legacy configuration; run sync to record ownership." : undefined;
+      const status = disabled ? "drift" : !entry ? owner || mapped ? "drift" : "unlinked" : actual !== mode && (isHookMode(actual) || isHookMode(mode))
+        ? "backend_mismatch" : (!legacy(id) && (owner?.paseoHome !== home || owner.profile !== profile)) || !matches(entry, actual) ||
           (isHookMode(actual) ? !mapped || !brain : actual === "plugin" && !bpa) ? "drift" : "synced";
-      items.push({ profile, backend, expectedProviderId: expected, expectedMode: mode, status,
+      items.push({ profile, backend, expectedProviderId: expected, expectedMode: mode, status, note,
         ...(entry ? { configuredProviderId: id, configuredMode: actual } : {}), brainMapped: isHookMode(mode) ? mapped : undefined });
       if (isHookMode(mode) && !brain) steps.add("Install and enable " + BRAIN_PLUGIN_ID + " in Paseo so " +
         ({ pi: "Pi", claude: "Claude", codex: "Codex" })[mode] + " bots receive shared-brain hooks.");
@@ -275,7 +281,7 @@ export function planPaseo(input: PlanInput) {
     if (!hook && b.kind !== "absent") throw new ProfileError("Provider already has a mapping: " + id);
     if (b.kind === "external_or_invalid") throw new ProfileError("Refusing to overwrite independent envFile or unrecognized mapping.");
     if ((owner && (!managed.includes(id) || owner.mode !== mode)) || (b.kind === "profile" && b.profile !== profile) ||
-        (current !== undefined && (!owner || !matches(current, mode) || hook && !bound(id, profile))))
+        (current !== undefined && ((!owner && !legacy(id)) || !matches(current, mode) || hook && !bound(id, profile))))
       throw new ProfileError("Refusing to overwrite existing non-Wanda or differently bound Paseo provider " + id);
     const before = object(current, "provider"), label = args.label ?? (typeof before.label === "string" ? before.label : defaultLabel(profile));
     const models = mode === "pi" ? buildPiModels(before, isPlainObject(providers.pi) ? providers.pi : undefined, bot.piModel) : undefined;

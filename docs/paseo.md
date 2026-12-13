@@ -83,7 +83,7 @@ wanda paseo status --all --json
    - `codex` bots never copy `codex.models` or pin `CODEX_MODEL` in Paseo. Later syncs preserve manually configured `models`. Check `status` before switching backends; mismatched `extends` or profile bindings are not taken over.
    - `claude` likewise does not copy models or pin `CLAUDE_MODEL`. Paseo keeps its own permissions and its sessions are not listed by Telegram `/sessions`.
 4. Preflights all external gates (`--install-plugin`, `--reload`, `pluginsEnabled`, default daemon guard) before writing any file.
-5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. Manual entries are not adopted. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
+5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. For v2.2 upgrades, `sync` can adopt an unowned entry only for the canonical agy ID with the exact command and extends, or a native provider with the matching extends, no command and an existing binding to the same bot. Check `status` and `sync --dry-run` first. `unlink` never infers deletion rights. Disabled providers report drift and stay disabled. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
 6. Installs `paseo-wanda-brain` (when `--install-plugin` is passed and needed) and reloads `better-paseo-antigravity` + Paseo config (when `--reload` is passed).
 
 ## Installing `paseo-wanda-brain` Independently

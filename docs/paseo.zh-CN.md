@@ -83,7 +83,7 @@ wanda paseo status --all --json
    - `codex` Bot 不复制 `codex.models`，也不把 `CODEX_MODEL` 固定到 Paseo。后续同步保留手写 `models`。切换后端前先检查 `status`；`extends` 或 profile 不符时不会接管旧绑定。
    - `claude` 同样不复制模型，也不固定 `CLAUDE_MODEL`。Paseo 使用自己的审批设置；其会话不会列入 Telegram `/sessions`。
 4. 写盘前先完成全部门禁检查（`--install-plugin`、`--reload`、`pluginsEnabled` 与默认 daemon 保护），任何门禁未通过绝不改动磁盘。
-5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。手工配置不自动接管。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
+5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。升级 v2.2 时，`sync` 只会接管无托管记录且精确匹配的旧配置：agy 需规范 ID、完整命令和 extends 一致；原生 Provider 需 extends 一致、无 command 且已绑定同一 Bot。请先检查 `status` 和 `sync --dry-run`。`unlink` 不推断删除权限。已禁用的 Provider 报告 drift，不自动启用。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
 6. 按需执行 `paseo plugin install` 安装插件，以及 `paseo plugin reload better-paseo-antigravity` + `paseo reload` 使新槽位立即生效。
 
 ## 独立安装 `paseo-wanda-brain` 插件
