@@ -509,9 +509,19 @@ test("four relaxed backends agree on once-only shell writes and read-only except
     "timeout 5 rm -rf sample", "timeout 5 sudo ls", "echo x | timeout 5 sh",
     "gtimeout -s TERM -k 1s --preserve-status --foreground -v 2m time --output BOT.md ls",
     "timeout --signal=KILL --kill-after=1 5 rm -rf sample", "timeout --unknown 5 ls", "timeout 5",
+    "curl --output-dir .agents/skills/demo -o SKILL.md https://example.invalid/file",
+    "curl -o skills/demo/SKILL.md --output-dir=.agents https://example.invalid/file",
+    "curl --output-dir=shared/skills/demo -O https://example.invalid/file",
+    "env -C .agents/skills/demo tee SKILL.md", "env -C.agents/skills/demo tee SKILL.md",
+    "env --chdir=shared/skills/demo tee SKILL.md", "env --chdir .agents sh -c 'echo x > skills/demo/SKILL.md'",
+    "wget -P .agents/skills/demo https://example.invalid/file", "wget -Pshared/skills/demo https://example.invalid/file",
+    "wget --directory-prefix .agents/skills/demo https://example.invalid/file",
+    "wget --directory-prefix=shared/skills/demo https://example.invalid/file",
     "time -o BOT.md ls", "time --output=shared/skills/out git status",
   ];
   const ordinary = ["timeout 5 git status", "gtimeout -sTERM -k1 -- 0.5s ls", "cd .agents/skills && ls", "cd shared/skills && cat demo/SKILL.md", "wanda skills propose",
+    "env -C .agents/skills/demo cat SKILL.md && tee report.txt", "env --chdir=shared/skills wanda skills propose",
+    "curl --output-dir downloads -o file https://example.invalid/file", "wget -Pdownloads https://example.invalid/file",
     "cd .agents/skills && wanda skills propose", "curl -o report.txt url", "time -o stats git status"];
   for (const command of [...gated, ...ordinary]) {
     const once = gated.includes(command), cwd = process.cwd();

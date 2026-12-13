@@ -17,7 +17,7 @@ const duration = /^(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/;
 const assignment = /^[A-Za-z_]\w*=/;
 const ambiguous = { cmd: FAIL_CLOSED_CMD, args: [] };
 
-export function unwrapCommand(words: string[], outputs?: string[]): { cmd: string; args: string[] } | undefined {
+export function unwrapCommand(words: string[], wrapperPath?: (kind: "chdir" | "output", path: string) => void): { cmd: string; args: string[] } | undefined {
   let i = 0;
   while (i < words.length) {
     const word = words[i++]!;
@@ -40,15 +40,19 @@ export function unwrapCommand(words: string[], outputs?: string[]): { cmd: strin
         const valid = option[1] === "-k" || option[1] === "--kill-after" ? duration : /^(?:[a-z]+|\d+)$/i;
         if (!value || !valid.test(value)) return ambiguous;
       } else if (cmd === "env") {
-        if (/^(?:-u|-C|--unset|--chdir)$/.test(flag)) i++;
-        else if (!/^(?:-[i0v]*|-[uC].+|--(?:ignore-environment|null|verbose)|--(?:unset|chdir)=.+)$/.test(flag)) return ambiguous;
+        if (/^(?:-C|--chdir(?:=|$))/.test(flag)) {
+          const dir = flag === "-C" || flag === "--chdir" ? words[i++] : flag.replace(/^(?:-C|--chdir=)/, "");
+          if (!dir) return ambiguous;
+          wrapperPath?.("chdir", dir);
+        } else if (/^(?:-u|--unset)$/.test(flag)) i++;
+        else if (!/^(?:-[i0v]*|-u.+|--(?:ignore-environment|null|verbose)|--unset=.+)$/.test(flag)) return ambiguous;
       } else if (cmd === "exec") {
         if (/^-[cl]*a$/.test(flag)) i++;
         else if (!/^-[cl]+$/.test(flag)) return ambiguous;
       } else if (cmd === "time" && /^(?:-o|--output(?:=|$))/.test(flag)) {
         const path = flag === "-o" || flag === "--output" ? words[i++] : flag.replace(/^(?:-o=?|--output=)/, "");
         if (!path) return ambiguous;
-        outputs?.push(path);
+        wrapperPath?.("output", path);
       } else if (cmd === "time" && /^(?:-f|--format)$/.test(flag)) i++;
       else if (cmd === "nice" && /^(?:-n|--adjustment)$/.test(flag)) i++;
       else if (!/^(?:-[pvV]+|-(?:n)?-?\d+|--adjustment=-?\d+)$/.test(flag)) return ambiguous;

@@ -63,17 +63,27 @@ function protectedDestination(args: string[], destinationOnly: boolean, sensitiv
 
 function outputRisk(cmd: string, args: string[], sensitive: WriteCheck) {
   const short = cmd === "wget" ? "-O" : "-o", long = cmd === "wget" ? "--output-document" : "--output";
+  const directory = cmd === "wget" ? /^(?:-[qnv]*P|--directory-prefix(?==|$))/ : /^--output-dir(?==|$)/;
+  let dir: string | undefined;
+  const files: string[] = [];
   for (const [i, arg] of args.entries()) {
     if (cmd === "dd" && arg.startsWith("of=") && sensitive(arg.slice(3))) return true;
     if (cmd !== "curl" && cmd !== "wget") continue;
+    const prefix = directory.exec(arg)?.[0];
+    if (prefix) {
+      const path = arg === prefix ? args[i + 1] : arg.slice(prefix.length).replace(/^=/, "");
+      if (!path || sensitive(path) || dir && dir !== path) return true;
+      dir = path;
+      continue;
+    }
     const flag = arg.replace(cmd === "wget" ? /^-[qnv]+O/ : /^-[sSfLk]+o/, short);
     if (flag === short || flag === long) {
-      if (sensitive(args[i + 1])) return true;
+      files.push(args[i + 1] ?? "");
     } else if (flag.startsWith(short) || flag.startsWith(long + "=")) {
-      if (sensitive(flag.slice(flag.startsWith(short) ? short.length : long.length).replace(/^=/, ""))) return true;
+      files.push(flag.slice(flag.startsWith(short) ? short.length : long.length).replace(/^=/, ""));
     }
   }
-  return false;
+  return files.some(file => sensitive(file) || !!dir && cmd === "curl" && !file.startsWith("/") && sensitive(dir + "/" + file));
 }
 
 // Lexical only: the Pi extension must load without Node built-ins.
@@ -91,12 +101,20 @@ function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }):
   // keep gating relative writes, without turning directory reads into writes.
   let { cwd, guarded } = parent ?? { cwd: ".", guarded: false };
   return parseShellSegments(command).some(part => {
+    // Shell redirections use the outer cwd. env -C affects only its wrapped command.
+    const local = { cwd, guarded };
     const sensitive = (path?: string) => isSensitiveWritePath(path) || !!path &&
-      (isSensitiveWritePath(shellPath(cwd, path)) || guarded && !path.startsWith("/"));
-    const outputs: string[] = [];
-    const exec = unwrapCommand(part.words, outputs);
-    if (part.outputRedirects.some(sensitive) || outputs.some(sensitive) ||
-        segmentRisk(part, exec, sensitive, { cwd, guarded }, !!parent)) return true;
+      (isSensitiveWritePath(shellPath(local.cwd, path)) || local.guarded && !path.startsWith("/"));
+    if (part.outputRedirects.some(sensitive)) return true;
+    let wrapperRisk = false;
+    const exec = unwrapCommand(part.words, (kind, path) => {
+      if (kind === "output") wrapperRisk ||= sensitive(path);
+      else {
+        local.cwd = shellPath(local.cwd, path);
+        local.guarded ||= path.includes("$") || isSensitiveWritePath(local.cwd);
+      }
+    });
+    if (wrapperRisk || segmentRisk(part, exec, sensitive, local, !!parent)) return true;
     if (exec && (exec.cmd === "cd" || exec.cmd === "pushd")) {
       const target = exec.args.at(-1);
       if (!target || target.startsWith("-") || target.includes("$")) guarded = true;
