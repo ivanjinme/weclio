@@ -70,6 +70,33 @@ test("NDJSON handles split UTF-8/CRLF, multiple frames, invalid JSON recovery, E
   const frames = output.join("").trim().split("\n").map(s => JSON.parse(s));
   assert.equal(frames.length, 32); assert.equal(frames[1]!.error.code, -32700); assert.equal(frames.at(-1)!.id, "中文-29"); assert.equal(peak, 1);
 });
+test("oversized serialized IDs are rejected before memory_write; large replies preserve IDs and the stream", async t => {
+  const h = setup(t), id = "中".repeat(1300), output: string[] = [];
+  const write = (id: string, text: string) => ({ id, method: "tools/call",
+    params: { name: "memory_write", arguments: { op: "add", expectedVersion: "missing", text } } });
+  // Simulate a large result after a real side effect, not an oversized request.
+  const handle = McpSession.prototype.handle;
+  t.mock.method(McpSession.prototype, "handle", function(this: McpSession, raw: string) {
+    const reply = handle.call(this, raw);
+    if (reply?.id === id) return { ...reply, result: "大".repeat(400_000) };
+    return reply;
+  });
+  const requests = [initialize(), initialized, write("中".repeat(2000), "rejected"), write("\0".repeat(800), "rejected"),
+    write(id, "applied"), { id: 4, method: "ping" }, { id: 5, method: "tools/call", params: { name: "memory_read" } }];
+  await runMcp(Readable.from(requests.map(wire)), new Writable({ write(chunk, _enc, done) {
+    output.push(chunk.toString()); done();
+  } }), h.options);
+  assert.ok(output.every(line => Buffer.byteLength(line) <= MAX_MCP_FRAME_BYTES));
+  const replies = output.map(line => JSON.parse(line));
+  for (const index of [1, 2]) {
+    assert.equal(replies[index].id, null); assert.equal(replies[index].error.code, -32600);
+  }
+  assert.equal(replies[3].id, id); assert.equal(replies[3].error.code, -32001);
+  assert.equal(replies[3].error.data.retryable, false);
+  assert.deepEqual(replies[4], { jsonrpc: "2.0", id: 4, result: {} });
+  assert.equal(JSON.parse(replies[5].result.content[0].text).text.trim(), "applied");
+});
+
 test("MCP enforces frame limits even across chunks and rejects failed output without background queues", async () => {
   const sink = new Writable({ write(_c, _e, done) { done(); } });
   await assert.rejects(runMcp(Readable.from([Buffer.alloc(MAX_MCP_FRAME_BYTES, 32), Buffer.from("x")]), sink), /frame_too_large/);

@@ -15,17 +15,21 @@ import { knowledgeHealth } from "../bridge/knowledge/health.js";
 import { knowledgeCapture } from "../bridge/knowledge/capture.js";
 
 export const MAX_MCP_FRAME_BYTES = 1024 * 1024;
+// Bound the serialized ID (including JSON escaping) before any tool can mutate state.
+const MAX_MCP_ID_BYTES = 4096;
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export type McpOptions = HistoryOptions & KnowledgeSearchOptions & { mcpEnabled?: boolean };
 function object(v: unknown): v is Record<string, unknown> { return !!v && typeof v === "object" && !Array.isArray(v); }
-const validId = (v: unknown): v is string | number => typeof v === "string" || typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER;
+const validId = (v: unknown): v is string | number => typeof v === "string"
+  ? Buffer.byteLength(JSON.stringify(v)) <= MAX_MCP_ID_BYTES
+  : typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER;
 export class McpSession {
   private initialized = false;
   private ready = false;
   private writeFailures = 0;
   private captureFailures = 0;
   constructor(private options?: McpOptions) {}
-  handle(raw: string): object | undefined {
+  handle(raw: string) {
     let request: unknown;
     const error = (id: string | number | null, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
     try { request = JSON.parse(raw); } catch { return error(null, -32700, "Parse error"); }
@@ -106,8 +110,13 @@ export async function runMcp(input: Readable, output: Writable, options?: McpOpt
       if (!frame.trim()) continue;
       const response = session.handle(frame);
       if (response) {
-        const data = JSON.stringify(response) + "\n";
-        if (Buffer.byteLength(data) > MAX_MCP_FRAME_BYTES) throw new Error("mcp_frame_limit");
+        let data = JSON.stringify(response) + "\n";
+        if (Buffer.byteLength(data) > MAX_MCP_FRAME_BYTES) {
+          data = JSON.stringify({ jsonrpc: "2.0", id: response.id, error: {
+            code: -32001, message: "Response exceeds 1 MiB. The operation may have completed; verify state before retrying.",
+            data: { retryable: false },
+          } }) + "\n";
+        }
         await writeSerial(output, data);
       }
     }
