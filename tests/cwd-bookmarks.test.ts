@@ -64,7 +64,7 @@ test("invalid, missing, non-directory, outside, sensitive aliases and state over
     [{ event: "cwd_bookmark_invalid", count: invalid.length }]);
   assert.ok(!logs.join("").includes(root) && !logs.join("").includes("PrivateLabel"));
   for (const path of invalid) assert.throws(() => validateBookmarkCwd(path, [home], stateFile, home));
-  assert.equal(validateCwd(ssh, [home], stateFile), ssh); // Legacy callers retain their original policy.
+  assert.throws(() => validateCwd("~/.ssh", [home], stateFile, home));
 });
 
 test("at most 20 custom entries, count-only warning, 22 compact buttons including both automatic roots", async t => {

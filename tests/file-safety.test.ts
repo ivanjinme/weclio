@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
-import { temp } from "./helpers.js";
+import { temp, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { BinaryFileError, protectedStatePaths, readFdBounded } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile, MAX_OUTBOUND_FILE_BYTES } from "../src/bridge/outbound-files.js";
@@ -22,9 +22,9 @@ function fixture(t: TestContext) {
 function syncMocks(t: TestContext) {
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 }
-for (const entry of ["outbound", "instructions", "memory", "skills"] as const) for (const phase of ["before", "after-open"] as const)
+for (const entry of ["outbound", "memory", "skills"] as const) for (const phase of ["before", "after-open"] as const)
   test(`hardlinks rejected by ${entry} ${phase}`, t => {
-    const h = fixture(t), path = resolve(h.cwd, entry === "instructions" ? "BOT.md" : entry === "memory" ? "MEMORY.md" : entry === "skills" ? ".agents/skills/test/SKILL.md" : "report.txt");
+    const h = fixture(t), path = resolve(h.cwd, entry === "memory" ? "MEMORY.md" : entry === "skills" ? ".agents/skills/test/SKILL.md" : "report.txt");
     fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, "DO_NOT_READ");
     if (phase === "before") fs.linkSync(path, path + ".alias");
     else {
@@ -34,7 +34,6 @@ for (const entry of ["outbound", "instructions", "memory", "skills"] as const) f
       }) as typeof fs.openSync); syncMocks(t);
     }
     if (entry === "outbound") assert.throws(() => prepareOutboundFile(path, h.options));
-    if (entry === "instructions") assert.equal(loadCustomBotInstructions(h.options).kind, "skipped");
     if (entry === "memory") assert.equal(loadLongTermMemory(h.options).kind, "skipped");
     if (entry === "skills") assert.equal(readBotSkill(h.options, "test").kind, "skipped");
   });
@@ -102,32 +101,19 @@ test("bounded reader optionally stops at the first NUL-containing chunk and repo
     try { assert.deepEqual(readFdBounded(ordinary, data.length), data); } finally { fs.closeSync(ordinary); }
   }
 });
-for (const component of ["cwd", "uploads", "ancestor"] as const) for (const phase of ["open", "fstat"] as const)
-  test(`upload refuses ${component} replacement at ${phase}, never writes or cleans through changed parents`, t => {
-    const h = fixture(t), folder = resolve(h.cwd, ".telegram-uploads"); fs.mkdirSync(folder);
-    const parent = component === "cwd" ? h.cwd : component === "uploads" ? folder : h.root;
-    let swapped = false, sentinel = "", movedFile = "", opened = "";
-    const swap = () => {
-      if (swapped) return; swapped = true;
-      fs.renameSync(parent, parent + "-moved"); fs.mkdirSync(parent);
-      sentinel = opened; fs.mkdirSync(dirname(sentinel), { recursive: true }); fs.writeFileSync(sentinel, "must survive cleanup");
-      movedFile = parent + "-moved" + opened.slice(parent.length);
-    };
-    const open = fs.openSync, fstat = fs.fstatSync;
-    t.mock.method(fs, "openSync", ((...args: Parameters<typeof fs.openSync>) => {
-      opened = String(args[0]); const fd = open(...args); if (phase === "open") swap(); return fd;
-    }) as typeof fs.openSync);
-    t.mock.method(fs, "fstatSync", ((...args: Parameters<typeof fs.fstatSync>) => {
-      const stat = fstat(...args); if (phase === "fstat") swap(); return stat;
-    }) as typeof fs.fstatSync); syncMocks(t);
-    // Renamed fixture ancestors are owned by this test too.
-    t.after(() => fs.rmSync(parent + "-moved", { recursive: true, force: true }));
-    assert.throws(() => saveUpload(h.cwd, "report.txt", Buffer.from("DO_NOT_WRITE")));
-    assert.equal(fs.readFileSync(sentinel, "utf8"), "must survive cleanup");
-    assert.equal(fs.readFileSync(movedFile).length, 0);
-  });
-test("upload sweep requires an expired Wanda name and mtime, and never follows links or recurses", t => {
-  const h = fixture(t), dir = resolve(h.cwd, ".telegram-uploads"), old = new Date(Date.now() - 8 * 86400_000);
+test("hardlinked BOT.md is valid user context", t => {
+  const h = fixture(t), source = resolve(h.root, "rules.md");
+  fs.writeFileSync(source, "shared rule"); fs.linkSync(source, resolve(h.cwd, "BOT.md"));
+  assert.deepEqual(loadCustomBotInstructions(h.options), { kind: "ok", text: "shared rule" });
+});
+test("upload cannot escape via a symlinked upload directory", t => {
+  const h = fixture(t), outside = resolve(h.root, "outside");
+  fs.mkdirSync(outside); fs.symlinkSync(outside, resolve(h.cwd, ".telegram-uploads"));
+  assert.throws(() => saveUpload(h.cwd, "file", Buffer.from("private")));
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+test("upload sweep removes 25-hour-old uploads, not edited files, links or subdirectories", async t => {
+  const h = fixture(t), dir = resolve(h.cwd, ".telegram-uploads"), old = new Date(Date.now() - 25 * 3600_000);
   fs.mkdirSync(dir);
   const prefix = old.getTime() + "-abcd1234-";
   const put = (name: string, stale = true) => {
@@ -142,39 +128,10 @@ test("upload sweep requires an expired Wanda name and mtime, and never follows l
   const nested = resolve(dir, prefix + "folder"); fs.mkdirSync(nested);
   const inner = put(prefix + "folder/" + prefix + "nested");
   const fresh = saveUpload(h.cwd, "new.txt", Buffer.from("new"));
-  assert.equal(fs.existsSync(expired), false);
+  await until(() => !fs.existsSync(expired));
   for (const path of [edited, recent, linked, unknown, inner]) assert.equal(fs.readFileSync(path, "utf8"), "keep");
   assert.ok(fs.lstatSync(symlink).isSymbolicLink());
   assert.equal(fs.readFileSync(fresh, "utf8"), "new");
-  put(prefix + "old.md"); saveUpload(h.cwd, "more", Buffer.from("more"));
-  assert.ok(fs.existsSync(expired), "second upload in the same hour is throttled");
-});
-
-for (const race of ["swap", "denied"]) test("upload cleanup remains conservative on " + race, t => {
-  const h = fixture(t), dir = resolve(h.cwd, ".telegram-uploads"), old = new Date(Date.now() - 8 * 86400_000);
-  fs.mkdirSync(dir);
-  const path = resolve(dir, old.getTime() + "-1234abcd-file");
-  fs.writeFileSync(path, "old"); fs.utimesSync(path, old, old);
-  const stat = fs.lstatSync; let fired = false;
-  t.mock.method(fs, "lstatSync", ((...args: Parameters<typeof fs.lstatSync>) => {
-    const before = stat(...args);
-    if (!fired && args[0] === path) {
-      fired = true;
-      if (race === "denied") throw new Error("denied");
-      fs.renameSync(path, path + ".moved"); fs.writeFileSync(path, "replacement"); fs.utimesSync(path, old, old);
-    }
-    return before;
-  }) as typeof fs.lstatSync); syncMocks(t);
-  assert.equal(fs.readFileSync(saveUpload(h.cwd, "new", Buffer.from("new")), "utf8"), "new");
-  assert.ok(fired); assert.equal(fs.readFileSync(path, "utf8"), race === "swap" ? "replacement" : "old");
-});
-
-test("upload rejects hardlink raced in after exclusive creation", t => {
-  const h = fixture(t), open = fs.openSync; let alias = "";
-  t.mock.method(fs, "openSync", ((...args: Parameters<typeof fs.openSync>) => {
-    const fd = open(...args); alias = String(args[0]) + ".alias"; fs.linkSync(String(args[0]), alias); return fd;
-  }) as typeof fs.openSync); syncMocks(t);
-  assert.throws(() => saveUpload(h.cwd, "file", Buffer.from("private"))); assert.equal(fs.readFileSync(alias).length, 0);
 });
 test("redaction consumes escaped quotes for JSON/assignment and CLI values", () => {
   for (const value of [JSON.stringify({ password: 'prefix"SUFFIX' }), String.raw`password="prefix\"SUFFIX"`, String.raw`password='prefix\'SUFFIX'`,

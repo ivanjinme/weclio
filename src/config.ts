@@ -15,16 +15,13 @@ export { expandPath, canonicalPath, within };
 function validateCwdStateIsolation(raw: string, stateFile: string): void {
   const cwd = canonicalPath(raw), states = protectedStatePaths(stateFile);
   if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
-  if (isProtectedStatePath(cwd, states) || isProtectedStatePath(raw, states)) throw new UiError(UiErrorCode.CwdNotAllowed);
+  if (isSensitivePath(raw) || isSensitivePath(cwd) || isProtectedStatePath(cwd, states) || isProtectedStatePath(raw, states)) throw new UiError(UiErrorCode.CwdNotAllowed);
 }
 export function validateCwd(path: string, roots: string[], stateFile: string, home = homedir()): string {
-  const cwd = canonicalPath(expandPath(path, home));
+  const raw = expandPath(path, home), cwd = canonicalPath(raw);
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new UiError(UiErrorCode.CwdNotDirectory);
   if (!roots.some(root => within(cwd, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
-  const states = protectedStatePaths(stateFile);
-  if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
-  if (isProtectedStatePath(cwd, states) || isProtectedStatePath(expandPath(path, home), states))
-    throw new UiError(UiErrorCode.CwdNotAllowed);
+  validateCwdStateIsolation(raw, stateFile);
   return cwd;
 }
 /** Strict workspace policy checks both the lexical alias and its target without creating either. */

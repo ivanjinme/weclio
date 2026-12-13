@@ -1,10 +1,10 @@
-import { constants, closeSync, fstatSync, lstatSync, openSync, realpathSync } from "node:fs";
+import { FilePolicyError, readBoundedFile } from "../core/safe-fs.js";
 import { basename, extname, resolve } from "node:path";
-import { canonicalPath, expandPath, within } from "../path-utils.js";
+import { expandPath } from "../path-utils.js";
 import { redact } from "../logger.js";
 import { isSensitivePath } from "../sensitive-paths.js";
 export { isSensitivePath } from "../sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath, readFdBounded, FileReadLimitError } from "./file-safety.js";
+import { protectedStatePaths, isProtectedStatePath, FileReadLimitError } from "./file-safety.js";
 
 export const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_OUTBOUND_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -98,32 +98,15 @@ export function prepareOutboundFile(rawPath: string, options: {
 }): OutboundFile {
   const fail = (code: OutboundFileErrorCode): never => { throw new OutboundFileError(code, rawPath); };
   if (!rawPath.trim() || controls.test(rawPath) || scheme.test(rawPath.trim())) fail("invalidPath");
-  let fd: number | undefined;
   try {
     const path = rawPath === "~" || rawPath.startsWith("~/") ? expandPath(rawPath, options.home) : resolve(options.baseCwd, rawPath);
-    let canonical: string;
-    try { canonical = realpathSync(path); } catch { return fail("notFound"); }
-    if (!options.allowedRoots.some(root => within(canonical, canonicalPath(root)))) fail("notAllowed");
     const states = protectedStatePaths(options.stateFile);
-    const blocked = (p: string) => isProtectedStatePath(p, states) || isSensitivePath(p);
-    // Check both names so a harmless-looking symlink cannot bypass a sensitive target (or vice versa).
-    if (blocked(canonical) || blocked(path)) fail("blocked");
-    const before = lstatSync(canonical);
-    if (!before.isFile()) fail("notFile");
-    if (before.nlink !== 1) fail("notAllowed");
-    // NONBLOCK also prevents a raced-in FIFO from hanging the bridge before fstat.
-    fd = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) fail("notFile");
-    if (stat.nlink !== 1) fail("notAllowed");
-    if (stat.size === 0) fail("empty");
-    if (stat.size > MAX_OUTBOUND_FILE_BYTES) fail("tooLarge");
-    if (stat.dev !== before.dev || stat.ino !== before.ino || realpathSync(canonical) !== canonical) fail("notAllowed");
-    const after = lstatSync(canonical);
-    if (after.nlink !== 1 || after.dev !== stat.dev || after.ino !== stat.ino) fail("notAllowed");
-    const data = readFdBounded(fd, MAX_OUTBOUND_FILE_BYTES);
+    const { canonical, data } = readBoundedFile(path, MAX_OUTBOUND_FILE_BYTES, {
+      allowedRoots: options.allowedRoots, isSensitivePath, isProtectedStatePath: p => isProtectedStatePath(p, states),
+      // An outbound hardlink may alias a private state file or credential outside the roots.
+      singleLink: true,
+    });
     if (!data.byteLength) fail("empty");
-    if (data.byteLength > MAX_OUTBOUND_FILE_BYTES) fail("tooLarge");
     const extension = extname(canonical).toLowerCase();
     const kind = [".png", ".jpg", ".jpeg", ".webp"].includes(extension) && data.byteLength <= MAX_OUTBOUND_PHOTO_BYTES ? "photo" :
       [".mp3", ".m4a", ".ogg", ".wav", ".flac", ".aac"].includes(extension) ? "audio" : "document";
@@ -131,10 +114,9 @@ export function prepareOutboundFile(rawPath: string, options: {
     return { kind, filename: safeOutboundFilename(canonical), data, ...(caption ? { caption } : {}) };
   } catch (error) {
     if (error instanceof OutboundFileError) throw error;
+    if (error instanceof FilePolicyError) return fail(error.code);
     if (error instanceof FileReadLimitError) return fail("tooLarge");
     const code = (error as NodeJS.ErrnoException)?.code;
     return fail(code === "ENOENT" || code === "ENOTDIR" ? "notFound" : "notAllowed");
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* Never expose native error paths. */ } }
   }
 }
