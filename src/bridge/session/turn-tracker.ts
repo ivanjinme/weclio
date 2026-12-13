@@ -4,7 +4,7 @@ import { unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
-import type { BackendErrorKind as AcpErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
+import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
 export const MAX_TURN_TEXT_CHARS = 512 * 1024;
 const MAX_TOOL_IDS = 2048;
 function remember(ids: Set<string>, id: string): void {
@@ -26,7 +26,7 @@ export interface ActiveTurn {
   replayRisk: boolean; hadToolCalls: boolean;
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;
-  failureKind?: AcpErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
+  failureKind?: BackendErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
   thoughtChars: number; currentSegmentText: string; completedSegments: string[];
   completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number; lastFinishedTool?: string;

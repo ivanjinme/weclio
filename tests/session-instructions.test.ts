@@ -9,7 +9,7 @@ import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_
   loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import type { JsonRpcMessage, PromptContentBlock } from "../src/backend/types.js";
@@ -37,7 +37,7 @@ function files(t: TestContext) {
 }
 function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled = false) {
   const sent: JsonRpcMessage[] = [];
-  const client = new RpcAcpClient(() => {
+  const client = new AgyBackend(() => {
     const transport = new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd });
     const send = transport.send.bind(transport);
     transport.send = frame => { sent.push(frame); return send(frame); };

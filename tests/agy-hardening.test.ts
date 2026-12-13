@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { busySetup } from "./busy-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 import { until } from "./helpers.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import type { PermissionRequest, SessionUpdate } from "../src/backend/types.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
 
@@ -69,8 +69,8 @@ test("non-end_turn and quoted non-limit executor text remain successful", async 
     assert.equal(h.events.filter(e => e.kind === "turn-end").at(-1)?.outcome, "completed");
   }
 });
-test("RpcAcpClient drops relayed tool updates, never permission requests or other frames", async t => {
-  const client = new RpcAcpClient(() => { throw new Error("unused"); });
+test("AgyBackend drops relayed tool updates, never permission requests or other frames", async t => {
+  const client = new AgyBackend(() => { throw new Error("unused"); });
   t.after(() => client.dispose());
   const updates: SessionUpdate[] = [], requests: PermissionRequest[] = [];
   client.onSessionUpdate((_id, update) => updates.push(update)); client.onPermissionRequest(req => requests.push(req));

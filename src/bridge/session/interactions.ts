@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  type AcpConfigOption, type BackendCapabilities, type CompatibleAgentBackend,
+  type AcpConfigOption, type BackendCapabilities, type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
 import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../../backend/permission-policy.js";
@@ -53,14 +53,14 @@ export interface InteractionRuntimeView {
 }
 
 export interface InteractionHost {
-  client(): CompatibleAgentBackend;
+  client(): AgentBackend;
   backendCapabilities(): Readonly<BackendCapabilities>;
   permissionPolicy(): PermissionPolicy;
   config(): { mcpEnabled?: boolean; historyArchiveEnabled?: boolean; knowledgeRoot?: string };
   runtime(chatKey: string): InteractionRuntimeView;
   findSession(sessionId: string): [string, InteractionRuntimeView] | undefined;
-  isFrontendClient(client: CompatibleAgentBackend): boolean;
-  isolatedRun(client: CompatibleAgentBackend, sessionId: string): IsolatedRun | undefined;
+  isFrontendClient(client: AgentBackend): boolean;
+  isolatedRun(client: AgentBackend, sessionId: string): IsolatedRun | undefined;
   busy(r: InteractionRuntimeView): boolean;
   resetIdle(chatKey: string): void;
   watchActivity(sessionId: string, busy: boolean): void;
@@ -82,7 +82,7 @@ export interface InteractionHost {
 
 export class InteractionCoordinator {
   // Never put a client (and its credentials) onto a Telegram event/card.
-  private approvalOwners = new WeakMap<PendingApproval, CompatibleAgentBackend>();
+  private approvalOwners = new WeakMap<PendingApproval, AgentBackend>();
   readonly approvals = new Map<string, PendingApproval>();
   readonly questions = new Map<string, PendingQuestion>();
 
@@ -94,7 +94,7 @@ export class InteractionCoordinator {
   }
 
   /** A native cancellation retires just this card, without replying to the withdrawn request. */
-  withdraw(id: string, rpcId: PermissionRequest["rpcId"], client: CompatibleAgentBackend): void {
+  withdraw(id: string, rpcId: PermissionRequest["rpcId"], client: AgentBackend): void {
     for (const [token, approval] of this.approvals) if (this.approvalOwners.get(approval) === client && approval.sessionId === id && approval.request.rpcId === rpcId) {
       this.approvals.delete(token); approval.status = { code: "cancelled" };
       if (!approval.bgTaskId) this.host.runtime(approval.chatId).tracker.activeTurn?.pendingApprovals.delete(token);

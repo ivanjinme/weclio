@@ -1,5 +1,5 @@
 import type {
-  AcpConfigOption, AgentBackendKind, BackendCapabilities, CompatibleAgentBackend, SessionInfo, SessionUpdate,
+  AcpConfigOption, AgentBackendKind, BackendCapabilities, AgentBackend, SessionInfo, SessionUpdate,
 } from "../../backend/types.js";
 import { canonicalPath } from "../../path-utils.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
@@ -32,12 +32,12 @@ export interface SessionLifecycleHost {
     geminiFallbackModel?: string;
     geminiFallbackEffort?: string;
   };
-  client(): CompatibleAgentBackend;
+  client(): AgentBackend;
   provider(): FrontendProvider;
   backendCapabilities(): Readonly<BackendCapabilities>;
   isStopping(): boolean;
   isSwitching(): boolean;
-  hasIsolatedRun(client: CompatibleAgentBackend, sessionId: string): boolean;
+  hasIsolatedRun(client: AgentBackend, sessionId: string): boolean;
   runtime(chatKey: string): Runtime;
   cwd(path: string): string;
   memoryOptions(): MemoryOptions;
@@ -69,7 +69,7 @@ export class SessionLifecycle {
 
   constructor(private readonly host: SessionLifecycleHost) {}
 
-  async closeProviderSession(client: CompatibleAgentBackend, id: string): Promise<void> {
+  async closeProviderSession(client: AgentBackend, id: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutMs = this.host.config().cancelTimeoutMs;
     try {
@@ -125,7 +125,7 @@ export class SessionLifecycle {
     r.loaded = false; this.host.adjustOpeningSessions(1);
     try {
       // Scoped modes must be in effect at thread creation, before preference replay.
-      const initial = this.host.backendCapabilities().scopedApprovalMode && r.state.preferredMode
+      const initial = this.host.backendCapabilities().guardedApproval && r.state.preferredMode
         ? { approvalMode: r.state.preferredMode } : undefined;
       const session = sessionId
         ? await client.resumeSession(sessionId, cwd, assertLive ? { ...initial, requireExisting: true } : initial)
@@ -336,7 +336,7 @@ export class SessionLifecycle {
     } else if (id === "mode") {
       r.state.preferredMode = value;
       const caps = this.host.backendCapabilities();
-      if (caps.scopedApprovalMode) r.state.preferredModeBackend = caps.kind;
+      if (caps.guardedApproval) r.state.preferredModeBackend = caps.kind;
       else delete r.state.preferredModeBackend;
       r.modeRevision++;
       r.sessionAllowedPermissions.clear();

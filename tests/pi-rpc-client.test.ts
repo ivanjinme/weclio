@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { AcpRpcError } from "../src/backend/agy/client.js";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
 import { formatPiToolTitle } from "../src/backend/pi/rpc-client.js";
@@ -16,8 +15,6 @@ test("Pi versions >=1.8.0 only; probe is injectable and failures never expose ou
   for (const version of ["1.7.99", "0.99.0", "1.8.0-rc.1", "secret=PRIVATE"]) assert.throws(() => parseSupportedPiVersion(version));
   assert.equal(await checkPiVersion("offline-pi", async binary => { assert.equal(binary, "offline-pi"); return "1.8.0"; }), "1.8.0");
   await assert.rejects(checkPiVersion("offline-pi", async () => { throw new Error("secret=PRIVATE"); }), error => error instanceof Error && !error.message.includes("PRIVATE"));
-  assert.equal(AcpRpcError, BackendRpcError);
-  assert.ok(new BackendRpcError(429) instanceof AcpRpcError);
 });
 test("Pi handshake, image prompt, model provider split, thinking and sanitized child env", async t => {
   const h = piSetup(t, { model: "provider-a/model/one", thinking: "low", env: { ...process.env,
@@ -132,7 +129,7 @@ test("Pi compact classifies nothing-to-compact and already-compacted without rej
     assert.deepEqual(result, { skippedReason: reason });
   }
   const h = piSetup(t, { env: { PI_FIXTURE_MODE: "compact-error" } }), { sessionId } = await h.client.newSession(h.cwd);
-  await assert.rejects(h.client.compact(sessionId), err => err instanceof Error && err.name === "AcpRpcError");
+  await assert.rejects(h.client.compact(sessionId), err => err instanceof Error && err.name === "BackendRpcError");
 });
 test("Pi model/thinking defaults apply to new sessions but never override restored sessions", async t => {
   const h = piSetup(t, { model: "provider-a/model/one", thinking: "low" });

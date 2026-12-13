@@ -57,7 +57,7 @@ export function normalizeCronExecution(job: ParsedJob & { chatId: number; cwd: s
   const explicit = job.backend !== undefined || job.provider !== undefined;
   const identity = resolveExecutionIdentity(job, defaults.agentBackend ?? DEFAULT_BACKEND);
   const { backend, model } = identity;
-  const guarded = capabilitiesFor(backend).requiresApprovedFull;
+  const guarded = capabilitiesFor(backend).guardedApproval;
   const mode = job.mode ?? (guarded ? "plan" : "full");
   const base = { ...job, name: job.name ?? job.id, prompt: job.prompt ?? "", mode, model,
     ...(guarded && mode === "full" ? { approvalScope: backend } : {}) };

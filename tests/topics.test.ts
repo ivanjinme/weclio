@@ -15,7 +15,7 @@ import { safeLogs } from "../src/ops/service.js";
 import { commands, help, t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, sleep, until, fixture } from "./helpers.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { mockTelegram, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
@@ -156,7 +156,7 @@ test("resume ownership survives restart and ensure rejects conflicting persisted
   const inUse = (error: unknown) => error instanceof UiError && error.code === UiErrorCode.SessionInUse;
   await assert.rejects(h.manager.resumeSession("1:20", { sessionId: "history-1" }), inUse);
   await h.manager.dispose();
-  const client = new RpcAcpClient(() => new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd }), 2000);
+  const client = new AgyBackend(() => new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd }), 2000);
   const fresh = new SessionManager(client, h.store, h.config); t.after(() => fresh.dispose());
   assert.equal(fresh["runtimes"].has("1:10"), false);
   await assert.rejects(fresh.resumeSession("1:20", { sessionId: "history-1" }), inUse);

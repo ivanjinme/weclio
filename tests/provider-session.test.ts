@@ -1,8 +1,9 @@
+import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { AcpRpcError, type AcpCallOptions, type AcpClient, type AcpConfigOption } from "../src/backend/agy/client.js";
+import { BackendRpcError, type AcpCallOptions, type AgentBackend, type AcpConfigOption } from "../src/backend/types.js";
 import type { ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../src/backend/types.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
@@ -32,7 +33,8 @@ function configOptions(api: boolean, model = api ? "gemini-3.1-pro" : "sub-defau
     select("thought_level", effort, model === "gemini-3.1-pro" ? ["low", "high"] : ["low", "medium", "high", "xhigh"]),
     select("mode", mode, ["default", "auto", "plan"])];
 }
-class FakeClient implements AcpClient {
+class FakeClient implements AgentBackend {
+  readonly capabilities = AGY_CAPABILITIES;
   readonly updates = new Set<(id: string, update: SessionUpdate) => void>();
   readonly permissions = new Set<(request: PermissionRequest) => void>();
   readonly questions = new Set<(request: ElicitationRequest) => void>();
@@ -114,7 +116,7 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
     client.last.resolve({ stopReason: "end_turn" }); await flush();
   };
   const fail = async (chatKey = "1", value = "retry me") => {
-    await manager.prompt(chatKey, value); subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+    await manager.prompt(chatKey, value); subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
     return rateEvents().at(-1)!;
   };
   return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
@@ -381,7 +383,7 @@ test("background acquisition and an active cron do not block provider switching 
   await until(() => h.subscription.newCalls.length === 1); await h.manager.switchProvider("gemini_api");
   gate.resolve(); await until(() => h.subscription.requests.length === 1);
   assert.equal(h.api().requests.length, 0); await h.manager.switchProvider("subscription");
-  h.subscription.last.reject(new AcpRpcError(429, "rate_limited"));
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited"));
   assert.equal((await run).errorKind, "rate_limited"); assert.equal(h.rateEvents().length, 0);
 });
 
@@ -434,7 +436,7 @@ test("retry atomically switches once, preserves images, excludes failed archive 
 for (const kind of ["rpc429", "text429", "resource", "weekly", "individualQuota", "rpc503", "text503", "ordinary", "quotedQuota", "multilineQuota"] as const) test("rate-limit classification: " + kind, async t => {
   const h = fixture(t); await h.manager.prompt("1", "request");
   const rpc = kind.startsWith("rpc"), limited = ["rpc429", "text429", "resource", "weekly", "individualQuota"].includes(kind);
-  if (rpc) h.subscription.last.reject(new AcpRpcError(kind === "rpc429" ? 429 : 503, kind === "rpc429" ? "rate_limited" : "overloaded"));
+  if (rpc) h.subscription.last.reject(new BackendRpcError(kind === "rpc429" ? 429 : 503, kind === "rpc429" ? "rate_limited" : "overloaded"));
   else {
     const body = {
       text429: "⚠ agent executor error: 429 quota exceeded",
@@ -459,7 +461,7 @@ for (const kind of ["rpc429", "text429", "resource", "weekly", "individualQuota"
 for (const status of ["completed", "failed", "in_progress", "cancelled"] as const) test("any tool execution prevents automatic replay: " + status, async t => {
   const h = fixture(t); await h.manager.prompt("1", "request");
   h.subscription.update(h.subscription.last.sessionId, { sessionUpdate: "tool_call", toolCallId: "tool", title: "synthetic tool", status });
-  h.subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
   assert.equal(h.rateEvents()[0]!.hadToolCalls, true); assert.equal(h.manager.canRetryLastFailed("1"), false);
   assert.equal(h.manager.isRateLimitCurrent("1", h.rateEvents()[0]!.revision), true);
   await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged)); assert.equal(h.apis.length, 0);
@@ -513,7 +515,7 @@ test("rate-limit cache TTL starts at failure and idle timer releases expired pay
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
   const h = fixture(t); await h.manager.prompt("1", "long running request");
   t.mock.timers.tick(16 * 60_000);
-  h.subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
   assert.equal(h.manager.canRetryLastFailed("1"), true);
   assert.equal(h.manager["failedInputs"].size, 1);
   t.mock.timers.tick(15 * 60_000);
@@ -533,7 +535,7 @@ test("oversized inputs and steered turns cannot be automatically retried", async
   assert.equal(h.manager.canRetryLastFailed("1"), false);
   await h.manager.prompt("1", "first"); const first = h.subscription.last;
   await h.manager.prompt("1", "steer");
-  first.reject(new AcpRpcError(429, "rate_limited")); h.subscription.last.resolve({ stopReason: "end_turn" }); await flush();
+  first.reject(new BackendRpcError(429, "rate_limited")); h.subscription.last.resolve({ stopReason: "end_turn" }); await flush();
   assert.equal(h.manager.canRetryLastFailed("1"), false);
 });
 
@@ -595,6 +597,6 @@ test("disabled fallback and API failures never advertise subscription retry", as
   const h = fixture(t, { geminiFallbackApiKey: undefined }); await h.fail();
   assert.equal(h.rateEvents().length, 0); assert.equal(h.manager.canRetryLastFailed("1"), false);
   const enabled = fixture(t); await enabled.manager.switchProvider("gemini_api"); await enabled.manager.prompt("1", "API request");
-  enabled.api().last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  enabled.api().last.reject(new BackendRpcError(429, "rate_limited")); await flush();
   assert.equal(enabled.rateEvents().length, 0); assert.equal(enabled.manager.canRetryLastFailed("1"), false);
 });

@@ -32,7 +32,7 @@ export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): No
   }
   return { ...result, TMPDIR: root, XDG_CONFIG_HOME: resolve(root, "config"), XDG_CACHE_HOME: resolve(root, "cache"), XDG_DATA_HOME: resolve(root, "data") };
 }
-/** Deliberately separate from SessionManager/AcpClient: no brain mount, chat, recovery,
+/** Deliberately separate from SessionManager/AgentBackend: no brain mount, chat, recovery,
  * automatic approval, default customizations, terminal or client filesystem capability.
  * Native tools still execute inside agy: plan + denied ACP permissions are NOT a proof of
  * complete write isolation. Used by manual and opt-in automatic Review; proposals

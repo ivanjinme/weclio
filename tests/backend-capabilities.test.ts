@@ -26,9 +26,8 @@ const request = (sessionId: string, rpcId = 1): PermissionRequest => ({
   options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
 });
 
-test("legacy clients without a matrix retain agy defaults, cwd listing and transport-wide cancel recovery", async t => {
-  const h = busySetup(t, "legacy");
-  assert.ok(!Object.hasOwn(h.client, "capabilities"));
+test("explicit agy clients retain, cwd listing and transport-wide cancel recovery", async t => {
+  const h = busySetup(t, "agy");
   assert.equal(h.manager.backendCapabilities(), AGY_CAPABILITIES);
   const list = t.mock.method(h.client, "listSessions");
   await h.manager.listSessions("1");

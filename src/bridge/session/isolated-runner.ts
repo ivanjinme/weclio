@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { classifyExecutorFailureForBackend } from "../../backend/quirks.js";
 import {
-  BackendRpcError as AcpRpcError, capabilitiesFor, sessionSchema,
-  type AcpConfigOption, type CompatibleAgentBackend, type NativeModel,
+  BackendRpcError, capabilitiesFor, sessionSchema,
+  type AcpConfigOption, type AgentBackend, type NativeModel,
 } from "../../backend/types.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
@@ -62,13 +62,13 @@ interface SideRun {
 }
 
 export interface IsolatedRunnerHost {
-  subscriptionClient: CompatibleAgentBackend;
-  client(): CompatibleAgentBackend;
+  subscriptionClient: AgentBackend;
+  client(): AgentBackend;
   provider(): FrontendProvider;
   permissionPolicy(): PermissionPolicy;
   checkTaskVersion?(kind: ExecutionIdentity["backend"]): Promise<string>;
   acquire(identity: ExecutionIdentity, dedicated: boolean, side: boolean): ClientLease;
-  isFrontendClient(client: CompatibleAgentBackend): boolean;
+  isFrontendClient(client: AgentBackend): boolean;
   isStopping(): boolean;
   isSwitching(): boolean;
   isDeletingChat(chatKey: string): boolean;
@@ -132,15 +132,15 @@ function scheduledTaskReferences(options: Pick<IsolatedTaskOptions, "kv" | "pref
 export class IsolatedRunner {
   private sideRuns = new Map<string, SideRun>();
   readonly isolated = new Map<string, IsolatedRun>();
-  readonly isolatedPending = new Set<{ client: CompatibleAgentBackend; abort(reason: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void; done: Promise<IsolatedTaskResult> }>();
+  readonly isolatedPending = new Set<{ client: AgentBackend; abort(reason: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void; done: Promise<IsolatedTaskResult> }>();
 
   constructor(private host: IsolatedRunnerHost, private maxTaskTextChars: number) {}
 
-  private isolatedKey(client: CompatibleAgentBackend, id: string): string {
+  private isolatedKey(client: AgentBackend, id: string): string {
     return `${clientKey(client)}:${id}`;
   }
 
-  getRun(client: CompatibleAgentBackend, id: string): IsolatedRun | undefined {
+  getRun(client: AgentBackend, id: string): IsolatedRun | undefined {
     return this.isolated.get(this.isolatedKey(client, id));
   }
 
@@ -150,7 +150,7 @@ export class IsolatedRunner {
     return sides.flatMap(run => run.done ? [run.done] : []);
   }
 
-  abortForClient(client: CompatibleAgentBackend, sessionId?: string, reason?: string): void {
+  abortForClient(client: AgentBackend, sessionId?: string, reason?: string): void {
     const kind = reason === "authentication_required" ? reason : "unknown";
     if (sessionId) this.getRun(client, sessionId)?.abort("error", kind);
     else for (const run of this.isolatedPending) if (run.client === client) run.abort("error", kind);
@@ -262,7 +262,7 @@ export class IsolatedRunner {
       catch (error) { void lease.release().catch(() => {}); throw error; }
     } catch (error) {
       return Promise.resolve({ status: "error", text: "", cwd: options.cwd, durationMs: 0,
-        errorKind: error instanceof AcpRpcError && error.authenticationRequired ? "authentication_required"
+        errorKind: error instanceof BackendRpcError && error.authenticationRequired ? "authentication_required"
           : error instanceof TargetError ? error.kind : "backend_unavailable" });
     }
     const { client, capabilities: caps } = lease;
@@ -275,15 +275,15 @@ export class IsolatedRunner {
     const failed = (error: unknown) => {
       if (aborted) return;
       status = "error";
-      errorKind = error instanceof AcpRpcError && error.authenticationRequired || error instanceof Error && error.message === "authentication_required"
-        ? "authentication_required" : error instanceof AcpRpcError || error instanceof TargetError ? error.kind : "unknown";
-      errorCode = error instanceof AcpRpcError ? error.code : undefined;
+      errorKind = error instanceof BackendRpcError && error.authenticationRequired || error instanceof Error && error.message === "authentication_required"
+        ? "authentication_required" : error instanceof BackendRpcError || error instanceof TargetError ? error.kind : "unknown";
+      errorCode = error instanceof BackendRpcError ? error.code : undefined;
     };
     let interrupt!: () => void;
     const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
-    const guardedCron = !side && caps.requiresApprovedFull;
+    const guardedCron = !side && caps.guardedApproval;
     const run: IsolatedRun = { active: true, lease, target, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
       readOnly: side?.kind === "btw", approvalMode, consecutivePermissionDenies: 0, guard: new ToolLoopGuard(), hint: action => {
       if (!sessionId || !run.active || !caps.steer) return;

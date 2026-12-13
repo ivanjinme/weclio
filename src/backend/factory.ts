@@ -3,14 +3,14 @@ import type { RuntimeBotRouting } from "../runtime-routing.js";
 import type { AgentBackend, AgentBackendKind } from "./types.js";
 import { createGeminiApiTransport } from "./agy/gemini-profile.js";
 import { StdioTransport } from "./agy/transport.js";
-import { RpcAcpClient } from "./agy/client.js";
+import { AgyBackend } from "./agy/client.js";
 import { ClaudeCodeClient } from "./claude/client.js";
 import { CodexAppServerClient } from "./codex/client.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
 
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
 const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
-  agy: (config, runtimeRouting, env) => new RpcAcpClient(() => new StdioTransport({
+  agy: (config, runtimeRouting, env) => new AgyBackend(() => new StdioTransport({
     runtimeRouting, env,
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
@@ -37,5 +37,5 @@ export function createSessionClient(kind: AgentBackendKind, config: Config, rout
   env: NodeJS.ProcessEnv, provider: "subscription" | "gemini_api" = "subscription"): AgentBackend {
   if (provider === "subscription") return createClient[kind](config, routing, env);
   if (kind !== "agy" || !config.geminiFallbackApiKey) throw new Error("provider_unavailable");
-  return new RpcAcpClient(() => createGeminiApiTransport(config, routing, env), config.startupTimeoutMs);
+  return new AgyBackend(() => createGeminiApiTransport(config, routing, env), config.startupTimeoutMs);
 }

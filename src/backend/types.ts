@@ -70,8 +70,7 @@ export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
 }
 export interface BackendCapabilities {
   kind: AgentBackendKind;
-  steer: boolean; followUp: boolean; permissionApproval: boolean; elicitation: boolean;
-  compact: boolean; imageInput: boolean; sessionResume: boolean; sessionList: boolean;
+  steer: boolean;
   usageQuery: "quota" | "session_stats" | "rate_limits" | "none"; providerFallback: boolean;
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
@@ -80,38 +79,33 @@ export interface BackendCapabilities {
   acpPermissionPolicy: boolean;
   autoApproveIsolatedAutoMode: boolean;
   agyQuirks: boolean;
-  requiresApprovedFull: boolean;
-  scopedApprovalMode: boolean;
+  guardedApproval: boolean;
 }
 export const AGY_CAPABILITIES = Object.freeze({
-  kind: "agy", steer: true, followUp: false, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "quota", providerFallback: true,
+  kind: "agy", steer: true, usageQuery: "quota", providerFallback: true,
   cancelResetScope: "transport", listSessionsScope: "cwd", backgroundTaskTransport: true,
   acpPermissionPolicy: true, autoApproveIsolatedAutoMode: false, agyQuirks: true,
-  requiresApprovedFull: false, scopedApprovalMode: false,
+  guardedApproval: false,
 } satisfies BackendCapabilities);
 export const PI_CAPABILITIES = Object.freeze({
-  kind: "pi", steer: true, followUp: true, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
+  kind: "pi", steer: true, usageQuery: "session_stats", providerFallback: false,
   cancelResetScope: "session", listSessionsScope: "all", backgroundTaskTransport: false,
   acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
-  requiresApprovedFull: false, scopedApprovalMode: false,
+  guardedApproval: false,
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
-  kind: "codex", steer: true, followUp: false, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "rate_limits", providerFallback: false,
+  kind: "codex", steer: true, usageQuery: "rate_limits", providerFallback: false,
   cancelResetScope: "transport", listSessionsScope: "all", backgroundTaskTransport: false,
   acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
-  requiresApprovedFull: true, scopedApprovalMode: true,
+  guardedApproval: true,
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
-  kind: "claude", steer: false, followUp: false, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
+  kind: "claude", steer: false, usageQuery: "session_stats", providerFallback: false,
   cancelResetScope: "session", listSessionsScope: "cwd", backgroundTaskTransport: false,
   acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
-  requiresApprovedFull: true, scopedApprovalMode: true,
+  guardedApproval: true,
 } satisfies BackendCapabilities);
 
 const capabilitiesByKind = {
@@ -121,9 +115,8 @@ const capabilitiesByKind = {
   pi: PI_CAPABILITIES,
 } satisfies { [K in AgentBackendKind]: BackendCapabilities & { kind: K } };
 
-/** Honor explicit client capabilities, including overrides; untagged legacy clients are always agy. */
-export function capabilitiesFor(backend?: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
-  return typeof backend === "string" ? capabilitiesByKind[backend] : backend ?? AGY_CAPABILITIES;
+export function capabilitiesFor(backend: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
+  return typeof backend === "string" ? capabilitiesByKind[backend] : backend;
 }
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
 function errorText(message: string, data?: unknown): string {
@@ -141,8 +134,7 @@ export class BackendRpcError extends Error {
     return new BackendRpcError(code, kind === "unknown" ? backendErrorKind(String(code)) : kind, auth);
   }
   constructor(readonly code: number, readonly kind: BackendErrorKind = "unknown", readonly authenticationRequired = code === 401) {
-    // Preserve the ACP public error surface, including instanceof through its alias.
-    super("ACP 请求失败（错误代码 " + code + "）"); this.name = "AcpRpcError";
+    super("Backend RPC failed (" + code + ")"); this.name = "BackendRpcError";
   }
 }
 export function backendErrorKind(message: string, data?: unknown): BackendErrorKind {
@@ -188,7 +180,6 @@ export interface AgentBackend {
   configureBrain?(options: BrainMcpOptions): void;
   newSession(cwd: string, options?: SessionOpenOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode" | "requireExisting">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
   listSessions(cwd?: string): Promise<SessionInfo[]>;
   /** Latest native state and menu; select labels need not uniquely identify a model. */
@@ -210,5 +201,3 @@ export interface AgentBackend {
   forceReset(reason: string): Promise<void>;
   dispose(): Promise<void>;
 }
-/** Legacy clients/mocks without a matrix retain the historical agy behavior. */
-export type CompatibleAgentBackend = Omit<AgentBackend, "capabilities"> & { readonly capabilities?: BackendCapabilities };

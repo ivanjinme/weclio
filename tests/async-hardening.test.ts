@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import type { OwnedTransport } from "../src/backend/agy/transport.js";
 import type { JsonRpcMessage, SessionUpdate } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
@@ -16,7 +16,7 @@ import { telegramRetry } from "../src/telegram/formatter.js";
 import { setup, sleep, temp, until } from "./helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
 
-// A real RpcAcpClient over an offline, controllable wire. Cancellation intentionally gets no response.
+// A real AgyBackend over an offline, controllable wire. Cancellation intentionally gets no response.
 class Wire implements OwnedTransport {
   pid = undefined;
   usable = true;
@@ -45,7 +45,7 @@ class Wire implements OwnedTransport {
 }
 function offline(t: TestContext) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state", "state.json"); mkdirSync(cwd);
-  const wire = new Wire(), client = new RpcAcpClient(() => wire, 100), store = new StateStore(stateFile);
+  const wire = new Wire(), client = new AgyBackend(() => wire, 100), store = new StateStore(stateFile);
   const manager = new SessionManager(client, store, { defaultCwd: cwd, allowedCwdRoots: [root], stateFile,
     cancelTimeoutMs: 20, quietNoticeMs: 0, sessionInstructions: false });
   const keepAlive = setInterval(() => {}, 1000);

@@ -1,9 +1,9 @@
 import { UiError, UiErrorCode } from "../../i18n.js";
 import type { FrontendProvider } from "../state-store.js";
-import type { CompatibleAgentBackend } from "../../backend/types.js";
+import type { AgentBackend } from "../../backend/types.js";
 
 interface SwitchHost {
-  target(): CompatibleAgentBackend;
+  target(): AgentBackend;
   stopping(): boolean;
   persist(): void;
   retireForeground(): Promise<void>[];

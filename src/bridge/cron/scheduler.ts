@@ -85,7 +85,7 @@ export class CronScheduler {
   private unapproved = new Map<string, string>();
   private running = new Map<string, { run: PendingRun; done: Promise<void>; runId: string; startedAt: string }>();
   constructor(private config: Pick<Config, "knowledgeRoot" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "allowedIds" | "cronEnabled" | "cronMaxConcurrency"> & CronDefaults,
-    private manager: { backendCapabilities?(): { requiresApprovedFull: boolean; kind: AgentBackendKind }; runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> }, private deliver: CronDelivery,
+    private manager: { backendCapabilities?(): { kind: AgentBackendKind }; runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> }, private deliver: CronDelivery,
     private options: { now?: () => Date; tickIntervalMs?: number } = {}) {
     this.now = options.now ?? (() => new Date()); this.startedAt = this.now().getTime();
     const agentBackend = manager.backendCapabilities?.().kind ?? config.agentBackend;

@@ -6,7 +6,7 @@ export { isExecutorRateLimit };
 export { BackgroundTasks as BackgroundTaskTracker };
 
 // Kind-only callers retain the historical API; live clients pass the actual matrix.
-type QuirkBackend = AgentBackendKind | BackendCapabilities | undefined;
+type QuirkBackend = AgentBackendKind | BackendCapabilities;
 
 export function isRelayedToolUpdateForBackend(
   backend: QuirkBackend,

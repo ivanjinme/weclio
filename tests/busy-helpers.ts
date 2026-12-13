@@ -4,18 +4,18 @@ import { resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { capabilitiesFor, type AgentBackendKind, type BackendCapabilities, type CompatibleAgentBackend } from "../src/backend/types.js";
+import { capabilitiesFor, type AgentBackendKind, type BackendCapabilities, type AgentBackend } from "../src/backend/types.js";
 import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/backend/types.js";
-export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCapabilities | "legacy" = "agy") {
-  const capabilities = backend === "legacy" ? undefined : capabilitiesFor(backend);
+export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCapabilities = "agy") {
+  const capabilities = capabilitiesFor(backend);
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
   const events: BridgeEvent[] = [], closed: string[] = [], cancelled: string[] = [], compacts: string[] = [], steers: string[] = [];
   const permissions: unknown[] = [], sessions: Array<{ id: string; options: unknown }> = [];
   const updates: Array<(id: string, u: SessionUpdate) => void> = [], requests: Array<(r: PermissionRequest) => void> = [];
   const disconnects: Array<(reason: string, id?: string) => void> = [];
   const prompts: Array<{ id: string; text: string; resolve(r: PromptResult): void; reject(e: unknown): void }> = [];
-  const client: CompatibleAgentBackend = {
-    ...(capabilities ? { capabilities } : {}),
+  const client: AgentBackend = {
+    capabilities,
     ensureConnected: async () => {}, newSession: async (_cwd, options) => {
       const id = `s${sessions.length + 1}`; sessions.push({ id, options }); return { sessionId: id, configOptions: [] };
     }, resumeSession: async id => ({ sessionId: id, configOptions: [] }),

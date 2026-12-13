@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
@@ -34,7 +34,7 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
     const client = kind === "codex" ? new CodexAppServerClient({ ...options, model: defaults.codexModel, effort: defaults.codexEffort })
       : kind === "claude" ? new ClaudeCodeClient({ ...options, model: defaults.claudeModel, effort: defaults.claudeEffort })
       : kind === "pi" ? new PiRpcClient({ ...options, stateFile, gracefulExitMs: 10 })
-      : new RpcAcpClient(() => {
+      : new AgyBackend(() => {
         const transport = new StdioTransport({ binary: process.execPath, args: [script], cwd });
         const send = transport.send.bind(transport);
         transport.send = frame => { frames.push(frame); return send(frame); };

@@ -1,8 +1,9 @@
+import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmdirSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
-import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../src/backend/agy/client.js";
+import { BackendRpcError, type AgentBackend, type AcpConfigOption } from "../src/backend/types.js";
 import type { PromptResult, SessionUpdate } from "../src/backend/types.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
@@ -19,7 +20,8 @@ function isolated(t: TestContext) {
   let finish!: (value: PromptResult) => void, reject!: (reason: unknown) => void;
   const configOptions: AcpConfigOption[] = [{ id: "mode", name: "mode", type: "select", currentValue: "default",
     options: [{ value: "auto", name: "auto" }] }];
-  const client: AcpClient = {
+  const client: AgentBackend = {
+    capabilities: AGY_CAPABILITIES,
     ensureConnected: async () => {}, newSession: async () => ({ sessionId: "isolated", configOptions }),
     resumeSession: async () => { throw new Error("must not resume"); }, listSessions: async () => [],
     closeSession: async id => { closed.push(id); }, setConfigOption: async () => configOptions,
@@ -155,7 +157,7 @@ test("cron upstream budget applies across entries, not once per output", async t
 for (const stage of ["ensureConnected", "newSession", "setConfigOption", "prompt"] as const) {
   for (const kind of ["overloaded", "rate_limited", "unknown"] as const) {
     test(`isolated ${stage} preserves ACP ${kind} and numeric code without exception bodies`, async t => {
-      const h = isolated(t), error = new AcpRpcError(-32603, kind);
+      const h = isolated(t), error = new BackendRpcError(-32603, kind);
       error.message = "DO_NOT_LEAK /private/file stdout=secret stderr=secret";
       t.mock.method(h.client, stage, () => { throw error; });
       const result = await h.manager.runIsolatedTask(h.options);
@@ -168,14 +170,14 @@ for (const stage of ["ensureConnected", "newSession", "setConfigOption", "prompt
 
 test("isolated rejected prompt preserves classified error, but unknown exceptions carry no raw body or code", async t => {
   const h = isolated(t);
-  for (const error of [new AcpRpcError(429, "rate_limited"), Object.assign(new Error("DO_NOT_LEAK"), { code: 503 })]) {
+  for (const error of [new BackendRpcError(429, "rate_limited"), Object.assign(new Error("DO_NOT_LEAK"), { code: 503 })]) {
     const count = h.prompts.length, run = h.manager.runIsolatedTask(h.options);
     await until(() => h.prompts.length > count);
     h.update("safe partial output"); h.reject(error);
     const result = await run;
     assert.equal(result.status, "error"); assert.equal(result.text, "safe partial output");
-    assert.equal(result.errorKind, error instanceof AcpRpcError ? "rate_limited" : "unknown");
-    assert.equal(result.errorCode, error instanceof AcpRpcError ? 429 : undefined);
+    assert.equal(result.errorKind, error instanceof BackendRpcError ? "rate_limited" : "unknown");
+    assert.equal(result.errorCode, error instanceof BackendRpcError ? 429 : undefined);
     assert.ok(!JSON.stringify(result).includes("DO_NOT_LEAK"));
   }
 });
@@ -184,7 +186,7 @@ test("isolated timeout, disconnect and cancellation have distinct safe error met
   const h = isolated(t);
   const timed = await h.manager.runIsolatedTask({ ...h.options, timeoutSeconds: 0.02 });
   assert.equal(timed.status, "timeout"); assert.equal(timed.errorKind, "timeout"); assert.equal(timed.errorCode, undefined);
-  h.reject(new AcpRpcError(503, "overloaded")); await new Promise(resolve => setImmediate(resolve));
+  h.reject(new BackendRpcError(503, "overloaded")); await new Promise(resolve => setImmediate(resolve));
   assert.equal(timed.errorKind, "timeout", "late error cannot replace timeout");
   const count = h.prompts.length, disconnected = h.manager.runIsolatedTask(h.options);
   await until(() => h.prompts.length > count); h.disconnect();
@@ -226,7 +228,7 @@ test("KV removal handles streamed chunks and preserves output truncation marker"
   await until(() => h.prompts.length === 1);
   h.update(directive.slice(0, 12)); h.update(directive.slice(12) + body + " excess");
   // Ending via a classified rejection also verifies directive removal on partial failures.
-  h.reject(new AcpRpcError(503, "overloaded"));
+  h.reject(new BackendRpcError(503, "overloaded"));
   const result = await run;
   assert.equal(result.status, "error"); assert.equal(result.errorKind, "overloaded");
   assert.deepEqual(result.kvPatches, [{ set: { seen: true } }]);

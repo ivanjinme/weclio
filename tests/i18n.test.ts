@@ -7,7 +7,7 @@ import { commands, help, messages, resolveLocale, t as text, UiError, UiErrorCod
 import { loadConfig } from "../src/config.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { parseUsage, formatUsage, formatUsageResult, type UsageResult } from "../src/backend/agy/usage.js";
 import { AttachmentError, imagePrompt, MAX_ATTACHMENT_BYTES } from "../src/telegram/attachments.js";
@@ -219,7 +219,7 @@ test("pending approval and question end statuses use the language at callback ti
 test("restart loads remembered locale for asynchronous notices and card invalidation without language_code", async t => {
   const h = mockTelegram(t);
   await h.message("/new"); await h.ui.dispose(); await h.manager.dispose();
-  const client = new RpcAcpClient(() => new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd }), 2000);
+  const client = new AgyBackend(() => new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd }), 2000);
   const manager = new SessionManager(client, new StateStore(h.stateFile), h.config);
   const ui = createTelegramBot({ token: TEST_TOKEN, allowedIds: new Set([1]) }, manager, () => ({ version: "test", connected: client.connected }));
   const calls: string[] = []; let next = 1;

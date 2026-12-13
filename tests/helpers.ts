@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import { StdioTransport } from "../src/backend/agy/transport.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
@@ -44,7 +44,7 @@ export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; 
   const sent: JsonRpcMessage[] = [], received: JsonRpcMessage[] = [], events: BridgeEvent[] = [];
   let launches = 0;
   const transports: StdioTransport[] = [];
-  const client = new RpcAcpClient(() => {
+  const client = new AgyBackend(() => {
     launches++;
     const transport = new StdioTransport({ binary: process.execPath, args: [fixture, options.mode ?? "normal"], cwd });
     transports.push(transport);

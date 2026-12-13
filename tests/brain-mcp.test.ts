@@ -70,8 +70,8 @@ for (const knowledgeWorkspace of [false, true]) test(`Telegram mounts identical 
   assert.equal(first.length, 1); assert.equal(first[0]!.name, "wanda-brain");
   const knowledge = first[0]!.env.filter(e => e.name === "KNOWLEDGE_ROOT");
   assert.deepEqual(knowledge, knowledgeWorkspace ? [{ name: "KNOWLEDGE_ROOT", value: h.config.knowledgeRoot }] : []);
-  await h.client.loadSession("historic", h.cwd); await h.client.resumeSession("historic", h.cwd);
+  await h.client.resumeSession("historic", h.cwd);
   const restores = h.sent.filter(f => "method" in f && ["session/load", "session/resume"].includes(f.method ?? ""));
-  assert.equal(restores.length, 2); for (const frame of restores) assert.deepEqual(servers(frame.params), first);
+  assert.equal(restores.length, 1); for (const frame of restores) assert.deepEqual(servers(frame.params), first);
   assert.equal(h.sent.filter(f => "method" in f && f.method === "session/new").length, 1);
 });

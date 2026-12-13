@@ -7,16 +7,13 @@ import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../bra
 import type { OwnedTransport } from "./transport.js";
 import { log } from "../../logger.js";
 import {
-  AGY_CAPABILITIES, BackendRpcError as AcpRpcError,
+  AGY_CAPABILITIES, BackendRpcError,
   configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
-  type AcpCallOptions, type AcpConfigOption, type AgentBackend, type CompatibleAgentBackend,
+  type AcpCallOptions, type AcpConfigOption, type AgentBackend, 
   type ElicitationRequest, type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
   type PermissionRequest, type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionUpdate,
 } from "../types.js";
-export { BackendRpcError as AcpRpcError } from "../types.js";
-export type { AcpConfigOption, BackendErrorKind as AcpErrorKind, AcpCallOptions } from "../types.js";
-export interface AcpClient extends CompatibleAgentBackend {}
-export class RpcAcpClient extends BackendEvents implements AgentBackend {
+export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly capabilities = AGY_CAPABILITIES;
   private transport?: OwnedTransport;
   private brainMcp?: StdioMcpServer;
@@ -48,7 +45,7 @@ export class RpcAcpClient extends BackendEvents implements AgentBackend {
         }).promise;
         if (!z.object({ protocolVersion: z.literal(1) }).safeParse(result).success) throw new Error("protocol_mismatch");
       } catch (error) {
-        if (error instanceof AcpRpcError && error.authenticationRequired) {
+        if (error instanceof BackendRpcError && error.authenticationRequired) {
           await this.forceReset("authentication_required");
           throw error;
         }
@@ -90,7 +87,7 @@ export class RpcAcpClient extends BackendEvents implements AgentBackend {
         void this.transport?.send({ jsonrpc: "2.0", id: frame.id, error: { code: -32601, message: "Method not supported" } }).catch(() => {});
       } else if (!frame.method && frame.id !== undefined) {
         const e = frame.error;
-        this.rpc.accept(frame.id, frame.result, e && AcpRpcError.from(e.code, e.message, e.data));
+        this.rpc.accept(frame.id, frame.result, e && BackendRpcError.from(e.code, e.message, e.data));
       }
     } catch { void this.forceReset("invalid_protocol").catch(() => {}); }
   }
@@ -100,15 +97,13 @@ export class RpcAcpClient extends BackendEvents implements AgentBackend {
     return this.request(method, params, { ...options, timeout: options?.timeoutMs }).promise;
   }
   async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) { return sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)); }
-  private async restoreSession(method: "session/load" | "session/resume", sessionId: string, cwd: string) {
-    const result = await this.call(method, { sessionId, cwd, mcpServers: this.mcpServers() });
+  async resumeSession(sessionId: string, cwd: string) {
+    const result = await this.call("session/resume", { sessionId, cwd, mcpServers: this.mcpServers() });
     // ACP restore may omit sessionId, but a different explicit binding is never safe.
     if (result && typeof result === "object" && "sessionId" in result && result.sessionId !== sessionId)
       throw new Error("session_mismatch");
     return sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId });
   }
-  async loadSession(sessionId: string, cwd: string) { return this.restoreSession("session/load", sessionId, cwd); }
-  async resumeSession(sessionId: string, cwd: string) { return this.restoreSession("session/resume", sessionId, cwd); }
   async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { await this.call("session/close", { sessionId }, options); }
   async listSessions(cwd?: string): Promise<SessionInfo[]> {
     return normalizeSessionCwds(z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions);

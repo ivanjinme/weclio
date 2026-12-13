@@ -8,8 +8,8 @@ import { basename } from "node:path";
 import { SLASH_COMMAND } from "../slash-command.js";
 import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
-  capabilitiesFor, BackendRpcError as AcpRpcError,
-  type AcpConfigOption, type AgentBackendKind, type CompactResult, type CompatibleAgentBackend,
+  capabilitiesFor, BackendRpcError,
+  type AcpConfigOption, type AgentBackendKind, type CompactResult, type AgentBackend,
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
 } from "../../backend/types.js";
@@ -80,8 +80,8 @@ export class SessionManager {
   private readonly checkGeneration = this.controls.checkGeneration.bind(this.controls);
   private readonly guarded = this.controls.guarded.bind(this.controls);
   private readonly control = this.controls.control.bind(this.controls);
-  private isFrontendClient(client: CompatibleAgentBackend): boolean { return client === (this.provider === "subscription" ? this.subscriptionClient : this.apiClient); }
-  private isolatedRun(client: CompatibleAgentBackend, id: string): IsolatedRun | undefined { return this.isolatedRunner.getRun(client, id); }
+  private isFrontendClient(client: AgentBackend): boolean { return client === (this.provider === "subscription" ? this.subscriptionClient : this.apiClient); }
+  private isolatedRun(client: AgentBackend, id: string): IsolatedRun | undefined { return this.isolatedRunner.getRun(client, id); }
   private runtimes = new Map<string, Runtime>();
   private backgroundTasks = new Map<string, BackgroundTaskTracker>();
   private background(id: string): BackgroundTaskTracker | undefined {
@@ -107,7 +107,7 @@ export class SessionManager {
   private openingSessions = 0;
   private earlyMetadata = new Map<string, Map<string, SessionUpdate>>();
   private listeners = new Map<(event: BridgeEvent) => void, () => void>();
-  private leases = new WeakMap<CompatibleAgentBackend, ClientLease>();
+  private leases = new WeakMap<AgentBackend, ClientLease>();
   private watch: Watch;
   private recovery: Recovery;
   private asyncOutput: AsyncOutputBuffer;
@@ -121,9 +121,9 @@ export class SessionManager {
   private lastIdleTick: number;
   private now: () => number;
   private nextInputRevision = 0;
-  private apiClient?: CompatibleAgentBackend;
-  get client(): CompatibleAgentBackend { return this.provider === "gemini_api" ? this.getApiClient() : this.subscriptionClient; }
-  private getApiClient(): CompatibleAgentBackend {
+  private apiClient?: AgentBackend;
+  get client(): AgentBackend { return this.provider === "gemini_api" ? this.getApiClient() : this.subscriptionClient; }
+  private getApiClient(): AgentBackend {
     if (!this.apiClient) {
       if (!this.apiClientFactory || !this.config.geminiFallbackApiKey) throw new UiError(UiErrorCode.ProviderUnavailable);
       this.apiClient = this.attachClient(this.apiClientFactory()).client;
@@ -148,9 +148,9 @@ export class SessionManager {
   backendKind(): AgentBackendKind { return this.backendCapabilities().kind; }
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
-  constructor(readonly subscriptionClient: CompatibleAgentBackend, private store: StateStore,
+  constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
     private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
-    private apiClientFactory?: () => CompatibleAgentBackend,
+    private apiClientFactory?: () => AgentBackend,
     private isolatedClientFactory?: IsolatedClientFactory,
     checkTaskVersion?: (kind: AgentBackendKind) => Promise<string>) {
     this.now = config.now ?? Date.now;
@@ -357,7 +357,7 @@ export class SessionManager {
       }
     } catch { log("tool_loop_hint_skipped"); }
   }
-  private attachClient(client: CompatibleAgentBackend): ClientLease {
+  private attachClient(client: AgentBackend): ClientLease {
     // A factory must return a fresh instance; never dispose an existing owner's client.
     if (this.leases.has(client)) throw new TargetError("backend_unavailable");
     const lease = new ClientLease(client);
@@ -430,7 +430,7 @@ export class SessionManager {
       throw error;
     }
   }
-  private backendDisconnected(client: CompatibleAgentBackend, reason: string, sessionId?: string): void {
+  private backendDisconnected(client: AgentBackend, reason: string, sessionId?: string): void {
     log("backend_reset");
     this.isolatedRunner.abortForClient(client, sessionId, reason);
     if (!this.isFrontendClient(client)) return;
@@ -502,7 +502,7 @@ export class SessionManager {
     void job.finally(() => { if (this.switching === job) this.switching = undefined; }).catch(() => {});
     return job;
   }
-  private closeProviderSession(client: CompatibleAgentBackend, id: string): Promise<void> {
+  private closeProviderSession(client: AgentBackend, id: string): Promise<void> {
     return this.lifecycle.closeProviderSession(client, id);
   }
   private matchesInput(r: Runtime, input: FailedInput): boolean {
@@ -610,7 +610,7 @@ export class SessionManager {
       }
       // A legacy auto preference is not permission to grant a different backend full access.
       const caps = this.backendCapabilities();
-      if ((caps.scopedApprovalMode || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
+      if ((caps.guardedApproval || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
         delete state.preferredMode; delete state.preferredModeBackend;
       }
       r = { state, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, loaded: false, options: [], version: 0, sessionEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), sessionAllowedPermissions: new Set(), consecutivePermissionDenies: 0, modeRevision: 0, tracker: new TurnTracker((turn, start) => {
@@ -943,7 +943,7 @@ export class SessionManager {
     const releaseInstructions = () => {
       if (instructionToken && r.instructionsInFlight === instructionToken) r.instructionsInFlight = undefined;
     };
-    let request: ReturnType<CompatibleAgentBackend["prompt"]>;
+    let request: ReturnType<AgentBackend["prompt"]>;
     try {
       request = this.client.prompt(sessionId, content, { onPermissionAbort: () => {
         const turn = r.tracker.activeTurn;
@@ -991,8 +991,8 @@ export class SessionManager {
     }, error => {
       onFailure?.();
       if (r.tracker.activeTurn !== turn) return;
-      if (error instanceof AcpRpcError) turn.failureKind = error.kind;
-      if ((error instanceof AcpRpcError && error.authenticationRequired) || (error instanceof Error && error.message === "authentication_required"))
+      if (error instanceof BackendRpcError) turn.failureKind = error.kind;
+      if ((error instanceof BackendRpcError && error.authenticationRequired) || (error instanceof Error && error.message === "authentication_required"))
         turn.terminationReason = "authentication_required";
       r.tracker.settle(rpcId, true);
     });

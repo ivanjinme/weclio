@@ -15,7 +15,7 @@ import { temp } from "./helpers.js";
 
 const piFixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
 
-test("backend quirks: agy and undefined enable quirks while pi opts out", () => {
+test("backend quirks: agy enables quirks while pi opts out", () => {
   const relayed = {
     sessionUpdate: "tool_call",
     toolCallId: "12345678-1234-1234-1234-1234567890ab:sub-1",
@@ -24,7 +24,7 @@ test("backend quirks: agy and undefined enable quirks while pi opts out", () => 
   const rateLimit = "⚠ Individual quota reached. Resets in 2h.";
   const execErr = "agent executor error: boom";
 
-  for (const kind of ["agy", undefined] as const) {
+  for (const kind of ["agy"] as const) {
     assert.equal(isRelayedToolUpdateForBackend(kind, relayed), true);
     assert.equal(classifyExecutorFailureForBackend(kind, rateLimit), "rate_limited");
     assert.equal(classifyExecutorFailureForBackend(kind, execErr), "unknown");

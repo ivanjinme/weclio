@@ -1,11 +1,11 @@
-import { capabilitiesFor, type CompatibleAgentBackend } from "../../backend/types.js";
+import { capabilitiesFor, type AgentBackend } from "../../backend/types.js";
 import type { ExecutionIdentity } from "./execution-target.js";
 
-export type IsolatedClientFactory = (identity: ExecutionIdentity) => CompatibleAgentBackend;
+export type IsolatedClientFactory = (identity: ExecutionIdentity) => AgentBackend;
 
 let nextKey = 0;
-const keys = new WeakMap<CompatibleAgentBackend, number>();
-export function clientKey(client: CompatibleAgentBackend): number {
+const keys = new WeakMap<AgentBackend, number>();
+export function clientKey(client: AgentBackend): number {
   let key = keys.get(client);
   if (key === undefined) keys.set(client, key = ++nextKey);
   return key;
@@ -18,7 +18,7 @@ export class ClientLease {
   readonly capabilities;
   private references = 1;
   private subscriptions: Array<() => void> = [];
-  constructor(readonly client: CompatibleAgentBackend) {
+  constructor(readonly client: AgentBackend) {
     this.key = clientKey(client);
     this.capabilities = Object.freeze({ ...capabilitiesFor(client.capabilities) });
   }

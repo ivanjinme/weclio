@@ -1,3 +1,4 @@
+import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +9,7 @@ import { loadConfig } from "../src/config.js";
 import { CronScheduler, CronStateStore, SchedulesStore, MAX_SCHEDULES_BYTES, MAX_CRON_STATE_BYTES, jobDigest, AT_MISFIRE_GRACE_MS } from "../src/bridge/cron/scheduler.js";
 import { SessionManager, type IsolatedTaskOptions, type IsolatedTaskResult } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import type { AcpClient } from "../src/backend/agy/client.js";
+import type { AgentBackend } from "../src/backend/types.js";
 import type { AcpConfigOption, SessionUpdate, PermissionRequest, ElicitationRequest, PromptResult } from "../src/backend/types.js";
 import { setup, temp, until } from "./helpers.js";
 
@@ -337,7 +338,8 @@ function isolated(t: TestContext) {
   const calls: Array<{ kind: string; value: unknown }> = [];
   let finish!: (value: PromptResult) => void, nextId = 0;
   const configOptions: AcpConfigOption[] = ["mode", "model", "thought_level"].map(id => ({ id, name: id, type: "select", currentValue: "default", options: ["auto", "plan", "test", "high"].map(value => ({ value, name: value })) }));
-  const client: AcpClient = {
+  const client: AgentBackend = {
+    capabilities: AGY_CAPABILITIES,
     ensureConnected: async () => {}, newSession: async () => ({ sessionId: "isolated" + (++nextId), configOptions }),
     resumeSession: async () => { throw new Error("must not resume"); }, listSessions: async () => [],
     closeSession: async id => { calls.push({ kind: "close", value: id }); },

@@ -54,7 +54,7 @@ export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readon
   input: ExecutionSelection & { mode?: ExecutionMode; approvedFull?: boolean; backendDefaults?: { effort?: string } }, permissionPolicy: PermissionPolicy,
   side?: { model?: string; effort?: string }): ExecutionTarget {
   if (caps.kind !== identity.backend) throw new TargetError("backend_unavailable");
-  const guarded = !side && caps.requiresApprovedFull;
+  const guarded = !side && caps.guardedApproval;
   const approvedFull = !side && input.mode === "full" && (!guarded || input.approvedFull === true);
   const approvalMode = approvedFull ? "auto" : guarded ? "plan" : input.mode;
   const model = identity.model ?? side?.model;
