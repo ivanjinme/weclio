@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, readFileSync, rmSync,
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmSync,
   statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -98,4 +98,22 @@ test("busy index preserves idempotent plaintext, replays only once, and cleans o
   assert.equal(existsSync(legacy), false);
   assert.equal(h.search("pager-record").length, 1);
   assert.equal(appendHistoryChecked(h.o, entry).status, "duplicate");
+});
+
+test("moving or rewriting the winning idem month exposes the next physical copy just like a rebuild", t => {
+  const h = fixture(t), dir = resolve(h.o.defaultCwd, "history"), jan = resolve(dir, "2026-01.jsonl");
+  const row = (month: string) => JSON.stringify({ ...JSON.parse(readFileSync(h.file, "utf8")),
+    id: "idem-" + "a".repeat(32), ts: "2026-" + month + "-01T00:00:00.000Z", text: "crossmonth " + month }) + "\n";
+  writeFileSync(jan, row("01"));
+  writeFileSync(resolve(dir, "2026-02.jsonl"), row("02"));
+  const verify = (month: string) => {
+    const incremental = h.search("crossmonth", { sort: "relevance" });
+    assert.deepEqual(incremental.map(m => m.text), ["crossmonth " + month]);
+    assert.ok(syncHistoryIndex(h.o, true));
+    assert.deepEqual(h.search("crossmonth", { sort: "relevance" }), incremental);
+  };
+  verify("01");
+  renameSync(jan, jan + ".away"); verify("02");
+  renameSync(jan + ".away", jan); verify("01");
+  writeFileSync(jan, ""); verify("02");
 });

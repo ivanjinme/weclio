@@ -122,7 +122,7 @@ function writer(db: DatabaseSync) {
   };
 }
 
-// Only changed months are replayed. Stream bounded lines, discarding incomplete tails and oversized rows.
+// Stream bounded lines, discarding incomplete tails and oversized rows.
 function replay(path: string, filename: string, stat: Stats, write: ReturnType<typeof writer>) {
   const fd = openSync(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
   try {
@@ -151,16 +151,27 @@ function replay(path: string, filename: string, stat: Stats, write: ReturnType<t
 }
 function sync(db: DatabaseSync, dir: string) {
   const files = new Map(db.prepare("SELECT * FROM indexed_files").all().map(r => [String(r.filename), r]));
-  const write = writer(db), drop = db.prepare("DELETE FROM messages WHERE filename=?");
+  const current = new Map<string, Stats>(), dirty = new Set<string>();
   let unavailable = false;
-  for (const name of readdirSync(dir).filter(n => archiveName.test(n))) {
+  for (const name of readdirSync(dir).filter(n => archiveName.test(n)).sort()) {
     const path = resolve(dir, name), stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1 || !(stat.mode & 0o444)) { unavailable = true; continue; }
     const old = files.get(name); files.delete(name);
-    if (old?.mtime_ms === stat.mtimeMs && old.size === stat.size) continue;
-    drop.run(name); replay(path, name, stat, write);
+    current.set(name, stat);
+    if (old?.mtime_ms !== stat.mtimeMs || old.size !== stat.size) dirty.add(name);
   }
-  for (const name of files.keys()) { drop.run(name); db.prepare("DELETE FROM indexed_files WHERE filename=?").run(name); }
+  for (const name of files.keys()) dirty.add(name);
+  if (!dirty.size) return unavailable;
+  // The earliest physical idem row wins. Removing its month can unmask a later
+  // copy; inserting an earlier month can also displace the current winner.
+  const first = [...dirty].sort()[0]!;
+  if (db.prepare("SELECT 1 FROM messages WHERE filename>=? AND anchor GLOB 'idem-*' LIMIT 1").get(first))
+    for (const name of current.keys()) if (name >= first) dirty.add(name);
+  const write = writer(db), drop = db.prepare("DELETE FROM messages WHERE filename=?");
+  for (const name of dirty) drop.run(name);
+  const forget = db.prepare("DELETE FROM indexed_files WHERE filename=?");
+  for (const name of files.keys()) forget.run(name);
+  for (const [name, stat] of current) if (dirty.has(name)) replay(resolve(dir, name), name, stat, write);
   return unavailable;
 }
 
