@@ -1,4 +1,4 @@
-import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
+import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
 import { log, redact, redactSecrets, redactStreamingSecrets } from "../logger.js";
 import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
 import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/session/turn-tracker.js";
@@ -30,7 +30,7 @@ function hidePartialSkillDirective(text: string): string {
     if (marker) { fence = { char: marker[1]![0]!, length: marker[1]!.length }; continue; }
     if (i !== lines.length - 1) continue;
     const value = line.trim().toLowerCase(), prefix = "[[skill-proposal:";
-    if (value.length >= 2 && (prefix.startsWith(value) || /^\[\[skill-proposal:\s*[a-f0-9]{0,64}\s*\]?$/.test(value)))
+    if (value.length >= 2 && (prefix.startsWith(value) || /^\[\[skill-proposal:\s*[a-f0-9]{0,8}\s*\]?$/.test(value)))
       lines[i] = "";
   }
   return lines.join("\n");

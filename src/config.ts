@@ -107,8 +107,6 @@ const envSchema = z.object({
   WANDA_MCP_ENABLED: z.enum(["true", "false"]).default("true"),
   SHARED_CONTEXT_ENABLED: z.enum(["true", "false"]).default("true"),
   ROSTER_ENABLED: z.enum(["true", "false"]).default("true"),
-  SKILL_NUDGE_MIN_TOOLS: z.string().regex(/^\d+$/).transform(Number)
-    .pipe(z.number().int().refine(value => value === 0 || (value >= 3 && value <= 50))).default(6),
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
   REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("true"),
@@ -243,7 +241,7 @@ export interface Config extends CodexConfig, ClaudeConfig {
   cronEnabled: boolean; cronMaxConcurrency: number;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
-  historyArchiveEnabled: boolean; contextWarnPercent: number; mcpEnabled: boolean; skillNudgeMinTools: number;
+  historyArchiveEnabled: boolean; contextWarnPercent: number; mcpEnabled: boolean;
   messageBatchMs: number; albumDebounceMs: number;
   token: string; allowedIds: Set<number>; defaultCwd: string; stateFile: string;
   allowedCwdRoots: string[]; agyBinary: string; processPerSession: boolean;
@@ -274,7 +272,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
   return {
     ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, roots, stateFile, home) } : {}),
-    ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+    ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

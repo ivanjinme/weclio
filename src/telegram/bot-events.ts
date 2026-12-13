@@ -3,7 +3,7 @@ import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import type { RetryOffer } from "../bridge/session/failed-inputs.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
-import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
+import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
 import type { QuotaProbe } from "../backend/registry.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
@@ -170,7 +170,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "provider-switched") {
       deps.retryUi.clear();
       registry.invalidateProvider(); cwdUi.clear();
-      registry.clearSessionCards(); skillsUi.clearNudges();
+      registry.clearSessionCards();
       return;
     }
     if (e.kind === "chat-deleted") {
@@ -185,7 +185,6 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (shutdownSignal.aborted || isTopicDeleted(e.chatKey)) return;
     if (e.kind === "bg-done" || e.kind === "queue-paused" || e.kind === "queue-dispatched") { busyUi.handleEvent(e); return; }
     if (e.kind === "rate-limit-detected") { deliverRecovery(e.chatKey, e.retryOffer, e); return; }
-    if (e.kind === "skill-nudge") { skillsUi.handleNudgeEvent(e); return; }
     if (e.kind === "context-warning") {
       // finish() queues its own ordered operations asynchronously, possibly many chunks/files.
       // Wait outside ordered() to avoid overtaking the final or deadlocking that queue.

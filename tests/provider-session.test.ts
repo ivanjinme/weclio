@@ -106,7 +106,7 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   if (state) writeFileSync(stateFile, JSON.stringify(state(cwd)));
   const store = new StateStore(stateFile), subscription = new FakeClient("sub"), apis: FakeClient[] = [], events: BridgeEvent[] = [];
   const config: ManagerConfig = { defaultCwd: cwd, allowedCwdRoots: [cwd], stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0,
-    sessionInstructions: false, historyArchiveEnabled: true, skillNudgeMinTools: 0, geminiFallbackApiKey: "synthetic-test-only", ...overrides };
+    sessionInstructions: false, historyArchiveEnabled: true, geminiFallbackApiKey: "synthetic-test-only", ...overrides };
   t.mock.method(Watch.prototype, "start", () => {});
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
   const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };

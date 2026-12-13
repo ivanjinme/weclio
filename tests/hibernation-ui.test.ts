@@ -11,21 +11,20 @@ const prompts = (h: H) => h.sent.filter(f => f.method === "session/prompt");
 const buttons = (payload: Record<string, unknown>) =>
   (payload.reply_markup as { inline_keyboard?: Array<Array<{ callback_data?: string }>> })?.inline_keyboard?.flatMap(row => row.map(b => b.callback_data ?? "")) ?? [];
 const lastText = (h: H) => String(h.calls.findLast(c => c.method === "sendMessage")?.payload.text ?? "");
-async function card(h: H, type: "skill" | "memory") {
+async function card(h: H) {
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
-  if (type === "skill") h.manager["emit"]({ kind: "skill-nudge", chatKey: "1", sessionId, reason: "complex_workflow", completedTools: 12, failedTools: 0 });
-  else h.manager["emit"]({ kind: "context-warning", chatKey: "1", sessionId, tier: 1, usage: { used: 8000, size: 10000, percent: 80 } });
-  const prefix = type === "skill" ? "sn:d:" : "mem:";
+  h.manager["emit"]({ kind: "context-warning", chatKey: "1", sessionId, tier: 1, usage: { used: 8000, size: 10000, percent: 80 } });
+  const prefix = "mem:";
   await until(() => h.calls.some(c => c.method === "sendMessage" && buttons(c.payload).some(b => b.startsWith(prefix))) && h.ui.outputQueueStats().pending === 0);
   const payload = h.calls.findLast(c => c.method === "sendMessage" && buttons(c.payload).some(b => b.startsWith(prefix)))!.payload;
   return { data: buttons(payload).find(b => b.startsWith(prefix))!, id: h.lastId() };
 }
 
-for (const locale of ["en", "zh"] as const) for (const action of ["command", "skill", "memory"] as const) for (const fail of [false, true])
+for (const locale of ["en", "zh"] as const) for (const action of ["command", "memory"] as const) for (const fail of [false, true])
   test(`hibernated ${action} ${locale}: ${fail ? "explicit wake error, no false success" : "resumes the saved session"}`, async t => {
     const h = mockTelegram(t, {}, "normal", { languageCode: locale }); const idle = idleClock(h.manager);
     await h.message("/new"); const id = h.manager.snapshot("1").state.activeSessionId!;
-    const c = action === "command" ? undefined : await card(h, action);
+    const c = action === "command" ? undefined : await card(h);
     const disk = readFileSync(h.stateFile); await idle();
     assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated"); assert.deepEqual(readFileSync(h.stateFile), disk);
     if (fail) t.mock.method(h.client, "resumeSession", async () => { throw new Error("PRIVATE_WAKE_FAILURE"); });
@@ -49,10 +48,10 @@ for (const locale of ["en", "zh"] as const) for (const action of ["command", "sk
     assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
     if (c) { await h.callback(c.data, c.id); assert.equal(prompts(h).length, fail ? 0 : 1); }
   });
-for (const action of ["command", "skill", "memory"] as const) for (const owner of ["backend", "provider"] as const)
+for (const action of ["command", "memory"] as const) for (const owner of ["backend", "provider"] as const)
   test(`hibernated ${action} refuses stale ${owner} ownership`, async t => {
     const h = mockTelegram(t, {}, "normal"), idle = idleClock(h.manager);
-    await h.message("/new"); const c = action === "command" ? undefined : await card(h, action);
+    await h.message("/new"); const c = action === "command" ? undefined : await card(h);
     await idle();
     const r = h.manager["runtimes"].get("1")!;
     if (owner === "backend") r.state.activeSessionBackend = "pi";

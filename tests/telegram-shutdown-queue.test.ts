@@ -294,33 +294,3 @@ test("approval callback invokes manager.approve synchronously once routed and ne
     }
   }
 });
-
-test("rejected skill-nudge deliveries do not execute or retain pending delivery work or flights when queue is full", async t => {
-  const host = {
-    shutdownSignal: new AbortController().signal,
-    isTopicDeleted: () => false,
-    getFinalJob: () => undefined,
-    deliver: () => false,
-  } as unknown as TelegramUiHost;
-  const skillsUi = createSkillsUi(host, {
-    skillProposals: { list: () => ({ kind: "ok", proposals: [] }), show: () => ({ kind: "error", error: "missing", message: "" }), approve: () => ({ kind: "error", error: "missing", message: "" }), reject: () => ({ kind: "error", error: "missing", message: "" }) },
-  });
-  for (let i = 0; i < 200; i++) {
-    skillsUi.handleNudgeEvent({ kind: "skill-nudge", chatKey: "1", sessionId: "s1", reason: "complex_workflow", completedTools: 6, failedTools: 0 });
-  }
-  assert.equal(skillsUi.inFlightCount(), 0);
-  t.mock.method(console, "log", () => {});
-  const h = mockTelegram(t, {}, "normal", { api: method => method === "sendMessage" ? new Promise(() => {}) : undefined });
-  for (let i = 0; i < MAX_PENDING_DELIVERIES; i++) {
-    h.manager["emit"]({ kind: "notice", chatKey: "1:" + (10 + i % 16), code: "stallAborted" });
-  }
-  await until(() => h.ui.outputQueueStats().deliveries === MAX_PENDING_DELIVERIES);
-  const snapshotSpy = t.mock.method(h.manager, "snapshot");
-  for (let i = 0; i < 200; i++) {
-    h.manager["emit"]({ kind: "skill-nudge", chatKey: "1", sessionId: "s1", reason: "complex_workflow", completedTools: 6, failedTools: 0 });
-  }
-  assert.equal(snapshotSpy.mock.callCount(), 0);
-  assert.equal(h.ui.outputQueueStats().deliveries, MAX_PENDING_DELIVERIES);
-  await h.ui.dispose(50);
-  assert.equal(h.ui.outputQueueStats().deliveries, 0);
-});

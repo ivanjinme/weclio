@@ -20,7 +20,7 @@ import { TurnTracker, turnText, type ActiveTurn, type CancelSource } from "./tur
 import { t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus } from "../../i18n.js";
 import { saveUpload, UPLOAD_FAILED } from "../uploads.js";
 import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../skills/usage.js";
-import { extractSkillProposalDirectives } from "../skills/proposals.js";
+import { extractSkillProposalDirectives } from "../skills/store.js";
 import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "../outbound-files.js";
 import { applySessionInstructions, buildSessionInstructions } from "./instructions.js";
 import { appendHistory, type HistoryOrigin } from "../memory/history.js";
@@ -113,7 +113,7 @@ export class SessionManager {
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
     private isolatedClientFactory?: IsolatedClientFactory,
     checkTaskVersion?: (kind: AgentBackendKind) => Promise<string>) {
     this.now = config.now ?? Date.now;
@@ -583,8 +583,7 @@ export class SessionManager {
         if (fallback) this.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
         if (origin === "interactive") {
           try { recordSkillUsage(this.memoryOptions(), { skills: [...turn.usedSkills], explicitSkills: [...turn.explicitSkills],
-            channel: "telegram", waitForLock: false, hadFailure: outcome !== "completed" || turn.failedTools > 0 }); } catch { /* Best-effort observation. */ }
-          if (outcome === "completed") this.nudgeSkill(chatKey, turn);
+            channel: "telegram", hadFailure: outcome !== "completed" || turn.failedTools > 0 }); } catch { /* Best-effort observation. */ }
         }
         if (outcome === "completed") this.warnContext(chatKey, turn.sessionId);
         if (outcome !== "completed" || turn.loopAborted) this.pauseQueue(chatKey, r!);
@@ -611,22 +610,6 @@ export class SessionManager {
       role, kind, origin, text, chatKey, threadId: parseChatKey(chatKey).threadId,
       sessionId: sessionId ?? state?.activeSessionId, cwd: state?.activeSessionCwd,
     });
-  }
-  private nudgeSkill(chatKey: string, turn: ActiveTurn): void {
-    const r = this.runtimes.get(chatKey), min = this.config.skillNudgeMinTools ?? 6;
-    if (!min || !r?.loaded || r.state.activeSessionId !== turn.sessionId || extractSkillProposalDirectives(turnText(turn)).proposalIds.length > 0) return;
-    const skillName = [...turn.explicitSkills, ...turn.usedSkills].find(name => name !== "skill-manager");
-    const reason = skillName && turn.failedTools >= 1 ? "skill_friction" :
-      turn.completedTools >= min && turn.failedTools >= 1 ? "complex_recovery" :
-      turn.completedTools >= Math.max(min + 4, 10) ? "complex_workflow" : undefined;
-    if (!reason) return;
-    const selected = reason === "skill_friction" ? skillName : undefined;
-    const now = Date.now();
-    if (r.lastSkillNudgeAt !== undefined && now - r.lastSkillNudgeAt < 30 * 60 * 1000 &&
-      !(reason === "skill_friction" && selected !== r.lastSkillNudgeSkill)) return;
-    r.lastSkillNudgeAt = now; r.lastSkillNudgeSkill = selected;
-    this.emit({ kind: "skill-nudge", chatKey, sessionId: turn.sessionId, reason,
-      ...(selected ? { skillName: selected } : {}), completedTools: turn.completedTools, failedTools: turn.failedTools });
   }
   private warnContext(chatKey: string, sessionId: string): void {
     const r = this.runtimes.get(chatKey), warn = this.config.contextWarnPercent ?? 75;
@@ -662,7 +645,6 @@ export class SessionManager {
   private clearMetadata(r: Runtime): void {
     r.compactFlushPending = undefined;
     r.idleMs = 0;
-    r.lastSkillNudgeAt = undefined; r.lastSkillNudgeSkill = undefined;
     r.skillSnapshot = undefined; r.skillSnapshotPending = undefined; r.sessionEpoch++;
     r.instructionsInFlight = undefined;
     r.contextWarnTier = 0; r.contextUsage = undefined; r.lastTurnUsage = undefined; r.availableCommands = new Map();

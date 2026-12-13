@@ -36,7 +36,7 @@ for (const kind of ["agy", "pi"] as const) for (const fault of ["⚠ agent execu
     assert.equal(turn.failureKind, kind === "agy" ? fault.includes("429") ? "rate_limited" : "unknown" : undefined);
     assert.equal(h.manager.listQueue("1").paused, kind === "agy");
     assert.equal(h.events.some(e => e.kind === "context-warning"), kind === "pi");
-    assert.equal(h.events.some(e => e.kind === "skill-nudge"), kind === "pi");
+
     assert.equal(h.events.some(e => e.kind === "rate-limit-detected"), false);
     assert.equal(h.manager.canRetryLastFailed("1"), false);
     const rows = readdirSync(resolve(h.cwd, "history")).flatMap(file => readFileSync(resolve(h.cwd, "history", file), "utf8").trim().split("\n").map(line => JSON.parse(line)));

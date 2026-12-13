@@ -174,7 +174,7 @@ export class SessionLifecycle {
     this.host.save(chatKey, candidate);
     this.host.checkGeneration(chatKey, gen);
     // Publish only session binding/metadata, not mutable turn/queue/input bookkeeping.
-    const keys = ["state", "options", "version", "compactFlushPending", "idleMs", "lastSkillNudgeAt", "lastSkillNudgeSkill",
+    const keys = ["state", "options", "version", "compactFlushPending", "idleMs",
       "skillSnapshot", "skillSnapshotPending", "sessionEpoch", "instructionsInFlight", "contextWarnTier", "contextUsage",
       "lastTurnUsage", "availableCommands", "commandsReady", "modeRevision"] as const;
     Object.assign(r, Object.fromEntries(keys.map(key => [key, candidate[key]])));

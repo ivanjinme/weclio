@@ -1,7 +1,7 @@
 import { Bot, type InlineKeyboard, type Context } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { ReviewService } from "../bridge/review/review.js";
-import { SkillProposalService } from "../bridge/skills/proposals.js";
+import { SkillProposalService } from "../bridge/skills/store.js";
 import { createOutputQueue } from "./output-queue.js";
 import { createUiRegistry } from "./ui-registry.js";
 import { chatKeyFromContext, isThreadNotFoundError, isServiceMessage, parseChatKey, threadOption } from "./topics.js";
@@ -45,7 +45,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   let scheduler = services.cron;
   const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agentBackend: manager.backendKind(),
     historyArchiveEnabled: config.historyArchiveEnabled }, services.runReviewPrompt);
-  const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions(), { onLedgerError: () => log("skill_ledger_state_invalid") });
+  const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions());
   const inboundFlights = new Set<{ chatKey: string; invalidated: boolean }>();
   const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>();
   const output = createOutputQueue();
@@ -387,7 +387,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       // Active /skills draft and /skills use persist locale only after validation succeeds.
       const busyRead = ctx.callbackQuery?.data === "qu:l" || !hasForwardOrigin(ctx.message ?? {}) &&
         (ctx.hasCommand("queue") || ctx.hasCommand("bg")) && /^(?:list)?$/.test(argument(ctx));
-      const localRead = busyRead || /^(?:fr|cwd|sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[arsx]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = busyRead || /^(?:fr|cwd|sp|sh):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[arsx]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("footer") || ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // An entity may cover only the first segment of a path (e.g. /help/index).

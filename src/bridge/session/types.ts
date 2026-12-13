@@ -32,7 +32,6 @@ export type BridgeEvent =
   | { kind: "rate-limit-detected"; chatKey: string; hadToolCalls: boolean; revision: number; expiresAt?: number; retryOffer?: RetryOffer }
   | { kind: "retry-invalidated"; chatKey: string }
   | { kind: "chat-deleted"; chatKey: string }
-  | { kind: "skill-nudge"; chatKey: string; sessionId: string; reason: "skill_friction" | "complex_recovery" | "complex_workflow"; skillName?: string; completedTools: number; failedTools: number }
   | { kind: "context-warning"; chatKey: string; sessionId: string; tier: 1 | 2; usage: ContextUsage & { percent: number } }
   | { kind: "async-output"; chatKey: string; text: string }
   | { kind: "async-typing"; chatKey: string }
@@ -55,7 +54,6 @@ export interface Runtime {
   handoffPending?: { fromProvider: FrontendProvider; previousSessionId?: string };
   state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
-  lastSkillNudgeAt?: number; lastSkillNudgeSkill?: string;
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
   skillSnapshotPending?: SkillSnapshot; sessionEpoch: number;
   instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
