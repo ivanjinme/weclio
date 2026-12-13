@@ -5,7 +5,7 @@ import { SLASH_COMMAND } from "../slash-command.js";
 import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
   capabilitiesFor, BackendRpcError,
-  type AcpConfigOption, type AgentBackendKind, type CompactResult, type AgentBackend,
+  type AgentBackendKind, type CompactResult, type AgentBackend,
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
 } from "../../backend/types.js";
@@ -125,12 +125,12 @@ export class SessionManager {
         code: "quietNotice" }); },
     });
     const shared = {
-      client: () => this.client, provider: () => this.provider, config: () => this.config,
+      client: () => this.client, provider: () => this.provider, config: this.config,
       runtimes: this.runtimes, runtime: (key: string) => this.runtime(key),
       isStopping: () => this.stopping, isSwitching: () => !!this.switching,
       isFrontendClient: (client: AgentBackend) => this.isFrontendClient(client),
       resetIdle: (key: string) => this.resetIdle(key), userInput: (key: string) => this.userInput(key),
-      generation: this.generation, checkGeneration: this.checkGeneration, guarded: this.guarded, control: this.control,
+      controls: this.controls,
       cwd: (path: string) => this.cwd(path), memoryOptions: () => this.memoryOptions(),
       emit: (event: BridgeEvent) => this.emit(event),
     };
@@ -140,8 +140,7 @@ export class SessionManager {
       findSession: sessionId => this.findSession(sessionId),
       isolatedRun: (client, sessionId) => this.isolatedRun(client, sessionId),
       busy: r => this.busy(r),
-      watchActivity: (sessionId, busy) => this.watch.activity(sessionId, busy),
-      watchSetBusy: (sessionId, busy) => this.watch.setBusy(sessionId, busy),
+      watch: this.watch,
     });
     this.isolatedRunner = new IsolatedRunner({
       ...shared,
@@ -152,33 +151,28 @@ export class SessionManager {
         owner.retain();
         return owner.release;
       },
-      isDeletingChat: chatKey => this.controls.isDeleting(chatKey),
-      ownsSession: r => this.ownsSession(r as Runtime),
+      ownsSession: r => this.ownsSession(r),
       hasForegroundSession: sessionId => !!this.findSession(sessionId),
       outboundBaseCwd: chatKey => this.outboundBaseCwd(chatKey),
       clearEarlyMetadata: sessionId => { this.earlyMetadata.delete(sessionId); },
       invalidateApprovals: (chatKey, status, respond, bgTaskId) => this.interactions.invalidateApprovals(chatKey, status, respond, bgTaskId),
-      emitBgDone: (chatKey, task, result) => this.emit({ kind: "bg-done", chatKey, task, result }),
     }, MAX_TASK_TEXT_CHARS);
     this.taskQueue = new SessionTaskQueue({
       ...shared,
-      getRuntime: chatKey => this.runtimes.get(chatKey),
       ensure: (r, chatKey, gen) => this.ensure(r, chatKey, gen),
       startPrompt: (chatKey, r, text, options) => { this.startPrompt(chatKey, r, text, options); },
     });
     this.lifecycle = new SessionLifecycle({
       ...shared,
-      queues: this.queues,
       earlyMetadata: this.earlyMetadata,
       sessionInstructionsEnabled: this.sessionInstructionsEnabled,
-      store: () => this.store,
+      store: this.store,
       backendCapabilities: () => this.backendCapabilities(),
       hasIsolatedRun: (client, sessionId) => !!this.isolatedRun(client, sessionId),
       save: (chatKey, r) => this.save(chatKey, r),
       metadata: (r, update) => this.metadata(r, update),
       clearQueue: (chatKey, notify) => this.clearQueue(chatKey, notify),
-      flushAndResetAsyncOutput: chatKey => { this.asyncOutput.flush(chatKey); this.asyncOutput.resetSession(chatKey); },
-      resetAsyncOutput: chatKey => this.asyncOutput.resetSession(chatKey),
+      asyncOutput: this.asyncOutput,
       invalidateApprovals: (chatKey, status) => this.invalidateApprovals(chatKey, status),
       invalidateQuestions: (chatKey, status) => this.invalidateQuestions(chatKey, status),
       cancelRuntime: (chatKey, r) => this.cancelRuntime(chatKey, r),
@@ -197,7 +191,7 @@ export class SessionManager {
     const r = this.runtimes.get(chatKey);
     if (r) r.idleMs = 0;
   }
-  private ownsSession(r: Runtime): boolean {
+  private ownsSession(r: Pick<Runtime, "state">): boolean {
     return sessionBackend(r.state) === this.backendKind() &&
       (r.state.activeSessionProvider ?? "subscription") === this.provider;
   }

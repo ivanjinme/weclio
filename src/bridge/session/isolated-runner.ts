@@ -14,7 +14,7 @@ import type { MemoryOptions } from "../memory/memory.js";
 import { extractOutboundFiles } from "../outbound-files.js";
 import type { ChatState, FrontendProvider } from "../state-store.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
-import { MAX_TURN_TEXT_CHARS, turnText, type TurnTracker } from "./turn-tracker.js";
+import { MAX_TURN_TEXT_CHARS, turnText } from "./turn-tracker.js";
 type ExecutionMode = "full" | "auto" | "accept-edits" | "default" | "plan";
 class OptionError extends Error {
   constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable") { super(kind); }
@@ -55,6 +55,7 @@ interface SideRun {
 }
 
 export interface IsolatedRunnerHost {
+  readonly controls: import("./chat-control.js").ChatControl;
   subscriptionClient: AgentBackend;
   client(): AgentBackend;
   provider(): FrontendProvider;
@@ -63,15 +64,13 @@ export interface IsolatedRunnerHost {
   isFrontendClient(client: AgentBackend): boolean;
   isStopping(): boolean;
   isSwitching(): boolean;
-  isDeletingChat(chatKey: string): boolean;
-  generation(chatKey: string): number;
   runtime(chatKey: string): import("./types.js").Runtime;
   ownsSession(r: { state: ChatState }): boolean;
   hasForegroundSession(sessionId: string): boolean;
   outboundBaseCwd(chatKey: string): string;
   cwd(path: string): string;
   memoryOptions(): MemoryOptions;
-  config(): {
+  readonly config: {
     cancelTimeoutMs: number;
     historyArchiveEnabled?: boolean;
     geminiFallbackModel?: string;
@@ -80,7 +79,7 @@ export interface IsolatedRunnerHost {
   };
   clearEarlyMetadata(sessionId: string): void;
   invalidateApprovals(chatKey: string, status: CardStatus, respond: boolean, bgTaskId: string): void;
-  emitBgDone(chatKey: string, task: BackgroundTaskInfo, result: IsolatedTaskResult): void;
+  emit(event: import("./types.js").BridgeEvent): void;
 }
 
 // Reference data must not smuggle terminal controls or directional overrides into the prompt.
@@ -127,7 +126,7 @@ export class IsolatedRunner {
   }
 
   private startSideTask(chatKey: string, prompt: string, kind: "btw" | "bg"): SideRun {
-    if (this.host.isDeletingChat(chatKey)) throw new UiError(UiErrorCode.TaskRunning);
+    if (this.host.controls.isDeleting(chatKey)) throw new UiError(UiErrorCode.TaskRunning);
     if (this.host.isStopping()) throw new UiError(UiErrorCode.Stopping);
     if (this.host.isSwitching()) throw new UiError(UiErrorCode.ProviderSwitching);
     if (!prompt.trim() || prompt.length > this.maxTaskTextChars) throw new UiError(UiErrorCode.TaskTextInvalid);
@@ -135,8 +134,8 @@ export class IsolatedRunner {
     if (runs.length >= (kind === "btw" ? 4 : 6) || runs.filter(run => run.info.chatKey === chatKey).length >= (kind === "btw" ? 2 : 3))
       throw new UiError(UiErrorCode.SideTaskLimitReached);
     const r = this.host.runtime(chatKey), state = r.state, cwd = this.host.cwd(this.host.outboundBaseCwd(chatKey));
-    const gen = this.host.generation(chatKey);
-    const cfg = this.host.config();
+    const gen = this.host.controls.generation(chatKey);
+    const cfg = this.host.config;
     let id: string; do { id = randomBytes(2).toString("hex"); } while (this.sideRuns.has(id));
     const info: BackgroundTaskInfo = { id, chatKey, cwd, startedAt: Date.now(), promptPreview: redactSecrets(prompt).replace(/\s+/g, " ").slice(0, 80) };
     const run: SideRun = { kind, info, controller: new AbortController() };
@@ -160,9 +159,9 @@ export class IsolatedRunner {
     run.done = this.runEphemeralSession({ id, name: id, chatKey, prompt, cwd, mode,
       source: "manual", timeoutSeconds: kind === "btw" ? 120 : cfg.bgTimeoutSeconds ?? 1200,
       signal: run.controller.signal }, { kind, info, context: sideContext }).then(result => {
-      if (!this.host.isStopping() && this.host.generation(chatKey) === gen && kind === "bg") {
+      if (!this.host.isStopping() && this.host.controls.generation(chatKey) === gen && kind === "bg") {
         archive("assistant", `[bg #${id}] ${result.status}${result.errorKind ? " (" + result.errorKind + ")" : ""}\n` + extractOutboundFiles(result.text).text, result);
-        this.host.emitBgDone(chatKey, { ...info }, result);
+        this.host.emit({ kind: "bg-done", chatKey, task: { ...info }, result });
       }
       return result;
     }).finally(() => { this.sideRuns.delete(id); });
@@ -203,7 +202,7 @@ export class IsolatedRunner {
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
     const client = side ? this.host.client() : this.host.subscriptionClient, caps = capabilitiesFor(client.capabilities);
     const { state, options: live } = options.chatKey ? this.host.preferences(options.chatKey) : { state: undefined, options: [] };
-    const api = side && this.host.provider() === "gemini_api", cfg = this.host.config();
+    const api = side && this.host.provider() === "gemini_api", cfg = this.host.config;
     const current = (id: string) => side || this.host.provider() === "subscription" ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
     const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : state?.preferredModel);
     const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : state?.preferredEffort);
@@ -255,7 +254,7 @@ export class IsolatedRunner {
       rpcController.abort(); interrupt();
     };
     const externalAbort = () => abort("cancelled");
-    const cancelTimeoutMs = this.host.config().cancelTimeoutMs;
+    const cancelTimeoutMs = this.host.config.cancelTimeoutMs;
     const bounded = async (action: () => Promise<unknown>, onTimeout?: () => void) => {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try { await Promise.race([Promise.resolve().then(action).catch(() => {}), new Promise<void>(resolve => {

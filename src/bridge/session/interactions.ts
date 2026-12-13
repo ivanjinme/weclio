@@ -1,16 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  type AcpConfigOption, type AgentBackend,
+  type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
 import { type PermissionPolicy } from "../../backend/permission-policy.js";
-import type { CardStatus, NoticeCode } from "../../i18n.js";
+import type { CardStatus } from "../../i18n.js";
 import { redact } from "../../logger.js";
 import { containsHighRiskSecret } from "../knowledge/capture.js";
 import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
-import type { TurnTracker } from "./turn-tracker.js";
-import type { ChatState } from "../state-store.js";
+import type { Runtime, BridgeEvent } from "./types.js";
+import type { Watch } from "./watch.js";
 import type { IsolatedRun } from "./isolated-runner.js";
 
 const BRAIN_MCP_SERVER_NAME = "wanda-brain";
@@ -41,28 +41,18 @@ export interface PendingApproval {
   sessionEpoch?: number; turnId?: string; inputRevision?: number;
 }
 
-type InteractionRuntimeView = import("./types.js").Runtime;
-
 export interface InteractionHost {
   client(): AgentBackend;
   permissionPolicy(): PermissionPolicy;
-  config(): { mcpEnabled?: boolean; historyArchiveEnabled?: boolean; knowledgeRoot?: string };
-  runtime(chatKey: string): InteractionRuntimeView;
-  findSession(sessionId: string): [string, InteractionRuntimeView] | undefined;
+  readonly config: { mcpEnabled?: boolean; historyArchiveEnabled?: boolean; knowledgeRoot?: string };
+  runtime(chatKey: string): Runtime;
+  findSession(sessionId: string): [string, Runtime] | undefined;
   isFrontendClient(client: AgentBackend): boolean;
   isolatedRun(client: AgentBackend, sessionId: string): IsolatedRun | undefined;
-  busy(r: InteractionRuntimeView): boolean;
+  busy(r: Runtime): boolean;
   resetIdle(chatKey: string): void;
-  watchActivity(sessionId: string, busy: boolean): void;
-  watchSetBusy(sessionId: string, busy: boolean): void;
-  emit(event:
-    | { kind: "approval"; chatKey: string; approval: PendingApproval }
-    | { kind: "approval-end"; chatKey: string; approval: PendingApproval }
-    | { kind: "question"; chatKey: string; question: PendingQuestion }
-    | { kind: "question-update"; chatKey: string; question: PendingQuestion }
-    | { kind: "question-end"; chatKey: string; question: PendingQuestion }
-    | { kind: "notice"; chatKey: string; code: NoticeCode; values?: Record<string, string | number> }
-  ): void;
+  readonly watch: Watch;
+  emit(event: BridgeEvent): void;
 }
 
 export class InteractionCoordinator {
@@ -92,7 +82,7 @@ export class InteractionCoordinator {
       this.host.emit({ kind: "question-end", chatKey: question.chatId, question });
     }
     const match = this.host.findSession(id);
-    if (match) this.host.watchActivity(id, this.host.busy(match[1]));
+    if (match) this.host.watch.activity(id, this.host.busy(match[1]));
   }
 
   handleQuestion(req: ElicitationRequest): void {
@@ -108,7 +98,7 @@ export class InteractionCoordinator {
     const question: PendingQuestion = { token, chatId: chatKey, sessionId: req.sessionId, request: req, form,
       text: redact(req.message).slice(0, 2400), selected: new Set(), seenCallbacks: new Set() };
     this.questions.set(token, question); r.tracker.activeTurn!.pendingQuestions.add(token);
-    this.host.watchSetBusy(req.sessionId, true);
+    this.host.watch.setBusy(req.sessionId, true);
     this.host.emit({ kind: "question", chatKey, question });
   }
 
@@ -171,7 +161,7 @@ export class InteractionCoordinator {
     const r = this.host.runtime(q.chatId);
     r.tracker.activeTurn?.pendingQuestions.delete(q.token);
     q.status = status;
-    this.host.watchActivity(q.sessionId, this.host.busy(r));
+    this.host.watch.activity(q.sessionId, this.host.busy(r));
     this.host.emit({ kind: "question-end", chatKey: q.chatId, question: q });
     await this.host.client().respondElicitation(q.request.rpcId, result);
   }
@@ -195,7 +185,7 @@ export class InteractionCoordinator {
   }
 
   private autoApproveReadOnlyBrainOption(req: PermissionRequest): PermissionRequest["options"][number] | undefined {
-    const cfg = this.host.config();
+    const cfg = this.host.config;
     if (cfg.mcpEnabled === false) return undefined;
     const toolName = matchReadOnlyBrainTool(req.toolCall);
     if (!toolName) return undefined;
@@ -220,11 +210,11 @@ export class InteractionCoordinator {
     const chatKey = isolated?.chatKey ?? match![0], r = match?.[1];
     const autoApproveOption = this.autoApproveReadOnlyBrainOption(req);
     if (autoApproveOption) {
-      if (r) { r.tracker.approvedTool(req.toolCall); this.host.watchActivity(req.sessionId, this.host.busy(r)); }
+      if (r) { r.tracker.approvedTool(req.toolCall); this.host.watch.activity(req.sessionId, this.host.busy(r)); }
       void client.respondPermission(req.rpcId, { outcome: "selected", optionId: autoApproveOption.optionId }).catch(() => {});
       return;
     }
-    const cfg = this.host.config(), option = this.singleAllowOnceOption(req);
+    const cfg = this.host.config, option = this.singleAllowOnceOption(req);
     const mode = isolated?.bgTaskId ? isolated.approvalMode : r?.session?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode;
     const policy = client.reviewPermission?.(req, {
       plan: mode === "plan", background: !!isolated?.bgTaskId,
@@ -235,7 +225,7 @@ export class InteractionCoordinator {
     if (policy?.allow && option) {
       if (r) r.tracker.approvedTool(req.toolCall);
       void client.respondPermission(req.rpcId, { outcome: "selected", optionId: option.optionId }).catch(() => {});
-      if (r) this.host.watchActivity(req.sessionId, this.host.busy(r));
+      if (r) this.host.watch.activity(req.sessionId, this.host.busy(r));
       return;
     }
     const onceOnly = policy?.onceOnly, sessionGrantKey = option && policy?.sessionGrantKey;
@@ -254,7 +244,7 @@ export class InteractionCoordinator {
     };
     this.approvalOwners.set(approval, client);
     this.approvals.set(token, approval);
-    if (r) { r.tracker.activeTurn!.pendingApprovals.add(token); this.host.watchSetBusy(req.sessionId, true); }
+    if (r) { r.tracker.activeTurn!.pendingApprovals.add(token); this.host.watch.setBusy(req.sessionId, true); }
     this.host.emit({ kind: "approval", chatKey, approval });
   }
 
@@ -282,7 +272,7 @@ export class InteractionCoordinator {
     }
     this.host.emit({ kind: "approval-end", chatKey, approval });
     const sent = client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
-    if (r) this.host.watchActivity(approval.sessionId, this.host.busy(r));
+    if (r) this.host.watch.activity(approval.sessionId, this.host.busy(r));
     await sent;
     return true;
   }
@@ -304,7 +294,7 @@ export class InteractionCoordinator {
     r.tracker.approvedTool(approval.request.toolCall);
     this.host.emit({ kind: "approval-end", chatKey, approval });
     const sent = client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId }, true);
-    if (r) this.host.watchActivity(approval.sessionId, this.host.busy(r));
+    if (r) this.host.watch.activity(approval.sessionId, this.host.busy(r));
     await sent;
     return true;
   }
