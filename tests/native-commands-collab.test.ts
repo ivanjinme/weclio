@@ -46,7 +46,7 @@ test("native commands preserve canonical spelling, suffix handling and exact mul
     assert.deepEqual(prompts(h).at(-1), [{ type: "text", text: expected }]);
     await until(() => !h.manager.snapshot("1").turn);
   }
-  for (const value of ["/not-advertised", "/swarm@another_bot ignored", "/swarm.bad", "/1invalid"]) await h.message(value);
+  for (const value of ["/not-advertised", "/swarm@another_bot ignored", "/1invalid"]) await h.message(value);
   assert.equal(prompts(h).length, cases.length);
   assert.ok(h.calls.some(c => c.payload.text === text("zh", "unknownCommand")));
   await emitUpdate(h, { sessionUpdate: "available_commands_update", availableCommands: reserved.map(name => ({ name })) });
@@ -54,6 +54,15 @@ test("native commands preserve canonical spelling, suffix handling and exact mul
   await h.message("/HELP"); await h.message("/commands"); await h.message("/status");
   assert.equal(prompts(h).length, cases.length);
   assert.equal(await h.manager.nativeCommand("1", "/swarm"), false); // Removed by the new advertisement.
+});
+
+test("a dotted path is ordinary text even when its prefix is an advertised native command", async t => {
+  const h = mockTelegram(t, {}, "native-commands");
+  await h.manager.listNativeCommands("1");
+  const native = t.mock.method(h.manager, "nativeCommand");
+  await h.message("/swarm.bad");
+  assert.equal(native.mock.callCount(), 0);
+  assert.deepEqual(prompts(h), [[{ type: "text", text: "/swarm.bad" }]]);
 });
 
 test("reserved native commands are rejected before lazy loading or userInput", async t => {
