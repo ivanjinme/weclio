@@ -163,21 +163,20 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
       const tokens = regex ? [] : [...new Set(tokenizeForFts(q.query))].map(t => '"' + t.replaceAll('"', '""') + '"*');
       const priority = q.sessionId ? "" : "(origin='scheduled' OR kind='scheduled'),";
       const hits: QueryMessage[] = [];
-      function collect(relaxed: boolean, fts = tokens.length > 0) {
-        const source = fts ? "messages_fts JOIN messages ON messages.id=messages_fts.rowid" : "messages";
-        const match = fts ? "messages_fts MATCH ? AND " : "";
-        const rank = fts && q.sort === "relevance" ? "bm25(messages_fts)," : "";
-        const values = fts ? [tokens.join(relaxed ? " OR " : " AND "), ...args] : args;
-        if (relaxed && fts) db.function("coverage", body => {
-          const lower = decode({ body }).text.normalize("NFKC").toLowerCase();
-          return terms.filter(term => lower.includes(term)).length;
-        });
-        const order = priority + (relaxed && fts ? "coverage(body) DESC," : "") + rank + newest;
-        const statement = db.prepare(`SELECT body FROM ${source} WHERE ${match}${scope} ORDER BY ${order}`);
+      function collect(relaxed: boolean) {
+        // FTS ranks token matches, but token boundaries must not decide membership.
+        // Literal substrings (including inside words) share one predicate for both sorts.
+        const ranked = q.sort === "relevance" && tokens.length > 0;
+        const source = ranked ? "messages LEFT JOIN (SELECT rowid AS mid,rank AS score FROM messages_fts WHERE messages_fts MATCH ?) ON mid=messages.id" : "messages";
+        const score = terms.map(() => "(instr(normalized,?)>0)").join("+") || "0";
+        const order = priority + (relaxed ? "coverage DESC," : "") + (ranked ? "coalesce(score,0)," : "") + newest;
+        const values = [...terms, ...(ranked ? [tokens.join(" OR ")] : []), ...args];
+        const statement = db.prepare(`SELECT body, ${score} AS coverage FROM ${source}
+          WHERE ${scope} AND coverage>=${relaxed ? 1 : terms.length} ORDER BY ${order}${regex ? "" : " LIMIT " + (limit + 1)}`);
         let remaining = 8 * 1024 * 1024;
         for (const item of statement.iterate(...values)) {
           const row = decode(item);
-          if (!fts && (remaining -= row.text.length) < 0) { base.budgetReached = true; break; }
+          if (regex && (remaining -= row.text.length) < 0) { base.budgetReached = true; break; }
           const lower = row.text.normalize("NFKC").toLowerCase();
           const positions = terms.map(t => lower.indexOf(t)).filter(n => n >= 0);
           if (regex ? !regex.test(row.text) : positions.length < (relaxed ? 1 : terms.length)) continue;
@@ -195,10 +194,8 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
         }
       }
       collect(false);
-      const relaxed = !hits.length && terms.length > 1 && tokens.length > 0;
+      const relaxed = !hits.length && terms.length > 1;
       if (relaxed) collect(true);
-      // FTS token boundaries can miss a literal inside a longer identifier.
-      if (!hits.length && tokens.length && q.sort !== "relevance") collect(relaxed, false);
       return { ...base, mode: "search" as const, ...(relaxed && hits.length ? { relaxed: true } : {}),
         hasMore: hits.length > limit, messages: hits.slice(0, limit) };
     });

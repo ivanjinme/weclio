@@ -201,3 +201,15 @@ test("CLI and structured calls request the same chat-scoped adjacent context", t
   assert.doesNotMatch(formatHistoryResult(result), /different chat/);
   assert.match(formatHistoryResult(result), /Context · assistant/);
 });
+
+for (const sort of ["recent", "relevance"]) test(sort + ": substring AND wins over token-only OR", t => {
+  const h = setup(t);
+  h.put(row("foobar alpha 项目知识库目录 docs/Ｗanda项目/file.md") + row("alpha") + row("bar"));
+  for (const query of ["bar", "oob", "bar alpha", "目知识库目", "nda项目/file.md alpha"]) {
+    const result = ok(h.query({ query, sort }));
+    assert.equal(result.relaxed, undefined, query);
+    assert.ok(result.messages!.some(m => m.text.includes("foobar")), query);
+    assert.equal(result.messages!.length, query === "bar" ? 2 : 1);
+  }
+  assert.equal(ok(h.query({ query: "oob absent", sort })).relaxed, true);
+});

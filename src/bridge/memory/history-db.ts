@@ -96,7 +96,7 @@ export function parseHistoryRow(line: string, file: string, number: number, offs
 const schema = `
 CREATE TABLE IF NOT EXISTS indexed_files(filename TEXT PRIMARY KEY, mtime_ms REAL, size INTEGER, line_count INTEGER);
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, filename TEXT, line INTEGER, anchor TEXT,
-  ts TEXT, sessionId TEXT, chatKey TEXT, origin TEXT, kind TEXT, role TEXT, body TEXT);
+  ts TEXT, sessionId TEXT, chatKey TEXT, origin TEXT, kind TEXT, role TEXT, body TEXT, normalized TEXT);
 CREATE INDEX IF NOT EXISTS by_source ON messages(filename,line);
 CREATE INDEX IF NOT EXISTS by_time ON messages(ts);
 CREATE INDEX IF NOT EXISTS by_session ON messages(sessionId,chatKey,ts);
@@ -105,7 +105,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(tokens);
 CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON messages BEGIN DELETE FROM messages_fts WHERE rowid=old.id; END;`;
 
 function writer(db: DatabaseSync) {
-  const add = db.prepare("INSERT INTO messages VALUES(NULL,?,?,?,?,?,?,?,?,?,?)");
+  const add = db.prepare("INSERT INTO messages VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)");
   const seen = db.prepare("SELECT 1 FROM messages WHERE anchor=?");
   const fts = db.prepare("INSERT INTO messages_fts(rowid,tokens) VALUES(?,?)");
   const save = db.prepare("INSERT OR REPLACE INTO indexed_files VALUES(?,?,?,?)");
@@ -115,7 +115,7 @@ function writer(db: DatabaseSync) {
       // unrelated hand-edited/ambiguous anchors, only our idempotent IDs.
       if (r.id && /^idem-[a-f0-9]{32}$/.test(r.id) && seen.get(r.id)) return;
       const { lastInsertRowid } = add.run(r.file, r.line, r.anchor, r.ts, r.sessionId ?? null, r.chatKey,
-        r.origin ?? (r.kind === "scheduled" ? "scheduled" : "legacy"), r.kind, r.role, JSON.stringify(r));
+        r.origin ?? (r.kind === "scheduled" ? "scheduled" : "legacy"), r.kind, r.role, JSON.stringify(r), r.text.normalize("NFKC").toLowerCase());
       fts.run(lastInsertRowid, tokenizeForFts(r.text).join(" "));
     },
     file(name: string, stat: Stats, lines: number) { save.run(name, stat.mtimeMs, stat.size, lines); },
@@ -208,7 +208,7 @@ function historyTransaction<T>(options: HistoryOptions, work: (db: DatabaseSync,
       db = new DatabaseSync(path);
       db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;");
       const tables = db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name IN ('messages','messages_fts','indexed_files')").get();
-      if (rebuild || tables?.n !== 3) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
+      if (rebuild || tables?.n !== 3 || !db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='normalized'").get()) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
       db.exec(schema);
       const unavailable = sync(db, dir);
       if (!writing) db.exec("COMMIT; PRAGMA query_only=ON; BEGIN");
