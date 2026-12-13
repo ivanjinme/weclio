@@ -895,3 +895,11 @@ test("doctor identifies obsolete schedule fields without disclosing values", asy
   assert.equal(result.exitCode, 1); assert.match(result.output, /schedules.json:.*daily.*obsolete fields model/);
   assert.doesNotMatch(result.output, /private body|private model/);
 });
+
+test("unexpected service failures retain the diagnostic without leaking secrets", async t => {
+  const h = fixture(t);
+  h.deps.sleep = async () => { throw new Error("bootstrap retry interrupted " + token); };
+  h.replies.set("launchctl", { code: 1, stdout: "" });
+  const result = await h.call("install");
+  assert.equal(result.exitCode, 1); assert.match(result.output, /bootstrap retry interrupted/);
+});

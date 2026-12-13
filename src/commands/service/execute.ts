@@ -269,7 +269,7 @@ export async function runService(args: string[], deps = createDependencies()): P
     }
   } catch (error) {
     exitCode = 1;
-    output.push("[FAIL] " + (error instanceof OpsError ? error.message : "Operation failed (details suppressed to protect credentials)."));
+    output.push("[FAIL] " + redactDiagnostics(error instanceof Error ? error.message : String(error)));
   }
   let text = output.join("\n");
   const cleanReport = exitCode === 0 && !/\[(?:WARN|FAIL)\]/.test(text);
