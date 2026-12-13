@@ -49,7 +49,7 @@ export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; 
     const transport = new StdioTransport({ binary: process.execPath, args: [fixture, options.mode ?? "normal"], cwd });
     transports.push(transport);
     const send = transport.send.bind(transport);
-    transport.send = frame => { sent.push(frame); return send(frame); };
+    transport.send = (frame, ...delivery) => { sent.push(frame); return send(frame, ...delivery); };
     transport.onMessage(frame => received.push(frame));
     return transport;
   }, 2000, undefined, options);

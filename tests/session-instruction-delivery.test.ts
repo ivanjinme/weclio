@@ -27,8 +27,12 @@ test("first actual delivery after a pipe failure still includes bridge, BOT and 
   writeFileSync(resolve(h.cwd, "MEMORY.md"), "STABLE_MEMORY_FACT");
   await h.manager.ensureSession("1");
   const transport = h.transports[0]!, send = transport.send.bind(transport);
-  t.mock.method(transport, "send", (frame: JsonRpcMessage) => frame.method === "session/prompt"
-    ? Promise.reject(new Error("write failed before delivery")) : send(frame));
+  t.mock.method(transport, "send", (frame: JsonRpcMessage, before?: () => boolean, sent?: () => void) => {
+    if (frame.method !== "session/prompt") return send(frame, before, sent);
+    // Simulate stdin failing after write starts but before acknowledgement.
+    if (before && !before()) return Promise.resolve();
+    return Promise.reject(new Error("write failed before delivery"));
+  });
   await h.manager.prompt("1", "not delivered");
   await until(() => !h.client.connected && !h.manager.snapshot("1").turn);
   assert.equal(persisted(h), true);

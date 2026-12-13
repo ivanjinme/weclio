@@ -34,7 +34,7 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
       : new AgyBackend(() => {
         const transport = new StdioTransport({ binary: process.execPath, args: [script], cwd });
         const send = transport.send.bind(transport);
-        transport.send = frame => { frames.push(frame); return send(frame); };
+        transport.send = (frame, ...delivery) => { frames.push(frame); return send(frame, ...delivery); };
         return transport;
       }, 5000);
     const rows = () => existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];

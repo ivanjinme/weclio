@@ -40,7 +40,7 @@ function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled =
   const client = new AgyBackend(() => {
     const transport = new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd });
     const send = transport.send.bind(transport);
-    transport.send = frame => { sent.push(frame); return send(frame); };
+    transport.send = (frame, ...delivery) => { sent.push(frame); return send(frame, ...delivery); };
     return transport;
   }, 2000);
   const { sessionInstructions: _enabled, ...config } = h.config;
