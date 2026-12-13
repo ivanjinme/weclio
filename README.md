@@ -67,7 +67,7 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 - Layered long-term memory & SQLite FTS5 history recall: three-tier progressive disclosure across shared `shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, and on-demand `memory/<topic>.md` notes with atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl` stays the plain-text source of truth while a private rebuildable SQLite FTS5 cache powers instant `wanda-brain` MCP recall and compact `/history` Q&A cards, paired with topic-aware anti-entropy `/review` proposals. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Native knowledge base & LLM Wiki tools: optionally mount `KNOWLEDGE_ROOT` for five millisecond local MCP primitives (`knowledge_overview`, `knowledge_search` via `rg`, `knowledge_links`, `knowledge_health`, `knowledge_capture`), zero-token `/note` capture, silent weekly vault audits, and optional Starter skill templates. ([Usage Guide](./docs/usage-guide.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, one-tap approvals, and multi-file snapshot rollback. ([Details](./docs/reference.md#skill-manager))
-- Resilient Cron & Heartbeat: isolated temporary-session schedules, digest-bound approval, decoupled delivery retry, per-job KV state, deterministic `preflight` scripts, `contextFrom` chaining, incident deduplication, quota backoff, and reply-to-broadcast continuity. ([Details](./docs/reference.md#scheduled-tasks-and-heartbeat))
+- Cron & Heartbeat: one-tap confirmation, `preflight` filters, delivery retries and direct replies to broadcasts. Use `/cron model` for one bot-wide model on the current provider. [Details](./docs/reference.md#scheduled-tasks-and-heartbeat)
 - Paseo / ACP shared brain (Agent Mode): one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Claude Code, Codex and Pi Agent bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
 
 ## Quick Start
@@ -153,7 +153,7 @@ CODEX_EFFORT=
 CODEX_APPROVAL_MODE=default
 ```
 
-Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and approval of the current digest.
+Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and confirmation of the current definition.
 
 ### 4. Verify and Start
 
@@ -236,7 +236,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
 | `/memory`, `/history`, `/review` | `[subcommand]` | Inspect `MEMORY.md`, search local archives, or review/approve memory proposals |
 | `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | Browse, invoke, propose, approve, audit, or roll back Bot & optional `KNOWLEDGE_ROOT` skills; eligible skills also register in Telegram's `/` menu as direct `/<skill> [task]` shortcuts |
-| `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | Manage scheduled tasks, pending deliveries, incidents, and job KV |
+| `/cron` | `[show \| on \| off \| run \| cancel \| model]` | Inspect, confirm or control schedules and set the shared model |
 | `/help` | | Show command help |
 
 Sending plain text while a turn is running steers the active task. Use `/queue` for follow-ups instead: successful turns drain FIFO; cancellation, errors, tool-loop aborts and disconnects pause the queue. `/new`, `/resume`, deletion, provider switching and restart clear it. A running queue blocks idle hibernation; a paused one does not.
