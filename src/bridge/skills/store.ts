@@ -65,19 +65,39 @@ function fingerprint(s: Snapshot) {
 }
 function safe(s: Snapshot) {
   const paths = Object.keys(s.files).filter(k => k !== main);
-  if (!Object.hasOwn(s.files, main) || paths.length > MAX_SKILL_SUPPORTING_FILES || !supportingPathsUnique(paths)) fail("invalid_input");
-  let bytes = 0;
+  if (!Object.hasOwn(s.files, main) || !supportingPathsUnique(paths)) fail("invalid_input");
   for (const [key, v] of Object.entries(s.files)) if (v) {
-    bytes += Buffer.byteLength(v.content);
     if (!supportingTextSafe(v.content) || key.startsWith("references/") && v.executable) fail("unsafe_proposal");
   }
-  if (bytes > MAX_SKILL_PROPOSAL_TOTAL_BYTES) fail("invalid_input");
+}
+
+// Snapshots for updates contain only touched paths. Overlay them on the current
+// tree again at approval/rollback, including any files added since the preview.
+function checkTree(o: SkillOptions, skill: string, from: Snapshot, to: Snapshot) {
+  const sizes = new Map<string, number>();
+  if (from.files[main] && to.files[main]) {
+    try {
+      for (const f of enumerateSkillSupportingFiles(o, skill, false, undefined, true)) sizes.set(f.path, f.stat.size);
+    } catch { fail("skill_unavailable"); }
+  }
+  const measure = (s: Snapshot) => {
+    for (const [path, value] of Object.entries(s.files)) {
+      if (value) sizes.set(path, Buffer.byteLength(value.content)); else sizes.delete(path);
+    }
+    const paths = [...sizes.keys()].filter(k => k !== main);
+    if (!supportingPathsUnique(paths)) fail("invalid_input");
+    return [Math.max(0, paths.length - MAX_SKILL_SUPPORTING_FILES),
+      Math.max(0, [...sizes.values()].reduce((a, b) => a + b, 0) - MAX_SKILL_PROPOSAL_TOTAL_BYTES)];
+  };
+  const before = measure(from), after = measure(to);
+  if (after.some(Boolean) && (after.some((n, i) => n > before[i]!) || !after.some((n, i) => n < before[i]!)))
+    fail("invalid_input");
 }
 
 function capture(o: SkillOptions, skill: string, paths: string[], whole: boolean): Snapshot {
   const files: Snapshot["files"] = {};
   try {
-    const resources = whole ? enumerateSkillSupportingFiles(o, skill, true) : [];
+    const resources = whole ? enumerateSkillSupportingFiles(o, skill, true, undefined, true) : [];
     for (const key of new Set([main, ...paths, ...resources.map(r => r.path)])) {
       const f = readSupportingFile(o, skill, key);
       files[key] = f ? { content: f.text, executable: f.executable } : null;
@@ -115,7 +135,7 @@ function prepare(o: SkillOptions, raw: unknown, now: number): SkillProposal {
       after.files[f.path] = { content: f.content, executable: f.executable === true };
     }
   }
-  safe(after);
+  safe(after); checkTree(o, name, before, after);
   const baseHash = fingerprint(before);
   if (baseHash === fingerprint(after)) fail("no_change");
   return { name, action, rationale, proposalId: id(), before, after, baseHash,
@@ -172,6 +192,7 @@ function publish(o: SkillOptions, name: string, from: Snapshot, to: Snapshot, sa
   const paths = Object.keys(from.files), whole = !from.files[main] || !to.files[main];
   if (paths.length !== Object.keys(to.files).length || paths.some(k => !Object.hasOwn(to.files, k))) fail("state_invalid");
   if (fingerprint(capture(o, name, paths, whole)) !== fingerprint(from)) fail("conflict");
+  checkTree(o, name, from, to);
   const done: string[] = [];
   const set = (k: string, source: Snapshot, target: Snapshot) => {
     const path = resolveSafeSkillPath(o, name, k), f = readSupportingFile(o, name, k);

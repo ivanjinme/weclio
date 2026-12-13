@@ -84,3 +84,21 @@ test("routine scans skip local caches without authorizing their deletion", t => 
   error(f.service.propose({ ...base, action: "delete" }));
   assert.equal(f.read("scripts/.DS_Store"), "local");
 });
+
+for (const dimension of ["count", "bytes"]) test("incremental updates recheck whole skill " + dimension + " at approval and permit recovery", t => {
+  const h = fixture(t); h.approve({ ...base, action: "create", content: body() });
+  const count = dimension === "count" ? 31 : 3, content = dimension === "count" ? "x" : "x".repeat(32000);
+  for (let i = 0; i < count; i++) h.put("references/r" + i, content);
+  const update = { ...base, action: "update", files: [{ path: reference, action: "create", content }] };
+  const pending = ok(h.service.propose(update)).proposal!;
+  h.put("references/extra", content);
+  error(h.service.approve(pending.proposalId), "invalid_input");
+  error(h.service.propose(update), "invalid_input");
+  assert.equal(existsSync(h.path(reference)), false);
+  h.put("references/excess", content);
+  h.approve({ ...base, action: "update", files: [{ path: "references/excess", action: "delete" }] });
+  assert.ok(!existsSync(h.path("references/excess")));
+  h.put("references/excess", content);
+  h.approve({ ...base, action: "delete" });
+  assert.ok(!existsSync(h.path()));
+});

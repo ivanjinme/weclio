@@ -277,9 +277,10 @@ export function readSupportingFile(options: SkillOptions, name: string, file: st
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
   return { path: file, text, hash: hash(data), executable: !!(stat.mode & 0o111), stat };
 }
-export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, strict = false, base?: SkillsRootLayout) {
+export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, strict = false, base?: SkillsRootLayout, recovery = false) {
   const dir = dirname(resolveSafeSkillPath(o, name, SKILL_FILENAME, base));
   const files: NonNullable<ReturnType<typeof readSupportingFile>>[] = [];
+  let remaining = 4 * 1024 * 1024; // bounded recovery inventory for legacy over-budget trees
   const walk = (sub: string) => {
     const path = resolve(dir, sub);
     if (!lstatSync(path).isDirectory()) unsafe();
@@ -290,7 +291,7 @@ export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, str
       if (entry.isDirectory()) walk(child);
       else {
         const value = readSupportingFile(o, name, child, base);
-        if (!value || files.length >= MAX_SKILL_SUPPORTING_FILES) unsafe();
+        if (!value || files.length >= (recovery ? 512 : MAX_SKILL_SUPPORTING_FILES) || (remaining -= value.stat.size) < 0) unsafe();
         files.push(value);
       }
     }
