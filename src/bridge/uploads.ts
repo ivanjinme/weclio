@@ -1,4 +1,4 @@
-import { constants, mkdirSync, lstatSync, realpathSync, openSync, writeFileSync, fchmodSync, fstatSync, closeSync, unlinkSync, type Stats } from "node:fs";
+import { constants, mkdirSync, opendirSync, lstatSync, realpathSync, openSync, writeFileSync, fchmodSync, fstatSync, closeSync, unlinkSync, type Stats } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { sameNode } from "./safe-io.js";
@@ -28,6 +28,36 @@ function verifyDirectories(dirs: ReturnType<typeof directories>): void {
     if (stat.dev !== d.stat.dev || stat.ino !== d.stat.ino || realpathSync(d.path) !== d.canonical) throw new Error();
   }
 }
+const UPLOAD_TTL_MS = 7 * 24 * 60 * 60_000;
+const lastSweep = new Map<string, number>();
+
+function sweepUploads(directory: string, dirs: ReturnType<typeof directories>): void {
+  const now = Date.now(), cutoff = now - UPLOAD_TTL_MS;
+  const last = lastSweep.get(directory);
+  if (last !== undefined && now >= last && now - last < 3600_000) return;
+  lastSweep.set(directory, now);
+  if (lastSweep.size > 128) lastSweep.delete(lastSweep.keys().next().value!);
+  verifyDirectories(dirs);
+  const entries = opendirSync(directory);
+  try {
+    // Bound synchronous work on the upload path, even in a user-populated directory.
+    for (let i = 0; i < 1024; i++) {
+      const entry = entries.readSync();
+      if (!entry) break;
+      const match = /^([1-9]\d{12})-[a-f0-9]{8}-([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/.exec(entry.name);
+      if (!match || Number(match[1]) >= cutoff || sanitizeFilename(match[2]!) !== match[2]) continue;
+      const path = resolve(directory, entry.name);
+      verifyDirectories(dirs);
+      const before = lstatSync(path);
+      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.mtimeMs >= cutoff) continue;
+      verifyDirectories(dirs);
+      const current = lstatSync(path);
+      if (sameNode(before, current) && current.isFile() && !current.isSymbolicLink() && current.nlink === 1 &&
+        current.mtimeMs === before.mtimeMs && current.ctimeMs === before.ctimeMs) unlinkSync(path);
+    }
+  } finally { entries.closeSync(); }
+}
+
 export function saveUpload(cwd: string, name: string, data: Buffer): string {
   let fd: number | undefined, created: string | undefined, dirs: ReturnType<typeof directories> | undefined;
   try {
@@ -55,6 +85,7 @@ export function saveUpload(cwd: string, name: string, data: Buffer): string {
     verify();
     closeSync(fd); fd = undefined;
     created = undefined;
+    try { sweepUploads(directory, dirs); } catch { /* Cleanup must not fail a completed upload. */ }
     return file;
   } catch {
     if (created && dirs && fd !== undefined) {

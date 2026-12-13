@@ -126,6 +126,49 @@ for (const component of ["cwd", "uploads", "ancestor"] as const) for (const phas
     assert.equal(fs.readFileSync(sentinel, "utf8"), "must survive cleanup");
     assert.equal(fs.readFileSync(movedFile).length, 0);
   });
+test("upload sweep requires an expired Wanda name and mtime, and never follows links or recurses", t => {
+  const h = fixture(t), dir = resolve(h.cwd, ".telegram-uploads"), old = new Date(Date.now() - 8 * 86400_000);
+  fs.mkdirSync(dir);
+  const prefix = old.getTime() + "-abcd1234-";
+  const put = (name: string, stale = true) => {
+    const path = resolve(dir, name); fs.writeFileSync(path, "keep");
+    if (stale) fs.utimesSync(path, old, old);
+    return path;
+  };
+  const expired = put(prefix + "old.md"), edited = put(prefix + "edited", false), unknown = put("other");
+  const recent = put(Date.now() + "-abcd1234-recent"), linked = put(prefix + "linked");
+  fs.linkSync(linked, linked + ".alias");
+  const symlink = resolve(dir, prefix + "symlink"); fs.symlinkSync(unknown, symlink);
+  const nested = resolve(dir, prefix + "folder"); fs.mkdirSync(nested);
+  const inner = put(prefix + "folder/" + prefix + "nested");
+  const fresh = saveUpload(h.cwd, "new.txt", Buffer.from("new"));
+  assert.equal(fs.existsSync(expired), false);
+  for (const path of [edited, recent, linked, unknown, inner]) assert.equal(fs.readFileSync(path, "utf8"), "keep");
+  assert.ok(fs.lstatSync(symlink).isSymbolicLink());
+  assert.equal(fs.readFileSync(fresh, "utf8"), "new");
+  put(prefix + "old.md"); saveUpload(h.cwd, "more", Buffer.from("more"));
+  assert.ok(fs.existsSync(expired), "second upload in the same hour is throttled");
+});
+
+for (const race of ["swap", "denied"]) test("upload cleanup remains conservative on " + race, t => {
+  const h = fixture(t), dir = resolve(h.cwd, ".telegram-uploads"), old = new Date(Date.now() - 8 * 86400_000);
+  fs.mkdirSync(dir);
+  const path = resolve(dir, old.getTime() + "-1234abcd-file");
+  fs.writeFileSync(path, "old"); fs.utimesSync(path, old, old);
+  const stat = fs.lstatSync; let fired = false;
+  t.mock.method(fs, "lstatSync", ((...args: Parameters<typeof fs.lstatSync>) => {
+    const before = stat(...args);
+    if (!fired && args[0] === path) {
+      fired = true;
+      if (race === "denied") throw new Error("denied");
+      fs.renameSync(path, path + ".moved"); fs.writeFileSync(path, "replacement"); fs.utimesSync(path, old, old);
+    }
+    return before;
+  }) as typeof fs.lstatSync); syncMocks(t);
+  assert.equal(fs.readFileSync(saveUpload(h.cwd, "new", Buffer.from("new")), "utf8"), "new");
+  assert.ok(fired); assert.equal(fs.readFileSync(path, "utf8"), race === "swap" ? "replacement" : "old");
+});
+
 test("upload rejects hardlink raced in after exclusive creation", t => {
   const h = fixture(t), open = fs.openSync; let alias = "";
   t.mock.method(fs, "openSync", ((...args: Parameters<typeof fs.openSync>) => {

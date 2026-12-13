@@ -90,7 +90,7 @@ test("scoped search rejects symlinks, hardlinks, sensitive/protected roots and r
 
 test("default excludes apply at every depth, including explicit scopes; Archive is opt-in and case-insensitive", t => {
   const h = fixture(t); h.put("visible.md");
-  for (const dir of [".git", ".obsidian", ".trash", ".stversions", "node_modules", "Archive", "mixed/aRcHiVe"]) {
+  for (const dir of [".git", ".obsidian", ".trash", ".stversions", "node_modules", ".telegram-uploads", "Archive", "mixed/aRcHiVe"]) {
     h.put(`${dir}/note.md`); h.put(`nested/${dir}/note.md`);
     assert.equal(h.search({ query: "needle", scope: dir }).kind, "error");
   }
@@ -165,12 +165,13 @@ test("real absolute rg and Node have identical semantics, exclusions, ranking an
   const rgBinary = rgPath(); if (!rgBinary) return t.skip("No trusted absolute rg installed; Node fallback is covered.");
   const h = fixture(t); h.put("Alpha/note.md", "---\ntitle: Beta\ntags: [one, two]\n---\nneedle password=DO_NOT_RETAIN");
   h.put("alpha-beta.md", ""); h.put("other.md", "alpha beta"); h.put(".hidden.md", "alpha beta");
-  for (const dir of [".git", ".obsidian", ".trash", ".stversions", "node_modules", "Archive", "nested/aRcHiVe"]) h.put(`${dir}/alpha.md`, "beta");
+  for (const dir of [".git", ".obsidian", ".trash", ".stversions", "node_modules", ".telegram-uploads", "Archive", "nested/aRcHiVe"]) h.put(`${dir}/alpha.md`, "beta");
   symlinkSync(resolve(h.knowledgeRoot, "Alpha"), resolve(h.knowledgeRoot, "linked"));
   h.put(".env", "alpha beta"); h.put("binary.md", "alpha beta\0");
   for (const input of [{ query: "alpha beta" }, { query: "alpha beta", includeArchive: true }, { query: "alpha needle", scope: "Alpha" }]) {
     const node = ok(h.search(input)), rg = ok(knowledgeSearch({ ...h.options, rgBinary }, input));
     assert.equal(rg.engine, "rg"); assert.deepEqual({ ...rg, engine: "node" }, node);
+    assert.ok(rg.results.every(r => !r.path.includes(".telegram-uploads")));
     assert.equal(ok(knowledgeSearch({ ...h.options, rgBinary: undefined }, input)).engine, "rg");
   }
 });
