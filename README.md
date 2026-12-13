@@ -259,7 +259,7 @@ wanda acp-proxy acp --disable-telemetry --process-per-session
 wanda brain-context [--cwd <path>] [--json]
 wanda history search|scroll|sessions|append|index ...
 wanda memory read|write|topics|backups|restore ...
-wanda review run|list|show|approve|reject ...
+wanda review [list|run|show <id>|approve <id>|reject <id>|reject-all]
 wanda skills propose|proposals|show|approve|reject|history|rollback|audit ...
 wanda mcp
 ```
@@ -284,7 +284,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 - Private-chat allowlist only; group chats and unlisted users are silently ignored.
 - No OS sandbox: the underlying agent CLI runs with your local OS user permissions—always review permission prompts and scheduled task definitions carefully.
 - One profile, one process separates runtime state, environment variables, credential configuration and failure blast radius; processes under the same OS user are not filesystem sandboxes.
-- Offline/scheduled `/review` requires proposal-first, digest-bound approval. Interactive explicit instructions may authorize cooperative direct `memory_write`, protected by optimistic version checks, safety scanning and a consecutive-failure circuit breaker for single-user usability.
+- Offline/scheduled `/review` requires explicit approval by 8-character proposal ID and checks the target version. Interactive explicit instructions may authorize cooperative direct `memory_write`, protected by optimistic version checks, safety scanning and a consecutive-failure circuit breaker for single-user usability.
 - Automatic review is opt-in (`REVIEW_AUTO_ENABLED=false`) and uses the selected backend. agy uses a temporary workspace, `plan`, `--sandbox`, no MCP and denied permissions. Pi disables tools, extensions, MCP, skills and context discovery, sends the prompt via stdin, and uses a minimal environment retaining `HOME` for `auth.json` without injecting arbitrary API keys. Both are defense in depth, not OS-enforced isolation.
 - Offline test suite (no external network, quota usage, or real service managers):
 

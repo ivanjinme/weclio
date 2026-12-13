@@ -85,7 +85,7 @@ locked: false
 ### `/review` 防熵增（核心 `MEMORY.md` 与未锁定 `memory/<topic>.md`）
 
 - 时间锚点：带变化属性的事实快照标 `(as of YYYY-MM-DD)`；有时效的阶段性条目在行尾加 `· until YYYY-MM-DD`。
-- 零模型确定性过期扫描：运行 `/review run`（或自动复盘）时，对 `MEMORY.md` 与符合条件的未锁定 `memory/<topic>.md` 正文（完整保留主题 frontmatter 及首行文件级 `· until`，自动跳过锁定／畸形／超 16 KiB／安全扫描命中的主题，遵循 256 份发现上限与单轮 8 条提案上限）中严格早于当日的行尾 `· until YYYY-MM-DD` 条目，无需调用大模型即自动生成待审 `remove` 提案（不消耗单日模型配额）；拒绝后按稳定内容身份永久抑制，不再重复打扰。
+- 零模型确定性过期扫描：运行 `/review run`（或自动复盘）时，对 `MEMORY.md` 与符合条件的未锁定 `memory/<topic>.md` 正文（完整保留主题 frontmatter 及首行文件级 `· until`，自动跳过锁定／畸形／超 16 KiB／安全扫描命中的主题，遵循 256 份发现上限与单轮 8 条提案上限）中严格早于当日的行尾 `· until YYYY-MM-DD` 条目，无需调用大模型即自动生成待审 `remove` 提案（不消耗单日模型配额）；拒绝后，后续扫描仍可能再次提议删除同一行。
 - 指针优于抄录、退役实体联动 `batch` 清扫、拦截一次性验证码／回执流水，以及对仅出自助手回复的数字／路径／URL 标注 `assistantOnlyTokens` 核验预警。
 
 ### 改前纯文本轻备份与一键预览恢复

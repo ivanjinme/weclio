@@ -259,7 +259,7 @@ wanda acp-proxy acp --disable-telemetry --process-per-session
 wanda brain-context [--cwd <path>] [--json]
 wanda history search|scroll|sessions|append|index ...
 wanda memory read|write|topics|backups|restore ...
-wanda review run|list|show|approve|reject ...
+wanda review [list|run|show <id>|approve <id>|reject <id>|reject-all]
 wanda skills propose|proposals|show|approve|reject|history|rollback|audit ...
 wanda mcp
 ```
@@ -284,7 +284,7 @@ wanda mcp
 - 严格私聊白名单：群组消息与非白名单用户均静默忽略。
 - 非操作系统沙箱：底层 Agent CLI 以本机当前用户权限运行，点击权限审批或授权无人值守定时任务前请审慎核对。
 - 一 profile 一进程隔离运行状态、环境变量、凭据配置与故障半径；同一操作系统用户下并非文件系统沙箱。
-- 离线／定时 `/review` 严格提案先审、绑定摘要确认；交互会话内显式指令允许通过 `memory_write` 协作直写，具备乐观版本锁、安全扫描与连续失败熔断，兼顾单人使用流畅度。
+- 离线／定时 `/review` 先生成提案，按 8 位 ID 确认并校验目标版本；交互会话内显式指令允许通过 `memory_write` 协作直写，具备乐观版本锁、安全扫描与连续失败熔断，兼顾单人使用流畅度。
 - 自动复盘默认关闭（`REVIEW_AUTO_ENABLED=false`），使用所选后端。agy 采用临时工作区、`plan`、`--sandbox`、无 MCP 与拒绝审批；Pi 禁用工具、扩展、MCP、技能与上下文发现，stdin 输入提示词，最小环境保留 `HOME` 复用 `auth.json`，不注入任意 API 密钥。两者均为纵深防护，不是 OS 强隔离。
 - 全套测试完全离线运行（不联网、不消耗真实额度、不触碰真实系统服务）：
 
