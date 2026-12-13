@@ -143,7 +143,7 @@ export class CronScheduler {
         allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile });
       if (pre && pre.outcome !== "continue") {
         result = { ...base, status: pre.outcome, text: "text" in pre ? pre.text : "stderr" in pre ? pre.stderr ?? "" : "",
-          errorKind: "errorKind" in pre ? "preflight" : undefined, errorCode: "errorCode" in pre ? pre.errorCode : undefined };
+          errorKind: "errorKind" in pre ? pre.errorKind : undefined, errorCode: "errorCode" in pre ? pre.errorCode : undefined };
       } else {
         const { model, effort } = this.model();
         result = await this.manager.runIsolatedTask({ ...job, chatKey, approvedFull, cronModel: model, cronEffort: effort,

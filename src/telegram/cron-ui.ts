@@ -45,7 +45,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         checkAbort(signal); host.assertTopicOpen(key);
         if (result.status !== "ok") {
           const title = host.tr(key, result.status === "timeout" ? "cronTimeout" : result.errorKind === "tool_loop" ? "cronToolLoop" : "cronError", { name });
-          await host.sendPlainChunks(key, [title, result.errorKind, result.errorKind === "preflight" && result.text].filter(Boolean).join("\n"), undefined, signal);
+          await host.sendPlainChunks(key, [title, result.errorKind, (result.errorKind === "preflight" || result.errorKind === "timeout") && redactDiagnostics(result.text)].filter(Boolean).join("\n"), undefined, signal);
           return;
         }
         const { text, requests, truncated } = extractOutboundFiles(redactDiagnostics(result.text));

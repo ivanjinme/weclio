@@ -89,7 +89,7 @@ Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 
 - `/provider` 显示当前模式、模型、思考档位与切换按钮；`/provider api`（别名 `gemini`、`gemini_api`）切入 API，`/provider sub`（别名 `subscription`、`default`）切回订阅。切换对所有聊天与话题全局生效，不是逐话题开关。
 - 任何前台回合正在运行时拒绝切换，请等待完成或在对应聊天发送 `/cancel`。切换取消旧前台审批／提问并清理旧会话、模型、档位及回退菜单；后端准备失败时保留原模式。API 模式使用独立认证目录，不修改默认订阅认证；其进程及工具持有 API Key，切回订阅后，等最后一个借用该客户端的后台任务结束再关闭 API 进程组。
 - 订阅与 API 的模型／思考档位偏好分槽保存。`GEMINI_FALLBACK_MODEL` 默认 `gemini-4-neon`、`GEMINI_FALLBACK_EFFORT` 默认 `medium`，仅无 API 偏好时生效。`/sessions`、`/resume` 仅操作当前模式的会话。切换后创建新会话，并在历史归档启用且有可用历史时带入最近几轮简短交接上下文；这不是完整上下文迁移。
-- `/status` 显示前台 provider 和连接状态。`/bg` 与 Cron 在启动时复用当前客户端；处于 Gemini API 模式时会消耗 API 额度。`/review` 与 `/usage` 仍走订阅，额度恢复后请手动 `/provider sub`。
+- `/status` 显示前台 provider 和连接状态。`/bg` 与 `/btw` 在启动时复用当前客户端；处于 Gemini API 模式时会消耗 API 额度。Cron、`/review` 与 `/usage` 仍走订阅，额度恢复后请手动 `/provider sub`。
 - 订阅前台限流后，先立即显示中断，再异步查询 Gemini 周配额（并发合并、成功缓存 60 秒）。周限额耗尽时提供确认卡片；仍有余量时仅显示周配额／5h 摘要；查询失败或无法判断时提供注明“不确定”的兜底卡片。503 过载不触发此流程，任何分支都不自动切 API。
 - 只有失败回合未执行工具且原输入缓存仍有效时，才提供“切到 API 并重跑上一条”；否则仅允许切换，避免重复副作用。输入缓存和 `pv:` 一次性确认令牌仅在内存保留 15 分钟；令牌最多 64 条，绑定聊天／话题和消息，同一卡片所有选项在首次点击时原子消费。新输入、会话或模式变更后旧确认不能重跑；迟到的查询结果会丢弃。
 - 重启保留已选前台模式；移除 Key 后安全回到订阅。API 使用按量／赠送额度，余额请在 API 账户侧查看。`acp-proxy` 不读取这些配置，也不参与此切换。
@@ -307,7 +307,7 @@ wanda skills rollback <entryId>
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。规范化表达式最长 448 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
 - `/cron` 列出任务。用 `/cron show <id>` 核对目标、执行权限、提示词和脚本，点击“启用并确认”，或直接 `/cron on <id>`。新建或修改的定义在确认前不会自动执行。确认绑定当前定义，不需要复制摘要。`/cron off <id>` 停用，`/cron run <id>` 仅手动试跑，不授予自动执行权限；`/cron cancel <id>` 取消正在运行或排队的任务。
-- 所有任务使用 Bot 当前后端和 provider，临时会话不占主对话。`/cron model` 查看全局配置，`/cron model hydrogen low` 设置模型及可选思考强度，`/cron model default` 移除 Telegram 覆写，恢复 `CRON_MODEL`、`CRON_EFFORT`；未设置的项跟随目标聊天。切换 provider 不迁移已开始的任务。`/bg` 同样继承对话设置，不解析模型参数。
+- 定时任务使用 Bot 后端的订阅客户端，不跟随前台 Gemini API 切换，临时会话不占主对话。`/cron model` 查看全局配置，`/cron model hydrogen low` 设置模型及可选思考强度，`/cron model default` 移除 Telegram 覆写，恢复 `CRON_MODEL`、`CRON_EFFORT`；未设置的项跟随目标聊天。切换 provider 不迁移已开始的任务。`/bg` 同样继承对话设置，不解析模型参数。
 - 迁移时先移除旧的单任务 `backend`、`provider`、`model`、`effort`、`approvalScope`、`backendDefaults` 和串联／镜像字段，否则整份配置无效。旧审批不沿用。用工作区文件传递进度；旧 KV 和未送达结果不会自动迁移或重发。
 - agy 和 Pi 默认 `mode: "full"`，允许无人值守操作。Claude 和 Codex 默认只读，只有明确写出 `full` 并确认当前定义才开放全权限。`timeoutSeconds` 为 30–3600 秒，默认 300。`heartbeat: true` 时只返回 `[[NO_NOTIFY]]` 且无附件可静默。
 - 可选 `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` 在 Agent 前运行工作区脚本或 PATH 命令，不经 shell。不可执行的 `.js` / `.mjs` 脚本用 Node。超时 1–120 秒，stdout 上限 64 KiB；退出码 2、空输出或单独的 `[[NO_NOTIFY]]` 跳过。否则 stdout 作为非可信上下文，`noAgent: true` 时直接推送。错误附脱敏 stderr 末尾最多 4 KiB。手动执行也会启动本机代码，脚本内容不在任务定义内，请另行核对。

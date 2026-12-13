@@ -54,6 +54,7 @@ interface SideRun {
 }
 
 export interface IsolatedRunnerHost {
+  subscriptionClient: AgentBackend;
   client(): AgentBackend;
   provider(): FrontendProvider;
   preferences(key: string): { state?: ChatState; options: AcpConfigOption[] };
@@ -199,10 +200,10 @@ export class IsolatedRunner {
     side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo; context?: string }): Promise<IsolatedTaskResult> {
     if (this.host.isStopping() || options.signal?.aborted)
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
-    const client = this.host.client(), caps = capabilitiesFor(client.capabilities);
+    const client = side ? this.host.client() : this.host.subscriptionClient, caps = capabilitiesFor(client.capabilities);
     const { state, options: live } = options.chatKey ? this.host.preferences(options.chatKey) : { state: undefined, options: [] };
-    const api = this.host.provider() === "gemini_api", cfg = this.host.config();
-    const current = (id: string) => live.find(o => o.id === id)?.currentValue || undefined;
+    const api = side && this.host.provider() === "gemini_api", cfg = this.host.config();
+    const current = (id: string) => side || this.host.provider() === "subscription" ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
     const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? "gemini-4-neon" : state?.preferredModel);
     const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? "medium" : state?.preferredEffort);
     const model = options.cronModel || mainModel, effort = options.cronEffort || mainEffort;

@@ -356,15 +356,14 @@ test("API disposal detaches listeners and repeated switches create fresh instanc
   assert.equal(h.subscription.disposed, 0); assert.equal(h.subscription.updates.size, 1);
 });
 
-test("cron follows the selected API provider and retains it across a switch", async t => {
+test("Cron stays on subscription even when launched in API mode", async t => {
   const h = fixture(t); await h.manager.switchProvider("gemini_api");
   const api = h.api();
-  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
-  await until(() => api.requests.length === 1);
-  await h.manager.switchProvider("subscription"); assert.equal(api.disposed, 0);
-  api.chunk(api.last.sessionId, "on API"); api.last.resolve({ stopReason: "end_turn" });
-  assert.equal((await run).text, "on API"); assert.equal(h.subscription.requests.length, 0);
-  await until(() => api.disposed === 1);
+  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", chatKey: "1", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
+  await until(() => h.subscription.requests.length === 1);
+  h.subscription.chunk(h.subscription.last.sessionId, "subscription"); h.subscription.last.resolve({ stopReason: "end_turn" });
+  assert.equal((await run).text, "subscription"); assert.equal(api.requests.length, 0);
+  assert.equal(h.manager.activeProvider(), "gemini_api");
 });
 
 test("provider switch during Cron: same session IDs cannot mix messages, permissions, questions or disconnects", async t => {
