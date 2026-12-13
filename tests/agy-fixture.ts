@@ -10,7 +10,7 @@ export function agyFixture(client: AgentBackend, config?: RecoveryOptions) {
   const send = client.prompt.bind(client), cancel = client.cancel.bind(client), respond = client.respondPermission.bind(client);
   const close = client.closeSession.bind(client), dispose = client.dispose.bind(client), updates = client.onSessionUpdate.bind(client);
   const disconnect = client.onDisconnect.bind(client);
-  Object.assign(client, { hasBackgroundWork: sessions.hasBackgroundWork, reviewPermission: sessions.reviewPermission });
+  Object.assign(client, { hasBackgroundWork: sessions.hasBackgroundWork, trackAcpPermission: sessions.trackAcpPermission });
   client.onNotice = fn => { notices.add(fn); return () => notices.delete(fn); };
   client.prompt = (...args) => sessions.prompt(send, ...args);
   client.cancel = (id, user) => { sessions.cancel(id, user); return cancel(id); };

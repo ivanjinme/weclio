@@ -76,8 +76,8 @@ export interface BackendCapabilities {
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
   listSessionsScope: "cwd" | "all";
-  /** Guarded backends require explicit full approval; only native auto admits unattended auto. */
-  approval: "explicit" | "native_auto" | "guarded";
+  /** Guarded backends default to read-only for unattended jobs. */
+  approval: "explicit" | "guarded";
 }
 export const AGY_CAPABILITIES = Object.freeze({
   kind: "agy", steer: true, usageQuery: "quota",
@@ -87,7 +87,7 @@ export const AGY_CAPABILITIES = Object.freeze({
 export const PI_CAPABILITIES = Object.freeze({
   kind: "pi", steer: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "all",
-  approval: "native_auto",
+  approval: "explicit",
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
@@ -181,9 +181,8 @@ export interface ProviderControl {
 export interface AgentBackend {
   hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
   onNotice?(handler: BackendNotice): () => void;
-  reviewPermission?(request: PermissionRequest, context: {
-    plan: boolean; background: boolean; relaxed: boolean; memory: boolean; knowledge: boolean;
-  }): { allow?: boolean; deny?: boolean; onceOnly?: boolean; sessionGrantKey?: string };
+  /** ACP delegates classification to the bridge; native adapters only emit human requests. */
+  trackAcpPermission?(request: PermissionRequest, automatic: boolean): void;
   readonly providerControl?: ProviderControl;
   readonly capabilities: BackendCapabilities;
   readonly pid?: number; readonly connected?: boolean;
@@ -202,7 +201,7 @@ export interface AgentBackend {
   getRateLimits?(options?: AcpCallOptions): Promise<AccountRateLimits>;
   getSessionStats?(sessionId: string, options?: AcpCallOptions): Promise<SessionUsageStats>;
   cancel(sessionId: string, user?: boolean): Promise<void>;
-  respondPermission(rpcId: RpcId, outcome: PermissionOutcome, sessionGrant?: boolean): Promise<void>;
+  respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void>;
   onSessionUpdate(handler: (sessionId: string, update: SessionUpdate) => void): () => void;
   onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
   onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void;

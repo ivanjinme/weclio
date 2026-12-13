@@ -129,7 +129,7 @@ PI_APPROVAL_MODE=default
 
 先在本机 Pi 完成认证。`PI_MODEL` 可填 `provider/modelId`；`PI_THINKING` 支持 `off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值。`/model` 选择 Pi provider/model；`/provider` 提供此提示，不提供 Gemini 回退；`/status` 标明后端。Pi 会话位于 `dirname(STATE_FILE)/pi-sessions`，不与 agy 会话混用。
 
-Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。`agy`、`pi`、`claude` 与 `codex` 共享同一套权限策略（默认 `PERMISSION_POLICY=relaxed`，可选 `strict`）与 `/mode`（`default`/`accept-edits`/`auto`/`plan`），不是 OS 沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)与[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)。
+Pi 通过 `-e` 追加极薄零依赖审批/MCP 扩展，保留原扩展与 `builtin:mcp`。四个后端统一用 `/mode` 选择 `default`（默认护栏）、`auto`（全权限）或 `plan`（只读）。这些检查不是操作系统沙箱。详见[权限策略指南](./docs/permissions.zh-CN.md)与[后端参考](./docs/reference.zh-CN.md#本地-agent-后端)。
 
 使用 Claude Code 时，先在宿主机完成 Pro/Max OAuth 登录（`claude auth login`），或配置 API 凭据／`apiKeyHelper`，再为该 Bot 设置：
 
@@ -153,7 +153,7 @@ CODEX_EFFORT=
 CODEX_APPROVAL_MODE=default
 ```
 
-模型和推理等级留空时沿用 CLI 默认值。`/mode auto` 会关闭审批和沙箱。Codex 定时任务省略模式时只读；只有明确写出 `mode: "full"` 并确认当前定义才会获得无人值守全权限。
+模型和推理等级留空时沿用 CLI 默认值。`/mode auto` 会关闭审批和沙箱。Codex 定时任务省略模式时只读；只有明确写出 `mode: "full"` 或 `mode: "auto"` 并确认当前定义才会获得无人值守全权限。
 
 ### 4. 自检与启动
 
@@ -223,7 +223,7 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 | 命令 | 参数 | 说明 |
 | --- | --- | --- |
 | `/new` | `[force] [path]` | 开启干净新会话并继承模型、思考档位与模式偏好 |
-| `/model`、`/effort`、`/mode` | `[值]` | 切换模型、思考强度或执行模式（`default`、`accept-edits`、`auto`、`plan`） |
+| `/model`、`/effort`、`/mode` | `[值]` | 切换模型、思考强度或执行模式（`default`、`auto`、`plan`） |
 | `/sessions`、`/resume` | `[all]` / `<序号或ID>` | 查看近期会话并一键恢复 |
 | `/cancel` | | 取消当前任务；排队任务保留并暂停 |
 | `/queue` | `<消息> / list / del <n> / clear / resume` | 显式内存队列（最多 10 条）；空闲时直接开始 |
@@ -243,7 +243,7 @@ pnpm build && pnpm start    # 调试可直接 pnpm dev
 
 `/compact` 对已有上下文先执行极薄的记忆落盘轮；取消或失败会中止整个流程。`--skip-flush`（兼容 `--no-flush`）可跳过；双后端均拒绝在活跃回合期间压缩。`TOOL_LOOP_GUARD_ENABLED=true` 默认在连续三次相同工具调用时提醒换路、第五次时中止，覆盖前台、Cron 与临时任务。
 
-`/btw`、`/bg` 跟随当前 provider，继承 cwd/model/effort，不插话主回合。快问并发上限为单聊天 2 / 全局 4，后台任务为单聊天 3 / 全局 6。`/bg` 继承审批模式，以 `origin: background` 归档，默认超时 20 分钟（`BG_TIMEOUT_SECONDS=1200`，范围 1–86400）。后台审批与取消只作用于对应任务；`/cancel` 仍只控制前台。前台切换 provider 不会转移后台任务的审批或取消权限。可用 `/bg --backend pi --provider local --model small --effort low -- 任务` 指定目标；显式模型和思考档位不支持时任务失败。只读模式属于后端工具策略，不是 OS 沙箱。
+`/btw`、`/bg` 跟随当前 provider，继承 cwd/model/effort，不插话主回合。快问并发上限为单聊天 2 / 全局 4，后台任务为单聊天 3 / 全局 6。`/bg` 继承审批模式，以 `origin: background` 归档，默认超时 20 分钟（`BG_TIMEOUT_SECONDS=1200`，范围 1–86400）。后台审批与取消只作用于对应任务；`/cancel` 仍只控制前台。前台切换 provider 不会转移后台任务的审批或取消权限。`/btw` 固定使用 `plan`。两种任务都会在提交前核实模式。只读模式属于后端工具策略，不是 OS 沙箱。
 
 闲置会话进程默认在 `SESSION_IDLE_TIMEOUT_MINUTES=120`（120 分钟）后自动休眠；设为 `0` 可关闭，正整数范围为 `5`–`10080`。只累计系统运行期间的闲置时间，检测到合盖休眠或时钟跳变时跳过该段；活跃回合、审批／提问、后台输出缓冲及恢复链会阻止休眠。新消息、命令、技能起草与记忆整理会自动续接已保存的会话和偏好；恢复失败会明确报错，不会静默新建空白会话。`/status` 显示运行／休眠状态而不唤醒会话，Pi 的 `/usage` 同样只读。休眠不会主动发送通知。边界：agy 原生后台子任务若完全静默超过阈值，网关层无法感知。
 
@@ -274,7 +274,7 @@ wanda mcp
 | [docs/paseo.zh-CN.md](./docs/paseo.zh-CN.md) | Paseo 多 Bot 一键接入（`agy` + `pi` + `claude` + `codex`）与 `paseo-wanda-brain` 插件安装指南 |
 | [docs/memory-architecture.zh-CN.md](./docs/memory-architecture.zh-CN.md) | 三级渐进加载长期记忆（`USER.md` / `MEMORY.md` / `memory/<topic>.md`）与改前原子轻备份 |
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
-| [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | 权限策略（`relaxed`/`strict`）、`/mode` 模式、高危红线与熔断说明 |
+| [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | `/mode` 三档权限、高危红线与熔断说明 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
 | [TODO.zh-CN.md](./TODO.zh-CN.md) | 接下来要实现的 P0 / P1 / P2 演进路线、远期观察与边界 |
 | [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md) | 已完成交付的历史里程碑归档 |

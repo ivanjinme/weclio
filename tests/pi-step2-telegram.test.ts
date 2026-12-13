@@ -33,7 +33,7 @@ function backend() {
   const options = (): AcpConfigOption[] => [
     { id: "model", name: "Model", type: "select", currentValue: "test/model", options: [{ value: "test/model", name: "Model" }] },
     { id: "thought_level", name: "Thinking", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
-    { id: "mode", name: "Mode", type: "select", currentValue: "default", options: ["default", "accept-edits", "auto", "plan"].map(value => ({ value, name: value })) },
+    { id: "mode", name: "Mode", type: "select", currentValue: "default", options: ["default", "auto", "plan"].map(value => ({ value, name: value })) },
   ];
   const client: AgentBackend & Required<Pick<AgentBackend, "getSessionStats">> = {
     capabilities: PI_CAPABILITIES, connected: true,
@@ -176,8 +176,8 @@ for (const locale of ["en", "zh"] as const) {
     assert.ok(plan); await h.callback(plan.callback_data, h.lastId());
     assert.equal(h.manager.snapshot("1").state.preferredMode, "plan");
     await h.message("/status"); assert.match(h.lastText(), /mode[:：] ?plan/);
-    await h.message("/mode accept-edits"); assert.equal(h.manager.snapshot("1").state.preferredMode, "accept-edits");
-    await h.message("/new"); assert.equal(h.manager.snapshot("1").options.find(o => o.id === "mode")?.currentValue, "accept-edits");
+    await h.message("/mode accept-edits"); assert.equal(h.manager.snapshot("1").state.preferredMode, "plan");
+    await h.message("/new"); assert.equal(h.manager.snapshot("1").options.find(o => o.id === "mode")?.currentValue, "plan");
     await h.message("/mode"); const stale = h.lastId(); await h.message("/mode auto");
     await h.callback("md:plan", stale); assert.equal(h.manager.snapshot("1").state.preferredMode, "auto");
     assert.equal(h.calls.findLast(c => c.method === "answerCallbackQuery")?.payload.text, text(locale, "menuExpired"));
@@ -239,13 +239,13 @@ for (const locale of ["en", "zh"] as const) test(`Pi real RPC approvals, forms a
   await ui.message("/status"); assert.match(ui.lastText(), /mode[:：] ?plan/);
   await ui.message("/mode default");
   const approvalTitle = "[WANDA_APPROVAL] " + JSON.stringify({ toolName: "bash", summary: { command: "echo offline" } });
-  for (const choice of ["allow_once", "allow_session", "deny"] as const) {
+  for (const choice of ["allow_once", "deny"] as const) {
     const id = "approve-" + choice;
-    await ui.message("dialogs:" + JSON.stringify([{ id, method: "select", title: approvalTitle, options: ["allow_once", "allow_session", "deny"] }]));
+    await ui.message("dialogs:" + JSON.stringify([{ id, method: "select", title: approvalTitle, options: ["allow_once", "deny"] }]));
     await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === id && e.approval.messageId !== undefined));
     const approval = h.events.findLast(e => e.kind === "approval")!.approval;
     assert.ok(approval.text.includes("echo offline"));
-    const data = "p:" + approval.token + ":" + ["allow_once", "allow_session", "deny"].indexOf(choice);
+    const data = "p:" + approval.token + ":" + ["allow_once", "deny"].indexOf(choice);
     await ui.callback(data, approval.messageId!, 2);
     assert.equal(h.sent().filter(f => f.type === "extension_ui_response" && f.id === id).length, 0);
     await ui.callback(data, approval.messageId!); await ui.callback(data, approval.messageId!);
@@ -297,13 +297,13 @@ test("Pi cancellation invalidates approval/question callbacks; session disconnec
   assert.equal(h.manager.snapshot("1").loaded, true); assert.equal(h.manager.snapshot("2").loaded, false);
 });
 
-for (const mode of ["full", "auto", "default", "accept-edits", "plan"] as const) test(`Pi Cron passes approvalMode at creation and fails closed outside auto: ${mode}`, async t => {
+for (const mode of ["full", "auto", "default", "plan"] as const) test(`Pi Cron passes approvalMode at creation and fails closed outside auto: ${mode}`, async t => {
   const h = setup(t), options: IsolatedTaskOptions = { id: "fixture", name: "fixture", cwd: h.cwd, prompt: "hold", mode, timeoutSeconds: 5, source: "manual" };
   const job = h.manager.runIsolatedTask(options); await until(() => h.pending.has("pi-1"));
   assert.equal(h.created[0]!.ephemeral, true);
-  assert.equal(h.created[0]!.approvalMode, mode === "full" ? "auto" : mode);
+  assert.equal(h.created[0]!.approvalMode, mode === "full" ? "auto" : "plan");
   h.permission(); h.question();
-  assert.deepEqual(h.answers, [{ id: "permission-1", outcome: mode === "full" || mode === "auto"
+  assert.deepEqual(h.answers, [{ id: "permission-1", outcome: mode === "full"
     ? { outcome: "selected", optionId: "allow" } : { outcome: "cancelled" } }, { id: "question-1", outcome: { action: "decline" } }]);
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 0);
   h.pending.get("pi-1")!({ stopReason: "end_turn" }); assert.equal((await job).status, "ok");

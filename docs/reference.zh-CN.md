@@ -28,31 +28,19 @@ Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持
 
 ### Pi 扩展、MCP 与技能
 
-Wanda 用 `-e` 追加极薄零依赖扩展（`src/backend/pi-extension.ts` → `dist/backend/pi-extension.js`），普通会话保留 Pi 原有扩展与 `builtin:mcp`，不引入 LLM SDK 或重复实现 MCP 客户端。内部 `WANDA_PI_BRAIN_MCP` JSON 由现有大脑配置派生，包含 `command`、`args` 与 `env: Record<string, string>`，不是 ACP 的 env 键值对数组。扩展通过 Pi 原生 MCP API 以 `exposure: "direct"` 注册 `wanda-brain`。不要自行配置此内部变量或写入密钥；配置 JSON 的 env 只含显式大脑设置，不塞任何密钥，但这不是 MCP 实际进程环境的完整白名单。本机 Pi 1.8 的 `runtime.js` 中 `createTransport` 仅传 env，未设置 `inheritEnv: false`；`pi-mcp` 的 `StdioTransport` 会合并 `process.env`。Wanda 启动 Pi 前先清理 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_ALLOWED_USER_IDS`、`GEMINI_FALLBACK_API_KEY`、`GEMINI_API_KEY`；原生 MCP 仍继承 Pi 已清理的环境。其他 provider 认证与用户扩展由 Pi 管理，Wanda 不改变其认证或原生环境继承行为。`WANDA_MCP_ENABLED=false` 关闭挂载；关闭历史检索不关闭 memory 工具。
+Wanda 用 `-e` 追加极薄零依赖扩展（`src/backend/pi/extension.ts` → `dist/backend/pi/extension.js`），普通会话保留 Pi 原有扩展与 `builtin:mcp`，不引入 LLM SDK 或重复实现 MCP 客户端。内部 `WANDA_PI_BRAIN_MCP` JSON 由现有大脑配置派生，包含 `command`、`args` 与 `env: Record<string, string>`，不是 ACP 的 env 键值对数组。扩展通过 Pi 原生 MCP API 以 `exposure: "direct"` 注册 `wanda-brain`。不要自行配置此内部变量或写入密钥；配置 JSON 的 env 只含显式大脑设置，不塞任何密钥，但这不是 MCP 实际进程环境的完整白名单。本机 Pi 1.8 的 `runtime.js` 中 `createTransport` 仅传 env，未设置 `inheritEnv: false`；`pi-mcp` 的 `StdioTransport` 会合并 `process.env`。Wanda 启动 Pi 前先清理 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_ALLOWED_USER_IDS`、`GEMINI_FALLBACK_API_KEY`、`GEMINI_API_KEY`；原生 MCP 仍继承 Pi 已清理的环境。其他 provider 认证与用户扩展由 Pi 管理，Wanda 不改变其认证或原生环境继承行为。`WANDA_MCP_ENABLED=false` 关闭挂载；关闭历史检索不关闭 memory 工具。
 
 仅非 ephemeral 会话显式加载 `<DEFAULT_CWD>/.agents/skills`，不随会话 cwd 漂移。除白名单、敏感/状态路径与目录链校验外，递归有界预检整棵私有技能树：最多 4096 个节点（含根目录）、深度最多 16（根为 0），每个 `SKILL.md` 必须是 ≤128 KiB 的普通文件。任何内部符号链接、文件硬链接、特殊文件、敏感/受保护状态路径、超预算或快照复核失败，均跳过整个可选目录，而非仅略过问题项；缺失同样跳过。通过后仍传 `--skill <目录>`，隔离任务不追加。预检与 Pi 重新打开文件之间不是跨进程原子防护，不能防同用户恶意替换；不改变 Pi 原生发现，也不是文件系统访问边界。
 
 ### Pi 工具策略与扩展 UI
 
-`PERMISSION_POLICY` 默认 `relaxed`（可选 `strict`），同时覆盖 `agy` 转发层与 Pi 扩展，日常仍通过 `/mode` 切换（`default`、`accept-edits`、`auto`、`plan`）。`PI_APPROVAL_MODE` 默认 `default`，由 Wanda 扩展执行，绝不传 `--approve`。Wanda 内部向子进程传递 `WANDA_PI_APPROVAL_MODE`、`WANDA_PI_PERMISSION_POLICY`，ephemeral 任务另传 `WANDA_PI_ISOLATED=1`；先清除继承值及 `WANDA_PI_BRAIN_MCP`，再按会话生成，它们不是用户 dotenv 配置项。`/mode` 与已保存偏好通过 `wanda-internal-mode` 设置；此命令从原生命令发现、`/commands`、Telegram 菜单与普通命令转发中隐藏。普通 `prompt` 和 `steer` 还在发送前明确拒绝该内部命令，仅受控的 `setConfigOption` 模式设置路径可发送。
+日常使用 `/mode default`：普通编辑、命令、已挂载的 Brain 工具和外部 MCP 自动放行，高危操作逐次确认。`/mode auto` 开放全部权限。`/mode plan` 只允许安全读取，敏感读取和写入直接拒绝，不弹卡。`PI_APPROVAL_MODE` 设置初始模式。各后端差异见[权限指南](./permissions.zh-CN.md)。
 
-在默认的 `PERMISSION_POLICY=relaxed` 下（非 `plan` 模式），常规读写、普通命令（含全部 `git` 与日常开发命令及管道／通配符）、`wanda-brain` 读写与外部 MCP 工具均自动放行（`agy` 侧仅选唯一明确的 `allow_once`，绝不自动选 `allow_always`）；只有高危红线——破坏性删除（`rm -r/-f`、`rmdir`、`find -delete`、`dd if=` 等及删除类工具）、凭据读写（`.env*`、`.ssh/`、`.aws/`、`.gnupg/`、密钥文件、`auth.json`、钥匙串）、Bot 核心与状态文件直写（`BOT.md`、`MEMORY.md`、`state/`、`schedules.json`、`/etc/`、shell 启动脚本）、提权／关机与管道盲跑脚本（`| sh`/`| bash`）以及畸形／伪造 MCP——强制单次人工确认并隐藏 `allow_always`。`PERMISSION_POLICY=strict` 退回保守审批（保留 `wanda-brain` 三只读工具自动放行），非红线卡片提供「本会话放行同类」（`/new`、切 `/mode` 或重启即失效，且红线始终拦截）。同一会话连续 3 次人工拒绝触发熔断（Pi 在工具返回附硬停指令，`agy` 拒绝后中止本轮并推送提示，均不破坏 Prompt Cache）。`/status` 显示当前策略并明确说明其为减负护栏，不是 OS 沙箱。
+已识别免审只读/编排工具包括原生 `read/grep/find/ls`、`codemode`/`tool_search`（QuickJS 沙箱／工具发现，无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`、`mcp__wanda_brain__knowledge_overview`、`mcp__wanda_brain__knowledge_links`、`mcp__wanda_brain__knowledge_health`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配；知识库工具受 `KNOWLEDGE_ROOT` 挂载门控）。`mcp__wanda_brain__memory_write`、`mcp__wanda_brain__knowledge_capture` 与未知工具不属只读。
 
-已识别免审只读/编排工具包括原生 `read/grep/find/ls`、`codemode`/`tool_search`（QuickJS 沙箱／工具发现，无直接 FS/OS/网络权限，所有嵌套 `tools.<name>()` 仍会重新进入 `tool_call` 逐项校验）及 Pi MCP 精确全名 `mcp__wanda_brain__memory_read`、`mcp__wanda_brain__session_search`、`mcp__wanda_brain__knowledge_search`、`mcp__wanda_brain__knowledge_overview`、`mcp__wanda_brain__knowledge_links`、`mcp__wanda_brain__knowledge_health`（Pi 将 `wanda-brain` 的 `-` 归一为 `_`，不按后缀宽松匹配；知识库工具受 `KNOWLEDGE_ROOT` 挂载门控）。`mcp__wanda_brain__memory_write`、`mcp__wanda_brain__knowledge_capture` 与未知工具不属只读（`knowledge_capture` 在 `plan` 下强制拒绝，在 `strict`／`default` 下单次确认且仅展示脱敏摘要，不暴露正文）。
+Pi 审批只有单次允许或拒绝。连续三次明确人工拒绝会中止当前回合或对应后台任务，其间静默放行不会清零。手动允许、新输入、切模式或换会话会清零。无人值守只读会话允许安全读取，不弹卡。
 
-| 策略与模式 | 非凭据只读与 `codemode`/`tool_search` | `wanda-brain` `memory_write` | 普通 `write`/`edit` | 普通 `bash` | 外部 MCP | 高危红线（删除／凭据读写／核心与状态文件直写／提权与管道盲跑／伪造 MCP） | 未知非 MCP 工具 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `relaxed` + `default`／`accept-edits` | 放行 | 放行 | 放行 | 放行 | 放行 | 仅单次审批 | 审批（Pi）／放行非红线（agy） |
-| `strict` + `default` | 放行 | 仅单次审批 | 审批 | 审批 | 审批 | 仅单次审批 | 审批 |
-| `strict` + `accept-edits` | 放行 | 仅单次审批 | 放行 | 审批 | 审批 | 仅单次审批 | 审批 |
-| 任意策略 + `auto` | 放行 | 放行 | 放行 | 放行 | 放行 | 放行 | 放行 |
-| 任意策略 + `plan` | 放行（凭据读仍单次审批，嵌套变更拒绝） | 拒绝／不自动放行 | 拒绝／不自动放行 | 拒绝／不自动放行 | 拒绝／不自动放行 | 拒绝或单次审批 | 拒绝／不自动放行 |
-
-审批卡片提供 `allow_once` 和 `deny`，适用工具另有 `allow_session`。会话授权按工具名覆盖后续不同参数，不只针对已审阅的单次调用，须审慎选择；`strict` 策略下的 `memory_write`（含 `strict + accept-edits`）与高危红线（敏感读写/破坏性或敏感命令）仅可单次批准。模式切换（含重选同一模式）及会话开始/关闭清除授权。扩展以 `'[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary })` 标识审批 select，summary 仅限 `command`、`path`、`file_path`、`cwd`、`url` 自有字符串字段，不调用 getter，不序列化对象或继承字段。卡片展示有界清洗脱敏摘要，不携带任意原始输入或文件正文；含糊/敏感字段可整段遮蔽，脱敏不保证识别任意密钥。
-
-隔离 Pi 任务优先执行更严规则：`full` 映射 `auto`，最终为 `auto` 时放行工具，其余模式全部拒绝，包含 `read` 与只读 MCP。所有隔离模式拒绝交互提问。任务定义审批仍是独立门槛，preflight 仍独立授权执行本地代码，不因工具模式而变为沙箱。
-
-Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_request` select/confirm/input/editor 交互映射已有提问 UI，回复绑定原进程、会话和请求。工具仅在合法、显式肯定审批后执行。无处理器、无效/不支持的请求或响应、超时、取消、断连和会话关闭均 fail-closed；重复或迟到响应不能批准其他请求。通知/status/widget/title/editor-text 等非阻塞事件不充当审批。这些钩子属于纵深防护，不是 OS 沙箱，也不约束可信扩展任意代码的本机权限。
+Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_request` select/confirm/input/editor 交互映射已有提问 UI，回复绑定原进程、会话和请求。触发审批的工具必须获得明确允许才能执行。无处理器、无效/不支持的请求或响应、超时、取消、断连和会话关闭均 fail-closed；重复或迟到响应不能批准其他请求。通知/status/widget/title/editor-text 等非阻塞事件不充当审批。这些钩子属于纵深防护，不是 OS 沙箱，也不约束可信扩展任意代码的本机权限。
 
 ### Pi 复盘、用量与前台控制
 
@@ -76,7 +64,7 @@ Wanda 工具审批透传已有 Telegram 权限卡片；支持的 `extension_ui_r
 
 Wanda 按线程注入大脑 MCP，额外加载通过验证、未被私有技能覆盖的知识库技能目录，不修改宿主配置。常规线程仍可能使用宿主配置的工具。审批与 `/bg`、`/btw` 规则见[权限指南](./permissions.zh-CN.md#codex-的审批边界)。
 
-与 agy、Pi 相同，`relaxed` 下的 `default` 和 `accept-edits` 自动放行普通操作与合法外部 MCP。Codex 的补丁目标和命令工作目录可位于当前目录、`KNOWLEDGE_ROOT` 或 `ALLOWED_CWD_ROOTS` 内。`strict` 和 `plan` 可自动放行经校验的 shell 读取、列目录与搜索，不能含未知动作、敏感路径或输出重定向。`plan` 拒绝其他命令、写入、外部 MCP 与交互表单。
+Codex 按当前目录、`KNOWLEDGE_ROOT` 和 `ALLOWED_CWD_ROOTS` 校验补丁目标和命令工作目录。`default` 下删除补丁需确认。`plan` 仅放行经校验的读取、列目录和搜索命令，不能有未知动作、敏感目标或输出重定向；拒绝写入、外部 MCP 和交互表单。
 
 Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`），不支持仅钥匙串认证。凭据以 `0600` 复制到独立临时目录，刷新不会写回。Review 使用干净的 HOME、空工作目录、禁用 MCP、Apps、hooks、插件和技能的配置，以及只读临时线程。复盘不批准工具请求，进程组回收后清理临时目录。
 
@@ -315,7 +303,7 @@ wanda skills rollback <entryId>
 - 点列表底部的模型按钮或发送 `/cron model` 查看全局设置及来源。先选模型，再选思考强度，或点“保留默认思考强度”（不覆写强度）。没有强度选项的模型会直接保存。选择器复用已加载的订阅会话，必要时短暂开启独立会话，不发送提示词。即使前台切换到 Gemini API，定时任务也只用订阅通道；Pi 只展示同一供应商的模型。
 - `/cron model <关键词>` 按名称或 ID 筛选，忽略大小写，最多显示前 20 个匹配项。只有一个匹配项且可选强度时，直接进入强度选择。没有匹配项时，显示可选模型，不更改设置。只有在无法获取模型列表或列表为空时，才按输入原文保存模型 ID。`/cron model hydrogen low` 直接设置模型和强度；`/cron model default` 移除 Telegram 覆写，恢复 `CRON_MODEL`、`CRON_EFFORT`。这两条快捷命令均不启动后端。未设置的项跟随目标聊天。切换 provider 不迁移已开始的任务。`/bg` 同样继承对话设置，不解析模型参数。
 - 迁移时先移除旧的单任务 `backend`、`provider`、`model`、`effort`、`approvalScope`、`backendDefaults` 和串联／镜像字段，否则整份配置无效。裸 preflight 命令名现在仅按 `PATH` 解析，工作区脚本请显式使用 `./` 相对路径。旧审批不沿用。用工作区文件传递进度；旧 KV 和未送达结果不会自动迁移或重发。
-- agy 和 Pi 默认 `mode: "full"`，允许无人值守操作。Claude 和 Codex 默认只读，只有明确写出 `full` 并确认当前定义才开放全权限。`timeoutSeconds` 为 30–3600 秒，默认 300。`heartbeat: true` 时只返回 `[[NO_NOTIFY]]` 且无附件可静默。
+- agy 和 Pi 默认 `mode: "full"`，允许无人值守操作。Claude 和 Codex 默认 `plan`，使用 `full` 须确认当前定义。所有后端的 `auto` 仅在按后端确认后开放全权限。旧 `auto` 任务须重新确认，已有 `full` 审批不变。其余模式均按 `plan` 执行。`timeoutSeconds` 为 30–3600 秒，默认 300。`heartbeat: true` 时只返回 `[[NO_NOTIFY]]` 且无附件可静默。
 - 可选 `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` 在 Agent 前运行工作区脚本或 PATH 命令，不经 shell。裸命令名仅查 PATH，工作区脚本请写 `./check.mjs`；`/cron show` 在可用时展示解析路径。更换后端或命令解析路径需重新确认，仅换模型或在原路径升级工具无需重新确认。无法解析命令时不能批准。不可执行的 `.js` / `.mjs` 脚本用 Node。超时 1–120 秒，stdout 上限 64 KiB；退出码 2、空输出或单独的 `[[NO_NOTIFY]]` 跳过。否则 stdout 作为非可信上下文，`noAgent: true` 时直接推送。错误附脱敏 stderr 末尾最多 4 KiB。手动执行也会启动本机代码，脚本内容不在任务定义内，请另行核对。
 - `CRON_ENABLED=false` 只暂停自动执行。并发上限 `CRON_MAX_CONCURRENCY` 为 1–3，默认 1，同一 ID 不重复排队。每 15 秒检查当前分钟，不补历史积压；`at` 宽限 5 分钟。连续失败的自动通知冷却 6 小时，Agent 限流或过载时自动任务在内存中依次退避 5、15、30、60 分钟，本地直推不受影响。
 - `dirname(STATE_FILE)/cron-state.json` 保存确认、执行摘要、模型覆写及最近 30 条播报。直接回复播报可在原聊天或话题续聊，不主动注入其他对话。投递失败后分别等待 5 秒、20 秒重试，不重新执行任务；部分成功可能导致重复消息。开启归档时即使最终未送达也会记录结果正文。
@@ -468,17 +456,16 @@ paseo reload
 | `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）、`pi`（>=1.8.0）、`claude`（>=2.1.346）或 `codex`（>=0.177.3），不跨后端迁移会话 |
 | `CLAUDE_BINARY` | `claude` | Claude Code 可执行文件，服务建议使用持久绝对路径 |
 | `CLAUDE_MODEL` / `CLAUDE_EFFORT` | 空 | 模型与推理档位，默认跟随 CLI |
-| `CLAUDE_APPROVAL_MODE` | `default` | 初始模式：`default/accept-edits/auto/plan` |
+| `CLAUDE_APPROVAL_MODE` | `default` | 初始模式：`default/auto/plan` |
 | `CODEX_BINARY` | `codex` | Codex 可执行文件，服务建议使用持久绝对路径 |
 | `CODEX_MODEL` | 空 | 可选模型 ID，留空使用 CLI 默认值 |
 | `CODEX_EFFORT` | 空 | `none/minimal/low/medium/high/xhigh/max/ultra/persistent`，以模型支持为准 |
 | `CODEX_SERVICE_TIER` | 空 | 可选 Codex 服务档位：`default`/`fast`/`priority`/`flex`（留空继承 CLI 默认值，只读 Review 保持标准档） |
-| `CODEX_APPROVAL_MODE` | `default` | 初始模式：`default/accept-edits/auto/plan`；`auto` 关闭审批 |
+| `CODEX_APPROVAL_MODE` | `default` | 初始模式：`default/auto/plan`；`auto` 关闭审批 |
 | `PI_BINARY` | `pi` | Pi 可执行文件，后台服务建议使用持久绝对路径 |
 | `PI_MODEL` | 空 | 可选 `provider/modelId` 覆盖；空值使用 Pi 默认值 |
 | `PI_THINKING` | 空 | `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`，或留空使用 Pi 默认值；依模型支持 |
-| `PERMISSION_POLICY` | `relaxed` | 三后端共享。`relaxed` 自动放行普通操作，保留敏感红线；`strict` 仅自动放行安全读取，`accept-edits` 另允许普通编辑。策略不是 OS 沙箱 |
-| `PI_APPROVAL_MODE` | `default` | Wanda 扩展初始模式：`default`、`accept-edits`、`auto`、`plan`；交互/隔离差异见上文，不是 OS 沙箱 |
+| `PI_APPROVAL_MODE` | `default` | Wanda 扩展初始模式：`default`、`auto`、`plan`；交互/隔离差异见上文，不是 OS 沙箱 |
 | `AGY_BINARY` | `agy` | 官方 `agy` 可执行文件路径（在 `launchd` / `systemd` 下建议填绝对路径） |
 | `AGY_PROCESS_PER_SESSION` | `true` | 启动 `agy acp` 时附带 `--process-per-session` |
 | `GEMINI_FALLBACK_API_KEY` | 空（禁用） | 仅 agy 后端 Telegram 前台显式切换使用的 API Key，不传给订阅、usage 或审阅进程 |

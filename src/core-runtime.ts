@@ -17,6 +17,7 @@ export {
   type PromptContentBlock, type SessionUsageStats, type AcpConfigOption,
   type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits,
 } from "./backend/types.js";
+export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./backend/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
 export { createSessionClient } from "./backend/factory.js";
 

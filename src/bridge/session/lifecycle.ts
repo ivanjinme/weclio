@@ -1,3 +1,4 @@
+import { isApprovalMode } from "../../backend/permission-policy.js";
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import type {
   AgentBackendKind, BackendCapabilities, AgentBackend, SessionInfo, SessionUpdate,
@@ -291,7 +292,7 @@ export class SessionLifecycle {
   async applyConfig(chatKey: string, r: Runtime, gen: number, id: string, value: string, onApplied?: () => void): Promise<void> {
     const epoch = r.sessionEpoch;
     const option = r.session?.options.find(o => o.id === id);
-    if (!option || !option.options.some(o => o.value === value)) throw new UiError(UiErrorCode.UnsupportedOption);
+    if (id === "mode" && !isApprovalMode(value) || !option?.options.some(o => o.value === value)) throw new UiError(UiErrorCode.UnsupportedOption);
     const options = await this.host.client().setConfigOption(r.state.activeSessionId!, id, value);
     onApplied?.();
     if (!r.session || r.sessionEpoch !== epoch || this.host.isStopping()) throw new StaleChatOperation();
@@ -302,11 +303,13 @@ export class SessionLifecycle {
     } else if (id === "thought_level") {
       if (provider === "gemini_api") r.state.apiPreferredEffort = value; else r.state.preferredEffort = value;
     } else if (id === "mode") {
+      r.modeRevision++;
+      this.host.invalidateApprovals(chatKey, { code: "cancelled" });
+      if (options.find(o => o.id === "mode")?.currentValue !== value) throw new UiError(UiErrorCode.UnsupportedOption);
       r.state.preferredMode = value;
       const caps = this.host.backendCapabilities();
       if (caps.approval === "guarded") r.state.preferredModeBackend = caps.kind;
       else delete r.state.preferredModeBackend;
-      this.host.invalidateApprovals(chatKey, { code: "cancelled" });
     }
     this.host.save(chatKey, r);
   }

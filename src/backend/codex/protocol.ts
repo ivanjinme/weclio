@@ -4,7 +4,7 @@ import { listBotSkills, verifiedSkillRoot } from "../../bridge/skills/skills.js"
 import { redact } from "../../logger.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import type { AccountRateLimits, AcpConfigOption, PromptContentBlock } from "../types.js";
-import { modes, type Mode } from "./approvals.js";
+import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../permission-policy.js";
 import { object, type CodexServer, type Fields } from "./transport.js";
 
 const identifier = z.string().regex(/^[\w.:/-]{1,200}$/);
@@ -40,7 +40,7 @@ export interface Settings { model: string; effort?: string; mode: Mode }
 export function configOptions(models: Map<string, Model>, settings: Settings): AcpConfigOption[] {
   const model = models.get(settings.model);
   const efforts = model?.supportedReasoningEfforts.map(e => e.reasoningEffort) ?? [];
-  const choices = (values: string[]) => values.map(value => ({ value, name: value }));
+  const choices = (values: readonly string[]) => values.map(value => ({ value, name: value }));
   return [
     { id: "model", name: "Model", type: "select", currentValue: settings.model,
       options: [...models].map(([value, m]) => ({ value, name: redact(m.displayName) })) },

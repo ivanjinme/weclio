@@ -84,7 +84,7 @@ test("AgyBackend drops relayed tool updates, never permission requests or other 
   assert.deepEqual(requests[0]!.toolCall, req.toolCall);
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: mock relay updates don't pollute foreground or async observers; approvals still work`, async t => {
-  const h = busySetup(t, kind); h.manager["config"].permissionPolicy = "strict";
+  const h = busySetup(t, kind);
   const skill = resolve(h.cwd, ".agents/skills/demo"); mkdirSync(skill, { recursive: true }); writeFileSync(resolve(skill, "SKILL.md"), "---\nname: demo\ndescription: Demo\n---\nworkflow");
   await h.manager.prompt("1", "task"); const turn = h.manager.snapshot("1").turn!;
   h.update(turn.sessionId, tool(relay, "view_file", { status: "failed", rawInput: { Path: resolve(skill, "SKILL.md") } }));
@@ -101,7 +101,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: mock relay updates don
   assert.equal(h.agy.tasks.get(turn.sessionId)?.size ?? 0, 0);
 });
 test("MCP observers preserve fail-closed permission checks and exact request data", async t => {
-  const h = busySetup(t); h.manager["config"].permissionPolicy = "strict";
+  const h = busySetup(t);
   await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id;
   for (const conflicting of [false, true]) {
     const call = { toolCallId: String(conflicting), name: "call_mcp_tool", kind: "execute", title: "MCP Tool memory_read",
@@ -132,7 +132,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: completed launchers bl
 });
 const backgroundPermission = (sessionId: string, toolCallId = "daemon", name = "run_command"): PermissionRequest => ({
   ...permission(sessionId, toolCallId), toolCall: { toolCallId, name, kind: "execute", title: name,
-    rawInput: name === "schedule" ? { CronExpression: "* * * * *" } : { CommandLine: "echo safe", IsDaemon: true } },
+    rawInput: name === "schedule" ? { CronExpression: "* * * * *" } : { CommandLine: "sudo echo test", IsDaemon: true } },
 });
 for (const state of ["idle", "canceling"] as const) for (const name of ["run_command", "schedule"]) test(`${state} ${name} permission cancellation never creates a background guard`, async t => {
   const h = busySetup(t), tick = idleClock(h.manager);
@@ -146,10 +146,10 @@ for (const state of ["idle", "canceling"] as const) for (const name of ["run_com
   if (state === "canceling") await settle(h, 0, "cancelled");
   await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
-for (const rejected of ["reject_once", "reject_always"] as const) for (const name of ["run_command", "schedule"]) test(`${rejected} ${name}: pending approval blocks work but rejection leaves no ghost guard`, async t => {
-  const h = busySetup(t), tick = idleClock(h.manager); h.manager["config"].permissionPolicy = "strict";
+for (const name of ["run_command", "schedule"]) test(`reject_once ${name}: pending approval blocks work but rejection leaves no ghost guard`, async t => {
+  const h = busySetup(t), tick = idleClock(h.manager);
   await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
-  const req = backgroundPermission(id, "denied", name); req.options[1]!.kind = rejected;
+  const req = backgroundPermission(id, "denied", name);
   h.permission(req);
   const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
   assert.equal(h.agy.tasks.get(id)?.size, 0);
@@ -163,16 +163,17 @@ for (const rejected of ["reject_once", "reject_always"] as const) for (const nam
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, false);
   await settle(h); await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
-for (const mode of ["automatic", "manual", "session"] as const) test(`allowed daemon permission protects before Watch activity: ${mode}`, async t => {
-  const h = busySetup(t); h.manager["config"].permissionPolicy = mode === "automatic" ? "relaxed" : "strict";
+for (const mode of ["automatic", "manual"] as const) test(`allowed daemon permission protects before Watch activity: ${mode}`, async t => {
+  const h = busySetup(t);
   await h.manager.prompt("1", "task"); await h.manager.prompt("2", "another");
   const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!;
-  h.permission(backgroundPermission(id));
+  const request = backgroundPermission(id);
+  if (mode === "automatic") request.toolCall.rawInput = { CommandLine: "echo safe", IsDaemon: true };
+  h.permission(request);
   if (mode !== "automatic") {
     assert.equal(h.agy.tasks.get(id)?.size, 0);
     const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
-    assert.equal(mode === "manual" ? await h.manager.approve("1", approval.approval.token, 0) :
-      await h.manager.approveSession("1", approval.approval.token), true);
+    assert.equal(await h.manager.approve("1", approval.approval.token, 0), true);
   }
   assert.deepEqual(h.permissions, [{ id: "daemon", outcome: { outcome: "selected", optionId: "yes" } }]);
   assert.equal(h.agy.tasks.get(id)?.counts().transport, 1);
@@ -180,14 +181,7 @@ for (const mode of ["automatic", "manual", "session"] as const) test(`allowed da
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
   assert.equal(h.manager["busy"](r), true);
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
-  if (mode === "session") {
-    h.update(id, { sessionUpdate: "tool_call_update", toolCallId: "daemon", status: "completed", rawOutput: { exit_code: 0 } });
-    assert.equal(h.agy.tasks.get(id)?.size, 0);
-    h.permission(backgroundPermission(id, "next-daemon"));
-    assert.equal(h.events.filter(e => e.kind === "approval").length, 1, "session grant auto-allows without another card");
-    assert.equal(h.agy.tasks.get(id)?.counts().transport, 1);
-    assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
-  }
+
   await settle(h); assert.equal(h.manager["canHibernate"]("1", r), false);
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: exact background tool titles supply missing names without overriding explicit names`, async t => {

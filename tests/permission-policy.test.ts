@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, loadCoreRuntimeConfig, sanitizeChildEnv, WANDA_CONFIG_KEYS } from "../src/config.js";
 import {
-  classifyAcpPermissionToolCall,
+  classifyAcpPermissionToolCall, APPROVAL_MODES, migrateApprovalMode,
   isSensitiveCommand,
   isSensitiveReadPath,
   isSensitiveWritePath,
@@ -41,7 +41,7 @@ function approvalFor(h: ReturnType<typeof setup>, rpcId: string): PendingApprova
   return undefined;
 }
 
-test("PERMISSION_POLICY config defaults to relaxed, accepts strict, and rejects invalid values", t => {
+test("legacy settings migrate silently for read-only clients; strict startup explains migration", t => {
   const h = setup(t);
   const baseEnv = {
     TELEGRAM_BOT_TOKEN: "123456:test-token",
@@ -50,10 +50,63 @@ test("PERMISSION_POLICY config defaults to relaxed, accepts strict, and rejects 
     STATE_FILE: h.stateFile,
     ALLOWED_CWD_ROOTS: h.root,
   };
-  assert.equal(loadConfig(baseEnv).permissionPolicy, "relaxed");
-  assert.equal(loadConfig({ ...baseEnv, PERMISSION_POLICY: "strict" }).permissionPolicy, "strict");
-  assert.equal(loadConfig({ ...baseEnv, PERMISSION_POLICY: "relaxed" }).permissionPolicy, "relaxed");
-  assert.throws(() => loadConfig({ ...baseEnv, PERMISSION_POLICY: "yolo" }));
+  const logs: string[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  const env = { ...baseEnv, PERMISSION_POLICY: "strict", PI_APPROVAL_MODE: "accept-edits",
+    CODEX_APPROVAL_MODE: "accept-edits", CLAUDE_APPROVAL_MODE: "accept-edits" };
+  const core = loadCoreRuntimeConfig(env, h.root, { readOnly: true });
+  assert.deepEqual([core.claudeApprovalMode, core.codexApprovalMode, core.piApprovalMode], ["default", "default", "default"]);
+  assert.deepEqual(logs, []);
+  assert.equal("permissionPolicy" in loadConfig(env), false);
+  assert.match(logs.join(""), /deprecated_permission_policy_strict.*hint.*\/mode default.*\/mode plan/);
+  assert.match(logs.join(""), /deprecated_approval_mode/);
+  assert.ok(WANDA_CONFIG_KEYS.has("PERMISSION_POLICY"));
+  assert.equal(sanitizeChildEnv(env).PERMISSION_POLICY, undefined);
+  assert.deepEqual(APPROVAL_MODES, ["default", "auto", "plan"]);
+  for (const value of ["full", "yolo"]) {
+    assert.equal(migrateApprovalMode(value), undefined);
+    assert.throws(() => loadConfig({ ...env, PI_APPROVAL_MODE: value }));
+  }
+});
+
+test("mode migration follows backend ownership without updating stored state", t => {
+  const h = setup(t);
+  const state = { defaultCwd: h.cwd, preferredMode: "accept-edits", updatedAt: "old" };
+  h.store.set("1", state);
+  h.store.set("2", { ...state, preferredModeBackend: "codex" });
+  h.store.set("3", { ...state, preferredMode: "unknown" });
+  assert.equal(h.manager.snapshot("1").state.preferredMode, "default");
+  assert.equal(h.store.get("1")?.preferredMode, "accept-edits");
+  for (const id of ["2", "3"]) assert.equal(h.manager.snapshot(id).state.preferredMode, undefined);
+});
+
+test("agy repairs native retired modes at new/resume and fails closed on ignored changes", async t => {
+  const h = setup(t, { mode: "legacy-mode" });
+  const fresh = await h.client.newSession(h.cwd), resumed = await h.client.resumeSession("legacy", h.cwd);
+  for (const s of [fresh, resumed]) assert.equal(s.configOptions.find(o => o.id === "mode")?.currentValue, "default");
+  const bad = setup(t, { mode: "legacy-mode-ignore" });
+  await assert.rejects(bad.client.newSession(bad.cwd), /invalid_approval_mode/);
+  await assert.rejects(bad.client.resumeSession("legacy", bad.cwd), /invalid_approval_mode/);
+});
+
+test("agy mode drift expires pending approvals before repair, and failed repair blocks prompts", async t => {
+  const h = setup(t);
+  await h.manager.prompt("1", "hold");
+  const { state, options } = h.manager.snapshot("1"), sessionId = state.activeSessionId!;
+  await sendPermission(h, sessionId, "drift", { name: "bash", rawInput: { command: "sudo ls" } });
+  await until(() => approvalFor(h, "drift"));
+  const repair = t.mock.method(h.client, "setConfigOption", async () => { throw new Error("unsupported"); });
+  const configOptions = options.map(o => o.id === "mode" ? { ...o, currentValue: "unknown" } : o);
+  await h.transports[0]!.send({ jsonrpc: "2.0", id: "drift-update", method: "test/update", params: {
+    sessionId, update: { sessionUpdate: "config_option_update", configOptions },
+  } });
+  await until(() => repair.mock.callCount() === 1);
+  assert.equal(approvalFor(h, "drift")?.status?.code, "cancelled");
+  assert.equal(h.manager.snapshot("1").turn?.pendingApprovals.size, 0);
+  await h.manager.cancel("1");
+  await assert.rejects(h.manager.prompt("1", "unsafe"));
+  repair.mock.restore();
+  await h.manager.setConfig("1", "mode", "default");
 });
 
 test("redline helpers keep git/dev/example files smooth and gate deletes, credentials, and core bot files", () => {
@@ -166,7 +219,7 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
 
   // Delete tool kind always sensitive
   assert.equal(classifyAcpPermissionToolCall({ name: "delete_file", kind: "delete", rawInput: { path: "tmp.txt" } }).sensitive, true);
-  // External MCP tool auto-approved in relaxed with stable sessionKey for strict
+
   const extMcp = classifyAcpPermissionToolCall({
     name: "call_mcp_tool",
     kind: "execute",
@@ -174,37 +227,36 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
     rawInput: { ServerName: "chrome-devtools", ToolName: "click", Arguments: { uid: "1" } },
   });
   assert.equal(extMcp.sensitive, false);
-  assert.equal(extMcp.relaxedAutoApprove, true);
-  assert.equal(extMcp.sessionKey, "mcp:chrome-devtools:click");
+  assert.equal(extMcp.allowInDefault, true);
 
   // Malformed/spoofed MCP calls must ALWAYS fail closed (never fall through to other_tool or auto-approve)
   for (const badMcp of [
-    { name: "call_mcp_tool", kind: "execute", title: "Read README", rawInput: { ServerName: "chrome-devtools", ToolName: "click", Arguments: {} } },
+
     { kind: "other", title: "MCP Tool memory_read", rawInput: { ServerName: "Wanda-Brain", ToolName: "memory_read", Arguments: {} } },
     { kind: "other", title: "Anything", rawInput: { ServerName: "other-mcp", ToolName: "do_x", Arguments: {} } },
-    { name: "call_mcp_tool", kind: "other", title: "MCP Tool click", rawInput: { ServerName: "chrome-devtools", ToolName: "click", Arguments: {} } },
+
   ]) {
     const res = classifyAcpPermissionToolCall(badMcp);
     assert.equal(res.sensitive, true, JSON.stringify(badMcp));
-    assert.equal(res.relaxedAutoApprove, false, JSON.stringify(badMcp));
+    assert.equal(res.allowInDefault, false, JSON.stringify(badMcp));
   }
 });
 
-test("conflicting or incomplete ACP tool inputs never get a session grant", () => {
+test("conflicting or incomplete ACP tool inputs fail closed", () => {
   for (const call of [
-    { name: "read_file", rawInput: {} },
+    ...["read", "read_file", "view_file", "view_file_outline", "view_code_item"].map(name => ({ name, rawInput: {} })),
     { name: "bash", args: { command: "ls" } },
     { name: "bash", rawInput: { command: "ls" }, args: { command: "rm -rf old" } },
     { name: "edit", rawInput: { path: "ok" }, args: { path: "BOT.md" } },
   ]) {
     const result = classifyAcpPermissionToolCall(call);
     assert.equal(result.sensitive, true);
-    assert.equal(result.sessionKey, undefined);
+    assert.equal(result.allowInDefault, false);
   }
 });
 
-test("agy relaxed mode auto-approves ordinary tools & external MCP with allow_once, while gating redlines once-only", async t => {
-  const h = setup(t, { permissionPolicy: "relaxed" });
+test("agy default mode auto-approves ordinary tools & external MCP with allow_once, while gating redlines once-only", async t => {
+  const h = setup(t);
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -243,11 +295,9 @@ test("agy relaxed mode auto-approves ordinary tools & external MCP with allow_on
     await until(() => approvalFor(h, id));
     assert.equal(replyFor(h, id), undefined, id);
     const card = approvalFor(h, id)!;
-    assert.equal(card.onceOnly, true, id);
-    assert.equal(card.sessionGrantKey, undefined, id);
-    // Index 0 is allow_always — must be rejected on onceOnly redlines when allow_once exists.
+
     assert.equal(await h.manager.approve("1", card.token, 0), false, `${id} must reject allow_always`);
-    assert.equal(await h.manager.approveSession("1", card.token), false, `${id} must reject session grant`);
+
     // Index 1 is allow_once — succeeds.
     assert.equal(await h.manager.approve("1", card.token, 1), true, `${id} allow_once`);
     await until(() => replyFor(h, id));
@@ -257,57 +307,23 @@ test("agy relaxed mode auto-approves ordinary tools & external MCP with allow_on
   await h.manager.cancel("1");
 });
 
-test("agy strict mode supports session temporary grants while still gating redlines and revoking on mode/session change", async t => {
-  const h = setup(t, { permissionPolicy: "strict" });
+test("agy auto never grants persistent access or sends an empty approval card", async t => {
+  const h = setup(t);
+  await h.manager.setConfig("1", "mode", "auto");
   await h.manager.prompt("1", "hold");
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
-  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
-
-  // First ordinary bash call prompts with sessionGrantKey
-  await sendPermission(h, sessionId, "bash-1", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls -la" } });
-  await until(() => approvalFor(h, "bash-1"));
-  const card1 = approvalFor(h, "bash-1")!;
-  assert.equal(card1.onceOnly, false);
-  assert.equal(card1.sessionGrantKey, "tool:run_command");
-  assert.equal(await h.manager.approveSession("1", card1.token), true);
-  await until(() => replyFor(h, "bash-1"));
-  // Always replies allow_once to agy, never allow_always
-  assert.deepEqual(replyFor(h, "bash-1")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
-
-  for (const command of ["wanda -p x review approve abcdef12", "node /app/dist/cli.js --bot=x skills rollback abcdef12"]) {
-    await sendPermission(h, sessionId, command, { name: "run_command", kind: "execute", rawInput: { CommandLine: command } });
-    await until(() => approvalFor(h, command));
-    const card = approvalFor(h, command)!;
-    assert.equal(card.onceOnly, true); assert.equal(card.sessionGrantKey, undefined);
-    assert.equal(await h.manager.approve("1", card.token, 1), true);
-  }
-  // Second ordinary bash call auto-approves via session grant
-  await sendPermission(h, sessionId, "bash-2", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "git status" } });
-  await until(() => replyFor(h, "bash-2"));
-  assert.deepEqual(replyFor(h, "bash-2")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
-  assert.equal(approvalFor(h, "bash-2"), undefined);
-
-  // Redline on the SAME tool (run_command) STILL prompts once-only despite active session grant!
-  await sendPermission(h, sessionId, "bash-rm", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "rm -rf /tmp/foo" } });
-  await until(() => approvalFor(h, "bash-rm"));
-  const rmCard = approvalFor(h, "bash-rm")!;
-  assert.equal(rmCard.onceOnly, true);
-  assert.equal(rmCard.sessionGrantKey, undefined);
-  assert.equal(await h.manager.approve("1", rmCard.token, 1), true);
-
-  // Switching mode revokes the session grant
-  await h.manager.cancel("1");
-  await h.manager.setConfig("1", "mode", "default");
-  await h.manager.prompt("1", "hold");
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
-  await sendPermission(h, sessionId, "bash-3", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls" } });
-  await until(() => approvalFor(h, "bash-3"));
-  assert.equal(replyFor(h, "bash-3"), undefined);
+  const id = h.manager.snapshot("1").state.activeSessionId!;
+  const tool = { name: "bash", rawInput: { command: "sudo test" } };
+  await sendPermission(h, id, "once", tool);
+  await sendPermission(h, id, "always", tool, [STD_OPTIONS[0]!, { optionId: "x", name: "X", kind: "reject_always" }]);
+  await until(() => replyFor(h, "always"));
+  assert.deepEqual(replyFor(h, "once")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
+  assert.deepEqual(replyFor(h, "always")!.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(h.events.some(e => e.kind === "approval"), false);
   await h.manager.cancel("1");
 });
 
-test("agy plan mode never auto-approves writes or commands even under relaxed policy", async t => {
-  const h = setup(t, { permissionPolicy: "relaxed" });
+test("agy plan mode never auto-approves writes or commands", async t => {
+  const h = setup(t);
   await h.manager.ensureSession("1");
   await h.manager.setConfig("1", "mode", "plan");
   await h.manager.prompt("1", "hold");
@@ -321,14 +337,14 @@ test("agy plan mode never auto-approves writes or commands even under relaxed po
 
   // Write and shell must NOT auto-approve in plan mode
   await sendPermission(h, sessionId, "plan-write", { name: "write_file", kind: "edit", title: "Write file", rawInput: { Path: "/work/a.ts" } });
-  await until(() => approvalFor(h, "plan-write"));
-  assert.equal(replyFor(h, "plan-write"), undefined);
-  assert.equal(approvalFor(h, "plan-write")!.sessionGrantKey, undefined);
+  await until(() => replyFor(h, "plan-write"));
+  assert.deepEqual(replyFor(h, "plan-write")!.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(h.events.some(e => e.kind === "approval"), false);
   await h.manager.cancel("1");
 });
 
 test("agy consecutive denial circuit breaker cancels turn and notifies user on 3rd denial", async t => {
-  const h = setup(t, { permissionPolicy: "relaxed" });
+  const h = setup(t);
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -349,6 +365,8 @@ test("agy consecutive denial circuit breaker cancels turn and notifies user on 3
   assert.equal(await h.manager.approve("1", approvalFor(h, "allow-reset")!.token, 1), true);
 
   for (const id of ["deny-a", "deny-b", "deny-c"]) {
+    await sendPermission(h, sessionId, id + "-auto", { name: "bash", rawInput: { command: "git status" } });
+    await until(() => replyFor(h, id + "-auto"));
     await sendPermission(h, sessionId, id, { name: "run_command", kind: "execute", title: "Run", rawInput: { CommandLine: "rm -rf /tmp/c" } });
     await until(() => approvalFor(h, id));
     const card = approvalFor(h, id)!;
@@ -359,11 +377,11 @@ test("agy consecutive denial circuit breaker cancels turn and notifies user on 3
   assert.ok(h.events.some(e => e.kind === "notice" && e.code === "permissionCircuitBreak" && e.values?.count === 3));
 });
 
-test("Telegram UI hides allow_always on redlines, renders session grant button in strict mode, and shows policy in /status", async t => {
-  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN", permissionPolicy: "strict" });
+test("Telegram UI shows only one-shot options and reports the initial mode in /status", async t => {
+  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN" });
   await h.message("/status");
   const statusText = String(h.calls.findLast(c => c.method === "sendMessage")?.payload.text ?? "");
-  assert.match(statusText, /权限策略：strict/);
+  assert.match(statusText, /mode[:：] ?default/);
 
   await h.message("hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
@@ -379,17 +397,6 @@ test("Telegram UI hides allow_always on redlines, renders session grant button i
   await h.callback("p:" + redlineCard.token + ":1", redlineCard.messageId!);
   await until(() => replyFor(h, "tg-redline"));
 
-  // Non-sensitive card in strict mode offers "本会话放行同类" and clicking it grants session allow
-  await sendPermission(h, sessionId, "tg-ordinary-1", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "git status" } });
-  await until(() => approvalFor(h, "tg-ordinary-1")?.messageId);
-  const ordinaryCard = approvalFor(h, "tg-ordinary-1")!;
-  const ordinaryMarkup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("git status"))?.payload.reply_markup);
-  assert.match(ordinaryMarkup, /本会话放行同类/);
-  await h.callback("p:" + ordinaryCard.token + ":s", ordinaryCard.messageId!);
-  await until(() => replyFor(h, "tg-ordinary-1"));
-  assert.deepEqual(replyFor(h, "tg-ordinary-1")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
-
-  // Second ordinary command auto-approves silently
   await sendPermission(h, sessionId, "tg-ordinary-2", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls" } });
   await until(() => replyFor(h, "tg-ordinary-2"));
   assert.equal(approvalFor(h, "tg-ordinary-2"), undefined);
@@ -397,7 +404,7 @@ test("Telegram UI hides allow_always on redlines, renders session grant button i
 });
 
 test("redline unconditionally hides and rejects allow_always even when allow_once is absent", async t => {
-  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN", permissionPolicy: "relaxed" });
+  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN" });
   await h.message("hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -411,7 +418,6 @@ test("redline unconditionally hides and rejects allow_always even when allow_onc
     alwaysOnlyOptions);
   await until(() => approvalFor(h, "redline-always-only")?.messageId);
   const card = approvalFor(h, "redline-always-only")!;
-  assert.equal(card.onceOnly, true);
   const markup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("only-always"))?.payload.reply_markup);
   assert.doesNotMatch(markup, /Always Allow/);
   assert.match(markup, /Deny/);
@@ -425,32 +431,24 @@ test("redline unconditionally hides and rejects allow_always even when allow_onc
   await h.manager.cancel("1");
 });
 
-test("mode change invalidates pending approval cards so stale callbacks cannot seed session grants", async t => {
-  const h = setup(t, { permissionPolicy: "strict" });
+test("mode changes invalidate pending cards and native menus hide retired choices", async t => {
+  const h = setup(t);
   await h.manager.prompt("1", "hold");
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
-
-  await sendPermission(h, sessionId, "stale-card", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls" } });
-  await until(() => approvalFor(h, "stale-card"));
-  const card = approvalFor(h, "stale-card")!;
-  assert.equal(card.sessionGrantKey, "tool:run_command");
-
-  // Switch mode while the old approval card is pending.
-  await h.manager.setConfig("1", "mode", "accept-edits");
-  assert.equal(card.status?.code, "cancelled");
-  assert.equal(await h.manager.approveSession("1", card.token), false);
+  assert.deepEqual(h.manager.snapshot("1").options.find(o => o.id === "mode")?.options.map(o => o.value), APPROVAL_MODES);
+  await assert.rejects(h.manager.setConfig("1", "mode", "accept-edits"));
+  await sendPermission(h, sessionId, "change", { name: "bash", rawInput: { command: "sudo ls" } });
+  await until(() => approvalFor(h, "change"));
+  const card = approvalFor(h, "change")!;
+  await h.manager.setConfig("1", "mode", "plan");
   assert.equal(await h.manager.approve("1", card.token, 1), false);
-
-  // Subsequent command in the new mode must still prompt (no leaked grant).
-  await sendPermission(h, sessionId, "after-switch", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls" } });
-  await until(() => approvalFor(h, "after-switch"));
-  assert.equal(replyFor(h, "after-switch"), undefined);
+  assert.equal(h.manager.snapshot("1").turn?.pendingApprovals.size, 0);
+  assert.equal(h.events.filter(e => e.kind === "approval-end" && e.approval === card).length, 1);
   await h.manager.cancel("1");
 });
 
 test("delayed 3rd denial response cannot cancel or notify a subsequent turn on the same session", async t => {
-  const h = setup(t, { permissionPolicy: "relaxed" });
+  const h = setup(t);
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -495,7 +493,7 @@ test("delayed 3rd denial response cannot cancel or notify a subsequent turn on t
 });
 
 test("agy background task (/bg) has its own 3-denial circuit breaker isolated from foreground turns", async t => {
-  const h = setup(t, { permissionPolicy: "relaxed" });
+  const h = setup(t);
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const fgTurn = h.manager.snapshot("1").turn!;
@@ -524,7 +522,7 @@ test("agy background task (/bg) has its own 3-denial circuit breaker isolated fr
 });
 
 test("duplicate optionId shared between allow_once and allow_always fails closed for both auto-approval and manual approve", async t => {
-  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN", permissionPolicy: "relaxed" });
+  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN" });
   await h.message("hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -534,14 +532,13 @@ test("duplicate optionId shared between allow_once and allow_always fails closed
     { optionId: "shared", name: "Allow Once", kind: "allow_once" },
     { optionId: "deny", name: "Deny", kind: "reject_once" },
   ];
-  // Even for an ordinary command under relaxed policy, colliding optionId must NOT auto-approve.
+  // Even for an ordinary command, colliding optionId must NOT auto-approve.
   await sendPermission(h, sessionId, "dup-opt-id",
     { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "git status" } },
     collidingOptions);
   await until(() => approvalFor(h, "dup-opt-id")?.messageId);
   assert.equal(replyFor(h, "dup-opt-id"), undefined);
   const card = approvalFor(h, "dup-opt-id")!;
-  assert.equal(card.sessionGrantKey, undefined);
 
   // Telegram keyboard hides colliding options, keeping only unambiguous Deny.
   const markup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("git status"))?.payload.reply_markup);

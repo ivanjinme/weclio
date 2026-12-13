@@ -65,7 +65,7 @@ test("all-scope listing still prefers local sessions and preserves the actual ba
   assert.equal(h.manager.snapshot("1").state.activeSessionBackend, "agy");
 });
 
-test("unrelated backends do not inherit ACP relaxed classification or the denial breaker", async t => {
+test("the bridge does not reclassify or double-count native backend approvals", async t => {
   const h = busySetup(t, PI_CAPABILITIES);
   await h.manager.prompt("1", "task");
   for (let n = 1; n <= 3; n++) {
@@ -78,10 +78,10 @@ test("unrelated backends do not inherit ACP relaxed classification or the denial
   assert.ok(!h.events.some(e => e.kind === "notice" && e.code === "permissionCircuitBreak"));
 });
 
-for (const auto of [false, true]) test(`isolated auto approval follows the matrix, not kind (auto=${auto})`, async t => {
+for (const auto of [false, true]) test(`isolated auto requires explicit approval (auto=${auto})`, async t => {
   const caps = auto ? AGY_CAPABILITIES : PI_CAPABILITIES;
-  const h = busySetup(t, { ...caps, approval: auto ? "native_auto" : "explicit" });
-  const task = h.manager.runIsolatedTask({ id: "job", name: "Job", prompt: "task", mode: "auto", cwd: h.cwd, timeoutSeconds: 10, source: "manual" });
+  const h = busySetup(t, caps);
+  const task = h.manager.runIsolatedTask({ id: "job", name: "Job", prompt: "task", mode: "auto", approvedFull: auto, cwd: h.cwd, timeoutSeconds: 10, source: "manual" });
   await until(() => h.prompts.length === 1);
   const prompt = h.prompts[0]!;
   h.permission(request(prompt.id));

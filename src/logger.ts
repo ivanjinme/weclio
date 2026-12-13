@@ -5,6 +5,7 @@ export { registerSecret, redactSecrets, redactStreamingSecrets } from "./core/se
 
 // Closed schema: never accept arbitrary error strings, RPC bodies or stderr.
 export const LOG_EVENTS = [
+  "deprecated_permission_policy", "deprecated_permission_policy_strict", "deprecated_approval_mode",
   "cwd_bookmark_invalid", "cwd_bookmark_limit",
   "tool_loop_hint_skipped", "unauthorized_blocked", "outbound_file_blocked", "topic_not_found",
   "bot_instructions_skipped", "shared_user_skipped", "shared_user_truncated", "memory_skipped", "memory_truncated", "topic_memory_skipped", "history_write_failed",
@@ -25,6 +26,7 @@ export function setLogStream(stream: "stdout" | "stderr"): void { logStream = st
 
 export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string } = {}): void {
   const line = JSON.stringify({ time: new Date().toISOString(), event,
+    ...(event === "deprecated_permission_policy_strict" ? { hint: "PERMISSION_POLICY=strict 已取消。/mode default 自动放行常规编辑、命令和 MCP，高危操作仍需单次确认。只读请用 /mode plan。" } : {}),
     ...(event === "startup_failed" ? { hint: `请检查 .env、Node.js >=24 与所选后端（${Object.entries(backendRequirements()).map(([k, v]) => k + " " + v).join("、")}）；认证失败请在宿主机终端完成对应 CLI 登录。` } : {}),
     ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
     ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),

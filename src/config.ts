@@ -8,6 +8,7 @@ import { isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain } f
 import { UiError, UiErrorCode } from "./i18n.js";
 import { log, registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
+import { APPROVAL_MODES, migrateApprovalMode } from "./backend/permission-policy.js";
 import { AGENT_BACKENDS, DEFAULT_BACKEND } from "./backend/types.js";
 
 export { expandPath, canonicalPath, within };
@@ -95,6 +96,7 @@ function configuredKnowledgeInbox(value: string, configuredRoot: string, knowled
   return cleaned;
 }
 export const DEFAULT_GEMINI_MODEL = "gemini-4-neon", DEFAULT_GEMINI_EFFORT = "medium";
+const approvalMode = z.enum([...APPROVAL_MODES, "accept-edits"]).default("default").transform(value => migrateApprovalMode(value)!.mode);
 const coreRuntimeEnvSchema = z.object({
   TOOL_LOOP_GUARD_ENABLED: z.enum(["true", "false"]).default("true"),
   BG_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(86400)).default(1200),
@@ -124,17 +126,16 @@ const coreRuntimeEnvSchema = z.object({
   CLAUDE_BINARY: z.string().trim().min(1).default("claude"),
   CLAUDE_MODEL: z.string().trim().max(200).default(""),
   CLAUDE_EFFORT: z.string().trim().max(64).default(""),
-  CLAUDE_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
+  CLAUDE_APPROVAL_MODE: approvalMode,
   CODEX_BINARY: z.string().trim().min(1).default("codex"),
   CODEX_MODEL: z.string().trim().max(200).default(""),
   CODEX_EFFORT: z.enum(["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]).default(""),
   CODEX_SERVICE_TIER: z.enum(["", "default", "fast", "priority", "flex"]).default(""),
-  CODEX_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
+  CODEX_APPROVAL_MODE: approvalMode,
   PI_BINARY: z.string().trim().min(1).default("pi"),
   PI_MODEL: z.string().trim().default(""),
   PI_THINKING: z.enum(["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]).default(""),
-  PI_APPROVAL_MODE: z.enum(["default", "accept-edits", "auto", "plan"]).default("default"),
-  PERMISSION_POLICY: z.enum(["relaxed", "strict"]).default("relaxed"),
+  PI_APPROVAL_MODE: approvalMode,
   AGY_BINARY: z.string().min(1).default("agy"),
   AGY_PROCESS_PER_SESSION: z.enum(["true", "false"]).default("true"),
   GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
@@ -165,7 +166,8 @@ const brainEnvSchema = envSchema.pick({
   AGENT_BACKEND: true, PI_BINARY: true, PI_MODEL: true, PI_THINKING: true,
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
-export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...Object.keys(envSchema.shape), ...Object.keys(brainEnvSchema.shape)]);
+const LEGACY_WANDA_CONFIG_KEYS = ["PERMISSION_POLICY"];
+export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...LEGACY_WANDA_CONFIG_KEYS, ...Object.keys(envSchema.shape), ...Object.keys(brainEnvSchema.shape)]);
 
 type BrainEnv = z.infer<typeof brainEnvSchema>;
 type CoreRuntimeEnv = z.infer<typeof coreRuntimeEnvSchema>;
@@ -179,6 +181,10 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
   return { ...sharedConfig(parsed.data, env, home, options), proxySource: parsed.data.ACP_PROXY_SOURCE };
 }
 function sharedConfig(e: Omit<BrainEnv, "ACP_PROXY_SOURCE">, env: NodeJS.ProcessEnv, home: string, options: { readOnly?: boolean }) {
+  if (!options.readOnly) {
+    if (env.PERMISSION_POLICY?.trim()) log(env.PERMISSION_POLICY.trim() === "strict" ? "deprecated_permission_policy_strict" : "deprecated_permission_policy");
+    if ([env.CLAUDE_APPROVAL_MODE, env.CODEX_APPROVAL_MODE, env.PI_APPROVAL_MODE].includes("accept-edits")) log("deprecated_approval_mode");
+  }
   const stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
   const wandaHome = inferWandaHome(stateFile, env.WANDA_HOME?.trim() ? expandPath(env.WANDA_HOME.trim(), home) : undefined, defaultCwd);
   const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
@@ -211,6 +217,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
   delete clean.TELEGRAM_BOT_TOKEN;
   delete clean.TELEGRAM_ALLOWED_USER_IDS;
   delete clean.CWD_BOOKMARKS;
+  delete clean.PERMISSION_POLICY;
   delete clean.GEMINI_FALLBACK_API_KEY;
   delete clean.GEMINI_API_KEY;
   return clean;
@@ -218,9 +225,13 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 
 type CoreBotSettings = ReturnType<typeof coreBotConfig>;
 type OptionalSettings = "cwdBookmarks" | "replyFooterEnabled" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" |
-  "codexServiceTier" | "codexApprovalMode" | "piApprovalMode" | "permissionPolicy" |
+  "codexServiceTier" | "codexApprovalMode" | "piApprovalMode" |
   "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "cronModel" | "cronEffort";
 export type CoreRuntimeConfig = CommonConfig & Omit<CoreBotSettings, OptionalSettings> & Partial<Pick<CoreBotSettings, OptionalSettings>>;
+export function configuredApprovalMode(config: Pick<CoreRuntimeConfig, "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode">,
+  backend: typeof AGENT_BACKENDS[number]) {
+  return (backend === "agy" ? undefined : config[`${backend}ApprovalMode`]) ?? "default";
+}
 export type Config = CoreRuntimeConfig & { token: string; allowedIds: Set<number> };
 export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): CoreRuntimeConfig {
   const parsed = coreRuntimeEnvSchema.safeParse(env);
@@ -249,7 +260,7 @@ function coreBotConfig(e: CoreRuntimeEnv, { allowedCwdRoots, stateFile }: Shared
     cronModel: e.CRON_MODEL, cronEffort: e.CRON_EFFORT, contextWarnPercent: e.CONTEXT_WARN_PERCENT,
     messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE,
     codexServiceTier: e.CODEX_SERVICE_TIER, codexApprovalMode: e.CODEX_APPROVAL_MODE,
-    piApprovalMode: e.PI_APPROVAL_MODE, permissionPolicy: e.PERMISSION_POLICY,
+    piApprovalMode: e.PI_APPROVAL_MODE,
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,

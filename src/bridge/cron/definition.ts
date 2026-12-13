@@ -39,8 +39,14 @@ export interface CronOptions {
 }
 type Parsed = z.infer<typeof jobSchema>;
 export type CronJob = Parsed & { chatId: number; name: string; prompt: string; cwd: string; mode: NonNullable<Parsed["mode"]> };
+export const isFullCronMode = (mode: CronJob["mode"]) => mode === "full" || mode === "auto";
+export const toCronExecutionMode = (mode: CronJob["mode"]) =>
+  mode === "full" || mode === "auto" ? mode : "plan";
+
+// Existing hashes already bind agentBackend. Only auto gains new authority;
+// require a new approval there without invalidating existing full definitions.
 export const jobHash = (job: CronJob, agentBackend: AgentBackendKind, preflightTarget: string | undefined) =>
-  hash(canonicalReview({ agentBackend, job, ...(job.preflight && { preflightTarget: preflightTarget ?? null }) }));
+  hash(canonicalReview({ agentBackend, job, ...(job.mode === "auto" && { approvalScope: agentBackend }), ...(job.preflight && { preflightTarget: preflightTarget ?? null }) }));
 
 export class ScheduleError extends Error {}
 const removedFields = new Set(["backend", "model", "provider", "effort", "contextFrom", "approvalScope", "backendDefaults", "mirrorToSession"]);

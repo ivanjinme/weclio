@@ -4,11 +4,11 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import { type PermissionPolicy } from "../permission-policy.js";
+import { migrateApprovalMode, type ApprovalMode as Mode } from "../permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions } from "../types.js";
-import { availableTools, classify, modes, nativeMode, Questions, type Input, type Mode } from "./approvals.js";
+import { availableTools, classify, nativeMode, Questions, type Input } from "./approvals.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { boundarySchema, configOptions, identifier, initialize, initSchema, invalid, Output, parseStats, userMessage,
   type Frame, type Settings } from "./protocol.js";
@@ -18,7 +18,7 @@ import { ClaudeProcess } from "./transport.js";
 interface Options {
   noTools?: boolean;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
-  model?: string; effort?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
+  model?: string; effort?: string; approvalMode?: Mode;
 }
 interface Session extends Settings {
   id: string; cwd: string; ephemeral: boolean; unattended: boolean; brain?: BrainMcpOptions;
@@ -62,10 +62,10 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (resume) await this.sessions.get(resume)?.closing;
     options.signal?.throwIfAborted();
     const id = resume ?? randomUUID(), ephemeral = !!options.ephemeral, unattended = ephemeral && !options.interactive;
-    const mode = unattended ? options.approvedFull === true ? "auto" : "plan" : options.approvalMode ?? this.options.approvalMode ?? "default";
-    if (this.disposed || !isAbsolute(cwd) || !modes.includes(mode as Mode) || this.sessions.has(id)) throw unavailable();
+    const mode = unattended ? options.approvedFull === true ? "auto" : "plan" : migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? "default")?.mode;
+    if (this.disposed || !isAbsolute(cwd) || !mode || this.sessions.has(id)) throw unavailable();
     if (this.sessions.size >= (this.options.maxSessions ?? 8)) throw new Error("claude_pool_full");
-    const s: Session = { id, cwd, ephemeral, unattended, brain: this.brain, state: "starting", mode: mode as Mode,
+    const s: Session = { id, cwd, ephemeral, unattended, brain: this.brain, state: "starting", mode,
       models: new Map(), model: this.options.model || "", effort: unattended && options.deferEffort ? undefined : this.options.effort || undefined, requests: new Set() };
     // Reserve before any await. Keep this slot through restarts and until group teardown succeeds.
     this.sessions.set(id, s);
@@ -265,8 +265,8 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
       if (s.unattended || s.mode === "plan" || !this.questions.size || !(cb.questions = Questions.parse(input))) return deny();
       return this.ask(cb);
     }
-    const verdict = classify(name, input, s.mode, this.options.permissionPolicy ?? "relaxed", s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR);
-    if (verdict === "allow") { turn.denies.reset(); return this.reply(proc, id, input); }
+    const verdict = classify(name, input, s.mode, s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR);
+    if (verdict === "allow") return this.reply(proc, id, input);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return deny();
     const rpcId = ++this.sequence; this.callbacks.set(rpcId, cb);
     for (const fn of this.permissions) fn({ rpcId, sessionId: s.id, toolCall: { ...verdict, name }, options: [
@@ -285,7 +285,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
   async respondPermission(key: RpcId, outcome: PermissionOutcome) {
     const cb = this.take(key, false); if (!cb) return;
     const allow = outcome.outcome === "selected" && outcome.optionId === "allow";
-    const trip = !allow && outcome.outcome === "selected" && cb.turn.denies.deny();
+    const trip = outcome.outcome === "selected" && outcome.optionId === "deny" && cb.turn.denies.deny();
     if (trip) cb.turn.onPermissionAbort?.();
     this.reply(cb.proc, cb.id, allow ? cb.input : undefined);
     if (allow) cb.turn.denies.reset();

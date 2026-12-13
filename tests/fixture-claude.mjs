@@ -19,7 +19,7 @@ const message = (value = "done") => { assistant([text(value)], "final"); result(
 const stats = { subscription_type: "max", rate_limits_available: true,
   rate_limits: { five_hour: { utilization: 25, resets_at: "2026-04-01T00:00:00Z" }, seven_day: { utilization: 46.5 } },
   session: { total_cost_usd: 0.12, model_usage: { a: { inputTokens: 3, outputTokens: 2, cacheReadInputTokens: 4, cacheCreationInputTokens: 1 } } } };
-let seq = 0, pending = 0, current;
+let seq = 0, pending = 0, current, denials = 0;
 function ask(tool_name, input, extra = {}) {
   const request_id = `request-${++seq}`; pending++;
   send({ type: "control_request", request_id, request: { subtype: "can_use_tool", tool_use_id: `call-${seq}`, tool_name, input,
@@ -51,7 +51,11 @@ for await (const raw of createInterface({ input: process.stdin })) {
     else if (subtype === "get_usage") reply(stats);
     else reply({});
   } else if (f.type === "control_response") {
-    if (!--pending && current !== "denies") message();
+    if (!--pending && current === "denies") {
+      const denied = f.response.response.behavior === "deny";
+      if (denied) denials++;
+      if (denials < 3) ask("Bash", { command: denied ? "pwd" : "sudo echo test" });
+    } else if (!pending) message();
   } else if (f.type === "user") {
     const content = f.message.content;
     current = typeof content === "string" ? content.split("\n").at(-1) : "image";
@@ -105,11 +109,11 @@ for await (const raw of createInterface({ input: process.stdin })) {
       const request_id = ask("Bash", { command: "sudo echo test" }); pending--;
       send({ type: "control_cancel_request", request_id }); ask("Bash", { command: "sudo echo test" }); continue;
     }
-    if (current === "denies") { for (let i = 0; i < 3; i++) ask("Bash", { command: "sudo echo test" }); continue; }
+    if (current === "denies") { denials = 0; ask("Bash", { command: "sudo echo test" }); continue; }
     if (["ask", "duplicate-question", "single"].includes(current)) {
       const questions = [question(" Exact? ")];
       if (current !== "single") questions.push(question(current === "ask" ? "Second?" : " Exact? ", true));
-      ask("AskUserQuestion", { questions }); continue;
+      ask("AskUserQuestion", { questions, future: true }); continue;
     }
     if (current === "web") {
       ask("WebSearch", { query: "docs token=private-query" });

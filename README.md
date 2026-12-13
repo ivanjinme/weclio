@@ -129,7 +129,7 @@ PI_APPROVAL_MODE=default
 
 Authenticate in Pi locally first. `PI_MODEL` optionally selects `provider/modelId`; `PI_THINKING` accepts `off|minimal|low|medium|high|xhigh|max` (empty uses Pi defaults). `/model` selects Pi providers/models; `/provider` explains this instead of offering Gemini fallback. `/status` identifies the backend. Pi sessions are stored under `dirname(STATE_FILE)/pi-sessions`, never mixed with agy sessions.
 
-Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. All four backends share the same permission policy (`PERMISSION_POLICY=relaxed` by default, `strict` optional) and `/mode` (`default`/`accept-edits`/`auto`/`plan`). This is not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
+Pi loads a thin, dependency-free approval/MCP extension via `-e`, preserving native extensions and `builtin:mcp`. All four backends share one `/mode` switch: `default` (guardrails), `auto` (full access), or `plan` (read-only). These checks are not an OS sandbox. See the [permission guide](./docs/permissions.md) and [backend reference](./docs/reference.md#local-agent-backends).
 
 For Claude Code, sign in locally with Pro/Max OAuth (`claude auth login`) or configure API credentials / `apiKeyHelper`, then set these values for the bot:
 
@@ -153,7 +153,7 @@ CODEX_EFFORT=
 CODEX_APPROVAL_MODE=default
 ```
 
-Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and confirmation of the current definition.
+Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` or `mode: "auto"` and confirmation of the current definition.
 
 ### 4. Verify and Start
 
@@ -223,7 +223,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | Command | Arguments | Summary |
 | --- | --- | --- |
 | `/new` | `[force] [path]` | Start a clean session inheriting model/effort/mode preferences |
-| `/model`, `/effort`, `/mode` | `[value]` | Switch model, thinking level, or execution mode (`default`, `accept-edits`, `auto`, `plan`) |
+| `/model`, `/effort`, `/mode` | `[value]` | Switch model, thinking level, or execution mode (`default`, `auto`, `plan`) |
 | `/sessions`, `/resume` | `[all]` / `<# or ID>` | Browse recent sessions and resume one |
 | `/cancel` | | Cancel the active turn; queued tasks are retained and paused |
 | `/queue` | `<message> / list / del <n> / clear / resume` | Explicit in-memory queue (10 max); idle messages start immediately |
@@ -243,7 +243,7 @@ Sending plain text while a turn is running steers the active task. Use `/queue` 
 
 `/compact` first runs a thin memory-save turn when the session has context. Cancellation or failure stops the entire flow. `--skip-flush` (alias `--no-flush`) bypasses this step; both backends reject compaction during an active turn. `TOOL_LOOP_GUARD_ENABLED=true` warns after three consecutive identical tool calls and aborts after five, including Cron and side tasks.
 
-`/btw` and `/bg` follow the active provider and inherit cwd/model/effort without steering the main turn. Limits: 2/4 quick asks per chat/globally, 3/6 background tasks. `/bg` inherits approval mode, records `origin: background` in history, and defaults to a 20-minute timeout (`BG_TIMEOUT_SECONDS=1200`, range 1–86400). Background approvals and cancellation affect only that task; `/cancel` remains foreground-only. Switching the frontend provider does not redirect background approvals or cancellation. Use `/bg --backend pi --provider local --model small --effort low -- task` to select a target; unsupported explicit model or effort constraints fail the task. Read-only mode is a backend tool policy, not an OS sandbox.
+`/btw` and `/bg` follow the active provider and inherit cwd/model/effort without steering the main turn. Limits: 2/4 quick asks per chat/globally, 3/6 background tasks. `/bg` inherits approval mode, records `origin: background` in history, and defaults to a 20-minute timeout (`BG_TIMEOUT_SECONDS=1200`, range 1–86400). Background approvals and cancellation affect only that task; `/cancel` remains foreground-only. Switching the frontend provider does not redirect background approvals or cancellation. `/btw` always uses `plan`. Both tasks verify their mode before sending the prompt. Read-only mode is a backend tool policy, not an OS sandbox.
 
 Idle session processes automatically hibernate after `SESSION_IDLE_TIMEOUT_MINUTES=120` (120 minutes); set `0` to disable, or an integer from `5` to `10080`. Only awake idle time counts, excluding detected system sleep/clock jumps. Active turns, approvals/questions, buffered background output and recovery block hibernation. New messages, commands, skill drafts and memory consolidation resume the saved session and preferences; restore failures are reported, never replaced with a blank session. `/status` shows running/hibernated state without waking the session; Pi `/usage` is also read-only. No hibernation notification is sent. Limitation: the gateway cannot detect native agy background subtasks that remain completely silent beyond the threshold.
 
@@ -274,7 +274,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi` + `claude` + `codex`) and `paseo-wanda-brain` plugin setup |
 | [docs/memory-architecture.md](./docs/memory-architecture.md) | Three-tier progressive disclosure memory (`USER.md` / `MEMORY.md` / `memory/<topic>.md`) and atomic backups |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
-| [docs/permissions.md](./docs/permissions.md) | Permission policies (`relaxed`/`strict`), `/mode` levels, high-risk redlines, and circuit breakers |
+| [docs/permissions.md](./docs/permissions.md) | The three `/mode` settings, high-risk redlines, and circuit breakers |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
 | [TODO.md](./TODO.md) | Upcoming P0 / P1 / P2 roadmap, backlog, and non-goals |
 | [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones |

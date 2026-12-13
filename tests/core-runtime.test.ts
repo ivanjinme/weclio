@@ -28,6 +28,10 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
 
   const ro = core.loadCoreRuntimeConfig(baseEnv, home, { readOnly: true });
   assert.equal(existsSync(workspace), false);
+  assert.deepEqual(core.APPROVAL_MODES, ["default", "auto", "plan"]);
+  assert.equal(core.isApprovalMode("accept-edits"), false);
+  assert.equal("permissionPolicy" in ro, false);
+  assert.equal(core.loadCoreRuntimeConfig({ ...baseEnv, PI_APPROVAL_MODE: "accept-edits" }, home, { readOnly: true }).piApprovalMode, "default");
   assert.equal(ro.agentBackend, "pi");
   assert.equal(ro.piModel, "provider/model-a");
   assert.equal(ro.stateFile, stateFile);
@@ -350,7 +354,7 @@ test("core-runtime exports expected headless runtime surface", () => {
     "runGuardedRuntime", "RestartGuard", "RESTART_WINDOW_MS",
     "acquireInstanceLock", "instanceLockPath", "InstanceLockError",
     "log", "registerSecret", "redact", "redactSecrets", "readWandaVersion",
-    "DEFAULT_BACKEND", "AGENT_BACKENDS", "backendCli", "createSessionClient",
+    "APPROVAL_MODES", "isApprovalMode", "DEFAULT_BACKEND", "AGENT_BACKENDS", "backendCli", "createSessionClient",
     "StateStore", "SessionManager", "MEMORY_FLUSH_PROMPT", "turnText", "rawTurnText", "encodeChatKey", "parseChatKey",
     "seedSkillManager", "loadLongTermMemory", "MAX_MEMORY_BYTES", "queryHistory", "knowledgeCapture",
     "extractOutboundFiles", "prepareOutboundFile", "OutboundFileError",

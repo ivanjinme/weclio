@@ -39,7 +39,7 @@ class Wire implements OwnedTransport {
     if (frame.method === "session/new") this.reply(frame, this.session());
     if (frame.method === "session/resume") this.reply(frame, { configOptions: [] });
     if (frame.method === "session/close") this.reply(frame, {});
-    if (frame.method === "session/set_config_option") this.reply(frame, { configOptions: this.session().configOptions });
+    if (frame.method === "session/set_config_option") this.reply(frame, { configOptions: this.session().configOptions.map(o => ({ ...o, currentValue: (frame.params as { value: string }).value })) });
   }
   onMessage(handler: (frame: JsonRpcMessage) => void) { this.listeners.add(handler); return () => { this.listeners.delete(handler); }; }
   onError() { return () => {}; }

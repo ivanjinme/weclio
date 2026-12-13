@@ -17,7 +17,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 const options = (): AcpConfigOption[] => ["model", "thought_level", "mode"].map(id => ({
-  id, name: id, type: "select", currentValue: "default", options: ["default", "saved"].map(value => ({ value, name: value })),
+  id, name: id, type: "select", currentValue: "default", options: ["default", id === "mode" ? "plan" : "saved"].map(value => ({ value, name: value })),
 }));
 function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<ConstructorParameters<typeof SessionManager>[2]> = {}) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
@@ -84,7 +84,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hiber
   const h = harness(t, kind), logs: string[] = [];
   t.mock.method(console, "log", (line: string) => logs.push(line));
   await h.manager.ensureSession("1");
-  const r = h.runtime(); Object.assign(r.state, { preferredModel: "saved", preferredEffort: "saved", preferredMode: "saved",
+  const r = h.runtime(); Object.assign(r.state, { preferredModel: "saved", preferredEffort: "saved", preferredMode: "plan",
     apiPreferredModel: "private-model", apiPreferredEffort: "private-effort", sessionInstructionsPending: true });
   r.handoffPending = { fromProvider: "gemini_api", previousSessionId: "previous" };
   h.store.set("1", r.state);
@@ -97,7 +97,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hiber
   assert.equal(JSON.parse(logs[0]!).event, "session_hibernated"); assert.doesNotMatch(logs.join(""), /s-1|private|previous/);
   await h.manager.prompt("1", "continue");
   assert.deepEqual(h.resumed, [state.activeSessionId]); assert.equal(h.created(), 1);
-  assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:saved"]);
+  assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:plan"]);
   assert.equal(h.manager.snapshot("1").sessionStatus, "running"); await h.finish();
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: read-only queries and isolated tasks neither wake nor reset interaction idle time`, async t => {
@@ -141,13 +141,13 @@ for (const kind of ["agy", "pi"] as const) for (const action of ["draft", "memor
   test(`${kind}: direct ${action} after restart loads the saved binding without a prior snapshot`, async t => {
     const h = harness(t, kind);
     h.store.set("1", { defaultCwd: h.cwd, activeSessionCwd: h.cwd, activeSessionId: "saved", activeSessionBackend: kind,
-      activeSessionProvider: "subscription", preferredModel: "saved", preferredEffort: "saved", preferredMode: "saved", updatedAt: "2026-01-01" });
+      activeSessionProvider: "subscription", preferredModel: "saved", preferredEffort: "saved", preferredMode: "plan", updatedAt: "2026-01-01" });
     h.manager["store"] = new StateStore(h.stateFile); // Re-read the durable state as on process restart.
     assert.equal(h.manager["runtimes"].has("1"), false);
     const result = action === "draft" ? await h.manager.promptSkillDraft("1", "saved", "draft", "draft") :
       await h.manager.promptMemory("1", "saved", "memory");
     assert.equal(result, "started"); assert.deepEqual(h.resumed, ["saved"]); assert.equal(h.created(), 0);
-    assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:saved"]); await h.finish();
+    assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:plan"]); await h.finish();
   });
 for (const action of ["draft", "memory"] as const) for (const binding of ["missing", "session", "backend", "provider", "wake-error"] as const)
   test(`direct ${action} after restart rejects ${binding} safely`, async t => {
@@ -174,7 +174,7 @@ for (const action of ["prompt", "document", "batch", "native", "compact", "confi
       case "batch": await h.manager.submitBatch("1", { images: [], documents: [], text: "hello" }); break;
       case "native": await h.manager.nativeCommand("1", "/compact"); break;
       case "compact": await h.manager.compact("1"); break;
-      case "config": await h.manager.setConfig("1", "mode", "saved"); break;
+      case "config": await h.manager.setConfig("1", "mode", "plan"); break;
       case "draft": assert.equal(await h.manager.promptSkillDraft("1", id, "draft", "draft"), "started"); break;
       case "memory": assert.equal(await h.manager.promptMemory("1", id, "memory"), "started"); break;
       case "cancel": await h.manager.cancel("1"); break;
@@ -188,7 +188,7 @@ for (const action of ["prompt", "document", "batch", "native", "compact", "confi
 type H = ReturnType<typeof harness>;
 const gates: Record<string, (h: H) => () => void> = {
   turn: h => { const r = h.runtime(); r.tracker.register(r.state.activeSessionId!, 99); return () => r.tracker.abort(); },
-  approval: h => { h.manager["interactions"].approvals.set("a", { token: "a", chatId: "1", sessionId: "s-1", text: "", request: { rpcId: 1, sessionId: "s-1", toolCall: { toolCallId: "t", rawInput: {} }, options: [] } }); return () => { h.manager["interactions"].approvals.clear(); }; },
+  approval: h => { h.manager["interactions"].approvals.set("a", { token: "a", chatId: "1", modeRevision: h.runtime().modeRevision, sessionEpoch: h.runtime().sessionEpoch, sessionId: "s-1", text: "", request: { rpcId: 1, sessionId: "s-1", toolCall: { toolCallId: "t", rawInput: {} }, options: [] } }); return () => { h.manager["interactions"].approvals.clear(); }; },
   question: h => { h.manager["interactions"].questions.set("q", { token: "q", chatId: "1", sessionId: "s-1", text: "", selected: new Set(), seenCallbacks: new Set(), request: { rpcId: 1, sessionId: "s-1", mode: "form", message: "", requestedSchema: {} }, form: { kind: "text", field: "answer", minLength: 0, maxLength: 100 } }); return () => { h.manager["interactions"].questions.clear(); }; },
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },

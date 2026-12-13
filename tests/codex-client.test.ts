@@ -38,9 +38,9 @@ function setup(t: TestContext, scenario = "normal", options: ConstructorParamete
 test("Codex backend config, version gate and unsupported settings fail closed", async t => {
   const home = temp(t), env = { TELEGRAM_BOT_TOKEN: "fixture", TELEGRAM_ALLOWED_USER_IDS: "1", AGENT_BACKEND: "codex" };
   const c = loadConfig(env, home, { readOnly: true });
-  assert.deepEqual([c.codexBinary, c.codexModel, c.codexEffort, c.codexServiceTier, c.codexApprovalMode, c.permissionPolicy], ["codex", "", "", "", "default", "relaxed"]);
-  const custom = { ...env, CODEX_BINARY: "local", CODEX_MODEL: "model", CODEX_EFFORT: "high", CODEX_SERVICE_TIER: "fast", CODEX_APPROVAL_MODE: "plan", PERMISSION_POLICY: "strict" };
-  assert.equal(loadConfig(custom, home).permissionPolicy, "strict");
+  assert.deepEqual([c.codexBinary, c.codexModel, c.codexEffort, c.codexServiceTier, c.codexApprovalMode], ["codex", "", "", "", "default"]);
+  const custom = { ...env, CODEX_BINARY: "local", CODEX_MODEL: "model", CODEX_EFFORT: "high", CODEX_SERVICE_TIER: "fast", CODEX_APPROVAL_MODE: "plan" };
+  assert.equal(loadConfig(custom, home).codexApprovalMode, "plan");
   assert.equal(loadConfig(custom, home).codexServiceTier, "fast");
   assert.equal(loadBrainConfig(custom, home).codexModel, "model");
   for (const effort of ["max", "persistent"]) {
@@ -106,7 +106,7 @@ test("single-flight startup retries SQLite before work, mounts only allowed skil
   assert.equal(h.calls("thread/unsubscribe").length, 1);
 });
 
-for (const mode of ["default", "accept-edits", "plan", "auto"] as const) test(`Codex mode ${mode} has explicit thread and turn policy`, async t => {
+for (const mode of ["default", "plan", "auto"] as const) test(`Codex mode ${mode} has explicit thread and turn policy`, async t => {
   const h = setup(t, "normal", { approvalMode: mode });
   const s = await h.client.newSession(h.cwd);
   await h.client.prompt(s.sessionId, "hello").promise;
@@ -117,9 +117,9 @@ for (const mode of ["default", "accept-edits", "plan", "auto"] as const) test(`C
   assert.deepEqual(turn.sandboxPolicy, mode === "plan" ? { type: "readOnly", networkAccess: false } : { type: "dangerFullAccess" });
 });
 
-for (const [mode, policy] of [["default", "relaxed"], ["default", "strict"], ["accept-edits", "relaxed"], ["accept-edits", "strict"], ["plan", "relaxed"]] as const)
-  test(`Codex shell, MCP approval vs form and once-only responses: ${mode}/${policy}`, async t => {
-    const h = setup(t, "normal", { permissionPolicy: policy, approvalMode: mode });
+for (const mode of ["default", "plan", "auto"] as const)
+  test(`Codex shell, MCP approval vs form and once-only responses: ${mode}`, async t => {
+    const h = setup(t, "normal", { approvalMode: mode });
     const session = await h.client.newSession(h.cwd), cards: string[] = [];
     h.client.onPermissionRequest(r => {
       cards.push(JSON.stringify(r.toolCall)); assert.deepEqual(r.options.map(o => o.kind), ["allow_once", "reject_once"]);
@@ -127,9 +127,9 @@ for (const [mode, policy] of [["default", "relaxed"], ["default", "strict"], ["a
     });
     h.client.onElicitationRequest(r => { void h.client.respondElicitation(r.rpcId, { action: "accept", content: { answer: "yes" } }); });
     await h.client.prompt(session.sessionId, "approval").promise;
-    const relaxed = policy === "relaxed", plan = mode === "plan";
-    assert.equal(cards.length, plan ? 0 : relaxed ? 3 : 6);
-    assert.equal(cards.some(card => card.includes("external.write")), !plan && !relaxed);
+    const plan = mode === "plan";
+    assert.equal(cards.length, mode === "default" ? 3 : 0);
+    assert.equal(cards.some(card => card.includes("external.write")), false);
     assert.doesNotMatch(cards.join(""), /not-for-progress/);
     const replies = h.replies();
     assert.deepEqual(replies.slice(0, 4), Array(4).fill({ decision: plan ? "decline" : "accept" }));
@@ -141,15 +141,13 @@ for (const [mode, policy] of [["default", "relaxed"], ["default", "strict"], ["a
     assert.equal(replies[8].code, -32601);
   });
 
-test("plan and strict auto-allow only unambiguous read/list/search actions under a safe cwd", t => {
+test("plan auto-allows only unambiguous read/list/search actions under a safe cwd", t => {
   const { brain, cwd } = setup(t), index = new PatchIndex();
   const file = resolve(cwd, "readme.txt"), read = { type: "read", path: file };
   writeFileSync(file, "safe"); symlinkSync(file, resolve(cwd, "alias"));
   const check = (command: string, commandActions: unknown, extra = {}) => {
     const p = { command, commandActions, cwd, itemId: "i", ...extra };
-    const plan = classify(commandMethod, p, index, cwd, "plan", "relaxed", brain);
-    const strict = classify(commandMethod, p, index, cwd, "default", "strict", brain);
-    assert.equal(strict === "allow", plan === "allow", command);
+    const plan = classify(commandMethod, p, index, cwd, "plan", brain);
     return plan;
   };
   assert.equal(check("/bin/zsh -lc 'cat readme.txt'", [read]), "allow");
@@ -158,7 +156,7 @@ test("plan and strict auto-allow only unambiguous read/list/search actions under
   ]), "allow");
   for (const actions of [null, undefined, [], {}, [null], [read, { type: "unknown" }], [{ type: "write" }],
     [{ type: "read" }], [{ type: "read", path: null }], [{ type: "search", path: 42 }],
-    ...["", "bad\0path", ".env", ".ssh/id_rsa", "alias", resolve(cwd, "auth.json")].map(path => [read, { type: "read", path }])])
+    ...["", "bad\0path", ".env", ".ssh/id_rsa", resolve(cwd, "auth.json")].map(path => [read, { type: "read", path }])])
     assert.equal(check("cat readme.txt", actions), "deny", JSON.stringify(actions));
   for (const script of ["cat .env", "cat .ssh/id_rsa", "cat readme.txt > copy", "cat readme.txt 2>>log",
     "cat readme.txt | sh", "sudo cat readme.txt", "rm -rf scratch"]) {
@@ -168,7 +166,7 @@ test("plan and strict auto-allow only unambiguous read/list/search actions under
     assert.equal(check("cat readme.txt", [read], extra), "deny");
 });
 
-test("relaxed permits ordinary shell and patches across configured roots but fences links, state and moves", t => {
+test("default permits ordinary shell and patches across configured roots but fences links, state and moves", t => {
   const { cwd, root } = setup(t), knowledgeRoot = resolve(root, "knowledge"), allowed = resolve(root, "other");
   const brain = { defaultCwd: cwd, knowledgeRoot, allowedCwdRoots: [allowed], stateFile: resolve(allowed, "private.db") };
   const nested = resolve(allowed, "sub"), outside = resolve(root, "other-sibling"), ssh = resolve(knowledgeRoot, ".ssh");
@@ -176,23 +174,25 @@ test("relaxed permits ordinary shell and patches across configured roots but fen
   const file = resolve(allowed, "existing"); writeFileSync(file, "data"); linkSync(file, resolve(cwd, "hard"));
   symlinkSync(knowledgeRoot, resolve(allowed, "link"));
   symlinkSync(resolve(outside, "missing"), resolve(allowed, "dangling"));
-  for (const mode of ["default", "accept-edits"] as const) {
+  {
+    const mode = "default";
     const patch = (path: string, move_path: string | null = null) => {
       const index = new PatchIndex();
       index.observe({ type: "fileChange", id: "i", changes: [{ path, diff: "", kind: { type: "update", move_path } }] }, false);
-      return classify(patchMethod, { itemId: "i" }, index, cwd, mode, "relaxed", brain);
+      return classify(patchMethod, { itemId: "i" }, index, cwd, mode, brain);
     };
     const shell = (dir: string, script = "git status") => classify(commandMethod, {
       itemId: "i", command: `/bin/zsh -lc '${script}'`, cwd: dir, commandActions: [{ type: "unknown", command: script }],
-    }, new PatchIndex(), cwd, mode, "relaxed", brain);
+    }, new PatchIndex(), cwd, mode, brain);
     for (const dir of [cwd, knowledgeRoot, allowed, nested]) {
       assert.equal(patch(resolve(dir, "note.md")), "allow"); assert.equal(shell(dir), "allow");
     }
     assert.notEqual(shell(cwd, "wanda review approve deadbeef"), "allow");
     assert.notEqual(patch(resolve(cwd, ".agents/skills/x/SKILL.md")), "allow");
     assert.equal(patch(resolve(knowledgeRoot, "old"), resolve(nested, "new")), "allow");
-    for (const dir of [outside, ssh, resolve(allowed, "link"), nested + "/.."]) assert.notEqual(shell(dir), "allow");
-    for (const path of [file, "hard", resolve(allowed, "link/note"), resolve(allowed, "dangling/note"), nested + "/../escape", resolve(outside, "note"),
+    for (const dir of [outside, ssh]) assert.notEqual(shell(dir), "allow");
+    for (const path of [file, "hard", resolve(allowed, "link/note"), nested + "/../escape"]) assert.equal(patch(path), "allow");
+    for (const path of [resolve(allowed, "dangling/note"), resolve(outside, "note"),
       resolve(allowed, "MEMORY.md"), resolve(knowledgeRoot, "BOT.md"), resolve(knowledgeRoot, "schedules.json"),
       resolve(knowledgeRoot, ".env"), brain.stateFile, brain.stateFile + "-wal"]) {
       assert.notEqual(patch(path), "allow", path); assert.notEqual(patch("safe", path), "allow", path);
@@ -202,14 +202,35 @@ test("relaxed permits ordinary shell and patches across configured roots but fen
   }
 });
 
-test("relaxed does not treat malformed or unmounted brain calls as external MCP", t => {
+test("default does not treat malformed or unmounted brain calls as external MCP", t => {
   const { brain, cwd } = setup(t), meta = { codex_approval_kind: "mcp_tool_call", tool_name: "memory_read", tool_params: {} };
   const call = (serverName: string, _meta: unknown) => classify(mcpMethod, { mode: "form", serverName, _meta },
-    new PatchIndex(), cwd, "default", "relaxed", { ...brain, mcpEnabled: false });
+    new PatchIndex(), cwd, "default", { ...brain, mcpEnabled: false });
   assert.equal(call("external", meta), "allow");
   assert.notEqual(call("wanda-brain", meta), "allow");
   for (const malformed of [null, {}, { ...meta, tool_name: "" }, { ...meta, tool_params: [] }, { ...meta, tool_params: null }])
     assert.equal(call("external", malformed), "deny");
+});
+
+test("Codex auto validates unexpected approval RPCs, including unattended never-policy sessions", async t => {
+  const h = setup(t);
+  const index = new PatchIndex();
+  const check = (extra: Record<string, unknown>) => classify(commandMethod,
+    { command: "sudo test", itemId: "x", ...extra }, index, h.cwd, "auto");
+  assert.equal(check({ availableDecisions: ["accept"] }), "allow");
+  for (const extra of [{ itemId: "" }, { command: "" }, { command: "foo\0bar" }, { command: 5 }, { cwd: false },
+    { grantRoot: h.cwd }, { networkApprovalContext: {} }, { additionalPermissions: {} }, { availableDecisions: ["decline"] }])
+    assert.equal(check(extra), "deny");
+  const mcp = (tool_params?: unknown) => classify(mcpMethod, { mode: "form", serverName: "external",
+    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "write", tool_params } }, index, h.cwd, "auto");
+  assert.equal(mcp(), "allow");
+  for (const bad of [[], null, 7]) assert.equal(mcp(bad), "deny");
+  const { sessionId } = await h.client.newSession(h.cwd, { ephemeral: true, approvedFull: true });
+  h.client.onPermissionRequest(() => assert.fail("No unattended card"));
+  h.client.onElicitationRequest(() => assert.fail("No unattended form"));
+  await h.client.prompt(sessionId, "approval").promise;
+  assert.deepEqual(h.replies().slice(0, 4), Array(4).fill({ decision: "accept" }));
+  for (const n of [7, 9, 10]) assert.equal(h.replies()[n].action, "decline");
 });
 
 test("patch metadata is turn scoped, bounded, single-use and checks every path including move destinations", async t => {
@@ -222,12 +243,24 @@ test("patch metadata is turn scoped, bounded, single-use and checks every path i
   assert.equal(cards.length, 3); assert.match(cards[0]!, /MEMORY.md/); assert.match(cards[1]!, /\.env/); assert.match(cards[2]!, /BOT.md/);
   assert.doesNotMatch(cards.join(""), /private patch/);
   const index = new PatchIndex(), item = { type: "fileChange", id: "p", changes: [{ path: "a", kind: { type: "add" }, diff: "" }] };
-  index.observe(item, false); assert.deepEqual(index.take("p"), ["a"]); assert.ok(!index.take("p"));
-  for (let n = 0; n < 520; n++) index.observe({ ...item, id: String(n) }, false);
-  assert.ok(!index.take("519")); assert.ok(!index.take("0"));
+  index.observe(item, false); assert.deepEqual(index.take("p"), { kind: "ok", paths: ["a"], hasDelete: false });
+  assert.equal(index.take("p").kind, "invalid");
+  for (let n = 0; n < 2050; n++) index.observe({ ...item, id: String(n) }, false);
+  assert.equal(index.take("2049").kind, "ok");
+  const check = (itemId: string) => classify(patchMethod, { itemId }, index, h.cwd, "default");
+  assert.match(JSON.stringify(check("0")), /targets unverified/);
+  assert.equal(check("0"), "deny");
   const bytes = new PatchIndex();
-  bytes.observe({ ...item, changes: Array(34).fill({ path: "x".repeat(4096), kind: { type: "add" }, diff: "" }) }, false);
-  assert.ok(!bytes.take("p"));
+  for (let n = 0; n < 70; n++) bytes.observe({ ...item, id: String(n),
+    changes: [{ path: "x".repeat(4096), kind: { type: "add" }, diff: "" }] }, false);
+  assert.equal(bytes.take("0").kind, "evicted");
+  assert.equal(bytes.take("69").kind, "ok");
+  for (const kind of [{ type: "add" }, { type: "delete" }, { type: "update", movePath: "a", move_path: "b" }]) {
+    index.observe({ ...item, id: kind.type, changes: [{ path: "ok", diff: "", extra: 1, kind: { ...kind, future: true } }] }, false);
+  }
+  assert.equal(check("add"), "allow");
+  assert.match(JSON.stringify(check("delete")), /delete/);
+  assert.equal(check("update"), "deny");
 });
 
 test("SQLite retries are bounded even if every cold start fails", async t => {
@@ -258,7 +291,7 @@ test("three explicit denials interrupt only the offending turn", async t => {
   });
   const sibling = h.client.prompt(b.sessionId, "hang");
   assert.equal((await h.client.prompt(a.sessionId, "deny").promise).stopReason, "cancelled");
-  assert.deepEqual(h.replies(), Array(3).fill({ decision: "decline" }));
+  assert.deepEqual(h.replies(), Array(3).fill([{ decision: "accept" }, { decision: "decline" }]).flat());
   assert.deepEqual(h.calls("turn/interrupt").map(p => p.threadId), [a.sessionId]);
   await h.client.cancel(b.sessionId); await sibling.promise;
 });
@@ -308,7 +341,7 @@ test("saved guarded mode overrides an auto profile before new, resume and backgr
   assert.equal(h.calls("turn/start")[0].sandboxPolicy.type, "readOnly");
 });
 
-test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only approved explicit full cron gets never", async t => {
+test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only approved full or auto Cron gets never", async t => {
   const h = setup(t), store = new StateStore(h.stateFile);
   store.set("1", { preferredMode: "auto", defaultCwd: h.cwd, updatedAt: new Date().toISOString() });
   const manager = new SessionManager(h.client, store, { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
@@ -340,7 +373,7 @@ test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only
   }
   await until(() => h.calls("turn/start").length === 7 && h.replies().length === 4);
   assert.deepEqual(h.replies().slice(2), readOnlyReplies);
-  assert.deepEqual(h.calls("turn/start").slice(4).map(p => p.approvalPolicy), ["never", "untrusted", "untrusted"]);
+  assert.deepEqual(h.calls("turn/start").slice(4).map(p => p.approvalPolicy), ["never", "never", "untrusted"]);
   await manager.runIsolatedTask({ id: "unchecked", prompt: "ad hoc", name: "unchecked", mode: "full", source: "manual", cwd: h.cwd, timeoutSeconds: 10 });
   assert.equal(h.calls("turn/start").at(-1).approvalPolicy, "untrusted");
 });

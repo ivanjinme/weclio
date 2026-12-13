@@ -6,7 +6,7 @@ import { encodeChatKey } from "../chat-key.js";
 import { appendHistory, redactHistory } from "../memory/history.js";
 import { extractOutboundFiles } from "../outbound-files.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/isolated-runner.js";
-import { jobHash, schedules, type CronJob } from "./definition.js";
+import { jobHash, schedules, toCronExecutionMode, type CronJob } from "./definition.js";
 import { matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./expr.js";
 import { runCronPreflight, validatePreflightCommand } from "./preflight.js";
 import { CronState, modelSchema, type CronJobState, type CronModel, type CronRunStatus } from "./state.js";
@@ -168,7 +168,7 @@ export class CronScheduler {
           errorKind: "errorKind" in pre ? pre.errorKind : undefined, errorCode: "errorCode" in pre ? pre.errorCode : undefined };
       } else {
         const { model, effort } = this.model();
-        result = await this.manager.runIsolatedTask({ ...job, chatKey, approvedFull, cronModel: model, cronEffort: effort,
+        result = await this.manager.runIsolatedTask({ ...job, mode: toCronExecutionMode(job.mode), chatKey, approvedFull, cronModel: model, cronEffort: effort,
           source, now, signal, preflightContext: pre?.context });
         if (result.errorKind === "rate_limited" || result.errorKind === "overloaded") {
           this.backoff = +this.now() + [5, 15, 30, 60][Math.min(3, this.strikes++)]! * minute;

@@ -9,7 +9,7 @@ import {
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
 } from "../../backend/types.js";
-import type { PermissionPolicy } from "../../backend/permission-policy.js";
+import { CONSECUTIVE_DENY_LIMIT, isApprovalMode, migrateApprovalMode } from "../../backend/permission-policy.js";
 import { Watch } from "./watch.js";
 import { validateBookmarkCwd, validateCwd, type CoreRuntimeConfig } from "../../config.js";
 import { redact, log } from "../../logger.js";
@@ -97,9 +97,8 @@ export class SessionManager {
   activeProvider(): FrontendProvider { return this.provider; }
   backendKind(): AgentBackendKind { return this.backendCapabilities().kind; }
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
-  permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
-    private config: Pick<CoreRuntimeConfig, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<CoreRuntimeConfig, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number; channel?: string; channelInstructions?: ChannelInstructions; uploadDirName?: UploadDirName }) {
+    private config: Pick<CoreRuntimeConfig, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<CoreRuntimeConfig, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number; channel?: string; channelInstructions?: ChannelInstructions; uploadDirName?: UploadDirName }) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
     subscriptionClient.providerControl?.bind(store.activeProvider(), client => this.attachClient(client));
@@ -132,7 +131,6 @@ export class SessionManager {
     };
     this.interactions = new InteractionCoordinator({
       ...shared,
-      permissionPolicy: () => this.permissionPolicy(),
       findSession: sessionId => this.findSession(sessionId),
       isolatedRun: (client, sessionId) => this.isolatedRun(client, sessionId),
       busy: r => this.busy(r),
@@ -271,11 +269,7 @@ export class SessionManager {
       if (client.onNotice) subscriptions.push(client.onNotice((id, code, values) => {
         if (this.stopping) return;
         const run = this.isolatedRun(client, id);
-        if (run) {
-          if (run.chatKey && run.bgTaskId && code === "permissionCircuitBreak")
-            this.emit({ kind: "notice", chatKey: run.chatKey, code: "bgPermissionCircuitBreak", values: { ...values, id: run.bgTaskId } });
-          return;
-        }
+        if (run) return;
         const match = this.isFrontendClient(client) && this.findSession(id);
         if (match) this.emit({ kind: "notice", chatKey: match[0], code, values });
       }));
@@ -287,6 +281,10 @@ export class SessionManager {
           const run = isolated;
           if (run) {
             if (!run.active) return;
+            if (run.modeVerified && update.sessionUpdate === "config_option_update" && update.configOptions &&
+                update.configOptions.find(o => o.id === "mode")?.currentValue !== run.approvalMode) {
+              run.abort("error"); return;
+            }
             const action = this.config.toolLoopGuardEnabled !== false ? run.guard.observe(update) : undefined;
             if (action?.action === "abort") run.abort("error", "tool_loop");
             else if (action) run.hint(action);
@@ -310,7 +308,13 @@ export class SessionManager {
         const [chatKey, runtime] = match;
         this.metadata(runtime.session!, update);
         if (update.sessionUpdate === "config_option_update" && update.configOptions) {
+          const before = runtime.session!.options.find(o => o.id === "mode")?.currentValue;
+          const after = update.configOptions.find(o => o.id === "mode")?.currentValue;
           runtime.session!.options = update.configOptions; runtime.version++;
+          if (before !== after) {
+            runtime.modeRevision++;
+            this.invalidateApprovals(chatKey, { code: "cancelled" });
+          }
         }
         if (runtime.tracker.activeTurn) {
           this.asyncOutput.recordTurnUpdate(chatKey, id, update);
@@ -517,7 +521,12 @@ export class SessionManager {
       if ((caps.approval === "guarded" || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
         delete state.preferredMode; delete state.preferredModeBackend;
       }
-      r = { state, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, version: 0, sessionEpoch: 0, archiveOrigin: "interactive", tracker: new TurnTracker((turn, start) => {
+      if (state.preferredMode !== undefined) {
+        const migrated = migrateApprovalMode(state.preferredMode);
+        if (!migrated) { delete state.preferredMode; delete state.preferredModeBackend; }
+        else if (migrated.deprecated) { state.preferredMode = migrated.mode; log("deprecated_approval_mode"); }
+      }
+      r = { state, modeRevision: 0, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, version: 0, sessionEpoch: 0, archiveOrigin: "interactive", tracker: new TurnTracker((turn, start) => {
         if (start) {
           r!.guard = new ToolLoopGuard();
           this.watch.track(turn.sessionId); this.watch.setBusy(turn.sessionId, this.busy(r!));
@@ -544,9 +553,12 @@ export class SessionManager {
         if (fallback) r!.rateLimitRevision = revision;
         r!.interactiveInputRevision = undefined;
         this.watch.finish(turn.sessionId);
+        // TurnTracker detaches the turn before this callback. Clear the event
+        // snapshot before listeners see the corresponding card-end events.
+        turn.pendingApprovals.clear(); turn.pendingQuestions.clear(); turn.activeTools.clear();
         this.invalidateApprovals(chatKey, { code: "ended" });
         this.invalidateQuestions(chatKey, { code: "ended" });
-        turn.pendingApprovals.clear(); turn.pendingQuestions.clear(); turn.activeTools.clear();
+
         if (r!.compactFlushPending?.turn === turn) r!.compactFlushPending.outcome = outcome;
         if (r!.archiveTurn) this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
         this.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback });
@@ -811,6 +823,8 @@ export class SessionManager {
     const replayable = !r.tracker.activeTurn && archive && (options?.origin ?? "interactive") === "interactive";
     const inputContent = replayable ? (typeof content === "string" ? content : content.map(block => ({ ...block }))) : undefined;
     const liveSession = r.session!;
+    const mode = liveSession.options.find(o => o.id === "mode");
+    if (mode && !isApprovalMode(mode.currentValue)) throw new UiError(UiErrorCode.InvalidApprovalMode);
     const handoff = !liveSession.instructionsInFlight && options?.injectInstructions !== false ? r.handoffPending : undefined;
     const handoffText = handoff ? buildHandoff({ ...this.memoryOptions(), historyArchiveEnabled: this.config.historyArchiveEnabled }, {
       chatKey, ...handoff, toProvider: this.provider, excludeUserText: options?.excludeHandoffUserText,
@@ -859,14 +873,12 @@ export class SessionManager {
       if (instructionToken && liveSession.instructionsInFlight === instructionToken) liveSession.instructionsInFlight = undefined;
     };
     let request: ReturnType<AgentBackend["prompt"]>;
+    let started: ActiveTurn | undefined;
     try {
       r.input = new AbortController();
       request = this.client.prompt(sessionId, content, { superseded: r.input.signal, onPermissionAbort: () => {
-        const turn = r.tracker.activeTurn;
-        if (turn?.sessionId !== sessionId || r.sessionEpoch !== epoch || !turn.inFlightPrompts.has(request.rpcId)) return;
-        this.pauseQueue(chatKey, r);
-        r.tracker.cancel("permission");
-        this.watch.cancel(sessionId);
+        // Multiple ACP prompts may share a turn and settle in any order.
+        if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
       }, onSent: () => {
         // Resuming the same session id still requires a fresh epoch. Deleted chats
         // must never be resurrected by a late write, including after setLocale().
@@ -887,7 +899,8 @@ export class SessionManager {
         backendKind: this.backendKind(), provider: this.provider, content: inputContent, archiveText, explicitSkill: options?.explicitSkill });
     }
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
-    return this.trackPrompt(r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
+    started = this.trackPrompt(r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
+    return started;
   }
   private trackPrompt(r: Runtime, request: { rpcId: RpcId; promise: Promise<PromptResult> },
     explicitSkill?: string, onFailure?: () => void): ActiveTurn {
@@ -915,6 +928,15 @@ export class SessionManager {
     return turn;
   }
 
+  private permissionAbort(chatKey: string, r: Runtime, sessionId: string) {
+    if (r.tracker.activeTurn?.canceling) return;
+    this.pauseQueue(chatKey, r);
+    r.tracker.cancel("permission");
+    this.invalidateApprovals(chatKey, { code: "cancelled" });
+    this.watch.cancel(sessionId);
+    this.emit({ kind: "notice", chatKey, code: "permissionCircuitBreak", values: { count: CONSECUTIVE_DENY_LIMIT } });
+  }
+
   private async dispatchPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[],
     options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; explicitSkill?: string }): Promise<void> {
     const previous = r.tracker.activeTurn;
@@ -923,7 +945,11 @@ export class SessionManager {
     if (!previous || !this.client.steer) { this.startPrompt(chatKey, r, content, options); return; }
     if (previous.canceling) throw new UiError(UiErrorCode.Canceling);
     const gen = this.generation(chatKey), epoch = r.sessionEpoch;
-    const result = await this.client.steer(r.state.activeSessionId!, content);
+    const sessionId = r.state.activeSessionId!;
+    let started: ActiveTurn | undefined;
+    const result = await this.client.steer(sessionId, content, { onPermissionAbort: () => {
+      if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
+    } });
     this.checkGeneration(chatKey, gen);
     if (result.status === "not_delivered") throw new UiError(UiErrorCode.SteerNotDelivered);
     if (result.status === "possibly_delivered") throw new UiError(UiErrorCode.SteerUncertain);
@@ -932,7 +958,7 @@ export class SessionManager {
     if (result.disposition === "started") {
       if (!r.session || r.sessionEpoch !== epoch) throw new UiError(UiErrorCode.SteerUncertain);
       if (result.rpcId === undefined || !result.promise) throw new UiError(UiErrorCode.SteerUncertain);
-      this.trackPrompt(r, { rpcId: result.rpcId, promise: result.promise }, options?.explicitSkill);
+      started = this.trackPrompt(r, { rpcId: result.rpcId, promise: result.promise }, options?.explicitSkill);
     } else if (r.tracker.activeTurn === previous) {
       previous.steerCount++;
       if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);
@@ -1154,9 +1180,6 @@ export class SessionManager {
   }
   approve(chatKey: string, token: string, index: number): Promise<boolean> {
     return this.interactions.approve(chatKey, token, index);
-  }
-  approveSession(chatKey: string, token: string): Promise<boolean> {
-    return this.interactions.approveSession(chatKey, token);
   }
   private invalidateApprovals(chatKey: string, status: CardStatus, respond = true, bgTaskId?: string): void {
     this.interactions.invalidateApprovals(chatKey, status, respond, bgTaskId);

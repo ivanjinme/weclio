@@ -5,18 +5,18 @@ import { isAbsolute } from "node:path";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import { type PermissionPolicy } from "../permission-policy.js";
+import { migrateApprovalMode, type ApprovalMode as Mode } from "../permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionOpenOptions, type SessionUpdate, type SteerResult } from "../types.js";
-import { classify, commandMethod, decision, mcpMethod, modes, patchMethod, PatchIndex, policy, sandboxPolicy, validMcpServer, type Mode } from "./approvals.js";
+import { classify, commandMethod, decision, mcpMethod, patchMethod, PatchIndex, policy, sandboxPolicy, validMcpServer } from "./approvals.js";
 import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, skillRoots, threadConfig, type Model, type Settings } from "./protocol.js";
 import { CodexServer, object, startServer, validId, type EventFrame, type Fields } from "./transport.js";
 
 interface Options {
   toolsDisabledCwd?: string;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number;
-  model?: string; effort?: string; serviceTier?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
+  model?: string; effort?: string; serviceTier?: string; approvalMode?: Mode;
 }
 interface Session extends Settings {
   id: string; cwd: string; unattended: boolean; brain?: BrainMcpOptions; turn?: Turn; used?: number;
@@ -99,10 +99,10 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     await this.ensureConnected();
     const server = this.server!, brain = this.brain, config = threadConfig(brain);
     const unattended = !!options.ephemeral && !options.interactive;
-    const mode = unattended ? options.approvedFull ? "auto" : "plan" : options.approvalMode ?? this.options.approvalMode ?? "default";
-    if (!modes.includes(mode as Mode)) throw invalid();
+    const mode = unattended ? options.approvedFull ? "auto" : "plan" : migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? "default")?.mode;
+    if (!mode) throw invalid();
     const serviceTier = this.options.serviceTier || undefined;
-    const params = { cwd, ...(this.options.toolsDisabledCwd ? { environments: [], dynamicTools: [] } : {}), ...policy(mode as Mode), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
+    const params = { cwd, ...(this.options.toolsDisabledCwd ? { environments: [], dynamicTools: [] } : {}), ...policy(mode), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
       model: this.options.model || undefined, ...(serviceTier ? { serviceTier } : {}), ...(id ? { threadId: id, excludeTurns: true } : { ephemeral: !!options.ephemeral }) };
     const data = await server.call(id ? "thread/resume" : "thread/start", params, {
       ...options, onLateResult: result => {
@@ -126,7 +126,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
       throw invalid();
     }
     const configuredEffort = unattended && options.deferEffort ? undefined : this.options.effort;
-    const session: Session = { id: threadId, cwd, model, mode: mode as Mode, unattended, brain: brain && { ...brain, mcpEnabled: !!config },
+    const session: Session = { id: threadId, cwd, model, mode, unattended, brain: brain && { ...brain, mcpEnabled: !!config },
       effort: configuredEffort || (validId(data.reasoningEffort) ? data.reasoningEffort : this.models.get(model)?.defaultReasoningEffort) };
     this.sessions.set(threadId, session);
     this.emit(threadId, { sessionUpdate: "available_commands_update", availableCommands: [] });
@@ -295,18 +295,18 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
         Buffer.byteLength(JSON.stringify(p)) > 64 * 1024) return reply(false);
     if (this.options.toolsDisabledCwd) return reply(false);
     // Unattended plan can use the same proven reads as /btw, never an approval card.
-    if (s.unattended && s.mode !== "plan") return reply(false);
+    if (s.unattended && s.mode !== "plan" && s.mode !== "auto") return reply(false);
     const form = method === mcpMethod && (p._meta == null || object(p._meta) && !("codex_approval_kind" in p._meta));
     const rpcId = ++this.sequence;
     const pending: Callback = { server, session: s, turn, method, id, form, itemId: validId(p.itemId) ? p.itemId : undefined };
     if (form) {
-      if (!validMcpServer(p.serverName) || typeof p.mode !== "string" || !["form", "openai/form", "openaiForm"].includes(p.mode) || typeof p.message !== "string" ||
+      if (s.unattended || !validMcpServer(p.serverName) || typeof p.mode !== "string" || !["form", "openai/form", "openaiForm"].includes(p.mode) || typeof p.message !== "string" ||
           !object(p.requestedSchema) || !this.questions.size || s.mode === "plan") return reply(false);
       this.callbacks.set(rpcId, pending);
       for (const fn of this.questions) fn({ sessionId: s.id, rpcId, message: redact(p.message), mode: "form", requestedSchema: p.requestedSchema });
       return;
     }
-    const verdict = classify(method, p, turn.patches, s.cwd, s.mode, this.options.permissionPolicy ?? "relaxed", s.brain);
+    const verdict = classify(method, p, turn.patches, s.cwd, s.mode, s.brain);
     if (verdict === "allow") return reply(true);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return reply(false);
     this.callbacks.set(rpcId, pending);
@@ -319,7 +319,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     if (!cb || cb.form || cb.session.turn !== cb.turn || cb.turn.cancelled) return;
     this.callbacks.delete(rpcId);
     const allow = outcome.outcome === "selected" && outcome.optionId === "allow";
-    const trip = !allow && outcome.outcome === "selected" && cb.turn.denies.deny();
+    const trip = outcome.outcome === "selected" && outcome.optionId === "deny" && cb.turn.denies.deny();
     if (trip) cb.turn.onPermissionAbort?.();
     cb.server.send({ id: cb.id, result: decision(cb.method, allow) });
     if (allow) cb.turn.denies.reset();

@@ -32,11 +32,11 @@ for (const kind of ["agy", "pi"] as const) {
     const options = h.sessions[1]!.options as { ephemeral: boolean; interactive: boolean; approvalMode: string };
     assert.equal(options.ephemeral, true); assert.equal(options.interactive, true); assert.equal(options.approvalMode, "plan");
   });
-  test(`${kind}: background inherits model/effort/mode and read-only brain auto-approval`, async t => {
+  test(`${kind}: background inherits model/effort/mode; only ACP delegates Brain classification`, async t => {
     const h = busySetup(t, kind);
     const model = kind === "pi" ? "test/model-x" : "model-x";
     h.store.set("1", { defaultCwd: h.cwd, preferredModel: model, preferredEffort: "high", preferredMode: "accept-edits", updatedAt: new Date().toISOString() });
-    const configOptions = [["model", model], ["thought_level", "high"], ["mode", "accept-edits"]].map(([id, value]) => ({
+    const configOptions = [["model", model], ["thought_level", "high"], ["mode", "default"]].map(([id, value]) => ({
       id: id!, name: id!, type: "select" as const, currentValue: "default", options: [{ value: value!, name: value! }],
     }));
     t.mock.method(h.client, "newSession", async () => ({ sessionId: "bg-config", configOptions }));
@@ -46,15 +46,16 @@ for (const kind of ["agy", "pi"] as const) {
     if (kind === "pi") h.client.getModelSnapshot = () => ({ current, available: [desired] });
     t.mock.method(h.client, "setConfigOption", async (_session: string, id: string, value: string) => {
       configs.push([id, value]);
+      configOptions.find(o => o.id === id)!.currentValue = value;
       if (id === "model" && value === model) current = desired;
       return configOptions;
     });
     h.manager.startBackgroundTask("1", "task"); await until(() => h.prompts.length === 1);
-    assert.deepEqual(configs, [["model", model], ["thought_level", "high"], ["mode", "accept-edits"]]);
+    assert.deepEqual(configs, [["model", model], ["thought_level", "high"]]);
     h.permission({ ...permission("bg-config", 50), toolCall: { name: "call_mcp_tool", kind: "execute", title: "MCP Tool memory_read",
       rawInput: { ServerName: "wanda-brain", ToolName: "memory_read", Arguments: {} } } });
-    assert.deepEqual(h.permissions[0], { id: 50, outcome: { outcome: "selected", optionId: "yes" } });
-    assert.ok(!h.events.some(e => e.kind === "approval"));
+    if (kind === "agy") assert.deepEqual(h.permissions[0], { id: 50, outcome: { outcome: "selected", optionId: "yes" } });
+    else assert.ok(h.events.some(e => e.kind === "approval" && e.approval.bgTaskId));
     h.prompts[0]!.resolve({ stopReason: "end_turn" }); await until(() => !h.manager.listBackgroundTasks("1").length);
   });
   test(`${kind}: btw is standalone read-only, bounded and unarchived`, async t => {
@@ -150,11 +151,11 @@ for (const kind of ["agy", "pi"] as const) {
     h.prompts[3]!.resolve({ stopReason: "end_turn" });
     await freshAsk;
   });
-  test(`${kind}: background inherits live session mode and leaves unset mode to backend default`, async t => {
+  test(`${kind}: background inherits live session mode and verifies the initial default when unset`, async t => {
     const h = busySetup(t, kind);
     h.manager.startBackgroundTask("1", "inherit backend default");
     await until(() => h.prompts.length === 1);
-    assert.equal((h.sessions[0]!.options as { approvalMode?: string }).approvalMode, undefined);
+    assert.equal((h.sessions[0]!.options as { approvalMode?: string }).approvalMode, "default");
     h.prompts[0]!.resolve({ stopReason: "end_turn" });
     await until(() => !h.manager.listBackgroundTasks("1").length);
     const liveOptions = [{ id: "mode", name: "Approval mode", type: "select" as const, currentValue: "auto", options: [{ value: "default", name: "default" }, { value: "auto", name: "auto" }] }];
@@ -170,6 +171,51 @@ for (const kind of ["agy", "pi"] as const) {
     await until(() => !h.manager.listBackgroundTasks("2").length);
   });
 }
+
+test("approval events expose the updated foreground state even without another backend update", async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "work");
+  const turn = h.manager.snapshot("1").turn!;
+  const events: Array<[string, boolean]> = [];
+  h.manager.onEvent(e => {
+    if (e.kind === "approval" || e.kind === "approval-end")
+      events.push([e.kind, turn.pendingApprovals.has(e.approval.token)]);
+  });
+  h.permission(permission(turn.sessionId, 10));
+  assert.ok(await h.manager.approve("1", [...turn.pendingApprovals][0]!, 0));
+  h.permission(permission(turn.sessionId, 11));
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+  await until(() => !h.manager.snapshot("1").turn);
+  assert.deepEqual(events, [["approval", true], ["approval-end", false], ["approval", true], ["approval-end", false]]);
+});
+
+test("isolated mode drift aborts the task and expires pending cards", async t => {
+  const h = busySetup(t);
+  h.manager.startBackgroundTask("1", "work");
+  await until(() => h.prompts.length === 1);
+  const id = h.prompts[0]!.id;
+  h.permission(permission(id, 71));
+  const card = h.events.find(e => e.kind === "approval")!.approval;
+  h.update(id, { sessionUpdate: "config_option_update", configOptions: [
+    { id: "mode", name: "Mode", type: "select", currentValue: "auto", options: [] },
+  ] });
+  assert.equal(await h.manager.approve("1", card.token, 0), false);
+  await until(() => h.closed.includes(id));
+  assert.equal(card.status?.code, "cancelled");
+  assert.deepEqual(h.cancelled, [id]);
+});
+
+test("Cron and background sessions must prove the requested mode before sending a prompt", async t => {
+  const h = busySetup(t);
+  t.mock.method(h.client, "newSession", async () => ({ sessionId: "side", configOptions: [] }));
+  for (const mode of ["auto", "full", "plan"] as const) {
+    const result = await h.manager.runIsolatedTask({ id: "check", name: "check", cwd: h.cwd, prompt: "test", mode, source: "manual", timeoutSeconds: 1 });
+    assert.equal(result.status, "error");
+  }
+  h.manager.startBackgroundTask("1", "test");
+  await until(() => !h.manager.listBackgroundTasks("1").length);
+  assert.equal(h.prompts.length, 0);
+});
 
 for (const failure of ["missing", "unsupported", "ignored"]) test("btw fails closed before prompt: " + failure, async t => {
   const h = busySetup(t);

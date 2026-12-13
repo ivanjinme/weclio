@@ -8,7 +8,7 @@ import { setup, until } from "./helpers.js";
 
 import type { CwdBookmark } from "../src/config.js";
 import type { LocalePreference } from "../src/i18n.js";
-import type { PermissionPolicy } from "../src/backend/permission-policy.js";
+
 import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
 import type { RecoveryOptions } from "../src/backend/agy/recovery.js";
 
@@ -25,7 +25,7 @@ export interface TelegramMockOptions {
   // Return undefined to use the default response; throw to inject a failure.
   api?: (method: string, payload: Record<string, unknown>, signal?: AbortSignal) => unknown | Promise<unknown>;
 }
-export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; permissionPolicy?: PermissionPolicy; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const h = setup(t, { mode, ...options });
   const ui = createTelegramBot({ geminiFallbackApiKey: options.geminiFallbackApiKey, cwdBookmarks: options.cwdBookmarks, knowledgeRoot: h.config.knowledgeRoot, historyArchiveEnabled: options.historyArchiveEnabled, token: TEST_TOKEN, allowedIds: new Set(options.allowedIds ?? [1]), agyBinary: "offline-agy", locale: options.locale, messageBatchMs: options.messageBatchMs, albumDebounceMs: options.albumDebounceMs }, h.manager,
     () => ({ version: "1.5.22", pid: h.client.pid, connected: h.client.connected }), {

@@ -3,6 +3,7 @@ import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import type { RetryOffer } from "../bridge/session/failed-inputs.js";
+import { singleCardOptions } from "../bridge/session/interactions.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
 import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
 import type { QuotaProbe } from "../backend/registry.js";
@@ -237,17 +238,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         const a = e.approval;
         if (a.status) return;
         const keyboard = new InlineKeyboard();
-        const hideAlways = !!a.onceOnly;
-        const idCounts = new Map<string, number>();
-        for (const opt of a.request.options) idCounts.set(opt.optionId, (idCounts.get(opt.optionId) ?? 0) + 1);
-        a.request.options.forEach((option, index) => {
-          if (hideAlways && option.kind === "allow_always") return;
-          if ((idCounts.get(option.optionId) ?? 0) !== 1) return;
+        for (const { option, index } of singleCardOptions(a.request))
           keyboard.text(redact(option.name, manager.locale(e.chatKey)).slice(0, 100), "p:" + a.token + ":" + index).row();
-        });
-        if (a.sessionGrantKey) {
-          keyboard.text(tr(e.chatKey, "allowForSession"), "p:" + a.token + ":s").row();
-        }
         const message = await send(e.chatKey, (a.bgTaskId ? tr(e.chatKey, "bgApproval", { id: a.bgTaskId }) + "\n" : "") +
           (redact(a.text, manager.locale(e.chatKey)).trim() || tr(e.chatKey, "approvalFallback")), keyboard);
         a.messageId = message.message_id;

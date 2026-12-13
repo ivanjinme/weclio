@@ -49,6 +49,40 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
   return { manager, events, cwd, main, config };
 }
 
+for (const kind of ["pi", "claude", "codex"] as const) for (const bg of [false, true]) {
+  test(`${kind}: third denial interrupts only the ${bg ? "background" : "foreground"} turn on the wire`, async t => {
+    const h = fixture(t, kind);
+    await h.manager.ensureSession("1");
+    await h.manager.setConfig("1", "mode", "default");
+    const task = kind === "codex" ? "deny" : "denies";
+    if (bg) {
+      await h.manager.prompt("1", kind === "codex" ? "hang" : "hold");
+      h.manager.startBackgroundTask("1", task);
+    } else await h.manager.prompt("1", task);
+    const foreground = h.manager.snapshot("1").turn!;
+    for (let i = 0; i < 3; i++) {
+      await until(() => h.events.filter(e => e.kind === "approval").length > i);
+      const card = h.events.filter(e => e.kind === "approval")[i]!.approval;
+      assert.equal(!!card.bgTaskId, bg);
+      if (bg) assert.equal(foreground.pendingApprovals.size, 0);
+      assert.ok(await h.manager.approve("1", card.token, 1));
+    }
+    await until(() => bg ? h.events.some(e => e.kind === "bg-done") : !h.manager.snapshot("1").turn);
+    const rows = h.main.rows();
+    assert.ok(rows.some(f => kind === "pi" ? f.type === "abort" :
+      kind === "claude" ? f.request?.subtype === "interrupt" : f.method === "turn/interrupt"));
+    const notice = bg ? "bgPermissionCircuitBreak" : "permissionCircuitBreak";
+    assert.equal(h.events.filter(e => e.kind === "notice" && e.code === notice).length, 1);
+    assert.equal(h.events.filter(e => e.kind === "approval-end").length, h.events.filter(e => e.kind === "approval").length);
+    assert.equal(foreground.pendingApprovals.size, 0);
+    if (bg) {
+      assert.equal(h.manager.snapshot("1").turn, foreground);
+      assert.equal(foreground.canceling, false);
+      await h.manager.cancel("1");
+    } else assert.equal(foreground.cancelSource, "permission");
+  });
+}
+
 test("same-backend /bg retains a live non-plan mode too, rather than forcing plan for every override", async t => {
   const h = fixture(t, "codex");
   await h.manager.ensureSession("1");

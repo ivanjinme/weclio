@@ -8,9 +8,10 @@ import { fileURLToPath } from "node:url";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
 import { claudeAuthEnvironment } from "../src/backend/claude/environment.js";
 import { Output, parseStats } from "../src/backend/claude/protocol.js";
-import { redact, redactSecrets, redactStreamingSecrets } from "../src/logger.js";
+import { redactSecrets, redactStreamingSecrets } from "../src/logger.js";
 import { ClaudeDecoder } from "../src/backend/claude/transport.js";
-import { classify, modes } from "../src/backend/claude/approvals.js";
+import { APPROVAL_MODES as modes } from "../src/backend/permission-policy.js";
+import { classify } from "../src/backend/claude/approvals.js";
 import { backendCli } from "../src/backend/registry.js";
 const { parse: parseSupportedClaudeVersion, checkVersion: checkClaudeVersion } = backendCli.claude;
 import { CLAUDE_CAPABILITIES, type ElicitationRequest, type SessionUpdate } from "../src/backend/types.js";
@@ -173,56 +174,53 @@ test("Claude rejects unexpected MCP server before any approval", async t => {
   const h = setup(t, "wrong"), { sessionId } = await h.client.newSession(h.cwd);
   await assert.rejects(h.client.prompt(sessionId, "permissions").promise); assert.deepEqual(h.replies(), []);
 });
-for (const policy of ["strict", "relaxed"] as const) for (const mode of modes) test(`Claude permissions ${policy}/${mode}`, async t => {
-  const h = setup(t, "normal", { permissionPolicy: policy, approvalMode: mode }), { sessionId } = await h.client.newSession(h.cwd);
+for (const mode of modes) test(`Claude permissions ${mode}`, async t => {
+  const h = setup(t, "normal", { approvalMode: mode }), { sessionId } = await h.client.newSession(h.cwd);
   const cards: string[] = [];
   h.client.onPermissionRequest(r => { cards.push(r.toolCall.title!); void h.client.respondPermission(r.rpcId, { outcome: "selected", optionId: "allow" }); });
   await h.client.prompt(sessionId, "permissions").promise;
   const plan = mode === "plan", auto = mode === "auto";
   assert.deepEqual(h.replies().map(r => r.behavior), [!plan, !plan, false, false, true, !plan, true, !plan].map(ok => ok ? "allow" : "deny"));
-  assert.equal(cards.length, plan || auto ? 0 : policy === "relaxed" ? 2 : mode === "accept-edits" ? 3 : 4);
+  assert.equal(cards.length, plan || auto ? 0 : 2);
   assert.doesNotMatch(JSON.stringify(h.replies()), /bypassPermissions|permission_suggestions/);
   if (!plan) assert.deepEqual(h.replies()[0].updatedInput, { command: "pwd" });
   for (const [name, input] of [["Bash", { command: "sh -lc 'rm -rf dir'" }], ["Write", { file_path: "BOT.md", content: "x" }],
     ["Read", { file_path: h.brain.stateFile }], ["Read", { file_path: ".claude/settings.json" }]] as const) {
-    const verdict = classify(name, input, mode, policy, h.cwd, h.brain);
+    const verdict = classify(name, input, mode, h.cwd, h.brain);
     assert.equal(typeof verdict === "string" ? verdict : "card", plan ? "deny" : auto ? "allow" : "card");
   }
-  assert.notEqual(classify("Write", { file_path: "shared/skills/x/SKILL.md", content: "x" }, "default", "relaxed", h.cwd, h.brain), "allow");
-  assert.notEqual(classify("Bash", { command: "/opt/bin/wanda -b x memory restore backup --yes" }, "default", "relaxed", h.cwd, h.brain), "allow");
-  const bash = (args: Record<string, unknown>) => classify("Bash", args, mode, policy, h.cwd, h.brain);
+  assert.notEqual(classify("Write", { file_path: "shared/skills/x/SKILL.md", content: "x" }, "default", h.cwd, h.brain), "allow");
+  assert.notEqual(classify("Bash", { command: "/opt/bin/wanda -b x memory restore backup --yes" }, "default", h.cwd, h.brain), "allow");
+  const bash = (args: Record<string, unknown>) => classify("Bash", args, mode, h.cwd, h.brain);
   assert.deepEqual(bash({ command: "pwd", extra: "future" }), bash({ command: "pwd" }));
   for (const [name, input] of [["Bash", { command: "pwd", dangerouslyDisableSandbox: true }], ["Bash", { command: 7 }], ["mcp__wanda_brain__memory_read", {}],
     ["mcp__wanda-brain__memory_write", {}], ["Write", { file_path: "file" }]] as const)
-    assert.equal(classify(name, input, mode, policy, h.cwd, h.brain), "deny");
+    assert.equal(classify(name, input, mode, h.cwd, h.brain), "deny");
 });
 test("Claude Grep accepts file-plus-glob without weakening path checks", t => {
   const h = setup(t), src = resolve(h.cwd, "src"); mkdirSync(src);
   writeFileSync(resolve(src, "index.ts"), "foo");
   const grep = (path: string, glob: string, mode: "plan" | "default" = "plan") =>
-    classify("Grep", { pattern: "foo", path, glob }, mode, "strict", h.cwd, h.brain);
+    classify("Grep", { pattern: "foo", path, glob }, mode, h.cwd, h.brain);
   assert.equal(grep("src/index.ts", "*.ts"), "allow");
-  assert.equal(classify("Grep", { pattern: "x", path: h.brain.stateFile, file_path: "src" }, "plan", "strict", h.cwd, h.brain), "deny");
+  assert.equal(classify("Grep", { pattern: "x", path: h.brain.stateFile, file_path: "src" }, "plan", h.cwd, h.brain), "deny");
   assert.equal(grep("src/index.ts", "*.ts", "default"), "allow");
   assert.equal(grep("src", "*.ts"), "allow");
   for (const glob of ["../*.ts", ".env", ".claude/*"]) assert.equal(grep("src/index.ts", glob), "deny");
   assert.equal(grep("src/.env", "*.ts"), "deny");
 });
-test("Claude strict web cards show a safe destination and redacted search query, never the prompt", async t => {
-  const h = setup(t, "normal", { permissionPolicy: "strict" });
-  const manager = new SessionManager(h.client, new StateStore(h.brain.stateFile), { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
-  t.after(() => manager.dispose());
-  const cards: { text: string; raw: unknown; token: string }[] = [];
-  manager.onEvent(e => {
-    if (e.kind === "approval") cards.push({ text: e.approval.text, raw: e.approval.request.toolCall.rawInput, token: e.approval.token });
-  });
-  await manager.prompt("1", "web"); await until(() => cards.length === 2);
-  assert.deepEqual(cards[0]!.raw, { query: redact("docs token=private-query") });
-  assert.deepEqual(cards[1]!.raw, { url: redact("https://example.org/private-path?token=private-url") });
-  assert.match(cards[0]!.text, /query: docs/); assert.match(cards[1]!.text, /example\.org/);
-  assert.doesNotMatch(JSON.stringify(cards), /private-/);
-  for (const card of cards) await manager.approve("1", card.token, 1);
-  await until(() => !manager.snapshot("1").turn);
+test("Claude validates known fields without letting future fields shadow targets", t => {
+  const { cwd } = setup(t);
+  const check = (name: string, input: Record<string, unknown>) => classify(name, input, "default", cwd);
+  assert.equal(check("Write", { file_path: "file", content: "ok", future: 123 }), "allow");
+  assert.equal(check("Write", { file_path: 123, content: "x" }), "deny");
+  assert.equal(check("Edit", { file_path: "file", old_string: "x" }), "deny");
+  assert.equal(check("Bash", { command: "pwd", run_in_background: true }), "deny");
+  assert.notEqual(check("NotebookEdit", { file_path: "ok", notebook_path: ".env", new_source: "x" }), "allow");
+  assert.notEqual(check("Glob", { file_path: "ok", path: ".ssh", pattern: "*" }), "allow");
+  assert.equal(check("Read", { file_path: "ok", glob: 123 }), "allow");
+  assert.equal(check("WebSearch", { query: "docs" }), "allow");
+  assert.equal(check("WebFetch", { url: "https://example.org/" }), "deny");
 });
 test("Claude withdrawal stales callback; three explicit denials interrupt", async t => {
   const h = setup(t), { sessionId: id } = await h.client.newSession(h.cwd), keys: number[] = [];
@@ -232,8 +230,11 @@ test("Claude withdrawal stales callback; three explicit denials interrupt", asyn
   const turn = h.client.prompt(id, "withdraw"); await until(() => keys.length === 2);
   for (const key of keys) await h.client.respondPermission(key, { outcome: "selected", optionId: "deny" });
   await turn.promise; assert.equal(h.replies().length, 1); assert.deepEqual(withdrawn, [keys[0]]);
-  const denied = h.client.prompt(id, "denies"); await until(() => keys.length === 5);
-  for (const key of keys.slice(2)) await h.client.respondPermission(key, { outcome: "selected", optionId: "deny" });
+  const denied = h.client.prompt(id, "denies");
+  for (let i = 2; i < 5; i++) {
+    await until(() => keys.length > i);
+    await h.client.respondPermission(keys[i]!, { outcome: "selected", optionId: "deny" });
+  }
   assert.equal((await denied.promise).stopReason, "cancelled");
 });
 test("Claude questions are sequential, single-field, exact-key and all-or-nothing", async t => {
@@ -325,7 +326,7 @@ test("Claude local skill index applies private shadowing, allowlist and frontmat
   assert.match(index, /local/); assert.match(index, /visible/); assert.doesNotMatch(index, /bad|hidden/);
 });
 
-test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; only current approved full uses auto", async t => {
+test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; approved full and auto use auto", async t => {
   const h = setup(t), manager = new SessionManager(h.client, new StateStore(h.brain.stateFile), { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
   t.after(() => manager.dispose());
   const cards: string[] = []; manager.onEvent(e => { if (e.kind === "approval" || e.kind === "question") cards.push(e.kind); });
@@ -345,7 +346,7 @@ test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; on
     assert.ok(scheduler.setEnabled(job.id, true)); assert.equal(scheduler.triggerJob(job.id), "started");
     await until(() => !scheduler.listJobs().jobs.find(j => j.id === job.id)?.running);
   }
-  assert.deepEqual(h.launches.slice(3).map(a => arg(a, "--permission-mode")), ["plan", "default", "plan", "plan"]);
+  assert.deepEqual(h.launches.slice(3).map(a => arg(a, "--permission-mode")), ["plan", "default", "default", "plan"]);
   assert.ok(h.launches.slice(1).every(a => a.includes("--no-session-persistence")));
   assert.deepEqual(cards, []); assert.equal(h.replies().length, 34);
   jobs[0]!.prompt = "changed after approval";

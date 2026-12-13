@@ -1,4 +1,5 @@
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
+import { isApprovalMode } from "../backend/permission-policy.js";
+import { configuredApprovalMode, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
@@ -83,7 +84,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
     return tr(chatKey, "summary", { session,
       cwd: s.sessionStatus === "none" ? st("notCreated") : s.state.activeSessionCwd ?? st("notCreated"), defaultCwd: s.state.defaultCwd,
       options: ["model", "thought_level", "mode"].map(id =>
-        id + st("separator") + (s.sessionStatus === "hibernated" ? missing : s.options.find(o => o.id === id)?.currentValue ?? missing)).join("\n") });
+        id + st("separator") + (s.options.find(o => o.id === id)?.currentValue ??
+          (id === "mode" ? s.state.preferredMode ?? configuredApprovalMode(config, manager.backendKind()) : missing))).join("\n") });
   };
 
   reviewUi.registerCommand();
@@ -370,7 +372,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
       (!manager.supportsProviders() ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
         (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
-      ct(ctx, "permissionPolicyStatus", { policy: manager.permissionPolicy() }) + "\n" + topicStatus(ctx) +
+      topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
       (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? ct(ctx, "selectedCount", { n: knowledgeSkills.length }) : "NONE"}` : ""));
   }));
@@ -381,13 +383,14 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       const epoch = getProviderEpoch(), s = manager.snapshot(chatKey), option = s.options.find(o => o.id === id);
       if (!option) { await reply(ctx, ct(ctx, id === "thought_level" ? "effortUnsupported" : "configUnsupported")); return; }
       const arg = argument(ctx).toLowerCase();
-      const matches = option.options.filter(o => command === "model" ? o.value.toLowerCase().includes(arg) || o.name.toLowerCase().includes(arg) : o.value.toLowerCase() === arg);
+      const available = id === "mode" ? option.options.filter(o => isApprovalMode(o.value)) : option.options;
+      const matches = available.filter(o => command === "model" ? o.value.toLowerCase().includes(arg) || o.name.toLowerCase().includes(arg) : o.value.toLowerCase() === arg);
       if (arg && matches.length === 1) {
         await manager.setConfig(chatKey, id, matches[0]!.value);
         await reply(ctx, ct(ctx, "configSet", { id, value: matches[0]!.value, next: manager.snapshot(chatKey).turn ? ct(ctx, "nextTurn") : "" })); return;
       }
       const keyboard = new InlineKeyboard(), choices = new Map<string, { id: string; value: string }>();
-      let visible = option.options, filterHint = false;
+      let visible = available, filterHint = false;
       if (command === "model") {
         if (arg) visible = matches;
         else if (option.options.length > 20) {

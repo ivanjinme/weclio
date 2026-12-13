@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { PiRpcClient, type PiRpcClientOptions } from "../src/backend/pi/rpc-client.js";
 import { piPrivateSkills, piExtensionPath } from "../src/backend/pi/resources.js";
+import { registerSecret } from "../src/logger.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { parseQuestionForm } from "../src/bridge/session/questions.js";
 import type { ElicitationRequest, PermissionRequest, SessionUpdate } from "../src/backend/types.js";
@@ -31,9 +32,19 @@ function setup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {
   const updates: SessionUpdate[] = []; client.onSessionUpdate((_id, update) => updates.push(update));
   return { root, cwd, client, stateFile, brain, launches, sent, updates };
 }
-const approval = (toolName = "bash", options = ["allow_once", "allow_session", "deny"]) => ({ id: randomUUID(), method: "select", options,
+const approval = (toolName = "bash", options = ["allow_once", "deny"]) => ({ id: randomUUID(), method: "select", options,
   title: '[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary: { command: "echo safe; secret=PRIVATE", path: "work/file" } }) });
 const dialogPrompt = (frames: Record<string, unknown>[]) => "dialogs:" + JSON.stringify(frames);
+
+test("Pi redacts registered values spanning the visible cutoff before truncation", () => {
+  const value = "private-" + randomUUID();
+  registerSecret(value);
+  const dialog = decodePiDialog({ ...approval(), type: "extension_ui_request", title: "[WANDA_APPROVAL] " +
+    JSON.stringify({ toolName: "bash", summary: { command: "echo " + "x".repeat(282) + value } }) }, "s");
+  assert.ok(dialog?.kind === "permission");
+  assert.doesNotMatch(JSON.stringify(dialog.request), /private-/);
+  assert.equal(decodePiDialog({ ...approval("bash", ["allow_once", "allow_session", "deny"]), type: "extension_ui_request" }, "s"), undefined);
+});
 
 test("Pi injects compiled/source extension and only safe private skill root; child-only MCP env is a record", async t => {
   const h = setup(t, { approvalMode: "accept-edits", env: { WANDA_PI_ISOLATED: "1", WANDA_PI_BRAIN_MCP: "untrusted", TELEGRAM_BOT_TOKEN: "PRIVATE_TOKEN" } });
@@ -44,7 +55,7 @@ test("Pi injects compiled/source extension and only safe private skill root; chi
   assert.equal(args[args.indexOf("-e") + 1], piExtensionPath());
   assert.equal(args[args.indexOf("--skill") + 1], resolve(h.cwd, ".agents/skills"));
   assert.ok(!args.includes("--approve")); assert.ok(!args.includes("--no-extensions"));
-  assert.equal(env.WANDA_PI_APPROVAL_MODE, "accept-edits"); assert.equal(env.WANDA_PI_ISOLATED, undefined);
+  assert.equal(env.WANDA_PI_APPROVAL_MODE, "default"); assert.equal(env.WANDA_PI_ISOLATED, undefined);
   assert.equal(env.TELEGRAM_BOT_TOKEN, undefined);
   const mcp = JSON.parse(env.WANDA_PI_BRAIN_MCP!);
   assert.deepEqual(Object.keys(mcp).sort(), ["args", "command", "env"]);
@@ -131,13 +142,13 @@ test("Pi mode command is internal, validates before writing, changes without pro
   assert.doesNotMatch(JSON.stringify(h.updates), /wanda-internal-mode/);
   const hold = h.client.prompt(sessionId, "hold");
   await until(() => h.sent().some(f => f.message === "hold"));
-  for (const mode of ["default", "accept-edits", "auto", "plan"]) {
+  for (const mode of ["default", "auto", "plan"]) {
     const options = await h.client.setConfigOption(sessionId, "mode", mode);
     assert.equal(options.find(o => o.id === "mode")?.currentValue, mode);
   }
   await assert.rejects(h.client.setConfigOption(sessionId, "mode", "auto\n/evil"));
   assert.equal(h.launches.length, 1);
-  assert.equal(h.sent().filter(f => String(f.message).startsWith("/wanda-internal-mode ")).length, 4);
+  assert.equal(h.sent().filter(f => String(f.message).startsWith("/wanda-internal-mode ")).length, 3);
   await h.client.cancel(sessionId); assert.equal((await hold.promise).stopReason, "cancelled");
 });
 
@@ -150,7 +161,7 @@ test("Pi fails closed when bundled extension was not loaded or mode command is n
   assert.throws(() => bad.client.prompt(sessionId, "should not run"));
 });
 
-for (const outcome of ["allow_once", "allow_session", "deny", "cancelled", "invalid"])
+for (const outcome of ["allow_once", "deny", "cancelled", "invalid"])
   test("Pi approval UI round-trip " + outcome, async t => {
     const h = setup(t), { sessionId } = await h.client.newSession(h.cwd), frame = approval();
     let received: PermissionRequest | undefined;
@@ -160,7 +171,7 @@ for (const outcome of ["allow_once", "allow_session", "deny", "cancelled", "inva
     assert.equal(received!.rpcId, frame.id); assert.equal(received!.sessionId, sessionId);
     assert.equal(received!.toolCall.kind, "execute"); assert.equal(received!.toolCall.title, "bash");
     assert.doesNotMatch(JSON.stringify(received), /PRIVATE/);
-    assert.deepEqual(received!.options.map(o => o.optionId), ["allow_once", "allow_session", "deny"]);
+    assert.deepEqual(received!.options.map(o => o.optionId), ["allow_once", "deny"]);
     await h.client.respondPermission(frame.id, outcome === "cancelled" ? { outcome: "cancelled" } : { outcome: "selected", optionId: outcome });
     await turn.promise;
     const result = h.sent().find(f => f.type === "extension_ui_response")!;
@@ -192,6 +203,27 @@ for (const method of ["select", "confirm", "input", "editor"] as const)
         : method === "confirm" ? { confirmed: false } : { value: method === "select" ? "two" : value }) });
     }
   });
+
+test("Pi resets denials on manual allow and delivered steer, but not on cancellation", async t => {
+  const h = setup(t), { sessionId } = await h.client.newSession(h.cwd);
+  const requests: PermissionRequest[] = [];
+  h.client.onPermissionRequest(req => requests.push(req));
+  const frames = Array.from({ length: 10 }, () => approval());
+  let trips = 0;
+  const turn = h.client.prompt(sessionId, dialogPrompt(frames), { onPermissionAbort: () => trips++ });
+  await until(() => requests.length === frames.length);
+  const choose = async (optionId?: string) => h.client.respondPermission(requests.shift()!.rpcId,
+    optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" });
+  await choose("deny"); await choose("deny"); await choose("allow_once");
+  await choose("deny"); await choose("deny");
+  assert.equal((await h.client.steer(sessionId, "new input")).status, "delivered");
+  await choose("deny"); await choose(); await choose("deny");
+  assert.equal(trips, 0);
+  await choose("deny");
+  assert.equal(trips, 1);
+  await turn.promise;
+  assert.ok(h.sent().some(f => f.type === "abort"));
+});
 
 test("Pi cancels unobserved, unsupported, malformed and isolated dialogs; notices remain ignored", async t => {
   const h = setup(t), { sessionId } = await h.client.newSession(h.cwd);
@@ -243,7 +275,7 @@ for (const action of ["timeout", "mode", "cancel", "reset"] as const)
     if (action === "cancel") await h.client.cancel(sessionId);
     if (action === "reset") await h.client.forceReset("test-reset");
     await completion;
-    await h.client.respondPermission(frame.id, { outcome: "selected", optionId: "allow_session" });
+    await h.client.respondPermission(frame.id, { outcome: "selected", optionId: "allow_once" });
     const replies = h.sent().filter(f => f.type === "extension_ui_response" && f.id === frame.id);
     assert.equal(replies.length, action === "reset" ? 0 : 1);
     assert.ok(replies.every(f => f.cancelled === true));

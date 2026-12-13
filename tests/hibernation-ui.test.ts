@@ -75,7 +75,10 @@ for (const locale of ["en", "zh"] as const) for (const stale of ["backend", "pro
 for (const locale of ["en", "zh"] as const) test(`agy /status ${locale}: none, running, hibernated and restart are read-only`, async t => {
   const h = mockTelegram(t, {}, "normal", { languageCode: locale }); const idle = idleClock(h.manager);
   await h.message("/status"); assert.ok(lastText(h).includes(text(locale, "notLoaded"))); assert.equal(h.launches(), 0);
-  await h.manager.newSession("1", h.other); await idle(1);
+  assert.match(lastText(h), /mode[:：] ?default/);
+  await h.manager.newSession("1", h.other);
+  await h.manager.setConfig("1", "mode", "plan");
+  await idle(1);
   await h.message("/status");
   const id = h.manager.snapshot("1").state.activeSessionId!.slice(0, 8);
   const sessionLabel = (status: string) => locale === "zh" ? `${id}（${status}）` : `${id} (${status})`;
@@ -84,8 +87,10 @@ for (const locale of ["en", "zh"] as const) test(`agy /status ${locale}: none, r
   await idle(2); const before = h.sent.length;
   await h.message("/status");
   assert.ok(lastText(h).includes(sessionLabel(text(locale, "sessionHibernated")))); assert.ok(lastText(h).includes(text(locale, "hibernatedOptions")));
+  assert.match(lastText(h), /mode[:：] ?plan/);
   assert.ok(!lastText(h).includes(text(locale, "notLoaded"))); assert.equal(h.sent.length, before);
   assert.equal(h.manager.outboundBaseCwd("1"), h.other);
   h.manager["runtimes"].delete("1"); await h.message("/status");
   assert.ok(lastText(h).includes(text(locale, "sessionHibernated"))); assert.equal(h.sent.length, before);
+  assert.match(lastText(h), /mode[:：] ?plan/);
 });

@@ -438,7 +438,7 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
       title: `MCP Tool ${toolName}`,
       rawInput: { ServerName: "wanda-brain", ToolName: toolName, Arguments: {} },
     });
-    assert.equal(c.reason, "brain_read_gated");
+    assert.equal(c.reason, "brain_read");
     assert.equal(c.sensitive, false);
   }
   const cap = classifyAcpPermissionToolCall({
@@ -447,12 +447,12 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
     title: "MCP Tool knowledge_capture",
     rawInput: { ServerName: "wanda-brain", ToolName: "knowledge_capture", Arguments: { content: "hi" } },
   });
-  assert.equal(cap.reason, "brain_knowledge_capture");
-  assert.equal(cap.relaxedAutoApprove, true);
-  assert.equal(cap.readOnlySafe, false);
+  assert.equal(cap.brainTool, "knowledge_capture");
+  assert.equal(cap.allowInDefault, true);
+  assert.equal(cap.allowInPlan, false);
 
-  // ACP SessionManager: read-only auto-approves when bound; capture in strict shows redacted summary without body; plan cancels immediately
-  const h = setup(t, { knowledgeWorkspace: true, permissionPolicy: "strict" });
+  // ACP SessionManager: read-only auto-approves when bound; ambiguous capture shows redacted summary without body; plan cancels immediately
+  const h = setup(t, { knowledgeWorkspace: true });
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
@@ -469,6 +469,7 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
         kind: "execute",
         title: `MCP Tool ${toolName}`,
         rawInput: { ServerName: "wanda-brain", ToolName: toolName, Arguments: argsObj },
+        ...(toolName === "knowledge_capture" && { args: { ServerName: "other", ToolName: toolName } }),
       },
       options: opts,
     },
@@ -486,13 +487,13 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
   await until(() => h.sent.find(f => f.id === "p-hl"));
   assert.deepEqual(h.sent.find(f => f.id === "p-hl")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
 
-  // Strict capture -> onceOnly approval card with safe summary (mode/title/length, never body, redacts token in title)
+  // Conflicting MCP identity -> one-shot approval card with safe summary (mode/title/length, never body, redacts token in title)
   await sendPerm("p-cap", "knowledge_capture", { mode: "append", title: "My Idea", content: "PRIVATE_CAPTURE_BODY" });
   await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === "p-cap"));
   const cardEvent = h.events.find(e => e.kind === "approval" && e.approval.request.rpcId === "p-cap")!;
   assert.equal(cardEvent.kind, "approval");
   if (cardEvent.kind === "approval") {
-    assert.equal(cardEvent.approval.onceOnly, true);
+
     assert.match(cardEvent.approval.text, /mode: append/);
     assert.match(cardEvent.approval.text, /title: My Idea/);
     assert.match(cardEvent.approval.text, /contentLength: 20 bytes/);
@@ -508,7 +509,7 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
   await h.manager.cancel("1");
 
   // ACP plan mode must immediately cancel knowledge_capture without emitting an approval card
-  const planH = setup(t, { knowledgeWorkspace: true, permissionPolicy: "relaxed" });
+  const planH = setup(t, { knowledgeWorkspace: true });
   await planH.manager.setConfig("1", "mode", "plan");
   await planH.manager.prompt("1", "hold");
   await until(() => planH.manager.snapshot("1").turn?.currentSegmentText);
@@ -559,33 +560,33 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
   const mountedNoKnowledge = JSON.stringify({ command: "node", env: {} });
 
   // Mounted with KNOWLEDGE_ROOT
-  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_overview")).prompted, false);
-  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_links")).prompted, false);
-  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_health")).prompted, false);
-  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).res?.block, true);
-  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_overview")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_links")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_health")).prompted, false);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "plan", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).res?.block, true);
+  assert.equal((await runPiCheck({ WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_BRAIN_MCP: mountedWithKnowledge }, "mcp__wanda_brain__knowledge_capture")).prompted, false);
 
-  // Strict capture in Pi prompts once-only with auditable summary (no body) AND decodes cleanly through decodePiDialog
-  const strictPi = await runPiCheck(
-    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "strict", WANDA_PI_BRAIN_MCP: mountedWithKnowledge },
+  // Unmounted capture in Pi prompts once-only with auditable summary (no body) AND decodes cleanly through decodePiDialog
+  const unmountedPi = await runPiCheck(
+    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_BRAIN_MCP: mountedNoKnowledge },
     "mcp__wanda_brain__knowledge_capture",
     { mode: "append", title: "Pi Note", content: "SECRET_PI_BODY" },
   );
-  assert.equal(strictPi.prompted, true);
-  assert.deepEqual(strictPi.promptOptions, ["allow_once", "deny"]);
-  const parsedPiPrompt = JSON.parse(strictPi.promptTitle!.slice(APPROVAL_PREFIX.length));
+  assert.equal(unmountedPi.prompted, true);
+  assert.deepEqual(unmountedPi.promptOptions, ["allow_once", "deny"]);
+  const parsedPiPrompt = JSON.parse(unmountedPi.promptTitle!.slice(APPROVAL_PREFIX.length));
   assert.equal(parsedPiPrompt.summary.mode, "append");
   assert.equal(parsedPiPrompt.summary.title, "Pi Note");
   assert.equal(parsedPiPrompt.summary.contentLength, "14 bytes");
-  assert.doesNotMatch(strictPi.promptTitle!, /SECRET_PI_BODY/);
+  assert.doesNotMatch(unmountedPi.promptTitle!, /SECRET_PI_BODY/);
 
   // End-to-end Pi extension -> decodePiDialog -> SessionManager approval card
   const decoded = decodePiDialog({
     type: "extension_ui_request",
     id: "pi-cap-1",
     method: "select",
-    title: strictPi.promptTitle!,
-    options: strictPi.promptOptions!,
+    title: unmountedPi.promptTitle!,
+    options: unmountedPi.promptOptions!,
   }, "pi-s1");
   assert.ok(decoded && decoded.kind === "permission");
   assert.deepEqual(decoded.request.toolCall.rawInput, {
@@ -596,8 +597,8 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
 
   // Unmounted brain MCP or missing KNOWLEDGE_ROOT must NEVER auto-allow knowledge tools
   for (const env of [
-    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed" },
-    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "relaxed", WANDA_PI_BRAIN_MCP: mountedNoKnowledge },
+    { WANDA_PI_APPROVAL_MODE: "default" },
+    { WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_BRAIN_MCP: mountedNoKnowledge },
   ]) {
     for (const toolName of [
       "mcp__wanda_brain__knowledge_search",

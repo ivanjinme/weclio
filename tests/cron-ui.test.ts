@@ -29,6 +29,7 @@ for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation an
   assert.match(last(h), /\/.*\/echo/);
   assert.equal(cronCard(h).buttons[0]!.text, locale === "zh" ? "启用并确认" : "Enable and confirm");
   assert.doesNotMatch(last(h), /private-value|[a-f0-9]{64}/);
+  assert.match(last(h), /full access|全部权限/);
   const a = cronCard(h); assert.match(a.token, /^ca:[a-f0-9]{16}$/);
   put("changed"); await h.callback(a.token, a.id, 1, undefined, 10);
   assert.equal(scheduler.listJobs().jobs[0]?.approved, false);
@@ -37,6 +38,7 @@ for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation an
   await h.callback(b.token, b.id, 1, undefined, 22); await h.callback(b.token, b.id + 1, 1, undefined, 10);
   assert.equal(scheduler.listJobs().jobs[0]?.enabled, false);
   await h.callback(b.token, b.id, 1, undefined, 10); assert.equal(scheduler.listJobs().jobs[0]?.approved, true);
+  assert.match(String(h.calls.findLast(c => c.method === "answerCallbackQuery")?.payload.text), /Full access|全部权限/);
   await h.message("/cron off daily"); await h.callback(b.token, b.id, 1, undefined, 10);
   assert.equal(scheduler.listJobs().jobs[0]?.enabled, false);
   await h.message("/cron on daily"); assert.equal(scheduler.listJobs().jobs[0]?.approved, true);
@@ -100,6 +102,17 @@ function latest(h: Harness) {
   const token = (label: string) => rows.flat().find(b => b.text === label)!.callback_data;
   return { text: String(payload.text), rows, labels: rows.flat().map(b => b.text), token, id: Number(payload.message_id ?? h.lastId()) };
 }
+
+test("agy /cron model probes a default-mode session without changing mode or prompting", async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en" });
+  cron(t, h);
+  await h.message("/cron model");
+  assert.deepEqual(latest(h).labels, ["✓ Neon", "Carbon", "Orchestrator"]);
+  assert.ok(h.sent.some(f => f.method === "session/new"));
+  assert.ok(h.sent.some(f => f.method === "session/close"));
+  assert.ok(!h.sent.some(f => f.method === "session/prompt" || f.method === "session/set_config_option"));
+  assert.equal(h.manager.snapshot("1").loaded, false);
+});
 
 test("Cron picker edits in place, invalidates siblings, navigates back and saves per-model effort", async t => {
   const h = mockTelegram(t, {}, "phase2", { locale: "en" }), s = cron(t, h);

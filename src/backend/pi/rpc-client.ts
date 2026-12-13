@@ -10,7 +10,7 @@ import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environme
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { piExtensionPath, piSkillPaths } from "./resources.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
-import { isPermissionPolicy, type PermissionPolicy } from "../permission-policy.js";
+import { isApprovalMode, migrateApprovalMode } from "../permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
 import { redact } from "../../logger.js";
 import { MAX_FRAME_BYTES, typedJsonl, type TypedFrame } from "../jsonl.js";
@@ -85,9 +85,9 @@ interface ProcessSession {
 }
 export interface PiRpcClientOptions {
   binary?: string; stateFile: string; noTools?: boolean; model?: string; thinking?: string;
-  /** Explicit approval mode and permission policy. If omitted, only `options.env` is consulted
-   * (never ambient `process.env`), falling back to `"default"` and `"relaxed"`. */
-  approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting;
+  /** Explicit approval mode. If omitted, only `options.env` is consulted
+   * (never ambient `process.env`), falling back to `"default"`. */
+  approvalMode?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting;
   startupTimeoutMs?: number; maxSessions?: number; gracefulExitMs?: number;
   /** Injectable process seams for deterministic offline fixtures; production uses Node spawn. */
   spawn?: typeof spawn;
@@ -142,12 +142,10 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   private launch(cwd: string, args: string[], approvalMode: ApprovalMode, isolated: boolean, sessionId?: string): ProcessSession {
     if (this.disposed) throw new Error("client_disposed");
     if (this.processes.size >= (this.options.maxSessions ?? 32)) throw new Error("pi_pool_full");
-    const rawPolicy = this.options.permissionPolicy ?? this.options.env?.PERMISSION_POLICY;
     const env = buildBackendChildEnv(this.options.env, this.options.runtimeRouting);
     // Never inherit another bridge's private mount or unattended policy.
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
-    env.WANDA_PI_PERMISSION_POLICY = isPermissionPolicy(rawPolicy) ? rawPolicy : "relaxed";
     if (isolated) env.WANDA_PI_ISOLATED = "1";
     const brain = this.brain && buildBrainMcp(this.brain);
     if (brain) env.WANDA_PI_BRAIN_MCP = JSON.stringify({ command: brain.command, args: brain.args,
@@ -255,7 +253,10 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       (dialog.kind === "permission" ? !this.permissions.size : !this.questions.size)) { cancel(); return; }
     const id = frame.id;
     const timer = typeof frame.timeout === "number" ? setTimeout(() => {
-      if (this.uiRequests.delete(id)) cancel();
+      if (this.uiRequests.delete(id)) {
+        cancel();
+        for (const fn of this.withdrawals) fn(dialog.request.sessionId, id);
+      }
     }, Math.min(frame.timeout, 2_147_483_647)) : undefined;
     timer?.unref();
     this.uiRequests.set(id, { process: p, dialog, timer });
@@ -309,8 +310,8 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     await this.ensureConnected();
     const file = sessionId ? findPiSessionFile(this.sessionDir, sessionId) : undefined;
     if (sessionId && !file) throw new Error("pi_session_not_found");
-    const mode = options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default";
-    if (!(APPROVAL_MODES as readonly string[]).includes(mode)) throw new BackendRpcError(-32602);
+    const mode = migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default")?.mode;
+    if (!mode) throw new BackendRpcError(-32602);
     const skillPaths = !options.ephemeral && this.brain ? piSkillPaths(this.brain) : [];
     const args = ["--mode", "rpc", ...(this.options.noTools
       ? ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"]
@@ -320,7 +321,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       ...(file ? ["--session", file] : []), ...(!file && this.options.model ? ["--model", this.options.model] : []),
       ...(!file && this.options.thinking ? ["--thinking", this.options.thinking] : [])];
     // Ephemeral storage is independent of unattended approval policy: /bg has a human.
-    const p = this.launch(cwd, args, mode as ApprovalMode, options.ephemeral === true && options.interactive !== true, sessionId);
+    const p = this.launch(cwd, args, mode, options.ephemeral === true && options.interactive !== true, sessionId);
     try {
       const [state, models, levels, menu] = await Promise.all(
         ["get_state", "get_available_models", "get_available_thinking_levels", "get_commands"]
@@ -354,10 +355,11 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   async setConfigOption(sessionId: string, id: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]> {
     const p = this.get(sessionId);
     if (id === "mode") {
-      if (!(APPROVAL_MODES as readonly string[]).includes(value)) throw new BackendRpcError(-32602);
+      if (!isApprovalMode(value)) throw new BackendRpcError(-32602);
       const result = await this.request(p, "prompt", { message: `/${INTERNAL_MODE_COMMAND} ${value}` }, options).promise;
       if (record(result).disposition !== "handled") { this.fail(p, "pi_extension_unavailable"); throw new BackendRpcError(-32603); }
-      p.approvalMode = value as ApprovalMode;
+      p.approvalMode = value;
+      p.turn?.denies.reset();
       this.clearUi(p, true, true);
       return this.config(p);
     }
@@ -416,6 +418,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
         const disposition = record(data).disposition;
         if (disposition === "started") turn = this.startTurn(p, rpcId, true, options);
         else if (disposition !== "queued" && disposition !== "handled") throw new Error("invalid_disposition");
+        else p.turn?.denies.reset();
       }, rpcId).promise;
       return { status: "delivered", disposition: record(result).disposition as "queued" | "handled" | "started",
         ...(turn ? { rpcId, promise: turn.promise } : {}) };
@@ -461,9 +464,13 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     const result = outcome.outcome === "selected" && pending.dialog.choices.includes(outcome.optionId)
       ? { value: outcome.optionId } : { cancelled: true };
     const turn = pending.process.turn;
-    if (turn && result.value === "deny" && turn.denies.deny()) turn.onPermissionAbort?.();
-    else if (result.value && result.value !== "deny") turn?.denies.reset();
-    await pending.process.proc.send({ type: "extension_ui_response", id, ...result });
+    const trip = turn && result.value === "deny" && turn.denies.deny();
+    if (trip) turn.onPermissionAbort?.();
+    else if (result.value === "allow_once") turn?.denies.reset();
+    try { await pending.process.proc.send({ type: "extension_ui_response", id, ...result }); }
+    finally {
+      if (trip && pending.process.turn === turn) await this.cancel(pending.dialog.request.sessionId);
+    }
   }
   async respondElicitation(id: RpcId, result: ElicitationResult): Promise<void> {
     if (typeof id !== "string") return;

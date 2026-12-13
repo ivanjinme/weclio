@@ -23,7 +23,7 @@ function isolated(t: TestContext) {
     capabilities: AGY_CAPABILITIES,
     ensureConnected: async () => {}, newSession: async () => ({ sessionId: "isolated", configOptions }),
     resumeSession: async () => { throw new Error("must not resume"); }, listSessions: async () => [],
-    closeSession: async id => { closed.push(id); }, setConfigOption: async () => configOptions,
+    closeSession: async id => { closed.push(id); }, setConfigOption: async (_id, _key, value) => configOptions.map(o => ({ ...o, currentValue: value })),
     prompt: (_id, content) => {
       assert.equal(typeof content, "string"); prompts.push(content as string);
       return { rpcId: 1, promise: new Promise((resolve, fail) => { finish = resolve; reject = fail; }) };

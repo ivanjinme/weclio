@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import { safeLogs } from "../src/commands/service/execute.js";
 import { loadConfig } from "../src/config.js";
 import { CronScheduler } from "../src/bridge/cron/scheduler.js";
-import { schedules } from "../src/bridge/cron/definition.js";
+import { hash, canonicalReview } from "../src/core/canonical-hash.js";
+import { jobHash, schedules, toCronExecutionMode } from "../src/bridge/cron/definition.js";
 import { SessionManager, type IsolatedTaskOptions, type IsolatedTaskResult } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import type { AgentBackend } from "../src/backend/types.js";
@@ -21,6 +22,19 @@ function files(t: TestContext) {
   return { root, cwd, stateFile, options, path, put };
 }
 const basic = { id: "daily", cron: "* * * * *", prompt: "Check" };
+test("only auto requires renewed approval; historical non-full modes execute read-only", t => {
+  const h = files(t);
+  h.put(["full", "auto", "plan", "default", "accept-edits"].map(mode => ({ ...basic, id: mode, mode })));
+  for (const agentBackend of ["agy", "pi", "claude", "codex"] as const) {
+    const { jobs } = schedules({ ...h.options, agentBackend });
+    for (const job of jobs) {
+      const previous = hash(canonicalReview({ agentBackend, job }));
+      assert.equal(jobHash(job, agentBackend, undefined) === previous, job.mode !== "auto");
+      assert.equal(toCronExecutionMode(job.mode), ["full", "auto"].includes(job.mode) ? job.mode : "plan");
+    }
+  }
+});
+
 test("local cron logs preserve diagnostics but redact tokens", () => {
   const events = ["cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed", "cron_run_silent", "cron_run_failed", "cron_run_timeout", "cron_run_cancelled", "cron_skipped_busy", "cron_skipped_unapproved"];
   const logs = events.map(event => JSON.stringify({ event, prompt: "PRIVATE", error: "/private/stack", token: "PRIVATE" })).join("\n");

@@ -18,8 +18,7 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
     typeof frame.title !== "string" || frame.title.length > 4096) return;
   if (frame.title.startsWith(APPROVAL_PREFIX)) {
     if (frame.method !== "select" || !strings(frame.options) ||
-      !frame.options.includes("allow_once") || !frame.options.includes("deny") ||
-      frame.options.some(v => !["allow_once", "allow_session", "deny"].includes(v))) return;
+      frame.options.length !== 2 || frame.options[0] !== "allow_once" || frame.options[1] !== "deny") return;
     let data: Record<string, unknown> | undefined;
     try { data = object(JSON.parse(frame.title.slice(APPROVAL_PREFIX.length))); } catch { return; }
     if (!data || Object.keys(data).some(k => !["toolName", "summary"].includes(k)) ||
@@ -29,12 +28,12 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
       ? ["command", "path", "file_path", "cwd", "url", "mode", "title", "contentLength"]
       : ["command", "path", "file_path", "cwd", "url"];
     if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > 500)) return;
-    const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, clean(v as string, 300)]));
+    const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, clean(v as string, k === "title" ? 80 : 300)]));
     const kind = ["bash", "powershell"].includes(data.toolName) ? "execute" : ["write", "edit"].includes(data.toolName) ? "edit" : "other";
     return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId,
       toolCall: { name: data.toolName, title: data.toolName, kind, rawInput }, options: frame.options.map(optionId => ({ optionId,
-        name: optionId === "allow_once" ? "Allow once" : optionId === "allow_session" ? "Allow this tool for session" : "Deny",
-        kind: optionId === "allow_once" ? "allow_once" : optionId === "allow_session" ? "allow_always" : "reject_once" })) } };
+        name: optionId === "allow_once" ? "Allow once" : "Deny",
+        kind: optionId === "allow_once" ? "allow_once" : "reject_once" })) } };
   }
   const method = frame.method;
   if (!["select", "confirm", "input", "editor"].includes(String(method))) return;

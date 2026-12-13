@@ -7,11 +7,10 @@ import { MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, SESSION_SEARCH_TOOL, KNOWLEDGE_SEA
   KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../../mcp/tools.js";
 import { safePath, sensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import type { PermissionPolicy } from "../permission-policy.js";
+import { within } from "../../path-utils.js";
+import type { ApprovalMode as Mode } from "../permission-policy.js";
 import type { ElicitationRequest, ElicitationResult } from "../types.js";
 
-export const modes = ["default", "accept-edits", "auto", "plan"] as const;
-export type Mode = typeof modes[number];
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
 export const readTools = ["Read", "Glob", "Grep"];
 export const tools = [...readTools, "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "AskUserQuestion"];
@@ -34,63 +33,57 @@ const path = nonempty.refine(v => v.length <= 4096 && v === v.trim() && !/[\p{Cc
 const count = z.int().nonnegative().optional();
 const strings = z.array(nonempty).optional();
 const builtin = new Map<string, z.ZodType>(Object.entries({
-  Read: z.object({ file_path: path, limit: count, offset: count, pages: nonempty.optional() }),
-  Glob: z.object({ pattern: path, path: path.optional() }),
-  Grep: z.object({ pattern: nonempty, path: path.optional(), glob: path.optional(), type: nonempty.optional(),
+  Read: z.looseObject({ file_path: path, limit: count, offset: count, pages: nonempty.optional() }),
+  Glob: z.looseObject({ pattern: path, path: path.optional() }),
+  Grep: z.looseObject({ pattern: nonempty, path: path.optional(), glob: path.optional(), type: nonempty.optional(),
     output_mode: z.enum(["content", "files_with_matches", "count"]).optional(), "-A": count, "-B": count, "-C": count,
     context: count, "-n": z.boolean().optional(), "-i": z.boolean().optional(), head_limit: count, offset: count, multiline: z.boolean().optional() }),
-  Write: z.object({ file_path: path, content: z.string() }),
-  Edit: z.object({ file_path: path, old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() }),
-  NotebookEdit: z.object({ notebook_path: path, cell_id: nonempty.optional(), new_source: z.string(),
+  Write: z.looseObject({ file_path: path, content: z.string() }),
+  Edit: z.looseObject({ file_path: path, old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() }),
+  NotebookEdit: z.looseObject({ notebook_path: path, cell_id: nonempty.optional(), new_source: z.string(),
     cell_type: z.enum(["code", "markdown"]).optional(), edit_mode: z.enum(["replace", "insert", "delete"]).optional() }),
-  Bash: z.object({ command: nonempty.refine(v => v.length <= 32768), timeout: count, description: z.string().optional(),
+  Bash: z.looseObject({ command: nonempty.refine(v => v.length <= 32768), timeout: count, description: z.string().optional(),
     run_in_background: z.literal(false).optional(), dangerouslyDisableSandbox: z.literal(false).optional() }),
-  WebFetch: z.object({ url: z.httpUrl(), prompt: nonempty }),
-  WebSearch: z.object({ query: nonempty, allowed_domains: strings, blocked_domains: strings }),
+  WebFetch: z.looseObject({ url: z.httpUrl(), prompt: nonempty }),
+  WebSearch: z.looseObject({ query: nonempty, allowed_domains: strings, blocked_domains: strings }),
 }));
 export type Input = Record<string, unknown>;
 type Verdict = "allow" | "deny" | { title: string; rawInput: Input };
-export function classify(name: string, input: Input, mode: Mode, policy: PermissionPolicy, cwd: string, brain?: BrainMcpOptions, configDir?: string): Verdict {
+export function classify(name: string, input: Input, mode: Mode, cwd: string, brain?: BrainMcpOptions, configDir?: string): Verdict {
   const checked = (builtin.get(name) ?? schemas.get(name))?.safeParse(input);
   if (!availableTools(mode, brain).has(name) || !checked?.success) return "deny";
   // Use only fields validated for this tool. An extra file_path must not shadow Grep.path.
   input = checked.data as Input;
   if (mode === "auto") return "allow";
-  const relaxed = policy === "relaxed", title = `Claude: ${name}`;
-  if (schemas.has(name)) return !deniedInPlan.includes(name) || relaxed ? "allow" : { title, rawInput: {} };
+  const title = `Claude: ${name}`;
+  if (schemas.has(name) || name === "WebSearch" || name === "WebFetch") return "allow";
   const states = brain ? protectedStatePaths(brain.stateFile) : [];
   if (configDir) states.push(configDir);
   if (name === "Bash") {
     const command = input.command as string;
-    return relaxed && !sensitiveShell(command, { cwd, states }) ? "allow" : { title, rawInput: { command: redact(command) } };
-  }
-  if (name === "WebSearch") return relaxed ? "allow" : { title, rawInput: { query: redact(String(input.query)) } };
-  if (name === "WebFetch") {
-    if (relaxed) return "allow";
-    // redact() hides whole URLs. Show the destination without userinfo, path or query.
-    const url = String(input.url);
-    return { title: `${title} (${redact(new URL(url).host)})`, rawInput: { url: redact(url) } };
+    return !sensitiveShell(command, { cwd, states }) ? "allow" : { title, rawInput: { command: redact(command) } };
   }
   const read = readTools.includes(name);
-  const base = (input.file_path ?? input.notebook_path ?? input.path ?? cwd) as string;
-  const glob = (name === "Glob" ? input.pattern : input.glob) as string | undefined;
+  const base = (name === "NotebookEdit" ? input.notebook_path :
+    name === "Grep" || name === "Glob" ? input.path ?? cwd : input.file_path) as string;
+  const glob = (name === "Glob" ? input.pattern : name === "Grep" ? input.glob : undefined) as string | undefined;
   const safe = (value: string, root: string) => !value.startsWith("~") && safePath(value, root, read ? "read" : "write", states, brain);
-  if ((read || relaxed || mode === "accept-edits") && safe(base, cwd)) {
+  if (safe(base, cwd)) {
     if (!glob) return "allow";
     const absolute = resolve(cwd, base);
     try {
       const root = name === "Grep" && lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ? dirname(absolute) : absolute;
-      if (safe(glob, root)) return "allow";
+      if (within(resolve(root, glob), root) && safe(glob, root)) return "allow";
     } catch { /* A changed or inaccessible base is not safe to auto-approve. */ }
   }
   if (mode === "plan") return "deny";
   return { title, rawInput: { path: redact(glob ? `${base} · ${glob}` : base) } };
 }
 
-const question = z.strictObject({ question: nonempty, header: z.string().optional(), multiSelect: z.boolean(),
-  options: z.array(z.strictObject({ label: nonempty, description: z.string().optional(), preview: z.string().optional() })).min(2).max(96),
+const question = z.looseObject({ question: nonempty, header: z.string().optional(), multiSelect: z.boolean(),
+  options: z.array(z.looseObject({ label: nonempty, description: z.string().optional(), preview: z.string().optional() })).min(2).max(96),
 }).refine(q => new Set(q.options.map(o => o.label)).size === q.options.length);
-const ask = z.strictObject({ questions: z.array(question).min(1).max(4), metadata: z.strictObject({ source: z.string().optional() }).optional() })
+const ask = z.looseObject({ questions: z.array(question).min(1).max(4), metadata: z.looseObject({ source: z.string().optional() }).optional() })
   .refine(v => new Set(v.questions.map(q => q.question)).size === v.questions.length);
 
 /** Claude keys answers by exact question text. Only opaque field IDs cross the form boundary. */

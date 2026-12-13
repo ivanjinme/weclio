@@ -237,6 +237,17 @@ for (const stop of ["bot.stop", "shutdown"] as const)
     await sleep(10); assert.equal(h.calls.length, count);
   });
 
+test("expired session grants and malformed permission callbacks never flush debounced messages", async t => {
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 5000 });
+  await h.message("queued");
+  for (const data of ["p:deadbeef:s", "p:bad", "p:deadbeef:1000", "p:"]) {
+    await h.callback(data, 1);
+    assert.equal(h.launches(), 0);
+  }
+  assert.equal(h.calls.filter(c => c.method === "answerCallbackQuery").length, 4);
+  h.ui.abortPendingOperations();
+});
+
 test("approval callback invokes manager.approve synchronously once routed and never after abortPendingOperations", async t => {
   const sendProbe = (h: ReturnType<typeof mockTelegram>, onRead?: (count: number) => void) => {
     let reads = 0;

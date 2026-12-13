@@ -20,17 +20,17 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
   claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
     runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
-    approvalMode: config.claudeApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+    approvalMode: config.claudeApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
   codex: (config, runtimeRouting, env) => new CodexAppServerClient({
     runtimeRouting, env,
     binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
-    approvalMode: config.codexApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+    approvalMode: config.codexApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
   pi: (config, runtimeRouting, env) => new PiRpcClient({
     runtimeRouting, env,
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
-    approvalMode: config.piApprovalMode, permissionPolicy: config.permissionPolicy, startupTimeoutMs: config.startupTimeoutMs,
+    approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
 };
 

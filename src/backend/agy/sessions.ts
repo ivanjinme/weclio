@@ -1,6 +1,5 @@
 import { BackendRpcError, type AgentBackend, type BackendNotice, type PermissionRequest,
   type PermissionOutcome, type RpcId, type SessionUpdate } from "../types.js";
-import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_LIMIT } from "../permission-policy.js";
 import { DenyCircuitBreaker } from "../rpc-channel.js";
 import { BackgroundTasks } from "./background-tasks.js";
 import { executorFailure, isRelayedToolUpdate } from "./quirks.js";
@@ -12,14 +11,12 @@ interface Turn {
   denies: DenyCircuitBreaker; abort?: () => void;
 }
 type Prompt = AgentBackend["prompt"];
-type Review = NonNullable<AgentBackend["reviewPermission"]>;
 
 /** State is transport-local: provider changes and isolated clients may reuse session and RPC ids. */
 export class AgySessions {
   readonly tasks = new Map<string, BackgroundTasks>();
   readonly turns = new Map<string, Turn>();
-  private grants = new Map<string, Set<string>>();
-  private pending = new Map<RpcId, { id: string; request?: PermissionRequest; key?: string; turn?: Turn }>();
+  private pending = new Map<RpcId, { id: string; request?: PermissionRequest; automatic?: boolean; turn?: Turn }>();
   constructor(private backend: AgentBackend, private notice: BackendNotice, private config: RecoveryOptions = {}, private cancelWire = (id: string) => backend.cancel(id)) {}
   hasBackgroundWork = (id: string, persistent = false) => {
     const t = this.tasks.get(id);
@@ -28,14 +25,17 @@ export class AgySessions {
   clear(id?: string) {
     if (id === undefined) {
       for (const turn of this.turns.values()) turn.recovery?.stop();
-      this.turns.clear(); this.tasks.clear(); this.pending.clear(); this.grants.clear();
+      this.turns.clear(); this.tasks.clear(); this.pending.clear();
     } else {
       this.turns.get(id)?.recovery?.stop();
-      this.turns.delete(id); this.tasks.delete(id); this.grants.delete(id);
+      this.turns.delete(id); this.tasks.delete(id);
       for (const [rpc, item] of this.pending) if (item.id === id) this.pending.delete(rpc);
     }
   }
-  modeChanged(id: string) { this.grants.delete(id); this.turns.get(id)?.denies.reset(); }
+  modeChanged(id: string) {
+    this.turns.get(id)?.denies.reset();
+    for (const item of this.pending.values()) if (item.id === id) item.turn = undefined;
+  }
   update(id: string, update: SessionUpdate) {
     if (isRelayedToolUpdate(update)) return false;
     const turn = this.turns.get(id);
@@ -61,36 +61,21 @@ export class AgySessions {
     if (p) this.turns.get(p.id)?.recovery?.touch();
     return p;
   }
-  reviewPermission: Review = (req, context) => {
-    const id = req.sessionId, turn = this.turns.get(id);
-    const rule = classifyAcpPermissionToolCall(req.toolCall);
-    const raw = req.toolCall.rawInput as Record<string, unknown> | undefined;
-    const capture = rule.reason === "brain_knowledge_capture";
-    if (context.plan && (capture || raw?.ServerName === "wanda-brain" && raw.ToolName === "knowledge_capture")) return { deny: true };
-    const write = rule.reason === "brain_memory_write", onceOnly = rule.sensitive || write || capture;
-    const key = !context.background && !context.plan && !onceOnly ? rule.sessionKey : undefined;
-    const allow = !rule.sensitive && (key && this.grants.get(id)?.has(key) ||
-      context.relaxed && rule.relaxedAutoApprove && (!write || context.memory) && (!capture || context.knowledge) &&
-      (!context.plan || rule.readOnlySafe));
-    this.pending.set(req.rpcId, { id, turn, request: req, key });
+  trackAcpPermission = (request: PermissionRequest, automatic: boolean) => {
+    const id = request.sessionId, turn = this.turns.get(id);
+    this.pending.set(request.rpcId, { id, turn, request, automatic });
     turn?.recovery?.touch();
-    return { allow: !!allow, onceOnly, sessionGrantKey: key };
   };
-  decision(rpc: RpcId, outcome: PermissionOutcome, sessionGrant?: boolean) {
+  decision(rpc: RpcId, outcome: PermissionOutcome) {
     const p = this.answered(rpc);
-    if (!p?.request || outcome.outcome !== "selected" || !p.turn || p.turn !== this.turns.get(p.id)) return;
-    const { id, turn, request, key } = p;
+    if (!p?.request || outcome.outcome !== "selected" || !p.turn || p.turn !== this.turns.get(p.id) || p.turn.cancelled) return;
+    const { id, turn, request } = p;
     const option = request.options.find(o => o.optionId === outcome.optionId);
-    if (option?.kind === "allow_once" || option?.kind === "allow_always") {
-      turn.denies.reset();
+    if (option?.kind === "allow_once") {
+      if (!p.automatic) turn.denies.reset();
       this.tasks.get(id)?.update(request.toolCall, turn.id);
-      if (sessionGrant && key && option.kind === "allow_once") {
-        const grants = this.grants.get(id) ?? new Set();
-        grants.add(key); this.grants.set(id, grants);
-      }
-    } else if ((option?.kind === "reject_once" || option?.kind === "reject_always") && turn.denies.deny()) {
-      turn.denies.reset(); turn.abort?.();
-      this.notice(id, "permissionCircuitBreak", { count: CONSECUTIVE_DENY_LIMIT });
+    } else if (option?.kind === "reject_once" && turn.denies.deny()) {
+      turn.abort?.();
       return () => {
         if (this.turns.get(id) === turn && !turn.cancelled)
           void this.backend.cancel(id).catch(() => this.backend.forceReset("cancel_failed")).catch(() => {});
@@ -105,8 +90,8 @@ export class AgySessions {
     const [id, , options] = args, first = send(...args);
     const turn: Turn = this.turns.get(id) ?? { id: String(first.rpcId), text: "", count: 0,
       active: new Set(), denies: new DenyCircuitBreaker() };
-    turn.abort = options?.onPermissionAbort;
-    turn.denies.reset();
+    turn.abort = options?.onPermissionAbort ?? turn.abort;
+    if (turn.count) this.modeChanged(id);
     const tasks = this.tasks.get(id) ?? new BackgroundTasks();
     if (!turn.count++) { this.turns.set(id, turn); this.tasks.set(id, tasks); tasks.startTurn(turn.id); }
     else turn.recovery?.stop();

@@ -59,7 +59,10 @@ async function work(threadId, turnId, text) {
   if (text === "malformed") { process.stdout.write("{bad}\n"); return; }
   if (text === "partial") { process.stdout.write('{"id":'); process.exit(1); }
   if (text === "wait-permission") { await command("cat .env"); return; }
-  if (text === "deny") { for (let i = 0; i < 3; i++) await command("cat .env"); return; }
+  if (text.endsWith("deny")) {
+    for (let i = 0; i < 3; i++) { await command("pwd"); await command("cat .env"); }
+    return;
+  }
   if (text === "control") {
     item("commandExecution", { command: "cat .env PRIVATE_COMMAND" });
     event("item/completed", { ...common, item: { id: itemId, type: "commandExecution", status: "completed", aggregatedOutput: "PRIVATE_RESULT" } });

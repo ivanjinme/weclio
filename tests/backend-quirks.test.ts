@@ -25,7 +25,7 @@ test("PiRpcClient env contract: ignores ambient process.env policy/approvalMode,
     if (prevInternalMode === undefined) delete process.env.WANDA_PI_APPROVAL_MODE; else process.env.WANDA_PI_APPROVAL_MODE = prevInternalMode;
   });
 
-  const launchEnv = async (opts: { runtimeRouting?: { kind: "unresolved" }; permissionPolicy?: "relaxed" | "strict"; approvalMode?: string; env?: NodeJS.ProcessEnv }) => {
+  const launchEnv = async (opts: { runtimeRouting?: { kind: "unresolved" }; approvalMode?: string; env?: NodeJS.ProcessEnv }) => {
     const root = temp(t);
     const cwd = resolve(root, "work");
     mkdirSync(cwd);
@@ -48,29 +48,33 @@ test("PiRpcClient env contract: ignores ambient process.env policy/approvalMode,
 
   // 1. No options.env and no explicit options: must NOT inherit ambient strict/plan or WANDA_PI_* vars.
   const ambientOnly = await launchEnv({});
-  assert.equal(ambientOnly.WANDA_PI_PERMISSION_POLICY, "relaxed");
+  assert.equal(ambientOnly.WANDA_PI_PERMISSION_POLICY, undefined);
+  assert.equal(ambientOnly.PERMISSION_POLICY, undefined);
   assert.equal(ambientOnly.WANDA_PI_APPROVAL_MODE, "default");
 
   // 2. Explicit options.env takes effect.
   const explicitEnv = await launchEnv({
     env: { ...process.env, PERMISSION_POLICY: "strict", PI_APPROVAL_MODE: "plan" },
   });
-  assert.equal(explicitEnv.WANDA_PI_PERMISSION_POLICY, "strict");
+  assert.equal(explicitEnv.WANDA_PI_PERMISSION_POLICY, undefined);
+  assert.equal(explicitEnv.PERMISSION_POLICY, undefined);
   assert.equal(explicitEnv.WANDA_PI_APPROVAL_MODE, "plan");
 
   // 3. Explicit constructor options override options.env.
   const explicitOverride = await launchEnv({
-    permissionPolicy: "relaxed",
+
     approvalMode: "auto",
     env: { ...process.env, PERMISSION_POLICY: "strict", PI_APPROVAL_MODE: "plan" },
   });
-  assert.equal(explicitOverride.WANDA_PI_PERMISSION_POLICY, "relaxed");
+  assert.equal(explicitOverride.WANDA_PI_PERMISSION_POLICY, undefined);
+  assert.equal(explicitOverride.PERMISSION_POLICY, undefined);
   assert.equal(explicitOverride.WANDA_PI_APPROVAL_MODE, "auto");
 
   const routed = await launchEnv({ runtimeRouting: { kind: "unresolved" },
     env: { PERMISSION_POLICY: "strict", PI_APPROVAL_MODE: "plan", WANDA_PI_BRAIN_MCP: "old", WANDA_PI_ISOLATED: "1",
       WANDA_RUNTIME_ROUTE: "stale", WANDA_PROFILE: "old", ACP_PROXY_SOURCE: "old", STATE_FILE: "old" } });
-  assert.equal(routed.WANDA_PI_PERMISSION_POLICY, "strict");
+  assert.equal(routed.WANDA_PI_PERMISSION_POLICY, undefined);
+  assert.equal(routed.PERMISSION_POLICY, undefined);
   assert.equal(routed.WANDA_PI_APPROVAL_MODE, "plan");
   assert.equal(routed.WANDA_RUNTIME_ROUTE, '{"v":1,"kind":"unresolved"}');
   for (const key of ["WANDA_PI_BRAIN_MCP", "WANDA_PI_ISOLATED", "WANDA_PROFILE", "PERMISSION_POLICY", "PI_APPROVAL_MODE", "ACP_PROXY_SOURCE", "STATE_FILE"])

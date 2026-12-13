@@ -118,11 +118,9 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       await ack(result === "expired" ? ct(ctx, "questionExpired") : result === "invalid" ? ct(ctx, "questionInvalid") :
         result === "updated" ? ct(ctx, "selectionUpdated") : ct(ctx, "submitted")); return;
     }
-    const permission = /^p:([a-f0-9]{8}):(s|\d{1,3})$/.exec(data);
-    if (permission) {
-      const ok = permission[2] === "s"
-        ? await manager.approveSession(chatKey, permission[1]!)
-        : await manager.approve(chatKey, permission[1]!, Number(permission[2]));
+    if (data.startsWith("p:")) {
+      const permission = /^p:([a-f0-9]{8}):(\d{1,3})$/.exec(data);
+      const ok = permission && await manager.approve(chatKey, permission[1]!, Number(permission[2]));
       await ack(ok ? ct(ctx, "approvalSubmitted") : ct(ctx, "approvalExpired")); return;
     }
     await flushInbound(chatKey);

@@ -58,7 +58,7 @@ function reply(req) {
   }
   if (req.type === "clear_queue") return response(req, { steering: [], followUp: [] });
   if (req.type === "abort") {
-    response(req); if (active) settled(true); return;
+    pendingUi.clear(); response(req); if (active) settled(true); return;
   }
   if (req.type === "extension_ui_response") {
     pendingUi.delete(req.id); if (!pendingUi.size) { delta("dialogs cancelled"); settled(); } return;
@@ -80,6 +80,13 @@ function reply(req) {
   active = true;
   response(req, { disposition: "started" });
   if (file) appendFileSync(file, JSON.stringify({ type: "message", message: { role: "user", content: text } }) + "\n");
+  if (text.endsWith("denies")) {
+    // Keep working after the third denial until a real abort arrives.
+    pendingUi.add("hold-open");
+    for (let i = 0; i < 4; i++) output({ type: "extension_ui_request", id: randomUUID(), method: "select",
+      title: '[WANDA_APPROVAL] {"toolName":"bash","summary":{"command":"sudo ls"}}', options: ["allow_once", "deny"] });
+    return;
+  }
   if (text.startsWith("dialogs:")) {
     const frames = JSON.parse(text.slice("dialogs:".length));
     for (const frame of frames) pendingUi.add(frame.id);

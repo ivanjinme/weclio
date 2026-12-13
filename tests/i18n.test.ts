@@ -187,6 +187,7 @@ test("same chat switches all commands, approval callbacks and forms from English
     await h.message("/resume 1"); assert.ok(lastText(h).startsWith(text(locale, "resumed")));
     await h.message("/unknown"); assert.equal(lastText(h), text(locale, "unknownCommand"));
     await h.media({ sticker: { file_id: "unused" } }); assert.equal(lastText(h), text(locale, "unsupportedMessage"));
+    await h.message("/mode default");
     await h.message("permission"); await until(() => latestApproval(h)?.messageId && !latestApproval(h)?.status);
     const approval = latestApproval(h)!;
     await h.callback("p:" + approval.token + ":0", approval.messageId!);

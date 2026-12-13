@@ -9,7 +9,7 @@ import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.
 import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
 import type { RecoveryOptions } from "../src/backend/agy/recovery.js";
 import type { JsonRpcMessage } from "../src/backend/types.js";
-import type { PermissionPolicy } from "../src/backend/permission-policy.js";
+
 export const fixture = fileURLToPath(new URL("./fixture-acp.mjs", import.meta.url));
 export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 export async function until(predicate: () => unknown, timeout = 4000): Promise<void> {
@@ -35,7 +35,7 @@ export function temp(t: TestContext): string {
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
-export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; permissionPolicy?: PermissionPolicy; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const root = mkdtempSync(resolve("tests", ".tmp-")), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
   trackTempDir(root);
   mkdirSync(other, { recursive: true });
@@ -56,7 +56,7 @@ export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; 
   const store = new StateStore(stateFile);
   // fixture-acp.mjs relies on exact magic words such as "hold", "silent-hold" and "permission".
   const config = { geminiFallbackApiKey: options.geminiFallbackApiKey, knowledgeRoot, knowledgeSkills: options.knowledgeSkills, historyArchiveEnabled: options.historyArchiveEnabled, mcpEnabled: options.mcpEnabled, contextWarnPercent: options.contextWarnPercent, sessionInstructions: options.sessionInstructions ?? false, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: options.cancelTimeoutMs ?? 5000, quietNoticeMs: options.quietNoticeMs ?? 0,
-    permissionPolicy: options.permissionPolicy,
+
     stallRecoveryEnabled: options.stallRecoveryEnabled, stallTimeoutMs: options.stallTimeoutMs,
     stallMaxRetries: options.stallMaxRetries, stallBackoffBaseMs: options.stallBackoffBaseMs, asyncOutput: options.asyncOutput };
   const manager = new SessionManager(client, store, config);

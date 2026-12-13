@@ -1,5 +1,5 @@
 import { isValidTimeZone, slotKeyAt } from "../bridge/cron/expr.js";
-import { ScheduleError } from "../bridge/cron/definition.js";
+import { isFullCronMode, ScheduleError } from "../bridge/cron/definition.js";
 import { InlineKeyboard, type Context } from "grammy";
 import type { CronScheduler, CronDelivery } from "../bridge/cron/scheduler.js";
 import { redactDiagnostics } from "../core/diagnostics.js";
@@ -30,7 +30,8 @@ const runStatus = { ok: "cronOk", error: "cronFailed", timeout: "cronTimedOut", 
 type Job = ReturnType<CronScheduler["listJobs"]>["jobs"][number];
 type Action =
   | { kind: "show"; id: string }
-  | { kind: "approve" | "run" | "off" | "cancel"; id: string; expected: string }
+  | { kind: "approve"; id: string; expected: string; full: boolean }
+  | { kind: "run" | "off" | "cancel"; id: string; expected: string }
   | { kind: "picker" | "back" | "reset" }
   | { kind: "choose" | "save"; model: string; effort?: string };
 
@@ -58,6 +59,7 @@ function jobDetails(job: Job, tr: Translate): CardBlock[] {
     tr("cronExecution", { target: job.threadId ? tr("cronTopic", { id: job.threadId }) : tr("cronMain"),
       chat: redactDiagnostics(String(job.chatId)), mode: redactDiagnostics(job.mode), timeout: job.timeoutSeconds, cwd: redactDiagnostics(job.cwd) }),
   ];
+  if (!job.approved && isFullCronMode(job.mode)) blocks.push("⚠️ " + tr("cronFullApprovalHint"));
   if (job.preflight) {
     const { command, args = [], timeoutSeconds, noAgent } = job.preflight;
     const sensitive = /--?\S*(token|password|secret|key|auth|cookie)/i;
@@ -79,6 +81,7 @@ function jobDetails(job: Job, tr: Translate): CardBlock[] {
   }
   return blocks;
 }
+
 
 export function createCronUi(host: TelegramUiHost, getScheduler: () => CronScheduler | undefined) {
   const cards = new CardActionStore<BoundCardAction & Action>(512, MENU_TTL);
@@ -133,6 +136,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     try {
       checkAbort(signal);
       return await action(scheduler, key, (name, values) => host.ct(ctx, name, values), signal);
+
     } catch (error) {
       if (signal.aborted) return;
       if (!(error instanceof ScheduleError)) host.deliveryError(error);
@@ -184,7 +188,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       if (!job) return display(tr("cronMissing"));
       const expected = job.approvalKey;
       if (expected) {
-        if (!job.approved || !job.enabled) button(tr("cronApproveButton"), { kind: "approve", id, expected });
+        if (!job.approved || !job.enabled) button(tr("cronApproveButton"), { kind: "approve", id, expected, full: isFullCronMode(job.mode) });
         else if (job.running || job.queued) button(tr("cronCancelButton"), { kind: "cancel", id, expected });
         else {
           button(tr("cronRunButton"), { kind: "run", id, expected });
@@ -284,8 +288,10 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     if (!op) return ui.jobs();
     if (!id || effort || !["show", "on", "off", "run", "cancel"].includes(op)) return host.reply(ctx, tr("cronUsage"));
     if (op === "show") return ui.jobs(id);
-    if (!scheduler.listJobs().jobs.some(j => j.id === id)) return host.reply(ctx, tr("cronMissing"));
-    return host.reply(ctx, tr(control(scheduler, key, op, id), { id }));
+    const job = scheduler.listJobs().jobs.find(j => j.id === id);
+    if (!job) return host.reply(ctx, tr("cronMissing"));
+    const status = control(scheduler, key, op, id);
+    return host.reply(ctx, tr(status === "cronOn" && isFullCronMode(job.mode) ? "cronFullApproved" : status, { id }));
   })));
 
   function handleCallback(ctx: Context, data: string, key: string, ack: (text: string) => Promise<unknown>) {
@@ -300,7 +306,8 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       if (card.kind === "approve") {
         let approved = false;
         try { approved = scheduler.setEnabled(card.id, true, card.expected); } catch { /* Refuse stale or unwritable definitions. */ }
-        await ack(tr(approved ? "cronApprovalSaved" : "cronApprovalExpired", { id: redactDiagnostics(card.id) })).catch(host.deliveryError);
+        const success = card.full ? "cronFullApproved" : "cronApprovalSaved";
+        await ack(tr(approved ? success : "cronApprovalExpired", { id: redactDiagnostics(card.id) })).catch(host.deliveryError);
         await clearCardButtons(host, key, card.messageId);
         return;
       }
@@ -323,6 +330,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         }
       }
     });
+
   }
   return { registerCommand, handleCallback, deliverScheduledResult, prune: () => cards.prune(), clearChat,
     abortPending: () => clearChat(), dispose: () => clearChat() };

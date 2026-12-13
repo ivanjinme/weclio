@@ -79,7 +79,7 @@ if (mode.startsWith("usage-")) {
     { id: "mode", category: "mode", name: "Mode", type: "select", currentValue: state.mode,
       options: ["default", "accept-edits", "auto", "plan"].map(value => ({ value, name: value })) },
   ];
-  const fresh = cwd => ({ cwd, model: "neon", effort: "high", mode: "default" });
+  const fresh = cwd => ({ cwd, model: "neon", effort: "high", mode: mode.startsWith("legacy-mode") ? "accept-edits" : "default" });
   const stop = sessionId => {
     const turn = turns.get(sessionId);
     if (!turn || turn.ignoreCancel) return;
@@ -158,7 +158,7 @@ if (mode.startsWith("usage-")) {
       }
       if (params.configId === "model") { state.model = params.value; state.effort = "high"; }
       if (params.configId === "thought_level") state.effort = params.value;
-      if (params.configId === "mode") state.mode = params.value;
+      if (params.configId === "mode" && mode !== "legacy-mode-ignore") state.mode = params.value;
       if (mode === "async-history") update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "PREFERENCE_REPLAY_MUST_NOT_SEND" } });
       update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: config(state) });
       response(id, { configOptions: config(state) });
@@ -237,7 +237,7 @@ if (mode.startsWith("usage-")) {
         permissions.set(permissionId, { sessionId: params.sessionId });
         send({ id: permissionId, method: "session/request_permission", params: {
           sessionId: params.sessionId, toolCall: { title: "Run command", rawInput: mode === "native-permission" ? {
-            CommandLine: "echo native --token SHOULD_NOT_APPEAR", Path: "/workspace/native.txt",
+            CommandLine: "rm -rf /tmp/fixture --token SHOULD_NOT_APPEAR", Path: "/workspace/native.txt",
             Cmd: "pwd", FILE_PATH: "/workspace/file.py", FilePath: "/workspace/other.txt", CWD: "/workspace",
             URL: "https://example.invalid/private?token=SHOULD_NOT_APPEAR",
             Token: "SHOULD_NOT_APPEAR", Nested: { command: "SHOULD_NOT_APPEAR" }, command: "echo " + "x".repeat(600),

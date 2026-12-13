@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import {
   type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
-import { type PermissionPolicy } from "../../backend/permission-policy.js";
+import { classifyAcpPermissionToolCall, isApprovalMode, type BrainToolName } from "../../backend/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
 import { redact } from "../../logger.js";
 import { containsHighRiskSecret } from "../knowledge/capture.js";
@@ -14,36 +13,33 @@ import type { Watch } from "./watch.js";
 import type { IsolatedRun } from "./isolated-runner.js";
 
 const BRAIN_MCP_SERVER_NAME = "wanda-brain";
-const BRAIN_READ_ONLY_TOOLS = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links" | "knowledge_health" | undefined {
-  const { name, kind, title, rawInput, args } = toolCall as Record<string, unknown>;
-  if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return undefined;
-  const { ServerName, ToolName, Arguments } = rawInput;
-  if (ServerName !== BRAIN_MCP_SERVER_NAME || typeof ToolName !== "string" || !BRAIN_READ_ONLY_TOOLS.has(ToolName)) return undefined;
-  if (title !== `MCP Tool ${ToolName}`) return undefined;
-  if (Arguments !== undefined && !isRecord(Arguments)) return undefined;
-  if (args !== undefined) {
-    if (!isRecord(args) || args.ServerName !== BRAIN_MCP_SERVER_NAME || args.ToolName !== ToolName) return undefined;
-    if (args.Arguments !== undefined && !isRecord(args.Arguments)) return undefined;
-    if (!isDeepStrictEqual(args.Arguments, Arguments)) return undefined;
-  }
-  return ToolName as "memory_read" | "session_search" | "knowledge_search" | "knowledge_overview" | "knowledge_links" | "knowledge_health";
+function brainToolAllowed(tool: BrainToolName, cfg: InteractionHost["config"]) {
+  return cfg.mcpEnabled !== false && (tool !== "session_search" || cfg.historyArchiveEnabled !== false) &&
+    (!tool.startsWith("knowledge_") || !!cfg.knowledgeRoot);
+}
+
+/** Preserve wire indices; even a hidden option can make an id ambiguous. */
+export function singleCardOptions(req: PermissionRequest) {
+  const counts = new Map<string, number>();
+  for (const o of req.options) counts.set(o.optionId, (counts.get(o.optionId) ?? 0) + 1);
+  return req.options.flatMap((option, index) =>
+    (option.kind === "allow_once" || option.kind === "reject_once") && option.optionId.trim() && counts.get(option.optionId) === 1
+      ? [{ option, index }] : []);
 }
 
 export interface PendingApproval {
   token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
-  text: string; status?: CardStatus; bgTaskId?: string; onceOnly?: boolean; sessionGrantKey?: string;
-  sessionEpoch?: number; turnId?: string; inputRevision?: number;
+  text: string; status?: CardStatus; bgTaskId?: string;
+  sessionEpoch?: number; modeRevision?: number; turnId?: string; inputRevision?: number;
 }
 
 export interface InteractionHost {
   client(): AgentBackend;
-  permissionPolicy(): PermissionPolicy;
   readonly config: { mcpEnabled?: boolean; historyArchiveEnabled?: boolean; knowledgeRoot?: string };
   runtime(chatKey: string): Runtime;
   findSession(sessionId: string): [string, Runtime] | undefined;
@@ -181,65 +177,51 @@ export class InteractionCoordinator {
     const allowOnce = req.options.filter(o => o.kind === "allow_once");
     if (allowOnce.length !== 1) return undefined;
     const candidate = allowOnce[0]!;
-    return req.options.filter(o => o.optionId === candidate.optionId).length === 1 ? candidate : undefined;
-  }
-
-  private autoApproveReadOnlyBrainOption(req: PermissionRequest): PermissionRequest["options"][number] | undefined {
-    const cfg = this.host.config;
-    if (cfg.mcpEnabled === false) return undefined;
-    const toolName = matchReadOnlyBrainTool(req.toolCall);
-    if (!toolName) return undefined;
-    if (toolName === "session_search" && cfg.historyArchiveEnabled === false) return undefined;
-    if ((toolName === "knowledge_search" || toolName === "knowledge_overview" || toolName === "knowledge_links" || toolName === "knowledge_health") && !cfg.knowledgeRoot) return undefined;
-    return this.singleAllowOnceOption(req);
+    return candidate.optionId.trim() && req.options.filter(o => o.optionId === candidate.optionId).length === 1 ? candidate : undefined;
   }
 
   handlePermission(req: PermissionRequest, client = this.host.client()): void {
     const isolated = this.host.isolatedRun(client, req.sessionId);
     const match = this.host.isFrontendClient(client) && !isolated ? this.host.findSession(req.sessionId) : undefined;
-    if (isolated && !isolated.active) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }
+    const reply = (option?: PermissionRequest["options"][number]) => {
+      void client.respondPermission(req.rpcId, option ? { outcome: "selected", optionId: option.optionId } :
+        { outcome: "cancelled" }).catch(() => {});
+    };
+    const r = match?.[1], turn = r?.tracker.activeTurn;
+    if (isolated ? !isolated.active || !isolated.modeVerified : !turn || turn.canceling) return reply();
+    const option = this.singleAllowOnceOption(req);
+    const allowed = (plan: boolean) => {
+      const rule = classifyAcpPermissionToolCall(req.toolCall);
+      return !rule.sensitive && (plan ? rule.allowInPlan : rule.allowInDefault) &&
+        (!rule.brainTool || brainToolAllowed(rule.brainTool, this.host.config));
+    };
     if (isolated && !isolated.bgTaskId) {
-      const option = isolated.readOnly ? this.autoApproveReadOnlyBrainOption(req) : isolated.autoApprovePermissions
-        ? req.options.find(o => o.kind === "allow_once") ?? req.options.find(o => o.kind === "allow_always") : undefined;
-      void client.respondPermission(req.rpcId, option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }).catch(() => {});
-      return;
+      if (isolated.autoApprovePermissions) return reply(option ?? req.options.find(o => o.kind === "allow_always" && o.optionId.trim() &&
+        req.options.filter(other => other.optionId === o.optionId).length === 1));
+      return reply(isolated.readOnly && allowed(true) ? option : undefined);
     }
-    if ((!isolated?.bgTaskId && (!match || !match[1].tracker.activeTurn || match[1].tracker.activeTurn.canceling)) || !req.options.length) {
-      void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return;
-    }
-    const chatKey = isolated?.chatKey ?? match![0], r = match?.[1];
-    const autoApproveOption = this.autoApproveReadOnlyBrainOption(req);
-    if (autoApproveOption) {
-      if (r) { r.tracker.approvedTool(req.toolCall); this.host.watch.activity(req.sessionId, this.host.busy(r)); }
-      void client.respondPermission(req.rpcId, { outcome: "selected", optionId: autoApproveOption.optionId }).catch(() => {});
-      return;
-    }
-    const cfg = this.host.config, option = this.singleAllowOnceOption(req);
-    const mode = isolated?.bgTaskId ? isolated.approvalMode : r?.session?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode;
-    const policy = client.reviewPermission?.(req, {
-      plan: mode === "plan", background: !!isolated?.bgTaskId,
-      relaxed: this.host.permissionPolicy() === "relaxed",
-      memory: cfg.mcpEnabled !== false, knowledge: cfg.mcpEnabled !== false && !!cfg.knowledgeRoot,
-    });
-    if (policy?.deny) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }
-    if (policy?.allow && option) {
-      if (r) r.tracker.approvedTool(req.toolCall);
-      void client.respondPermission(req.rpcId, { outcome: "selected", optionId: option.optionId }).catch(() => {});
+    const chatKey = isolated?.chatKey ?? match![0];
+    const mode = isolated?.approvalMode ?? r?.session?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode ?? "default";
+    if (!isApprovalMode(mode)) return reply();
+    if (client.trackAcpPermission && option && (mode === "auto" || allowed(mode === "plan"))) {
+      client.trackAcpPermission(req, true);
+      r?.tracker.approvedTool(req.toolCall);
+      reply(option);
       if (r) this.host.watch.activity(req.sessionId, this.host.busy(r));
       return;
     }
-    const onceOnly = policy?.onceOnly, sessionGrantKey = option && policy?.sessionGrantKey;
+    if (mode === "plan" || !singleCardOptions(req).length) return reply();
     if (isolated?.bgTaskId) {
       const pending = [...this.approvals.values()].filter(a => a.bgTaskId === isolated.bgTaskId);
       if (pending.some(a => a.request.rpcId === req.rpcId)) return;
       if (pending.length >= 64) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }
     }
+    client.trackAcpPermission?.(req, false);
     let token: string;
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
     const approval: PendingApproval = {
       token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
-      onceOnly, sessionGrantKey,
-      ...(r ? { sessionEpoch: r.sessionEpoch, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
+      ...(r ? { sessionEpoch: r.sessionEpoch, modeRevision: r.modeRevision, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
       text: formatApprovalText(req.toolCall),
     };
     this.approvalOwners.set(approval, client);
@@ -252,11 +234,10 @@ export class InteractionCoordinator {
     const approval = this.approvals.get(token);
     const option = approval?.request.options[index];
     if (!approval || approval.chatId !== chatKey || !Number.isInteger(index) || !option) return false;
-    if (approval.onceOnly && option.kind === "allow_always") return false;
-    // Reject ambiguous optionIds shared across multiple options (e.g. colliding allow_once + allow_always).
-    if (approval.request.options.filter(o => o.optionId === option.optionId).length !== 1) return false;
+    if (!singleCardOptions(approval.request).some(o => o.index === index)) return false;
     const r = !approval.bgTaskId ? this.host.runtime(chatKey) : undefined;
-    if (r && approval.sessionEpoch !== undefined && approval.sessionEpoch !== r.sessionEpoch) return false;
+    if (r && (approval.sessionEpoch !== r.sessionEpoch || approval.modeRevision !== r.modeRevision ||
+        approval.turnId !== r.tracker.activeTurn?.turnId)) return false;
     // A valid foreground click is activity even if its client has retired.
     if (r) this.host.resetIdle(chatKey);
     const client = this.approvalOwners.get(approval);
@@ -266,34 +247,9 @@ export class InteractionCoordinator {
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
     if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
     approval.status = { code: "selected", value: redact(option.name).slice(0, 100) };
-    const rejected = option.kind === "reject_once" || option.kind === "reject_always";
-    if (r) {
-      if (!rejected) r.tracker.approvedTool(approval.request.toolCall);
-    }
+    if (r && option.kind === "allow_once") r.tracker.approvedTool(approval.request.toolCall);
     this.host.emit({ kind: "approval-end", chatKey, approval });
     const sent = client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
-    if (r) this.host.watch.activity(approval.sessionId, this.host.busy(r));
-    await sent;
-    return true;
-  }
-
-  async approveSession(chatKey: string, token: string): Promise<boolean> {
-    const approval = this.approvals.get(token);
-    if (!approval || approval.chatId !== chatKey || approval.bgTaskId || !approval.sessionGrantKey) return false;
-    const r = this.host.runtime(chatKey);
-    if (approval.sessionEpoch !== r.sessionEpoch) return false;
-    const option = this.singleAllowOnceOption(approval.request);
-    if (!option) return false;
-    this.host.resetIdle(chatKey);
-    const client = this.approvalOwners.get(approval);
-    if (!client || !this.host.isFrontendClient(client)) return false;
-    this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
-    r.tracker.activeTurn?.pendingApprovals.delete(token);
-    if (r.state.activeSessionId !== approval.sessionId) return false;
-    approval.status = { code: "selected", value: redact(option.name + " (session)").slice(0, 100) };
-    r.tracker.approvedTool(approval.request.toolCall);
-    this.host.emit({ kind: "approval-end", chatKey, approval });
-    const sent = client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId }, true);
     if (r) this.host.watch.activity(approval.sessionId, this.host.busy(r));
     await sent;
     return true;
@@ -318,7 +274,6 @@ function formatApprovalText(toolCall: PermissionRequest["toolCall"]): string {
   const allowedSummaryKeys = isPiCapture
     ? ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "mode", "title", "contentlength"]
     : ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
-  if (toolCall.title === "Claude: WebSearch") allowedSummaryKeys.push("query");
   let summary = input && typeof input === "object" ? Object.entries(input)
     .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
     .map(([key, value]) => key + ": " + (key.toLowerCase() === "title" && containsHighRiskSecret(String(value)) ? "[REDACTED]" : redact(String(value)))).join("\n") : "";

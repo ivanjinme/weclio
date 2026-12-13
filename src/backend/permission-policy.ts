@@ -1,17 +1,22 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
 import { isSensitivePath } from "../sensitive-paths.js";
-import { FAIL_CLOSED_CMD, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
+import { FAIL_CLOSED_CMD, MAX_SHELL_PARSE_DEPTH, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
 
-export const PERMISSION_POLICIES = ["relaxed", "strict"] as const;
-export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
+export const APPROVAL_MODES = ["default", "auto", "plan"] as const;
+export type ApprovalMode = (typeof APPROVAL_MODES)[number];
+
+export function isApprovalMode(value: unknown): value is ApprovalMode {
+  return APPROVAL_MODES.some(mode => mode === value);
+}
+
+export function migrateApprovalMode(value: unknown): { mode: ApprovalMode; deprecated: boolean } | undefined {
+  if (value === "accept-edits") return { mode: "default", deprecated: true };
+  if (isApprovalMode(value)) return { mode: value, deprecated: false };
+}
 
 export const CONSECUTIVE_DENY_LIMIT = 3;
 export const CONSECUTIVE_DENY_STOP_REASON =
   "Denied by user (3 consecutive denials in this session). Stop attempting tool calls and ask the user how to proceed.";
-
-export function isPermissionPolicy(value: unknown): value is PermissionPolicy {
-  return typeof value === "string" && PERMISSION_POLICIES.some(policy => policy === value);
-}
 
 const protectedWrites = new RegExp([
   /(?:^|\/)(?:\.agents|shared)\/(?:\.\/)*skills(?:\/|$)/,
@@ -96,7 +101,7 @@ function shellPath(cwd: string, path: string) {
   return "/" + parts.join("/");
 }
 
-function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }): boolean {
+function shellRisk(command: string, depth: number, parent?: { cwd: string; guarded: boolean }): boolean {
   // A cd in a conditional may not run. Once a protected directory is possible,
   // keep gating relative writes, without turning directory reads into writes.
   let { cwd, guarded } = parent ?? { cwd: ".", guarded: false };
@@ -114,7 +119,7 @@ function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }):
         local.guarded ||= path.includes("$") || isSensitiveWritePath(local.cwd);
       }
     });
-    if (wrapperRisk || segmentRisk(part, exec, sensitive, local, !!parent)) return true;
+    if (wrapperRisk || segmentRisk(part, exec, sensitive, local, depth)) return true;
     if (exec && (exec.cmd === "cd" || exec.cmd === "pushd")) {
       const target = exec.args.at(-1);
       if (!target || target.startsWith("-") || target.includes("$")) guarded = true;
@@ -127,7 +132,7 @@ function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }):
   });
 }
 
-function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>, sensitive: WriteCheck, directory: { cwd: string; guarded: boolean }, nested: boolean): boolean {
+function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>, sensitive: WriteCheck, directory: { cwd: string; guarded: boolean }, depth: number): boolean {
   for (const word of [...part.words, ...part.inputRedirects, ...part.outputRedirects]) {
     const path = word.replace(/[,;:]+$/, "");
     const eq = path.indexOf("=");
@@ -149,19 +154,19 @@ function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>,
   if (cmd === "xargs") return !/^(?:-0 )?(?:echo|wc(?: -l)?)$/.test(args.join(" "));
   if (shells.has(cmd)) {
     if (part.pipedIn) return true;
-    // Codex commonly wraps a simple command in /bin/zsh -lc. Never descend past one script.
+    // Codex commonly wraps a simple command in /bin/zsh -lc. Bound recursion even for wrappers.
     const flag = args.findIndex(a => /^-[a-z]*c[a-z]*$/i.test(a));
     if (flag < 0) return false;
     const script = args[flag + 1];
-    return nested || !script?.trim() || shellRisk(script, directory);
+    return depth >= MAX_SHELL_PARSE_DEPTH || !script?.trim() || shellRisk(script, depth + 1, directory);
   }
   if (["cp", "ln", "install"].includes(cmd)) return protectedDestination(args, true, sensitive);
   const inPlace = ["sed", "perl"].includes(cmd) && args.some(a => /^-(?:[a-z]*i|-in-place)/i.test(a));
   return (inPlace || mutators.has(cmd)) && protectedDestination(args, false, sensitive);
 }
 
-export function isSensitiveCommand(value?: string): boolean {
-  return !value?.trim() || shellRisk(value);
+export function isSensitiveCommand(value?: string, depth = 0): boolean {
+  return depth > MAX_SHELL_PARSE_DEPTH || !value?.trim() || shellRisk(value, depth);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -177,44 +182,38 @@ const WRITE_TOOL_NAMES = new Set([
   "multi_replace_file_content", "move_file", "rename_file", "create_file", "patch_file",
 ]);
 const DELETE_TOOL_NAMES = new Set(["delete_file", "remove_file", "rm_file", "unlink_file"]);
-const READ_TOOL_NAMES = new Set([
-  "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir",
-  "find_by_name", "grep_search", "search_web", "read", "grep", "find", "ls",
-  "read_resource", "list_resources",
-]);
+const FILE_READ_TOOL_NAMES = new Set(["read_file", "view_file", "view_file_outline", "view_code_item", "read"]);
+const READ_TOOL_NAMES = new Set(["list_dir", "find_by_name", "grep_search", "search_web", "grep", "find", "ls",
+  "read_resource", "list_resources"]);
 
+const brainReads = ["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"] as const;
+export type BrainToolName = typeof brainReads[number] | "memory_write" | "knowledge_capture";
 export interface ToolPermissionClassification {
   sensitive: boolean;
-  relaxedAutoApprove: boolean;
-  readOnlySafe: boolean;
-  sessionKey?: string;
+  allowInDefault: boolean;
+  allowInPlan: boolean;
+  brainTool?: BrainToolName;
   reason: string;
 }
 const gate = (reason: string): ToolPermissionClassification =>
-  ({ sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason });
-const ordinary = (reason: string, sessionKey?: string): ToolPermissionClassification =>
-  ({ sensitive: false, relaxedAutoApprove: true, readOnlySafe: reason === "ordinary_read", reason, sessionKey });
-const brainReads = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
+  ({ sensitive: true, allowInDefault: false, allowInPlan: false, reason });
+const ordinary = (reason: string, allowInPlan = false): ToolPermissionClassification =>
+  ({ sensitive: false, allowInDefault: true, allowInPlan, reason });
 const mcpShaped = (value: unknown) => isRecord(value) && ("ServerName" in value || "ToolName" in value);
 const identifier = (v: unknown): v is string => typeof v === "string" && !!v && v.trim() === v;
 
 function classifyMcp(call: Record<string, unknown>): ToolPermissionClassification {
-  const { name, kind, title, rawInput, args } = call;
-  if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return gate("malformed_mcp");
+  const { name, rawInput, args } = call;
+  if (name !== "call_mcp_tool" || !isRecord(rawInput)) return gate("malformed_mcp");
   const { ServerName: server, ToolName: tool, Arguments: input } = rawInput;
   if (!identifier(server) || !identifier(tool) || (input !== undefined && !isRecord(input))) return gate("malformed_mcp");
-  if (title !== "MCP Tool " + tool) return gate("mismatched_mcp_title");
-  if (args !== undefined) {
-    // Both representations come from JSON. Even ambiguous key ordering can safely prompt.
-    try {
-      if (!isRecord(args) || args.ServerName !== server || args.ToolName !== tool ||
-          JSON.stringify(args.Arguments) !== JSON.stringify(input)) return gate("mismatched_mcp_args");
-    } catch { return gate("mismatched_mcp_args"); }
-  }
-  if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool", "mcp:" + server + ":" + tool);
+  if (args !== undefined && (!isRecord(args) || args.ServerName !== server || args.ToolName !== tool ||
+      args.Arguments !== undefined && !isRecord(args.Arguments))) return gate("mismatched_mcp_args");
+  if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool");
   if (server !== "wanda-brain") return gate("spoofed_brain_server");
-  if (brainReads.has(tool)) return { ...gate("brain_read_gated"), sensitive: false };
-  if (tool === "memory_write" || tool === "knowledge_capture") return ordinary("brain_" + tool);
+  const read = brainReads.find(name => name === tool);
+  if (read) return { ...ordinary("brain_read", true), brainTool: read };
+  if (tool === "memory_write" || tool === "knowledge_capture") return { ...ordinary("brain_write"), brainTool: tool };
   return gate("unknown_brain_tool");
 }
 
@@ -243,14 +242,15 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   }
   const write = ["edit", "move"].includes(kind) || matches(WRITE_TOOL_NAMES);
   const shell = kind === "execute" || matches(SHELL_TOOL_NAMES) || commands.length > 0;
-  if (shell && (!commands.length || commands.some(isSensitiveCommand))) return gate("sensitive_command");
+  if (shell && (!commands.length || commands.some(command => isSensitiveCommand(command)))) return gate("sensitive_command");
   if (write && (!paths.length || paths.some(isSensitiveWritePath))) return gate("sensitive_write");
   if (paths.some(isSensitiveReadPath)) return gate("sensitive_read");
-  if (shell) return ordinary("ordinary_command", "tool:" + (label || "execute"));
-  if (write) return ordinary("ordinary_write", "tool:" + (label || "edit"));
-  if (["read", "read_file", "view_file"].includes(label) && !paths.length) return gate("sensitive_read");
-  if (["read", "search", "fetch", "think"].includes(kind) || matches(READ_TOOL_NAMES))
-    return ordinary("ordinary_read", "tool:" + (label || "read"));
+  if (shell) return ordinary("ordinary_command");
+  if (write) return ordinary("ordinary_write");
+  const fileRead = matches(FILE_READ_TOOL_NAMES);
+  if (fileRead && !paths.length) return gate("missing_read_path");
+  if (fileRead || ["read", "search", "fetch", "think"].includes(kind) || matches(READ_TOOL_NAMES))
+    return ordinary("ordinary_read", true);
   if (paths.some(isSensitiveWritePath)) return gate("sensitive_path_other");
-  return label ? ordinary("other_tool", "tool:" + label.slice(0, 120)) : gate("unknown_unnamed");
+  return label ? ordinary("other_tool") : gate("unknown_unnamed");
 }

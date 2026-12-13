@@ -60,7 +60,7 @@ test("MCP decoding is read-only, supports args, and never repairs malformed perm
   const before = classifyAcpPermissionToolCall(permission);
   unwrapMcpTool(permission);
   assert.deepEqual(classifyAcpPermissionToolCall(permission), before);
-  assert.equal(before.relaxedAutoApprove, false);
+  assert.equal(before.allowInDefault, false);
 });
 test("TurnTracker counts wrapped Paseo agents once and preserves specific titles across partial updates", () => {
   const tracker = new TurnTracker(() => {}, () => {}), turn = tracker.register("s", 1);

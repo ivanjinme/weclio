@@ -1,4 +1,5 @@
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
+import { CONSECUTIVE_DENY_LIMIT, migrateApprovalMode, type ApprovalMode } from "../../backend/permission-policy.js";
+import { configuredApprovalMode, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import { randomBytes } from "node:crypto";
 import {
   BackendRpcError, capabilitiesFor, sessionSchema,
@@ -15,7 +16,7 @@ import { extractOutboundFiles } from "../outbound-files.js";
 import type { ChatState, FrontendProvider } from "../state-store.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
 import { MAX_TURN_TEXT_CHARS, turnText } from "./turn-tracker.js";
-type ExecutionMode = "full" | "auto" | "accept-edits" | "default" | "plan";
+type ExecutionMode = ApprovalMode | "full";
 class OptionError extends Error {
   constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable") { super(kind); }
 }
@@ -28,8 +29,7 @@ export interface IsolatedTaskOptions {
   preflightContext?: string;
 }
 
-type SessionRequest = Omit<IsolatedTaskOptions, "mode"> & { mode?: ExecutionMode };
-type ModelProbe = Pick<SessionRequest, "cwd" | "chatKey" | "signal" | "timeoutSeconds" | "cronModel" | "mode"> & {
+type ModelProbe = Pick<IsolatedTaskOptions, "cwd" | "chatKey" | "signal" | "timeoutSeconds" | "cronModel" | "mode"> & {
   inspect: (options: AcpConfigOption[], sessionId: string, provider?: string) => void;
 };
 
@@ -42,7 +42,7 @@ export interface IsolatedTaskResult {
 
 export interface IsolatedRun {
   active: boolean; client: AgentBackend; sessionId?: string; chatKey?: string; bgTaskId?: string;
-  readOnly?: boolean; approvalMode?: string;
+  readOnly: boolean; approvalMode: ApprovalMode; modeVerified: boolean;
   guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean;
   text: string; maxOutputChars: number; textTruncated: boolean;
   abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void;
@@ -81,6 +81,7 @@ export interface IsolatedRunnerHost {
     geminiFallbackModel?: string;
     geminiFallbackEffort?: string;
     bgTimeoutSeconds?: number;
+    claudeApprovalMode?: ApprovalMode; codexApprovalMode?: ApprovalMode; piApprovalMode?: ApprovalMode;
     channel?: string;
     channelInstructions?: ChannelInstructions;
   };
@@ -149,9 +150,10 @@ export class IsolatedRunner {
     // Reserve capacity before the first await (including session/new).
     this.sideRuns.set(id, run);
     const liveMode = r.session?.options.find(o => o.id === "mode")?.currentValue;
-    const inherited = liveMode ?? state.preferredMode;
-    const mode = kind === "btw" ? "plan" : !inherited ? undefined :
-      ["auto", "accept-edits", "default", "plan"].includes(inherited) ? inherited as ExecutionMode : "plan";
+    const backend = this.host.client().capabilities.kind;
+    const inherited = liveMode ?? state.preferredMode ?? configuredApprovalMode(cfg, backend);
+    const mode = kind === "btw" || backend !== this.host.subscriptionClient.capabilities.kind
+      ? "plan" : migrateApprovalMode(inherited)?.mode ?? "plan";
     const sideSessionId = this.host.ownsSession(r) ? state.activeSessionId : undefined;
     const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn) : undefined;
     const sideContext = kind === "btw" && (sideSessionId || activeAssistantText)
@@ -208,7 +210,7 @@ export class IsolatedRunner {
     return this.runEphemeralSession({ ...options, timeoutSeconds: 10, mode: "plan" });
   }
 
-  private runEphemeralSession(options: SessionRequest | ModelProbe,
+  private runEphemeralSession(options: IsolatedTaskOptions | ModelProbe,
     side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo; context?: string }): Promise<IsolatedTaskResult> {
     if (this.host.isStopping() || options.signal?.aborted)
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
@@ -222,9 +224,10 @@ export class IsolatedRunner {
     const model = options.cronModel || (probing ? undefined : mainModel);
     const effort = probing ? undefined : options.cronEffort || mainEffort;
     const guarded = !side && caps.approval === "guarded";
-    const approvedFull = !probing && !side && options.mode === "full" && (!guarded || options.approvedFull === true);
-    const approvalMode = approvedFull ? "auto" : guarded ? "plan" : options.mode;
-    const autoApprovePermissions = approvedFull || (!side && caps.approval === "native_auto" && approvalMode === "auto");
+
+    const fullRequested = options.mode === "full" || options.mode === "auto";
+    const approvedFull = !probing && !side && fullRequested && (!(guarded || options.mode === "auto") || options.approvedFull === true);
+    const approvalMode = side && options.mode !== "full" ? options.mode : approvedFull ? "auto" : "plan";
     const release = this.host.retain(client);
     const started = Date.now();
     let status: IsolatedTaskResult["status"] = "ok", sessionId: string | undefined, cwd = options.cwd;
@@ -241,9 +244,10 @@ export class IsolatedRunner {
     const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
-    const run: IsolatedRun = { active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
-      readOnly: side?.kind === "btw", approvalMode, guard: new ToolLoopGuard(), hint: action => {
+    const run: IsolatedRun = { active: true, modeVerified: false, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
+      readOnly: side?.kind === "btw" || !side && approvalMode === "plan", approvalMode, guard: new ToolLoopGuard(), hint: action => {
       if (probing || !sessionId || !run.active || !caps.steer) return;
+
       try {
         if (client.steer) void client.steer(sessionId, toolLoopHint(action), rpcOptions).then(result => {
           if (result.status !== "delivered") log("tool_loop_hint_skipped");
@@ -256,8 +260,9 @@ export class IsolatedRunner {
         }).catch(() => log("tool_loop_hint_skipped"));
         else void client.prompt(sessionId, toolLoopHint(action), rpcOptions).promise.catch(() => log("tool_loop_hint_skipped"));
       } catch { log("tool_loop_hint_skipped"); }
-    }, autoApprovePermissions, text: "",
+    }, autoApprovePermissions: approvedFull, text: "",
       maxOutputChars: probing ? 0 : options.maxOutputChars ?? MAX_TURN_TEXT_CHARS, textTruncated: false, abort: (reason, kind) => abort(reason, kind) };
+
     const abort = (reason: "timeout" | "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]) => {
       if (aborted) return;
       aborted = true; status = reason;
@@ -329,14 +334,12 @@ export class IsolatedRunner {
           if (actual === desired) continue;
           if (!available) {
             if (strict) throw new OptionError(id === "model" ? "unsupported_model" : "unsupported_effort");
-            if (side?.kind === "btw" && id === "mode") throw new Error("readonly_mode_unavailable");
             continue;
           }
           configOptions = await client.setConfigOption(sessionId, id, desired, rpcOptions); check();
         }
         const final = (id: string) => configOptions.find(o => o.id === id)?.currentValue;
-        if (side?.kind === "btw" && final("mode") !== "plan") throw new Error("readonly_mode_unavailable");
-        if (side?.kind === "bg" && approvalMode === "plan" && final("mode") !== "plan") throw new Error("background_mode_unavailable");
+        if (!probing && final("mode") !== approvalMode) throw new Error("approval_mode_unavailable");
         const observed = caps.kind === "pi" ? snapshot()?.current : undefined;
         if (caps.kind === "pi" && (!probing || selected) && observed?.provider !== provider) throw new OptionError("provider_unavailable");
         if (strictModel && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
@@ -364,8 +367,14 @@ export class IsolatedRunner {
             boundedTaskReference(options.preflightContext, 64 * 1024) : "");
         check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
+        run.modeVerified = true;
         const result = await client.prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, {
-          ...rpcOptions, onPermissionAbort: () => abort("cancelled"),
+          ...rpcOptions, onPermissionAbort: () => {
+            if (!run.active || side?.kind !== "bg") return;
+            this.host.emit({ kind: "notice", chatKey: side.info.chatKey, code: "bgPermissionCircuitBreak",
+              values: { id: side.info.id, count: CONSECUTIVE_DENY_LIMIT } });
+            abort("cancelled");
+          },
         }).promise;
         check();
         if (result.stopReason === "cancelled") abort("cancelled");

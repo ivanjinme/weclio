@@ -74,11 +74,11 @@ test("permission maps correct optionId; duplicate click and wrong chat are rejec
   await until(() => !h.manager.snapshot("1").turn);
 });
 test("native agy PascalCase approval parameters are shown, redacted and limited to 500 characters", async t => {
-  const h = setup(t, { mode: "native-permission", permissionPolicy: "strict" });
+  const h = setup(t, { mode: "native-permission" });
   await h.manager.prompt("1", "permission");
   await until(() => approval(h));
   const text = approval(h)!.text;
-  for (const field of ["CommandLine: echo native", "Path: /workspace/native.txt", "Cmd: pwd",
+  for (const field of ["CommandLine: rm -rf /tmp/fixture", "Path: /workspace/native.txt", "Cmd: pwd",
     "FILE_PATH: /workspace/file.py", "FilePath: /workspace/other.txt", "CWD: /workspace", "URL: [URL hidden]"])
     assert.ok(text.includes(field), field);
   assert.ok(!text.includes("SHOULD_NOT_APPEAR")); assert.ok(!text.includes("Nested:"));

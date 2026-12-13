@@ -50,7 +50,7 @@ export interface Runtime {
   guard: ToolLoopGuard; archiveTurn: boolean;
   compactFlushPending?: { epoch: number; gen: number; outcome?: TurnOutcome; turn?: ActiveTurn };
   idleMs: number;
-  inputRevision: number; rateLimitRevision?: number; interactiveInputRevision?: number; retryOffered?: boolean;
+  inputRevision: number; modeRevision: number; rateLimitRevision?: number; interactiveInputRevision?: number; retryOffered?: boolean;
   handoffPending?: { fromProvider: FrontendProvider; previousSessionId?: string };
   state: ChatState; version: number; tracker: TurnTracker;
   input?: AbortController; sessionEpoch: number; session?: LiveSession;

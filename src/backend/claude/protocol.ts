@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { redact } from "../../logger.js";
 import type { AcpConfigOption, PromptContentBlock, SessionUpdate, SessionUsageStats } from "../types.js";
-import { modes, nativeMode, type Mode } from "./approvals.js";
+import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../permission-policy.js";
+import { nativeMode } from "./approvals.js";
 
 export const invalid = () => new Error("claude_invalid_response");
 export const identifier = z.string().regex(/^[\w.:/\-]{1,256}$/);

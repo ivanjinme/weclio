@@ -5,7 +5,7 @@ import extension, {
 } from "../src/backend/pi/extension.js";
 import { classify as claude } from "../src/backend/claude/approvals.js";
 import { classify as codex, commandMethod, PatchIndex } from "../src/backend/codex/approvals.js";
-import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_STOP_REASON } from "../src/backend/permission-policy.js";
+import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
 
 type API = Parameters<typeof extension>[0];
 type Handler = Parameters<API["on"]>[1];
@@ -14,7 +14,7 @@ type ToolHandler = (event: { toolName: string; input: unknown }, ctx: {
 }) => Promise<{ block: true; reason: string } | undefined>;
 type Choice = string | undefined | Error | (() => Promise<string | undefined>);
 const denied = { block: true, reason: "Denied by user." };
-const circuitBroken = { block: true, reason: CONSECUTIVE_DENY_STOP_REASON };
+
 const planDenied = { block: true, reason: "Blocked in plan mode (read-only)." };
 const isolatedDenied = { block: true, reason: "Denied in unattended isolated task." };
 const readTools = ["read", "grep", "find", "ls", "codemode", "tool_search", "mcp__wanda_brain__memory_read",
@@ -74,18 +74,18 @@ function payload(h: ReturnType<typeof harness>) {
 }
 
 test("client exports are stable", () => {
-  const mode: ApprovalMode = "accept-edits";
-  assert.equal(mode, "accept-edits");
+  const mode: ApprovalMode = "default";
+  assert.equal(mode, "default");
   assert.equal(APPROVAL_PREFIX, "[WANDA_APPROVAL] ");
   assert.equal(INTERNAL_MODE_COMMAND, "wanda-internal-mode");
-  assert.deepEqual(APPROVAL_MODES, ["default", "accept-edits", "auto", "plan"]);
+  assert.deepEqual(APPROVAL_MODES, ["default", "auto", "plan"]);
 });
 
 for (const mode of APPROVAL_MODES) {
-  test(`approval matrix (relaxed): ${mode}, exact tool names and UI/no-UI`, async () => {
+  test(`approval matrix: ${mode}, exact tool names and UI/no-UI`, async () => {
     for (const hasUI of [true, false]) for (const name of allTools) {
-      const h = harness({ WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_PERMISSION_POLICY: "relaxed" });
-      const nonPlan = mode === "default" || mode === "accept-edits";
+      const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
+      const nonPlan = mode === "default";
       const implicit = mode === "auto" || readTools.includes(name)
         || (nonPlan && (writeTools.includes(name) || shellTools.includes(name) || name === "mcp__wanda_brain__memory_write" || name === "mcp__other__memory_read"));
       assert.deepEqual(await h.call(name, { command: "ls", path: "src/app.ts" }, hasUI),
@@ -93,27 +93,17 @@ for (const mode of APPROVAL_MODES) {
       assert.equal(h.prompts.length, !implicit && mode !== "plan" && hasUI ? 1 : 0, name);
     }
   });
-  test(`approval matrix (strict): ${mode}, exact tool names and UI/no-UI`, async () => {
-    for (const hasUI of [true, false]) for (const name of allTools) {
-      const h = harness({ WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_PERMISSION_POLICY: "strict" });
-      const implicit = mode === "auto" || readTools.includes(name)
-        || (mode === "accept-edits" && writeTools.includes(name));
-      assert.deepEqual(await h.call(name, { command: "ls", path: "src/app.ts" }, hasUI),
-        implicit ? undefined : mode === "plan" ? planDenied : denied, `${name}, hasUI=${hasUI}`);
-      assert.equal(h.prompts.length, !implicit && mode !== "plan" && hasUI ? 1 : 0, name);
-    }
-  });
-  test(`isolated matrix: ${mode} denies even read without opening UI unless auto`, async () => {
+  test(`isolated matrix: ${mode} allows safe reads but never opens UI`, async () => {
     const h = harness({ WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_ISOLATED: "1" });
-    h.choose("allow_session");
+    h.choose("deny");
     for (const hasUI of [true, false]) for (const name of allTools) {
-      assert.deepEqual(await h.call(name, { command: "ls", path: "src/app.ts" }, hasUI), mode === "auto" ? undefined : isolatedDenied, name);
+      assert.deepEqual(await h.call(name, { command: "ls", path: "src/app.ts" }, hasUI), mode === "auto" || readTools.includes(name) ? undefined : isolatedDenied, name);
     }
     assert.equal(h.prompts.length, 0);
   });
 }
 
-test("default relaxed mode gates sensitive reads/writes and high-risk commands once-only, allowing git/dev/external MCP", async () => {
+test("default mode gates sensitive reads/writes and high-risk commands once-only, allowing git/dev/external MCP", async () => {
   const h = harness({ WANDA_PI_APPROVAL_MODE: "default" });
   // Ordinary read/write/shell (including git, curl POST, ssh, publish) and external MCP pass without prompting.
   assert.equal(await h.call("codemode", { code: "return 1" }), undefined);
@@ -133,7 +123,7 @@ test("default relaxed mode gates sensitive reads/writes and high-risk commands o
   // Sensitive credential reads prompt with once-only options.
   for (const path of ["/work/.env", "/work/.env.local", "/Users/u/.ssh/id_rsa", "/Users/u/.pi/agent/auth.json", "/work/tls.pem"]) {
     const t = harness({ WANDA_PI_APPROVAL_MODE: "default" });
-    t.choose("allow_session");
+    t.choose("deny");
     assert.deepEqual(await t.call("read", { path }), denied, String(path));
     assert.deepEqual(t.prompts[0]!.options, ["allow_once", "deny"], String(path));
   }
@@ -143,7 +133,7 @@ test("default relaxed mode gates sensitive reads/writes and high-risk commands o
     "/Users/u/.wanda/state/state.json", "/work/shared/skills/foo/SKILL.md", ".agents/skills/n/scripts/a", "/work/schedules.json", "/work/MEMORY.md", "MEMORY.md", "/work/BOT.md", "BOT.md",
     "/etc/hosts", "/Users/u/.zshrc", "/work/tls.pem", undefined]) {
     const t = harness({ WANDA_PI_APPROVAL_MODE: "default" });
-    t.choose("allow_session");
+    t.choose("deny");
     assert.deepEqual(await t.call("write", path ? { path } : {}), denied, String(path));
     assert.deepEqual(t.prompts[0]!.options, ["allow_once", "deny"], String(path));
   }
@@ -174,89 +164,32 @@ test("default relaxed mode gates sensitive reads/writes and high-risk commands o
     "echo x > ~/.zshrc", "echo x > /work/state.json", "echo x > /work/pi-sessions/a.jsonl",
     "security find-generic-password -s wanda", undefined]) {
     const t = harness({ WANDA_PI_APPROVAL_MODE: "default" });
-    t.choose("allow_session");
+    t.choose("deny");
     assert.deepEqual(await t.call("bash", command ? { command } : {}), denied, String(command));
     assert.deepEqual(t.prompts[0]!.options, ["allow_once", "deny"], String(command));
   }
 
-  // Case-spoofed / malformed wanda_brain MCP names must be once-only, never allow_session.
+  // Case-spoofed / malformed wanda_brain MCP names must be once-only, never persistent.
   for (const spoof of ["mcp__Wanda_Brain__memory_write", "mcp__wanda-brain__memory_read", "mcp__wanda_brain__memory_read_extra"]) {
     const t = harness({ WANDA_PI_APPROVAL_MODE: "default" });
-    t.choose("allow_session");
+    t.choose("deny");
     assert.deepEqual(await t.call(spoof, {}), denied, spoof);
     assert.deepEqual(t.prompts[0]!.options, ["allow_once", "deny"], spoof);
   }
 });
 
-test("relaxed + accept-edits aligns with agy by allowing ordinary commands, memory_write, and external MCP", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "relaxed" });
+test("legacy accept-edits maps to default, allowing ordinary commands, memory_write, and external MCP", async () => {
+  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits" });
   assert.equal(await h.call("bash", { command: "git status" }), undefined);
   assert.equal(await h.call("mcp__wanda_brain__memory_write", { op: "add" }), undefined);
   assert.equal(await h.call("mcp__chrome-devtools__click", { uid: "1" }), undefined);
   assert.equal(h.prompts.length, 0);
   // Redlines still prompt once-only.
-  h.choose("allow_session");
+  h.choose("deny");
   assert.deepEqual(await h.call("bash", { command: "rm -rf /tmp/x" }), denied);
   assert.deepEqual(h.prompts[0]!.options, ["allow_once", "deny"]);
 });
 
-test("strict permission policy gates ordinary writes, commands, memory_write, and external MCP in default mode", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "default", WANDA_PI_PERMISSION_POLICY: "strict" });
-  assert.equal(await h.call("read", { path: "/work/src/index.ts" }), undefined);
-  assert.equal(h.prompts.length, 0);
-  h.choose("allow_once");
-  assert.equal(await h.call("write", { path: "/work/notes.md" }), undefined);
-  assert.equal(await h.call("bash", { command: "git push origin main" }), undefined);
-  assert.equal(await h.call("mcp__chrome-devtools__click", { uid: "1" }), undefined);
-  assert.equal(await h.call("mcp__wanda_brain__memory_write", { op: "add" }), undefined);
-  assert.equal(h.prompts.length, 4);
-  assert.deepEqual(h.prompts[0]!.options, ["allow_once", "allow_session", "deny"]);
-  assert.deepEqual(h.prompts[1]!.options, ["allow_once", "allow_session", "deny"]);
-  assert.deepEqual(h.prompts[2]!.options, ["allow_once", "allow_session", "deny"]);
-  assert.deepEqual(h.prompts[3]!.options, ["allow_once", "deny"]);
-});
-
-test("consecutive user denial circuit breaker triggers only on explicit deny and resets on input/agent_start without clearing session grants", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
-  // RPC cancel / timeout (undefined) must NOT count toward consecutive user denials.
-  h.choose(undefined);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-
-  // Explicit "deny" triggers circuit break on the 3rd denial.
-  h.choose("deny");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), circuitBroken);
-
-  // Approving once resets the denial streak.
-  h.choose("allow_once");
-  assert.equal(await h.call("bash", { command: "ls" }), undefined);
-  h.choose("deny");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-
-  // Grant another tool for session, then emit input/agent_start: denial streak resets while session grant survives.
-  h.choose("allow_session");
-  assert.equal(await h.call("mcp__chrome-devtools__click", { uid: "1" }), undefined);
-  h.choose("deny");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  h.lifecycle("input");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.equal(await h.call("mcp__chrome-devtools__click", { uid: "2" }), undefined);
-  h.lifecycle("agent_start");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.equal(await h.call("mcp__chrome-devtools__click", { uid: "3" }), undefined);
-
-  // Mode switch and session boundary reset both denial streak and session grants.
-  await h.mode("accept-edits");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  assert.deepEqual(await h.call("mcp__chrome-devtools__click", { uid: "4" }), denied);
-  h.lifecycle("session_start");
-  assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-});
 
 test("missing/invalid env mode defaults to default; isolation requires exact 1", async () => {
   for (const mode of [undefined, "", "AUTO", "invalid", " auto "]) {
@@ -274,115 +207,66 @@ test("missing/invalid env mode defaults to default; isolation requires exact 1",
 });
 
 test("allow_once grants only one call; all other/failed responses fail closed", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
-  h.choose("allow_once"); assert.equal(await h.call("bash", { command: "ls" }), undefined);
-  h.choose("deny"); assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
+  const h = harness();
+  h.choose("allow_once"); assert.equal(await h.call("bash", { command: "sudo ls" }), undefined);
+  h.choose("deny"); assert.deepEqual(await h.call("bash", { command: "sudo ls" }), denied);
   assert.equal(h.prompts.length, 2);
-  assert.deepEqual(h.prompts[0]!.options, ["allow_once", "allow_session", "deny"]);
+  assert.deepEqual(h.prompts[0]!.options, ["allow_once", "deny"]);
   for (const choice of [undefined, "yes", "ALLOW_ONCE", "", new Error("private error text")]) {
-    h.choose(choice); assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
+    h.choose(choice); assert.deepEqual(await h.call("bash", { command: "sudo ls" }), denied);
   }
 });
 
-test("session grants are exact tool-name scoped and factory-local", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" }); h.choose("allow_session");
-  assert.equal(await h.call("bash", { command: "ls" }), undefined);
-  h.choose("deny");
-  assert.equal(await h.call("bash", { command: "git status" }), undefined);
-  assert.equal(h.prompts.length, 1);
-  for (const name of ["Bash", "bash_extra", "mcp__other__bash", "mcp__wanda_brain__memory_write"]) {
-    const fresh = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
-    fresh.choose("allow_session"); assert.equal(await fresh.call("bash", { command: "ls" }), undefined);
-    fresh.choose("deny");
-    assert.deepEqual(await fresh.call(name), denied);
-  }
-  assert.deepEqual(await harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" }).call("bash", { command: "ls" }), denied);
-});
-
-test("hyphenated tool names are preserved in metadata and session grants", async () => {
-  const h = harness({ WANDA_PI_PERMISSION_POLICY: "strict" }); const name = "mcp__other-server__custom-tool";
-  h.choose("allow_session"); assert.equal(await h.call(name), undefined);
-  assert.deepEqual(payload(h), { toolName: name, summary: {} });
-  h.choose("deny"); assert.equal(await h.call(name), undefined);
-  assert.deepEqual(await h.call("mcp__other_server__custom_tool"), denied);
-});
-
-test("memory_write passes in default, stays blocked in plan, and stays once/deny in accept-edits (or bare name)", async () => {
-  const def = harness({ WANDA_PI_APPROVAL_MODE: "default" });
-  assert.equal(await def.call("mcp__wanda_brain__memory_write"), undefined);
-  assert.equal(def.prompts.length, 0);
-  const plan = harness({ WANDA_PI_APPROVAL_MODE: "plan" });
-  assert.deepEqual(await plan.call("mcp__wanda_brain__memory_write"), planDenied);
-  for (const [mode, name] of [
-    ["default", "memory_write"],
-    ["accept-edits", "mcp__wanda_brain__memory_write"],
-    ["accept-edits", "memory_write"],
-  ] as const) {
-    const h = harness({ WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_PERMISSION_POLICY: "strict" });
-    h.choose("allow_session"); assert.deepEqual(await h.call(name), denied);
-    h.choose("allow_once"); assert.equal(await h.call(name), undefined);
-    h.choose("deny"); assert.deepEqual(await h.call(name), denied);
-    assert.equal(h.prompts.length, 3);
-    for (const prompt of h.prompts) assert.deepEqual(prompt.options, ["allow_once", "deny"]);
-  }
-});
-
-test("internal mode command immediately changes all policies and clears old session grants", async () => {
-  const h = harness({ WANDA_PI_PERMISSION_POLICY: "strict" });
-  assert.equal(h.commands.size, 1);
-  for (const mode of APPROVAL_MODES) {
-    await h.mode("accept-edits"); h.choose("allow_session"); await h.call("bash", { command: "ls" });
-    await h.mode(mode); h.choose("deny");
-    assert.deepEqual(await h.call("bash", { command: "ls" }),
-      mode === "auto" ? undefined : mode === "plan" ? planDenied : denied);
-    assert.deepEqual(await h.call("edit", { path: "src/a.ts" }),
-      mode === "plan" ? planDenied : mode === "default" ? denied : undefined);
-    await h.mode("accept-edits"); assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
-  }
-  await h.mode("  plan\n"); assert.deepEqual(await h.call("bash", { command: "ls" }), planDenied);
-  for (const value of ["", "AUTO", "unknown", "auto plan", '{"mode":"auto"}']) {
-    await assert.rejects(h.mode(value), /^Error: Invalid Wanda approval mode\.$/);
-    assert.deepEqual(await h.call("bash", { command: "ls" }), planDenied);
+test("internal mode command changes the active guard and refuses retired modes", async () => {
+  const h = harness();
+  await h.mode("auto");
+  assert.equal(await h.call("bash", { command: "sudo test" }), undefined);
+  await h.mode("  plan\n");
+  for (const value of ["accept-edits", "AUTO", "default extra", ""]) {
+    await assert.rejects(h.mode(value), /Invalid Wanda approval mode/);
+    assert.deepEqual(await h.call("bash", { command: "pwd" }), planDenied);
   }
 });
 
 test("isolation remains enforced across live mode changes", async () => {
   const h = harness({ WANDA_PI_ISOLATED: "1" });
   await h.mode("auto"); assert.equal(await h.call("write"), undefined);
-  for (const mode of ["default", "accept-edits", "plan"]) {
-    await h.mode(mode); assert.deepEqual(await h.call("read"), isolatedDenied);
+  for (const mode of ["default", "plan"]) {
+    await h.mode(mode); assert.equal(await h.call("read"), undefined);
+    assert.deepEqual(await h.call("read", { path: ".env" }), isolatedDenied);
+    assert.deepEqual(await h.call("write", { path: "note" }), isolatedDenied);
   }
   assert.equal(h.prompts.length, 0);
 });
 
 test("pending approvals cannot cross a mode revision, even switching away and back", async () => {
-  for (const answer of ["allow_once", "allow_session"]) for (const mode of APPROVAL_MODES) {
-    const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
+  for (const mode of APPROVAL_MODES) {
+    const h = harness();
     let resolve!: (choice: string) => void;
     h.choose(() => new Promise(r => { resolve = r; }));
-    const pending = h.call("bash", { command: "ls" });
+    const pending = h.call("bash", { command: "sudo ls" });
     assert.equal(h.prompts.length, 1);
     await h.mode(mode);
-    resolve(answer); assert.deepEqual(await pending, denied);
-    await h.mode("accept-edits"); h.choose("deny");
-    assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
+    resolve("allow_once"); assert.deepEqual(await pending, denied);
+    await h.mode("default"); h.choose("deny");
+    assert.deepEqual(await h.call("bash", { command: "sudo ls" }), denied);
   }
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" }); let resolve!: (choice: string) => void;
+  const h = harness(); let resolve!: (choice: string) => void;
   h.choose(() => new Promise(r => { resolve = r; }));
-  const pending = h.call("bash", { command: "ls" });
-  await h.mode("plan"); await h.mode("accept-edits");
+  const pending = h.call("bash", { command: "sudo ls" });
+  await h.mode("plan"); await h.mode("default");
   resolve("allow_once"); assert.deepEqual(await pending, denied);
 });
 
-test("session boundaries revoke grants and invalidate waiting approvals", async () => {
+test("session boundaries invalidate waiting approvals", async () => {
   for (const event of ["session_start", "session_shutdown"] as const) {
-    const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" }); h.choose("allow_session"); await h.call("bash", { command: "ls" });
-    h.lifecycle(event); h.choose("deny"); assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
+    const h = harness(); h.choose("deny"); await h.call("bash", { command: "sudo ls" });
+    h.lifecycle(event); h.choose("deny"); assert.deepEqual(await h.call("bash", { command: "sudo ls" }), denied);
     let resolve!: (choice: string) => void;
     h.choose(() => new Promise(r => { resolve = r; }));
-    const pending = h.call("bash", { command: "ls" }); h.lifecycle(event);
-    resolve("allow_session"); assert.deepEqual(await pending, denied);
-    h.choose("deny"); assert.deepEqual(await h.call("bash", { command: "ls" }), denied);
+    const pending = h.call("bash", { command: "sudo ls" }); h.lifecycle(event);
+    resolve("allow_once"); assert.deepEqual(await pending, denied);
+    h.choose("deny"); assert.deepEqual(await h.call("bash", { command: "sudo ls" }), denied);
   }
 });
 
@@ -413,77 +297,77 @@ test("malformed MCP env is ignored without disabling approval", async () => {
 });
 
 test("summary includes only own allowlisted string fields, never bodies or serialized input", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
+  const h = harness();
   const input = { command: "git status", path: "src/a.ts", file_path: "src/b.ts", cwd: "/work",
     url: "https://example.com/docs", content: "PRIVATE_BODY", oldText: "PRIVATE_OLD", newText: "PRIVATE_NEW",
     edits: [{ oldText: "PRIVATE_EDIT" }], apiKey: "PRIVATE_API", env: { TOKEN: "PRIVATE_ENV" },
     nested: { command: "PRIVATE_NESTED" }, toJSON() { throw new Error("must not stringify input"); } };
-  assert.deepEqual(await h.call("bash", input), denied);
-  assert.deepEqual(payload(h), { toolName: "bash", summary: {
+  assert.deepEqual(await h.call("untrusted", input), denied);
+  assert.deepEqual(payload(h), { toolName: "untrusted", summary: {
     command: "git status", path: "src/a.ts", file_path: "src/b.ts", cwd: "/work", url: "https://example.com/docs",
   } });
   assert.doesNotMatch(h.prompts[0]!.title, /PRIVATE/);
   const inherited = Object.create({ path: "PRIVATE_INHERITED" });
   Object.defineProperty(inherited, "command", { get() { throw new Error("must not invoke getters"); } });
   inherited.cwd = 123;
-  await h.call("bash", inherited); assert.deepEqual(payload(h).summary, {});
+  await h.call("untrusted", inherited); assert.deepEqual(payload(h).summary, {});
   for (const input of [undefined, null, [], "PRIVATE", 123, { command: {}, path: ["PRIVATE"] }]) {
-    await h.call("bash", input); assert.deepEqual(payload(h).summary, {});
+    await h.call("untrusted", input); assert.deepEqual(payload(h).summary, {});
   }
 });
 
 test("summary conservatively redacts credentials, encodings, inline content, and terminal controls", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
+  const h = harness();
   for (const secret of ["curl -H 'Authorization: Bearer PRIVATE'", "API_KEY=PRIVATE curl host", "curl --api-key PRIVATE",
     "tool --password PRIVATE", "echo sk-PRIVATE", "ghp_PRIVATE", "github_pat_PRIVATE", "AIzaPRIVATE", "AKIAPRIVATE",
     "eyJPRIVATE.encoded.signature", "123456789:PRIVATE", "aB7_".repeat(10),
-    "https://example.com/?api%5Fkey=PRIVATE", "echo PRIVATE_CONTENT", "printf PRIVATE_CONTENT",
-    "curl --data PRIVATE_BODY", "curl -dPRIVATE_BODY", "curl -ualice:PRIVATE", "curl -HPRIVATE_HEADER",
-    "node -e 'PRIVATE_SCRIPT'", "node -ePRIVATE_SCRIPT", "sh -c PRIVATE_SCRIPT", "cat <<PRIVATE_BODY",
-    "e\\cho PRIVATE", "ls\nPRIVATE", "ls\u001b[31mPRIVATE", "ls\u202ePRIVATE", "ls\u200bPRIVATE", "%not-valid-PRIVATE"]) {
-    await h.call("bash", { command: secret });
-    assert.deepEqual(payload(h).summary, { command: "[REDACTED]" }, secret);
+    "https://example.com/?api%5Fkey=PRIVATE",
+    "curl '--header' 'PRIVATE'", "curl '-u' bob:PRIVATE", "curl https://bob:a%20PRIVATE@example.com/",
+    "curl https://example.com/?x=a%20PRIVATE", "curl --data PRIVATE_BODY", "curl -dPRIVATE_BODY", "curl -ualice:PRIVATE", "curl -HPRIVATE_HEADER",
+    "%not-valid-PRIVATE"]) {
+    await h.call("untrusted", { command: secret });
+    assert.doesNotMatch(payload(h).summary.command!, /PRIVATE|aB7_|HIDDEN/, secret);
   }
   for (const field of ["path", "file_path", "cwd", "url"]) {
-    await h.call("bash", { [field]: "sk-PRIVATE" });
+    await h.call("untrusted", { [field]: "sk-PRIVATE" });
     assert.deepEqual(payload(h).summary, { [field]: "[REDACTED]" });
   }
-  await h.call("bash", { url: "https://alice:PRIVATE@example.com/docs?q=HIDDEN#OTHER" });
+  await h.call("untrusted", { url: "https://alice:PRIVATE@example.com/docs?q=HIDDEN#OTHER" });
   assert.deepEqual(payload(h).summary, { url: "https://example.com/docs[REDACTED]" });
 });
 
 test("command summaries hide combined and attached short-option credentials or payloads", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
+  const h = harness();
   // Synthetic values deliberately avoid credential keywords/long opaque strings:
   // this must be caught by the short-option rule, not another redaction heuristic.
   for (const command of [
     "curl -suuser:pass123", "curl -uuser:pass123", "curl -su user:pass123",
     "curl -fsSuuser:pass123", "curl -0suuser:pass123", "curl -#uuser:pass123",
     "curl -sH X-Test:abc", "curl -sHX-Test:abc", "curl -sdhello", "curl -sd hello",
-    "node -peMath.random()", "sh -sc whoami",
+    "curl --header='X-Test: abc'", "curl --data-raw 'hello world'", "curl --body=hello", "curl --user bob:pass123",
     "curl %2Dsuuser%3Apass123",
   ]) {
-    await h.call("bash", { command, cwd: "/work" });
-    assert.deepEqual(payload(h).summary, { command: "[REDACTED]", cwd: "/work" }, command);
+    await h.call("untrusted", { command, cwd: "/work" });
+    assert.match(payload(h).summary.command!, /curl .*\[REDACTED\]/, command);
     assert.doesNotMatch(h.prompts.at(-1)!.title, /pass123|X-Test|hello|Math\.random|whoami/);
   }
-  for (const command of ["git status --short", "ls -al", "curl -sS"]) {
-    await h.call("bash", { command });
+  for (const command of ["git status --short", "ls -al", "curl -sS", 'echo "$HOME" > /tmp/x', "printf hello", "sh -c pwd", "A=b node -e 'x'", "cd /work/long_project_name_and_directory"]) {
+    await h.call("untrusted", { command });
     assert.deepEqual(payload(h).summary, { command });
   }
 });
 
-test("each summary value is capped at 300 characters after redaction", async () => {
-  const h = harness({ WANDA_PI_APPROVAL_MODE: "accept-edits", WANDA_PI_PERMISSION_POLICY: "strict" });
+test("each summary value is capped at 500 characters after redaction", async () => {
+  const h = harness();
   const value = "/segment./".repeat(100);
-  await h.call("bash", Object.fromEntries(["command", "path", "file_path", "cwd", "url"].map(key => [key, value])));
+  await h.call("untrusted", Object.fromEntries(["command", "path", "file_path", "cwd", "url"].map(key => [key, value])));
   const values = Object.values(payload(h).summary);
   assert.equal(values.length, 5);
   for (const result of values) {
-    assert.equal(result.length, 300); assert.ok(result.endsWith("…"));
+    assert.equal(result.length, 500); assert.ok(result.endsWith("…"));
   }
   // Scan before truncation so a sensitive tail cannot leak an unrecognized prefix.
-  await h.call("bash", { path: value + "?token=PRIVATE" });
+  await h.call("untrusted", { path: value + "?token=PRIVATE" });
   assert.deepEqual(payload(h).summary, { path: "[REDACTED]" });
 });
 
@@ -500,8 +384,9 @@ test("auth.json and mcp-auth.json reads require one-off approval, never session 
   }
 });
 
-test("four relaxed backends agree on once-only shell writes and read-only exceptions", async () => {
+test("four backends agree on once-only shell writes and read-only exceptions", async () => {
   const gated = [
+    `sh -c "bash -lc 'rm -rf example'"`,
     "cd .agents/skills/foo && echo x > SKILL.md", "cd shared/tmp && curl -o ../skills/x/SKILL.md url", "cd shared/skills && tee foo/references/a",
     "pushd shared/skills/foo; cp x scripts/run", "cd .agents && cd skills && bash -c 'echo x > SKILL.md'",
     "curl -o .agents/skills/foo/SKILL.md url", "curl -o=BOT.md url", "curl --output=shared/skills/x/y url",
@@ -526,13 +411,12 @@ test("four relaxed backends agree on once-only shell writes and read-only except
   for (const command of [...gated, ...ordinary]) {
     const once = gated.includes(command), cwd = process.cwd();
     const acp = classifyAcpPermissionToolCall({ name: "run_command", kind: "execute", rawInput: { command } });
-    assert.equal(acp.sensitive, once, command); assert.equal(acp.relaxedAutoApprove, !once, command);
-    if (once) assert.equal(acp.sessionKey, undefined);
-    for (const verdict of [claude("Bash", { command }, "default", "relaxed", cwd),
-      codex(commandMethod, { command, itemId: "x" }, new PatchIndex(), cwd, "default", "relaxed")]) {
+    assert.equal(acp.sensitive, once, command); assert.equal(acp.allowInDefault, !once, command);
+    for (const verdict of [claude("Bash", { command }, "default", cwd),
+      codex(commandMethod, { command, itemId: "x" }, new PatchIndex(), cwd, "default")]) {
       assert.notEqual(verdict, "deny", command); assert.equal(verdict === "allow", !once, command);
     }
-    const pi = harness({ WANDA_PI_APPROVAL_MODE: "default" }); pi.choose("allow_session");
+    const pi = harness({ WANDA_PI_APPROVAL_MODE: "default" }); pi.choose("deny");
     assert.deepEqual(await pi.call("bash", { command }), once ? denied : undefined, command);
     assert.deepEqual(pi.prompts[0]?.options, once ? ["allow_once", "deny"] : undefined, command);
   }

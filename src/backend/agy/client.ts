@@ -1,3 +1,4 @@
+import { isApprovalMode } from "../permission-policy.js";
 import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
 import { readWandaVersion } from "../../version.js";
@@ -15,6 +16,11 @@ import {
   type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo,
 } from "../types.js";
+function normalizeAgyConfigOptions(options: AcpConfigOption[]) {
+  return options.map(o => o.id !== "mode" ? o : { ...o, options: o.options.filter(choice => isApprovalMode(choice.value)) });
+}
+const currentMode = (options: AcpConfigOption[]) => options.find(o => o.id === "mode")?.currentValue;
+
 export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly capabilities = AGY_CAPABILITIES;
   private transport?: OwnedTransport;
@@ -31,7 +37,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly providerControl: AgyProviders;
   readonly sessions: AgySessions;
   hasBackgroundWork: AgySessions["hasBackgroundWork"];
-  reviewPermission: AgySessions["reviewPermission"];
+  trackAcpPermission: AgySessions["trackAcpPermission"];
+  private modes = new Map<string, string>();
+  private repairing = new Set<string>();
   constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend, options: RecoveryOptions = {}) {
     super();
     this.providerControl = new AgyProviders(this, createApi);
@@ -39,7 +47,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
       for (const fn of this.notices) fn(...args);
     }, options, id => this.cancelWire(id));
     this.hasBackgroundWork = this.sessions.hasBackgroundWork;
-    this.reviewPermission = this.sessions.reviewPermission;
+    this.trackAcpPermission = this.sessions.trackAcpPermission;
   }
   ensureConnected(): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("client_disposed"));
@@ -83,6 +91,18 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     try {
       if (frame.method === "session/update") {
         const params = z.object({ sessionId: z.string(), update: updateSchema }).parse(frame.params);
+        if (params.update.sessionUpdate === "config_option_update" && params.update.configOptions) {
+          const id = params.sessionId;
+          params.update.configOptions = this.observeOptions(id, params.update.configOptions);
+          const mode = this.modes.get(id);
+          if (mode !== undefined && !isApprovalMode(mode) && !this.repairing.has(id)) {
+            this.repairing.add(id);
+            void this.repairMode(id).then(configOptions => {
+              if (this.modes.get(id) === "default") for (const handler of this.updates)
+                handler(id, { sessionUpdate: "config_option_update", configOptions });
+            }).catch(() => { /* Keep the invalid mode visible and block prompts. */ }).finally(() => this.repairing.delete(id));
+          }
+        }
         if (!this.sessions.update(params.sessionId, params.update)) return;
         for (const handler of this.updates) handler(params.sessionId, params.update);
       } else if (frame.method === "session/request_permission" && frame.id !== undefined) {
@@ -110,27 +130,53 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     await this.ensureConnected();
     return this.request(method, params, { ...options, timeout: options?.timeoutMs }).promise;
   }
-  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) { return sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)); }
+  private observeOptions(id: string, options: AcpConfigOption[]) {
+    const mode = currentMode(options);
+    if (mode !== undefined && mode !== this.modes.get(id)) {
+      this.modes.set(id, mode);
+      this.sessions.modeChanged(id);
+    }
+    return normalizeAgyConfigOptions(options);
+  }
+  private async repairMode(id: string, options?: AcpCallOptions) {
+    const result = await this.setConfigOption(id, "mode", "default", options);
+    if (currentMode(result) !== "default") throw new Error("invalid_approval_mode");
+    return result;
+  }
+  private async adopt(session: z.infer<typeof sessionSchema>, options?: AcpCallOptions) {
+    const { sessionId } = session;
+    const configOptions = this.observeOptions(sessionId, session.configOptions);
+    const mode = currentMode(configOptions);
+    if (mode === undefined || isApprovalMode(mode)) return { sessionId, configOptions };
+    try { return { sessionId, configOptions: await this.repairMode(sessionId, options) }; }
+    catch (error) { await this.closeSession(sessionId).catch(() => {}); throw error; }
+  }
+  async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean }) {
+    return this.adopt(sessionSchema.parse(await this.call("session/new", { cwd, mcpServers: this.mcpServers() }, options)), options);
+  }
   async resumeSession(sessionId: string, cwd: string) {
     const result = await this.call("session/resume", { sessionId, cwd, mcpServers: this.mcpServers() });
     // ACP restore may omit sessionId, but a different explicit binding is never safe.
     if (result && typeof result === "object" && "sessionId" in result && result.sessionId !== sessionId)
       throw new Error("session_mismatch");
-    return sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId });
+    return this.adopt(sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId }));
   }
-  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { this.rpc.withdrawQueued(sessionId); this.sessions.clear(sessionId); await this.call("session/close", { sessionId }, options); }
+  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { this.rpc.withdrawQueued(sessionId); this.sessions.clear(sessionId); this.modes.delete(sessionId); await this.call("session/close", { sessionId }, options); }
   async listSessions(cwd?: string): Promise<SessionInfo[]> {
     return normalizeSessionCwds(z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions);
   }
   async setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]> {
-    if (configId === "mode") this.sessions.modeChanged(sessionId);
-    return z.object({ configOptions: z.array(configOptionSchema) }).parse(
-      await this.call("session/set_config_option", { sessionId, configId, value }, options)).configOptions;
+    if (configId === "mode" && !isApprovalMode(value)) throw new BackendRpcError(-32602);
+    const result = z.object({ configOptions: z.array(configOptionSchema) }).parse(
+      await this.call("session/set_config_option", { sessionId, configId, value }, options));
+    return this.observeOptions(sessionId, result.configOptions);
   }
   prompt(...args: Parameters<AgentBackend["prompt"]>) {
     return this.sessions.prompt(this.sendPrompt.bind(this), ...args);
   }
   private sendPrompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> } {
+    const mode = this.modes.get(sessionId);
+    if (mode !== undefined && !isApprovalMode(mode)) throw new Error("invalid_approval_mode");
     const prompt = typeof content === "string" ? [{ type: "text", text: content }] : content;
     const request = this.request("session/prompt", { sessionId, prompt }, { ...options, queuedFor: sessionId, timeout: options?.timeoutMs ?? 0 });
     return { rpcId: request.rpcId, promise: request.promise.then(result => z.object({ stopReason: z.string(), usage: z.unknown().optional() }).parse(result)) };
@@ -144,9 +190,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     if (!this.transport?.usable) throw new Error("backend_unavailable");
     await this.transport.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
   }
-  async respondPermission(rpcId: RpcId, outcome: PermissionOutcome, sessionGrant?: boolean): Promise<void> {
+  async respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void> {
     if (!this.transport?.usable) throw new Error("backend_unavailable");
-    const trip = this.sessions.decision(rpcId, outcome, sessionGrant);
+    const trip = this.sessions.decision(rpcId, outcome);
     try { await this.transport.send({ jsonrpc: "2.0", id: rpcId, result: { outcome } }); }
     finally { trip?.(); }
   }
@@ -156,7 +202,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     await this.transport.send({ jsonrpc: "2.0", id: rpcId, result });
   }
   forceReset(reason: string): Promise<void> {
-    this.sessions.clear();
+    this.sessions.clear(); this.modes.clear(); this.repairing.clear();
     this.rpc.rejectAll("backend_reset");
     const old = this.transport;
     this.transport = undefined;
