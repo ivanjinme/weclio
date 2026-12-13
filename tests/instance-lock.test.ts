@@ -70,26 +70,13 @@ test("state directory symlink/replacement is refused and release never deletes a
   const original = acquireInstanceLock(state); fs.unlinkSync(original.path);
   const next = acquireInstanceLock(state); original.release(); next.verify(); next.release();
 });
-test("directory swap during exclusive open fails before metadata write", t => {
-  const root = temp(t), state = resolve(root, "state/state.json"); fs.mkdirSync(dirname(state));
-  let swapped = false;
-  const io = { ...fs, openSync: ((path: fs.PathLike, flags: number, mode?: fs.Mode) => {
-    if (!swapped && String(path) === instanceLockPath(state)) {
-      swapped = true; fs.renameSync(dirname(state), dirname(state) + "-saved"); fs.mkdirSync(dirname(state));
-    }
-    return fs.openSync(path, flags, mode);
-  }) as typeof fs.openSync };
-  assert.throws(() => acquireInstanceLock(state, { fs: io }));
-  assert.equal(fs.readFileSync(instanceLockPath(state), "utf8"), "");
-});
-test("delayed stale contender cannot reclaim a newly installed live generation", t => {
+test("a slow PID probe cannot reclaim a newly installed live generation", t => {
   const state = resolve(temp(t), "state/state.json"); stale(state);
   let winner: ReturnType<typeof acquireInstanceLock> | undefined;
-  const io = { ...fs, mkdirSync: ((path: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
-    if (String(path).includes(".reclaim.") && !winner) winner = acquireInstanceLock(state, { probe: dead });
-    return fs.mkdirSync(path, options);
-  }) as typeof fs.mkdirSync };
-  assert.throws(() => acquireInstanceLock(state, { fs: io, probe: dead }));
+  assert.throws(() => acquireInstanceLock(state, { probe() {
+    winner = acquireInstanceLock(state, { probe: dead });
+    dead();
+  } }));
   assert.ok(winner); winner.verify(); winner.release();
   assert.deepEqual(fs.readdirSync(dirname(state)), []);
 });
@@ -149,16 +136,44 @@ test("canonical ancestor aliases and different filenames in one state directory 
   assert.equal(inspectInstanceLock(state), "occupied"); assert.throws(() => acquireInstanceLock(state));
   lock.release(); assert.equal(inspectInstanceLock(state), "missing");
 });
-test("interrupted stale reclamation fails closed rather than racing an unknown reclaimer", t => {
-  const state = resolve(temp(t), "state/state.json"), record = stale(state);
-  const claim = instanceLockPath(state) + ".reclaim." + record.token; fs.mkdirSync(claim);
-  const before = fs.readFileSync(instanceLockPath(state));
-  assert.throws(() => acquireInstanceLock(state, { probe: dead }));
-  assert.deepEqual(fs.readFileSync(instanceLockPath(state)), before); assert.ok(fs.existsSync(claim));
-});
 test("release checks token even when a lock inode is retained", t => {
   const state = resolve(temp(t), "state.json"), lock = acquireInstanceLock(state);
   const successor = { ...JSON.parse(fs.readFileSync(lock.path, "utf8")), token: randomUUID() };
   fs.writeFileSync(lock.path, JSON.stringify(successor)); lock.release();
   assert.deepEqual(JSON.parse(fs.readFileSync(lock.path, "utf8")), successor);
+});
+
+test("atomic publication exposes complete metadata, even before staging unlink; old empty locks recover", t => {
+  const state = resolve(temp(t), "state.json"), path = instanceLockPath(state);
+  fs.writeFileSync(path, "");
+  assert.equal(inspectInstanceLock(state), "occupied");
+  fs.utimesSync(path, 1, 1);
+  assert.equal(inspectInstanceLock(state), "stale");
+  let observed = false;
+  const lock = acquireInstanceLock(state, { fs: { ...fs, linkSync(from, to) {
+    fs.linkSync(from, to); observed = true;
+    assert.equal(JSON.parse(fs.readFileSync(path, "utf8")).pid, process.pid);
+    assert.equal(inspectInstanceLock(state), "occupied");
+  } } });
+  assert.ok(observed && lock.recovered); lock.release();
+  assert.deepEqual(fs.readdirSync(dirname(path)), []);
+});
+
+test("reclaimer serializes the last check/unlink gap; dead claimant and orphaned staging link recover", t => {
+  const state = resolve(temp(t), "state.json"), path = instanceLockPath(state), token = randomUUID();
+  const tmp = path + ".tmp-" + token, guard = path + ".reclaim";
+  fs.mkdirSync(guard);
+  const deadLock = JSON.stringify({ pid: 2147483647, token, createdAt: new Date().toISOString() });
+  fs.writeFileSync(resolve(guard, token), deadLock);
+  fs.writeFileSync(tmp, deadLock); fs.linkSync(tmp, path);
+  let raced = false;
+  const lock = acquireInstanceLock(state, { fs: { ...fs, unlinkSync(file) {
+    if (file === path && !raced) {
+      raced = true;
+      assert.throws(() => acquireInstanceLock(state), { reason: "occupied" });
+    }
+    fs.unlinkSync(file);
+  } } });
+  assert.ok(raced && lock.recovered); lock.verify(); lock.release();
+  assert.deepEqual(fs.readdirSync(dirname(path)), []);
 });

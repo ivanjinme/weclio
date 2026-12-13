@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { randomBytes } from "node:crypto";
+import { writeFileAtomic } from "../../core/safe-fs.js";
 import { basename, dirname, resolve } from "node:path";
 import { type Config } from "../../config.js";
 import { within } from "../../path-utils.js";
@@ -64,53 +64,13 @@ export function validateGeminiApiProfile(config: GeminiProfileConfig, io: Profil
 
 /** Prepare only at API-client activation, never during configuration loading. */
 export function prepareGeminiApiProfile(config: GeminiProfileConfig): string {
-  let temporary: string | undefined;
-  let fd: number | undefined;
-  const seen: Array<{ path: string; dev: number; ino: number }> = [];
-  const verify = () => {
-    for (const expected of seen) {
-      const current = fs.lstatSync(expected.path);
-      if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== expected.dev || current.ino !== expected.ino) unsafe();
-    }
-  };
   try {
     const profile = validateGeminiApiProfile(config), app = resolve(profile, APP_DATA_DIR);
-    for (const path of ancestors(app)) {
-      verify();
-      try { fs.mkdirSync(path, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-      const s = fs.lstatSync(path);
-      if (!s.isDirectory() || s.isSymbolicLink()) unsafe();
-      seen.push({ path, dev: s.dev, ino: s.ino });
-      if (path === profile || path === app) {
-        if (!owned(s)) unsafe();
-        const dirFd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-        try {
-          const opened = fs.fstatSync(dirFd);
-          if (opened.dev !== s.dev || opened.ino !== s.ino) unsafe();
-          fs.fchmodSync(dirFd, 0o700);
-        } finally { fs.closeSync(dirFd); }
-      }
-    }
-    verify(); validateGeminiApiProfile(config);
-    const target = resolve(app, "settings.json");
-    temporary = resolve(app, ".settings-" + randomBytes(12).toString("hex") + ".tmp");
-    fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-    const verifyTemporary = () => {
-      verify();
-      const a = fs.fstatSync(fd!), b = fs.lstatSync(temporary!);
-      if (!a.isFile() || !b.isFile() || b.isSymbolicLink() || a.nlink !== 1 || b.nlink !== 1 || a.dev !== b.dev || a.ino !== b.ino) unsafe();
-    };
-    verifyTemporary(); fs.fchmodSync(fd, 0o600); fs.writeFileSync(fd, SETTINGS); fs.fsyncSync(fd);
-    verifyTemporary(); validateGeminiApiProfile(config);
-    // Replacement cannot truncate an alias's referent, even if the target is raced.
-    fs.renameSync(temporary, target); temporary = undefined;
-    verify(); validateGeminiApiProfile(config);
+    fs.mkdirSync(app, { recursive: true, mode: 0o700 });
+    fs.chmodSync(profile, 0o700);
+    writeFileAtomic(resolve(app, "settings.json"), SETTINGS, { privateDirectory: true });
     return profile;
   } catch { return unsafe(); }
-  finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* No raw paths. */ } }
-    if (temporary) { try { verify(); fs.unlinkSync(temporary); } catch { /* Never clean through changed ancestors. */ } }
-  }
 }
 
 export function createGeminiApiTransport(config: Config, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { SkillProposalService } from "../src/bridge/skills/proposals.js";
+import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 
@@ -43,7 +43,7 @@ CRON_ENABLED=false
   assert.equal(run.status, 0, existsSync(stages) ? readFileSync(stages, "utf8") : "daemon failed before polling");
   assert.equal(readFileSync(resolve(home, "completed"), "utf8"), "ok");
   const proposals = JSON.parse(readFileSync(stark.proposals, "utf8")).proposals;
-  assert.deepEqual(proposals.map((p: {name: string; status: string}) => `${p.name}:${p.status}`).sort(), ["inside:approved", "outside:pending"]);
+  assert.deepEqual(proposals.map((p: { name: string }) => p.name), ["outside"]);
   assert.match(readFileSync(resolve(stark.workspace, ".agents/skills/inside/SKILL.md"), "utf8"), /Check the route/);
   assert.ok(!existsSync(resolve(stark.workspace, ".agents/skills/outside")));
   assert.deepEqual(readFileSync(primary.proposals), original);

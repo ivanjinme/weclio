@@ -1,3 +1,4 @@
+import { argumentsFor, flag } from "../../core/args.js";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { expandPath } from "../../path-utils.js";
@@ -10,7 +11,7 @@ import { SHARED_USER_FILENAME, readBotSummary, renderBotTemplate, renderSharedUs
 import { resolveWandaHome } from "../../env-file.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "../../runtime/instance-lock.js";
 import { type CliContext, profileDeps } from "./context.js";
-import { DEFAULT_ENV_TEMPLATE, setEnvValue, quoteEnvPath, askProfile } from "./setup.js";
+import { DEFAULT_ENV_TEMPLATE, setEnvValue, quoteEnvPath, askProfile } from "./init.js";
 import { profilesFor, profileService } from "./service.js";
 
 function profileTemplate(ctx: CliContext, profile: ProfileLayout): string {
@@ -82,8 +83,10 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
   const [name, ...flags] = rest;
   if (!name) throw new ProfileError("Missing profile name.");
   validateProfileName(name);
-  const allowed = action === "create" ? ["--non-interactive", "-y"] : ["--yes", "-y", "--force"];
-  if (flags.some(flag => !allowed.includes(flag)) || new Set(flags).size !== flags.length) throw new ProfileError("Unknown or duplicate profile option.");
+  const yes = { ...flag, short: "y" } as const;
+  let opts;
+  try { opts = argumentsFor(flags, action === "create" ? { "non-interactive": yes } : { yes, force: flag }).values; }
+  catch { throw new ProfileError("Unknown or duplicate profile option."); }
   const profile = resolveProfileLayout(wandaHome, name, deps.platform, ctx.home);
   if (action === "create") {
     // Fail before prompts or writes if any existing ancestor/leaf, legacy bot, service binding or shared path is unsafe or occupied.
@@ -108,7 +111,7 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
     }
     try {
       const us = fs.lstatSync(sharedUserPath);
-      if (us.isSymbolicLink() || !us.isFile() || us.nlink !== 1) throw new ProfileError("Unsafe shared USER.md path (must be a regular unlinked file).");
+      if (us.isSymbolicLink() || !us.isFile()) throw new ProfileError("Unsafe shared USER.md path (must be a regular file).");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -118,7 +121,7 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
     try { fs.lstatSync(profile.profileDir); throw new ProfileError("Profile already exists; refusing to overwrite."); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     let content = profileTemplate(ctx, profile);
-    if (ctx.isTTY && !flags.includes("--non-interactive") && !flags.includes("-y")) {
+    if (ctx.isTTY && !opts["non-interactive"]) {
       for (const [key, question] of [["TELEGRAM_BOT_TOKEN", "Telegram Bot Token (hidden; leave blank to fill later): "],
         ["TELEGRAM_ALLOWED_USER_IDS", "Allowed Telegram User IDs (hidden; leave blank to fill later): "]] as const) {
         const value = (await askProfile(ctx, question, true)).trim();
@@ -137,16 +140,7 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
     const verify = guardProfileDirectory(profile.profileDir);
     for (const directory of [profile.workspace, dirname(profile.stateFile)]) { verify(); fs.mkdirSync(directory, { mode: 0o700 }); }
     verify();
-    const fd = fs.openSync(profile.envFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-    try {
-      const verifyFile = () => {
-        verify();
-        const a = fs.fstatSync(fd), b = fs.lstatSync(profile.envFile);
-        if (!a.isFile() || !b.isFile() || b.isSymbolicLink() || a.nlink !== 1 || b.nlink !== 1 || a.ino !== b.ino || a.dev !== b.dev)
-          throw new ProfileError("Profile .env changed while creating.");
-      };
-      verifyFile(); fs.fchmodSync(fd, 0o600); fs.writeFileSync(fd, content); fs.fsyncSync(fd); verifyFile();
-    } finally { fs.closeSync(fd); }
+    if (!writeExclusiveTextFile(profile.envFile, content, verify)) throw new ProfileError("Profile .env already exists.");
     const verifyWorkspace = guardProfileDirectory(profile.workspace);
     writeExclusiveTextFile(resolve(profile.workspace, "BOT.md"), renderBotTemplate(name), verifyWorkspace, 0o600);
     ctx.stdout(`[OK] Created bot: ${name}\n  Role & boundaries: ${resolve(profile.workspace, "BOT.md")}\n  Shared user profile: ${sharedUserPath}\n  wanda -p ${name} doctor\n  wanda -p ${name} install`);
@@ -164,9 +158,9 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
     if (binding !== "matches") {
       throw new ProfileError(`Installed user service for ${name} does not clearly belong to bots/${name}; refusing to uninstall an unrelated, unknown, or legacy service.`);
     }
-    if (!flags.includes("--force")) throw new ProfileError(`User service installed; run wanda -p ${name} uninstall first or use --force.`);
+    if (!opts.force) throw new ProfileError(`User service installed; run wanda -p ${name} uninstall first or use --force.`);
   }
-  if (!flags.includes("--yes") && !flags.includes("-y")) {
+  if (!opts.yes) {
     if (!ctx.isTTY) throw new ProfileError("Non-interactive profile removal requires --yes or -y.");
     if (await askProfile(ctx, `Type ${name} to confirm removal: `) !== name) throw new ProfileError("Profile removal cancelled.");
   }
@@ -176,7 +170,7 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
     if (binding !== "matches") {
       throw new ProfileError(`Installed user service for ${name} does not clearly belong to bots/${name}; refusing to uninstall an unrelated, unknown, or legacy service.`);
     }
-    if (!flags.includes("--force")) throw new ProfileError("Service installation changed; uninstall first or use --force.");
+    if (!opts.force) throw new ProfileError("Service installation changed; uninstall first or use --force.");
     const result = await profileService("uninstall", [], ctx, profile);
     ctx.stdout(result.output);
     if (result.exitCode) return result.exitCode;

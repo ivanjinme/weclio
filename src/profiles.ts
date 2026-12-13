@@ -1,7 +1,9 @@
+import { within } from "./core/paths.js";
+import { readBoundedFile, optionalStat as stat, isMissing } from "./core/safe-fs.js";
 import * as fs from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 
 export const BOTS_DIR_NAME = "bots";
@@ -29,13 +31,9 @@ export function resolveProfileLayout(wandaHome: string, name: string, platform =
     logFile: resolve(home, "Library/Logs", macLabel + ".log"), description: name === "default" ? "Wanda" : `Wanda (${name})`,
     serviceFile: platform === "darwin" ? resolve(home, "Library/LaunchAgents", macLabel + ".plist") : resolve(home, ".config/systemd/user", unit) };
 }
-export type ProfileFS = Pick<typeof fs, "lstatSync" | "readdirSync" | "realpathSync" | "openSync" | "fstatSync" | "readFileSync" | "closeSync">;
+export type ProfileFS = Pick<typeof fs, "lstatSync" | "readdirSync" | "realpathSync" | "openSync" | "fstatSync" | "readSync" | "readFileSync" | "closeSync" | "mkdirSync">;
 export interface ProfileDependencies {
   fs?: ProfileFS; platform?: string; home?: string; repoRoot?: string; secrets?: Set<string>;
-}
-function stat(path: string, io: ProfileFS): fs.Stats | undefined {
-  try { return io.lstatSync(path); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
 }
 /** Inspect every ancestor, not just the final component. Returned guard detects replacements across prompts/awaits. */
 export function guardProfileDirectory(directory: string, io: ProfileFS = fs, create = false): () => void {
@@ -50,9 +48,8 @@ export function guardProfileDirectory(directory: string, io: ProfileFS = fs, cre
     }
   };
   for (const path of paths) {
-    verify();
     if (create && !stat(path, io)) {
-      try { fs.mkdirSync(path, { mode: 0o700 }); }
+      try { io.mkdirSync(path, { mode: 0o700 }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
     }
     const s = io.lstatSync(path);
@@ -211,20 +208,18 @@ export function requireProfile(layout: ProfileLayout, io: ProfileFS = fs): () =>
   return guardProfileDirectory(layout.profileDir, io);
 }
 export function readProfileEnv(layout: Pick<ProfileLayout, "profileDir" | "envFile">, deps: ProfileDependencies = {}): NodeJS.ProcessEnv {
-  const io = deps.fs ?? fs, verify = guardProfileDirectory(layout.profileDir, io);
-  const s = io.lstatSync(layout.envFile);
-  if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1) throw new ProfileError("Unsafe profile .env (must be a regular, unlinked file).");
-  const fd = io.openSync(layout.envFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  const io = deps.fs ?? fs;
+  const verify = guardProfileDirectory(layout.profileDir, io);
   try {
+    const { data } = readBoundedFile(layout.envFile, 128 * 1024, { io, noFollow: true, singleLink: true, rejectBinary: true });
     verify();
-    const opened = io.fstatSync(fd);
-    if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== s.ino || opened.dev !== s.dev)
-      throw new ProfileError("Profile .env changed while opening.");
-    const env = parseEnv(io.readFileSync(fd, "utf8"));
+    const env = parseEnv(new TextDecoder("utf-8", { fatal: true }).decode(data));
     if (deps.secrets) rememberSensitive(env, deps.secrets);
-    verify();
     return env;
-  } finally { io.closeSync(fd); }
+  } catch (error) {
+    if (isMissing(error)) throw error;
+    throw new ProfileError("Unsafe profile .env (symlinks, hardlinks, invalid UTF-8, special or oversized files are rejected).");
+  }
 }
 export function profileServiceInstalled(layout: ProfileLayout, io: ProfileFS = fs): boolean {
   // Count symlink/non-regular service entries as installed too: removal must not bypass uninstall gating.
@@ -301,10 +296,6 @@ function canonicalPath(path: string, io: ProfileFS): string {
     const parent = dirname(absolute);
     return parent === absolute ? absolute : resolve(canonicalPath(parent, io), basename(absolute));
   }
-}
-function within(path: string, root: string): boolean {
-  const rel = relative(root, path);
-  return rel === "" || (rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel));
 }
 export function checkCrossProfileConflicts(profiles: ProfileLayout[], deps: ProfileDependencies = {}): { exitCode: number; output: string } {
   const io = deps.fs ?? fs, secrets = deps.secrets ?? new Set<string>(), home = deps.home ?? homedir();

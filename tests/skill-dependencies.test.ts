@@ -6,7 +6,8 @@ import { temp } from "./helpers.js";
 import {
   collectSkillDependencies, MAX_SKILL_DEPS, parseSkillDependencies, parseSkillFrontmatter, type SkillOptions,
 } from "../src/bridge/skills/skills.js";
-import { createDependencies, findExecutableCommand, runService } from "../src/ops/service.js";
+import { createDependencies, findExecutableCommand } from "../src/commands/service/environment.js";
+import { runService } from "../src/commands/service/execute.js";
 
 function writeSkill(root: string, name: string, frontmatterExtra = ""): void {
   const dir = resolve(root, ".agents/skills", name);

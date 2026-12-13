@@ -21,6 +21,7 @@ export class ProviderActions {
   constructor(now = Date.now) {
     this.store = new CardActionStore<ProviderAction>(MAX_PROVIDER_ACTIONS, PROVIDER_ACTION_TTL, 8, now);
   }
+  draft(chatKey: string) { return this.store.draft(chatKey); }
   add(action: Omit<ProviderAction, "expires">): string {
     const token = this.store.add(action, { evictMessage: true });
     return `pv:${action.kind}:${token}`;
@@ -60,7 +61,7 @@ export function redactTelegramText<T>(payload: T): T {
     if (typeof value === "string") return field && TRANSPORT_FIELDS.has(field) ? value : redactSecrets(value);
     if (Array.isArray(value)) return value.map(item => visit(item, field));
     // Do not traverse InputFile, Buffer/typed-array file bytes, streams or AbortSignal.
-    if (!value || typeof value !== "object" || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return value;
+    if (!value || typeof value !== "object" || (![Object.prototype, null].includes(Object.getPrototypeOf(value)) && !Object.hasOwn(value, "inline_keyboard"))) return value;
     return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, visit(child, key)]));
   };
   return visit(payload) as T;

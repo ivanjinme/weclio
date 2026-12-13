@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AcpRpcError, type AcpErrorKind } from "../src/backend/agy/client.js";
+import { BackendRpcError, type BackendErrorKind } from "../src/backend/types.js";
 import { loadConfig } from "../src/config.js";
 import { t as text, type Locale } from "../src/i18n.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
@@ -21,7 +21,7 @@ test("stall configuration defaults, boundaries, booleans and strict integer vali
     STALL_MAX_RETRIES: ["", "-1", "11", "0.5", "NaN", "Infinity", "1e1", " 0 "],
   })) for (const value of values) assert.throws(() => loadConfig({ ...env, [key]: value }, root), /环境配置无效/);
 });
-const categories: Array<[AcpErrorKind, string[]]> = [
+const categories: Array<[BackendErrorKind, string[]]> = [
   ["overloaded", ["503", "UNAVAILABLE", "no capacity available", "Overloaded", "service unavailable", "503 429"]],
   ["rate_limited", ["429", "RESOURCE_EXHAUSTED", "rate limit", "rate-limit", "ratelimit", "quota exceeded", "quota reached", "too many requests"]],
   ["unknown", ["other failure", "15030", "14290", "UNAVAILABLE_EXTRA", "RESOURCE_EXHAUSTED_EXTRA"]],
@@ -32,9 +32,9 @@ test("RPC classification scans message and serialized data without retaining bod
     const params = { message: field === "message" ? hint + " DO_NOT_ECHO https://upstream.invalid/private?token=SECRET" : "DO_NOT_ECHO",
       data: field === "data" ? { nested: [hint], credential: "SECRET" } : undefined };
     await assert.rejects(h.client["request"]("test/error", params).promise, error => {
-      assert.ok(error instanceof AcpRpcError);
+      assert.ok(error instanceof BackendRpcError);
       assert.equal(error.code, -32603); assert.equal(error.kind, kind);
-      assert.equal(error.message, "ACP 请求失败（错误代码 -32603）");
+      assert.equal(error.message, "Backend RPC failed (-32603)");
       assert.doesNotMatch(JSON.stringify(error) + error.stack, /DO_NOT_ECHO|SECRET|https:|upstream.invalid/);
       return true;
     });

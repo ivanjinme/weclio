@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
-import { resolve } from "node:path";
-import { canonicalPath } from "../../path-utils.js";
-import type { Dependencies } from "../service.js";
+import { resolveEnvFile } from "../../env-file.js";
+export { resolveEnvFile };
+import type { Dependencies } from "../service/environment.js";
 import { readProfileEnv, type ProfileLayout } from "../../profiles.js";
-import { launchPath, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome } from "../../env-file.js";
+import { mergeLaunchEnv, readEnvFileSafe } from "../../env-file.js";
 import { type LaunchContext } from "../../runtime-routing.js";
 
 export interface CliContext {
@@ -28,19 +28,6 @@ export interface CliContext {
   startMcp?: (env: NodeJS.ProcessEnv) => Promise<unknown>;
   execPaseo?: (binary: string, args: string[]) => { status: number; stdout: string; stderr: string };
   wandaBinary?: string;
-}
-
-export function resolveEnvFile(explicit: string | undefined, appRoot: string, env: NodeJS.ProcessEnv, home: string, cwd: string): string {
-  const expand = (p: string) => launchPath(p, cwd, home);
-  if (explicit) return expand(explicit);
-  if (env.WANDA_ENV_FILE?.trim()) return expand(env.WANDA_ENV_FILE.trim());
-  const wandaHome = resolveWandaHome(env, home, cwd);
-  const homeEnv = resolve(wandaHome, ".env");
-  const repoEnv = resolve(appRoot, ".env");
-  if (canonicalPath(appRoot) === canonicalPath(resolve(wandaHome, "app"))) return homeEnv;
-  if (fs.existsSync(repoEnv)) return repoEnv;
-  if (fs.existsSync(homeEnv)) return homeEnv;
-  return homeEnv;
 }
 
 export function loadCliLaunch(ctx: CliContext, explicitEnvFile?: string): LaunchContext {

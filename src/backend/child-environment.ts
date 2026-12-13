@@ -9,6 +9,7 @@ export type { RuntimeBotRouting };
 /** Only session backends get a route. Standalone clients retain their original environment policy. */
 export function buildBackendChildEnv(env: NodeJS.ProcessEnv = process.env, routing?: RuntimeBotRouting, policy: "claude" | "standard" = "standard"): NodeJS.ProcessEnv {
   const child = policy === "claude" ? claudeEnvironment(env) : sanitizeChildEnv(env);
+  child.WANDA_AGENT_SUBPROCESS = "1";
   if (!routing) return child;
   for (const key of WANDA_CONFIG_KEYS) delete child[key];
   for (const key of ["WANDA_PROFILE", "WANDA_BOT", "WANDA_ENV_FILE", "AGY_BOT_ENV_FILE", "WANDA_RUNTIME_ROUTE", "WANDA_HOME"])

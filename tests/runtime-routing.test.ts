@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { loadBrainConfig } from "../src/config.js";
 import { mergeLaunchEnv, readEnvFileSafe } from "../src/env-file.js";
 import { resolveProfileLayout } from "../src/profiles.js";

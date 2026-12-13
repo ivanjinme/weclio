@@ -27,7 +27,8 @@ export const sessionInfoSchema = z.object({
 export type SessionInfo = z.infer<typeof sessionInfoSchema>;
 export type PromptContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export interface ContextUsage { used: number; size: number }
-export interface PromptResult { stopReason: string; usage?: unknown }
+export type BackendNotice = (sessionId: string, code: import("../i18n.js").NoticeCode, values?: Record<string, number>) => void;
+export interface PromptResult { stopReason: string; interrupted?: boolean; usage?: unknown }
 export const elicitationSchema = z.object({
   sessionId: z.string(), mode: z.string(), message: z.string(), requestedSchema: z.unknown(),
 });
@@ -70,48 +71,35 @@ export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
 }
 export interface BackendCapabilities {
   kind: AgentBackendKind;
-  steer: boolean; followUp: boolean; permissionApproval: boolean; elicitation: boolean;
-  compact: boolean; imageInput: boolean; sessionResume: boolean; sessionList: boolean;
-  usageQuery: "quota" | "session_stats" | "rate_limits" | "none"; providerFallback: boolean;
+  steer: boolean;
+  usageQuery: "quota" | "session_stats" | "rate_limits" | "none";
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
   listSessionsScope: "cwd" | "all";
-  backgroundTaskTransport: boolean;
-  acpPermissionPolicy: boolean;
-  autoApproveIsolatedAutoMode: boolean;
-  agyQuirks: boolean;
-  requiresApprovedFull: boolean;
-  scopedApprovalMode: boolean;
+  /** Guarded backends require explicit full approval; only native auto admits unattended auto. */
+  approval: "explicit" | "native_auto" | "guarded";
 }
 export const AGY_CAPABILITIES = Object.freeze({
-  kind: "agy", steer: true, followUp: false, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "quota", providerFallback: true,
-  cancelResetScope: "transport", listSessionsScope: "cwd", backgroundTaskTransport: true,
-  acpPermissionPolicy: true, autoApproveIsolatedAutoMode: false, agyQuirks: true,
-  requiresApprovedFull: false, scopedApprovalMode: false,
+  kind: "agy", steer: true, usageQuery: "quota",
+  cancelResetScope: "transport", listSessionsScope: "cwd",
+  approval: "explicit",
 } satisfies BackendCapabilities);
 export const PI_CAPABILITIES = Object.freeze({
-  kind: "pi", steer: true, followUp: true, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
-  cancelResetScope: "session", listSessionsScope: "all", backgroundTaskTransport: false,
-  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
-  requiresApprovedFull: false, scopedApprovalMode: false,
+  kind: "pi", steer: true, usageQuery: "session_stats",
+  cancelResetScope: "session", listSessionsScope: "all",
+  approval: "native_auto",
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
-  kind: "codex", steer: true, followUp: false, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "rate_limits", providerFallback: false,
-  cancelResetScope: "transport", listSessionsScope: "all", backgroundTaskTransport: false,
-  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
-  requiresApprovedFull: true, scopedApprovalMode: true,
+  kind: "codex", steer: true, usageQuery: "rate_limits",
+  cancelResetScope: "transport", listSessionsScope: "all",
+  approval: "guarded",
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
-  kind: "claude", steer: false, followUp: false, permissionApproval: true, elicitation: true,
-  compact: true, imageInput: true, sessionResume: true, sessionList: true, usageQuery: "session_stats", providerFallback: false,
-  cancelResetScope: "session", listSessionsScope: "cwd", backgroundTaskTransport: false,
-  acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
-  requiresApprovedFull: true, scopedApprovalMode: true,
+  kind: "claude", steer: false, usageQuery: "session_stats",
+  cancelResetScope: "session", listSessionsScope: "cwd",
+  approval: "guarded",
 } satisfies BackendCapabilities);
 
 const capabilitiesByKind = {
@@ -121,9 +109,8 @@ const capabilitiesByKind = {
   pi: PI_CAPABILITIES,
 } satisfies { [K in AgentBackendKind]: BackendCapabilities & { kind: K } };
 
-/** Honor explicit client capabilities, including overrides; untagged legacy clients are always agy. */
-export function capabilitiesFor(backend?: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
-  return typeof backend === "string" ? capabilitiesByKind[backend] : backend ?? AGY_CAPABILITIES;
+export function capabilitiesFor(backend: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
+  return typeof backend === "string" ? capabilitiesByKind[backend] : backend;
 }
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
 function errorText(message: string, data?: unknown): string {
@@ -134,6 +121,7 @@ export function authenticationRequired(text: string): boolean {
   return /\b(?:401|unauthenticated|unauthorized|authentication[ _-](?:required|error|failed)|invalid[ _-]api[ _-]key|not logged in|expired[ _-]token|token[ _-]expired)\b/i.test(text);
 }
 export class BackendRpcError extends Error {
+  interrupted = false;
   static from(code: number, message: string, data?: unknown): BackendRpcError {
     const text = errorText(message, data), kind = backendErrorKind(text);
     // Do not retain the remote message or data: either may contain user input or secrets.
@@ -141,8 +129,7 @@ export class BackendRpcError extends Error {
     return new BackendRpcError(code, kind === "unknown" ? backendErrorKind(String(code)) : kind, auth);
   }
   constructor(readonly code: number, readonly kind: BackendErrorKind = "unknown", readonly authenticationRequired = code === 401) {
-    // Preserve the ACP public error surface, including instanceof through its alias.
-    super("ACP 请求失败（错误代码 " + code + "）"); this.name = "AcpRpcError";
+    super("Backend RPC failed (" + code + ")"); this.name = "BackendRpcError";
   }
 }
 export function backendErrorKind(message: string, data?: unknown): BackendErrorKind {
@@ -156,6 +143,8 @@ export interface AcpCallOptions {
   onLateResult?: (result: unknown) => void; onSent?: () => void;
   /** Local safety circuit: notify before responding/interrupting, even if the transport fails. */
   onPermissionAbort?: () => void;
+  /** Superseding input invalidates autonomous follow-ups, not the in-flight reply. */
+  superseded?: AbortSignal;
 }
 export type SteerResult =
   | { status: "delivered"; disposition: "queued" | "handled" | "started"; rpcId?: RpcId; promise?: Promise<PromptResult> }
@@ -181,14 +170,27 @@ export interface SessionOpenOptions extends AcpCallOptions {
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export type NativeModel = Readonly<{ provider: string; id: string }>;
+export type BackendProvider = "subscription" | "gemini_api";
+export interface ProviderLease { client: AgentBackend; release(): Promise<void> }
+export interface ProviderControl {
+  readonly current: AgentBackend; readonly active: BackendProvider; readonly available: boolean;
+  bind(saved: BackendProvider, attach: (backend: AgentBackend) => ProviderLease): void;
+  switchTo(provider: BackendProvider, commit: () => Promise<void>[]): Promise<void>;
+  dispose(): Promise<void>;
+}
 export interface AgentBackend {
+  hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
+  onNotice?(handler: BackendNotice): () => void;
+  reviewPermission?(request: PermissionRequest, context: {
+    plan: boolean; background: boolean; relaxed: boolean; memory: boolean; knowledge: boolean;
+  }): { allow?: boolean; deny?: boolean; onceOnly?: boolean; sessionGrantKey?: string };
+  readonly providerControl?: ProviderControl;
   readonly capabilities: BackendCapabilities;
   readonly pid?: number; readonly connected?: boolean;
   ensureConnected(): Promise<void>;
   configureBrain?(options: BrainMcpOptions): void;
   newSession(cwd: string, options?: SessionOpenOptions): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   resumeSession(sessionId: string, cwd: string, options?: Pick<SessionOpenOptions, "approvalMode" | "requireExisting">): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
-  loadSession?(sessionId: string, cwd: string): Promise<{ sessionId: string; configOptions: AcpConfigOption[] }>;
   closeSession(sessionId: string, options?: AcpCallOptions): Promise<void>;
   listSessions(cwd?: string): Promise<SessionInfo[]>;
   /** Latest native state and menu; select labels need not uniquely identify a model. */
@@ -199,8 +201,8 @@ export interface AgentBackend {
   compact?(sessionId: string, instructions?: string, options?: AcpCallOptions): Promise<CompactResult>;
   getRateLimits?(options?: AcpCallOptions): Promise<AccountRateLimits>;
   getSessionStats?(sessionId: string, options?: AcpCallOptions): Promise<SessionUsageStats>;
-  cancel(sessionId: string): Promise<void>;
-  respondPermission(rpcId: RpcId, outcome: PermissionOutcome): Promise<void>;
+  cancel(sessionId: string, user?: boolean): Promise<void>;
+  respondPermission(rpcId: RpcId, outcome: PermissionOutcome, sessionGrant?: boolean): Promise<void>;
   onSessionUpdate(handler: (sessionId: string, update: SessionUpdate) => void): () => void;
   onPermissionRequest(handler: (req: PermissionRequest) => void): () => void;
   onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void;
@@ -210,5 +212,3 @@ export interface AgentBackend {
   forceReset(reason: string): Promise<void>;
   dispose(): Promise<void>;
 }
-/** Legacy clients/mocks without a matrix retain the historical agy behavior. */
-export type CompatibleAgentBackend = Omit<AgentBackend, "capabilities"> & { readonly capabilities?: BackendCapabilities };

@@ -393,11 +393,11 @@ test("pending albums and text invalidate Recovery immediately, before any downlo
   const h = mockTelegram(t, {}, "normal", { messageBatchMs: 5000, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 60000 });
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
   for (const body of [{ text: "new text" }, photo("p", { media_group_id: "A" }), doc("d", { media_group_id: "B" })]) {
-    await h.manager.prompt("1", "silent-hold"); now += 1000; watch.tick();
-    await until(() => !h.manager.snapshot("1").turn);
-    assert.equal(h.manager["recovery"]["chains"].size, 1);
+    await h.manager.prompt("1", "silent-hold"); const recovery = h.client.sessions.turns.values().next().value!.recovery!;
+    recovery.tick(Date.now() + 1100);
+    await until(() => !!recovery["wake"]);
     await h.media(body);
-    assert.equal(h.manager["recovery"]["chains"].size, 0);
+    assert.equal(recovery["stopped"], true);
     assert.ok(!h.calls.some(c => c.method === "getFile"));
     await h.message("/cancel");
   }

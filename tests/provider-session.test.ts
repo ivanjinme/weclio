@@ -1,8 +1,11 @@
+import { agyFixture } from "./agy-fixture.js";
+import { AgyProviders } from "../src/backend/agy/providers.js";
+import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { AcpRpcError, type AcpCallOptions, type AcpClient, type AcpConfigOption } from "../src/backend/agy/client.js";
+import { BackendRpcError, type AcpCallOptions, type AgentBackend, type AcpConfigOption } from "../src/backend/types.js";
 import type { ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest, PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../src/backend/types.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
@@ -32,7 +35,9 @@ function configOptions(api: boolean, model = api ? "gemini-3.1-pro" : "sub-defau
     select("thought_level", effort, model === "gemini-3.1-pro" ? ["low", "high"] : ["low", "medium", "high", "xhigh"]),
     select("mode", mode, ["default", "auto", "plan"])];
 }
-class FakeClient implements AcpClient {
+class FakeClient implements AgentBackend {
+  providerControl?: AgyProviders;
+  readonly capabilities = AGY_CAPABILITIES;
   readonly updates = new Set<(id: string, update: SessionUpdate) => void>();
   readonly permissions = new Set<(request: PermissionRequest) => void>();
   readonly questions = new Set<(request: ElicitationRequest) => void>();
@@ -45,6 +50,7 @@ class FakeClient implements AcpClient {
   readonly sessions = new Map<string, AcpConfigOption[]>();
   ensured = 0; disposed = 0; brainConfigured = 0; autoAck = true; fixedId?: string;
   ensureGate?: Promise<void>; newGate?: Promise<void>;
+  readonly agy = agyFixture(this);
   constructor(readonly name: string, readonly api = false) {}
   configureBrain(): void { this.brainConfigured++; }
   async ensureConnected(): Promise<void> { assert.equal(this.disposed, 0, "disposed clients cannot restart"); this.ensured++; await this.ensureGate; }
@@ -100,11 +106,12 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   if (state) writeFileSync(stateFile, JSON.stringify(state(cwd)));
   const store = new StateStore(stateFile), subscription = new FakeClient("sub"), apis: FakeClient[] = [], events: BridgeEvent[] = [];
   const config: ManagerConfig = { defaultCwd: cwd, allowedCwdRoots: [cwd], stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0,
-    sessionInstructions: false, historyArchiveEnabled: true, skillNudgeMinTools: 0, geminiFallbackApiKey: "synthetic-test-only", ...overrides };
+    sessionInstructions: false, historyArchiveEnabled: true, geminiFallbackApiKey: "synthetic-test-only", ...overrides };
   t.mock.method(Watch.prototype, "start", () => {});
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
   const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };
-  const manager = new SessionManager(subscription, store, config, factory);
+  subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined);
+  const manager = new SessionManager(subscription, store, config);
   manager.onEvent(event => events.push(event));
   t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });
   const api = () => { assert.ok(apis.length); return apis.at(-1)!; };
@@ -114,7 +121,7 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
     client.last.resolve({ stopReason: "end_turn" }); await flush();
   };
   const fail = async (chatKey = "1", value = "retry me") => {
-    await manager.prompt(chatKey, value); subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+    await manager.prompt(chatKey, value); subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
     return rateEvents().at(-1)!;
   };
   return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
@@ -130,7 +137,7 @@ for (const provider of ["subscription", "gemini_api"] as const) for (const fault
   client.chunk(client.last.sessionId, fault); await h.finish(client);
   const event = h.events.find(e => e.kind === "turn-end");
   assert.equal(event?.kind === "turn-end" && event.outcome, "failed");
-  assert.equal(event?.kind === "turn-end" && event.turn.failureKind, fault.includes("429") ? "rate_limited" : undefined);
+  assert.equal(event?.kind === "turn-end" && event.turn.failureKind, fault.includes("429") ? "rate_limited" : "unknown");
   assert.equal(h.manager.listQueue("1").paused, true);
   assert.equal(h.rateEvents().length, provider === "subscription" && fault.includes("429") ? 1 : 0);
   assert.equal(h.manager.canRetryLastFailed("1"), provider === "subscription" && fault.includes("429"));
@@ -140,24 +147,25 @@ test("provider switching clears persistent background guards, including collidin
   const id = h.subscription.last.sessionId;
   h.subscription.update(id, { sessionUpdate: "tool_call", toolCallId: "daemon", name: "run_command", rawInput: { IsDaemon: true }, status: "completed" });
   await h.finish();
-  assert.equal(h.manager["backgroundTasks"].get(id)?.counts().transport, 1);
-  await h.manager.switchProvider("gemini_api"); assert.equal(h.manager["backgroundTasks"].size, 0);
+  assert.equal(h.subscription.agy.tasks.get(id)?.counts().transport, 1);
+  await h.manager.switchProvider("gemini_api"); assert.equal(h.subscription.agy.tasks.size, 0);
   h.api().fixedId = id; await h.manager.prompt("1", "next");
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.api().agy.tasks.get(id)?.size, 0);
   h.subscription.update(id, { sessionUpdate: "tool_call", toolCallId: "late", name: "invoke_subagent" });
-  assert.equal(h.manager["backgroundTasks"].get(id)?.size, 0);
+  assert.equal(h.api().agy.tasks.get(id)?.size, 0);
 });
 
 const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });
 
-test("side sessions follow API while Cron stays subscription, with colliding IDs and isolated approvals", async t => {
+test("switching to API during a subscription Cron run, with colliding IDs and isolated approvals", async t => {
   const h = fixture(t);
-  await h.manager.switchProvider("gemini_api");
-  h.api().fixedId = "same-id"; h.subscription.fixedId = "same-id";
-  h.manager.startBackgroundTask("1", "API background");
+  h.subscription.fixedId = "same-id";
   const cron = h.manager.runIsolatedTask({ id: "cron", name: "cron", prompt: "subscription cron", cwd: h.cwd, mode: "default", source: "manual", timeoutSeconds: 10 });
+  await h.manager.switchProvider("gemini_api");
+  h.api().fixedId = "same-id";
+  h.manager.startBackgroundTask("1", "API background");
   await until(() => h.api().requests.length === 1 && h.subscription.requests.length === 1);
-  await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
+  assert.equal(h.manager.activeProvider(), "gemini_api");
   h.api().chunk("same-id", "API result"); h.subscription.chunk("same-id", "Cron result");
   const request: PermissionRequest = { sessionId: "same-id", rpcId: 70, toolCall: { title: "bash", kind: "execute", rawInput: { command: "rm -rf /tmp/test" } },
     options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }] };
@@ -324,7 +332,9 @@ test("switch lock rejects concurrent switches and acquisition; failed prewarm pr
   await h.manager.switchProvider("subscription");
   // Separate manager lets a factory provide a connection failure without private-state access.
   const failedClient = new FakeClient("failed", true); failedClient.ensureGate = gate.promise;
-  const other = new SessionManager(new FakeClient("other-sub"), new StateStore(resolve(h.root, "other-state.json")), h.config, () => failedClient);
+  const otherSub = new FakeClient("other-sub");
+  otherSub.providerControl = new AgyProviders(otherSub, () => failedClient);
+  const other = new SessionManager(otherSub, new StateStore(resolve(h.root, "other-state.json")), h.config);
   t.after(() => other.dispose());
   const attempt = other.switchProvider("gemini_api"); await flush();
   await assert.rejects(other.ensureSession("1"), ui(UiErrorCode.ProviderSwitching));
@@ -346,12 +356,23 @@ test("API disposal detaches listeners and repeated switches create fresh instanc
   assert.equal(h.subscription.disposed, 0); assert.equal(h.subscription.updates.size, 1);
 });
 
-test("cron stays on subscription and same session IDs cannot mix messages, permissions, questions or disconnects", async t => {
+test("Cron stays on subscription even when launched in API mode", async t => {
   const h = fixture(t); await h.manager.switchProvider("gemini_api");
-  const api = h.api(); api.fixedId = "collision"; h.subscription.fixedId = "collision";
-  await h.manager.prompt("1", "frontend");
+  const api = h.api();
+  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", chatKey: "1", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
+  await until(() => h.subscription.requests.length === 1);
+  h.subscription.chunk(h.subscription.last.sessionId, "subscription"); h.subscription.last.resolve({ stopReason: "end_turn" });
+  assert.equal((await run).text, "subscription"); assert.equal(api.requests.length, 0);
+  assert.equal(h.manager.activeProvider(), "gemini_api");
+});
+
+test("provider switch during Cron: same session IDs cannot mix messages, permissions, questions or disconnects", async t => {
+  const h = fixture(t); h.subscription.fixedId = "collision";
   const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
   await until(() => h.subscription.requests.length === 1);
+  await h.manager.switchProvider("gemini_api");
+  const api = h.api(); api.fixedId = "collision";
+  await h.manager.prompt("1", "frontend");
   assert.equal(api.requests.length, 1); assert.equal(h.subscription.last.sessionId, api.last.sessionId);
   h.subscription.chunk("collision", "cron only"); api.chunk("collision", "frontend only");
   assert.equal(h.manager.snapshot("1").turn!.currentSegmentText, "frontend only");
@@ -381,7 +402,7 @@ test("background acquisition and an active cron do not block provider switching 
   await until(() => h.subscription.newCalls.length === 1); await h.manager.switchProvider("gemini_api");
   gate.resolve(); await until(() => h.subscription.requests.length === 1);
   assert.equal(h.api().requests.length, 0); await h.manager.switchProvider("subscription");
-  h.subscription.last.reject(new AcpRpcError(429, "rate_limited"));
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited"));
   assert.equal((await run).errorKind, "rate_limited"); assert.equal(h.rateEvents().length, 0);
 });
 
@@ -434,7 +455,7 @@ test("retry atomically switches once, preserves images, excludes failed archive 
 for (const kind of ["rpc429", "text429", "resource", "weekly", "individualQuota", "rpc503", "text503", "ordinary", "quotedQuota", "multilineQuota"] as const) test("rate-limit classification: " + kind, async t => {
   const h = fixture(t); await h.manager.prompt("1", "request");
   const rpc = kind.startsWith("rpc"), limited = ["rpc429", "text429", "resource", "weekly", "individualQuota"].includes(kind);
-  if (rpc) h.subscription.last.reject(new AcpRpcError(kind === "rpc429" ? 429 : 503, kind === "rpc429" ? "rate_limited" : "overloaded"));
+  if (rpc) h.subscription.last.reject(new BackendRpcError(kind === "rpc429" ? 429 : 503, kind === "rpc429" ? "rate_limited" : "overloaded"));
   else {
     const body = {
       text429: "⚠ agent executor error: 429 quota exceeded",
@@ -459,7 +480,7 @@ for (const kind of ["rpc429", "text429", "resource", "weekly", "individualQuota"
 for (const status of ["completed", "failed", "in_progress", "cancelled"] as const) test("any tool execution prevents automatic replay: " + status, async t => {
   const h = fixture(t); await h.manager.prompt("1", "request");
   h.subscription.update(h.subscription.last.sessionId, { sessionUpdate: "tool_call", toolCallId: "tool", title: "synthetic tool", status });
-  h.subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
   assert.equal(h.rateEvents()[0]!.hadToolCalls, true); assert.equal(h.manager.canRetryLastFailed("1"), false);
   assert.equal(h.manager.isRateLimitCurrent("1", h.rateEvents()[0]!.revision), true);
   await assert.rejects(h.manager.retryLastFailed("1"), ui(UiErrorCode.ProviderChanged)); assert.equal(h.apis.length, 0);
@@ -513,7 +534,7 @@ test("rate-limit cache TTL starts at failure and idle timer releases expired pay
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
   const h = fixture(t); await h.manager.prompt("1", "long running request");
   t.mock.timers.tick(16 * 60_000);
-  h.subscription.last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  h.subscription.last.reject(new BackendRpcError(429, "rate_limited")); await flush();
   assert.equal(h.manager.canRetryLastFailed("1"), true);
   assert.equal(h.manager["failedInputs"].size, 1);
   t.mock.timers.tick(15 * 60_000);
@@ -533,7 +554,7 @@ test("oversized inputs and steered turns cannot be automatically retried", async
   assert.equal(h.manager.canRetryLastFailed("1"), false);
   await h.manager.prompt("1", "first"); const first = h.subscription.last;
   await h.manager.prompt("1", "steer");
-  first.reject(new AcpRpcError(429, "rate_limited")); h.subscription.last.resolve({ stopReason: "end_turn" }); await flush();
+  first.reject(new BackendRpcError(429, "rate_limited")); h.subscription.last.resolve({ stopReason: "end_turn" }); await flush();
   assert.equal(h.manager.canRetryLastFailed("1"), false);
 });
 
@@ -595,6 +616,6 @@ test("disabled fallback and API failures never advertise subscription retry", as
   const h = fixture(t, { geminiFallbackApiKey: undefined }); await h.fail();
   assert.equal(h.rateEvents().length, 0); assert.equal(h.manager.canRetryLastFailed("1"), false);
   const enabled = fixture(t); await enabled.manager.switchProvider("gemini_api"); await enabled.manager.prompt("1", "API request");
-  enabled.api().last.reject(new AcpRpcError(429, "rate_limited")); await flush();
+  enabled.api().last.reject(new BackendRpcError(429, "rate_limited")); await flush();
   assert.equal(enabled.rateEvents().length, 0); assert.equal(enabled.manager.canRetryLastFailed("1"), false);
 });

@@ -7,326 +7,70 @@ export interface ParsedLink {
   kind: "wikilink" | "embed" | "markdown";
 }
 
-/**
- * Strict O(n) single-pass Markdown/Obsidian link scanner.
- * Handles fenced code blocks, multiline backtick code spans, wikilinks/embeds,
- * and Markdown links with balanced parentheses, without regex backtracking.
- */
+/** Mask fenced and inline code before scanning local links. Work per line; never retry a long failed destination. */
 export function extractMarkdownLinks(raw: string, expired?: () => boolean): { links: ParsedLink[]; timedOut: boolean } {
   const links: ParsedLink[] = [];
-  const len = raw.length;
-  let steps = 0;
-  const checkBudget = () => (++steps & 2047) === 0 && Boolean(expired?.());
-
-  // Pre-index backtick runs once in O(n) so multiline code span matching never rescans.
-  const tickRunsByLen = new Map<number, number[]>();
-  for (let i = 0; i < len;) {
-    if (checkBudget()) return { links, timedOut: true };
-    if (raw[i] === "`") {
-      const start = i;
-      while (i < len && raw[i] === "`") i++;
-      const runLen = i - start;
-      const list = tickRunsByLen.get(runLen);
-      if (list) list.push(start);
-      else tickRunsByLen.set(runLen, [start]);
-    } else {
-      i++;
-    }
-  }
-  const tickCursor = new Map<number, number>();
-  const findClosingTicks = (runLen: number, afterPos: number, paragraphEnd: number): number => {
-    const list = tickRunsByLen.get(runLen);
-    if (!list) return -1;
-    let idx = tickCursor.get(runLen) ?? 0;
-    while (idx < list.length && list[idx]! < afterPos) idx++;
-    tickCursor.set(runLen, idx);
-    if (idx < list.length && list[idx]! < paragraphEnd) return list[idx]!;
-    return -1;
-  };
-
-  // Precompute paragraph (blank-line) boundaries in O(n) so unclosed code spans never cross paragraphs.
-  const paraEndForLine: number[] = [];
-  const lineStarts: number[] = [0];
-  for (let i = 0; i < len; i++) {
-    if (checkBudget()) return { links, timedOut: true };
-    if (raw[i] === "\n") lineStarts.push(i + 1);
-  }
-  const totalLines = lineStarts.length;
-  let nextBlankPos = len;
-  for (let ln = totalLines - 1; ln >= 0; ln--) {
-    if (checkBudget()) return { links, timedOut: true };
-    const start = lineStarts[ln]!;
-    const end = ln + 1 < totalLines ? lineStarts[ln + 1]! - 1 : len;
-    const text = raw.slice(start, end).replace(/\r$/, "");
-    if (text.trim() === "") nextBlankPos = start;
-    paraEndForLine[ln] = nextBlankPos;
-  }
-
-  let fenceChar: "`" | "~" | undefined;
-  let fenceLen = 0;
-  let codeSpanTicks = 0;
-  let codeSpanClosePos = -1;
-  let lineNum = 1;
-  let lineIdx = 0;
-  let atLineStart = true;
-  // Tracks the furthest line end where a destination scan proved no matching `)` exists,
-  // preventing repeated scans on pathological `[a]([a]([a](...` lines (strict O(n)).
-  let noCloseParenBefore = -1;
-
-  for (let i = 0; i < len;) {
-    if (checkBudget()) return { links, timedOut: true };
-
-    if (atLineStart) {
-      atLineStart = false;
-      const lEnd = lineIdx + 1 < totalLines ? lineStarts[lineIdx + 1]! - 1 : len;
-      const lineStr = raw.slice(i, lEnd).replace(/\r$/, "");
-
-      // Blank line resets any stray code-span state defensively.
-      if (lineStr.trim() === "" && !fenceChar) {
-        codeSpanTicks = 0;
-        codeSpanClosePos = -1;
-      }
-
-      if (!codeSpanTicks) {
-        const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(lineStr);
-        if (fenceMatch) {
-          const marker = fenceMatch[1]!;
-          const ch = marker[0] as "`" | "~";
-          if (!fenceChar) {
-            if (ch === "~" || !fenceMatch[2]!.includes("`")) {
-              fenceChar = ch;
-              fenceLen = marker.length;
-              i = lineIdx + 1 < totalLines ? lineStarts[lineIdx + 1]! : len;
-              lineIdx++;
-              lineNum++;
-              atLineStart = true;
-              continue;
-            }
-          } else if (ch === fenceChar && marker.length >= fenceLen && fenceMatch[2]!.trim() === "") {
-            fenceChar = undefined;
-            fenceLen = 0;
-            i = lineIdx + 1 < totalLines ? lineStarts[lineIdx + 1]! : len;
-            lineIdx++;
-            lineNum++;
-            atLineStart = true;
-            continue;
-          }
-        }
-      }
-
-      if (fenceChar) {
-        i = lineIdx + 1 < totalLines ? lineStarts[lineIdx + 1]! : len;
-        lineIdx++;
-        lineNum++;
-        atLineStart = true;
-        continue;
-      }
-    }
-
-    const ch = raw[i]!;
-    if (ch === "\n") {
-      i++;
-      lineIdx++;
-      lineNum++;
-      atLineStart = true;
+  // A lone delimiter is literal, not an instruction to hide every subsequent note link.
+  const runs = new Map<number, number>();
+  const lines = raw.split(/\r?\n/);
+  let paragraphEnd = 0;
+  let fence = "", ticks = 0;
+  for (const [index, source] of lines.entries()) {
+    if (expired?.()) return { links, timedOut: true };
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(source);
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) && !marker[2]!.trim()) fence = "";
       continue;
     }
-
-    // Inside multiline/inline code span
-    if (codeSpanTicks > 0) {
-      if (i === codeSpanClosePos) {
-        i += codeSpanTicks;
-        codeSpanTicks = 0;
-        codeSpanClosePos = -1;
+    if (marker) { fence = marker[1]!; ticks = 0; continue; }
+    if (!source.trim()) { ticks = 0; continue; }
+    if (index >= paragraphEnd) {
+      runs.clear();
+      paragraphEnd = index;
+      while (paragraphEnd < lines.length && lines[paragraphEnd]!.trim() && !/^ {0,3}(`{3,}|~{3,})/.test(lines[paragraphEnd]!)) {
+        for (const run of lines[paragraphEnd++]!.matchAll(/`+/g)) runs.set(run[0].length, (runs.get(run[0].length) ?? 0) + 1);
+      }
+    }
+    const parts: string[] = [];
+    let offset = 0;
+    for (const m of source.matchAll(/`+/g)) {
+      const remaining = runs.get(m[0].length)! - 1;
+      runs.set(m[0].length, remaining);
+      if (!ticks && !remaining) continue;
+      if (!ticks) { parts.push(source.slice(offset, m.index)); ticks = m[0].length; }
+      else if (ticks === m[0].length) { parts.push(" "); offset = m.index + ticks; ticks = 0; }
+    }
+    if (!ticks) parts.push(source.slice(offset));
+    const line = parts.join("");
+    const start = /!?\[\[([^\[\]]+)\]\]|!?\[[^\[\]]*\]\(/g;
+    for (let m; (m = start.exec(line));) {
+      if (expired?.()) return { links, timedOut: true };
+      if (line[m.index - 1] === "\\") continue;
+      let kind: ParsedLink["kind"], dest: string;
+      if (m[1]) {
+        kind = m[0].startsWith("!") ? "embed" : "wikilink";
+        dest = m[1].split("|", 1)[0]!.replace(/\\$/, "");
       } else {
-        i++;
+        kind = "markdown";
+        let depth = 1, i = start.lastIndex;
+        for (; i < line.length && depth; i++) {
+          if (line[i] === "\\") i++;
+          else if (line[i] === "(") depth++;
+          else if (line[i] === ")") depth--;
+        }
+        if (depth) break;
+        dest = line.slice(start.lastIndex, i - 1).trim().replace(/\s+["'][^"']*["']$/, "").replace(/^<(.+)>$/, "$1");
+        start.lastIndex = i;
       }
-      continue;
+      dest = dest.split("#", 1)[0]!.trim();
+      if (kind === "markdown") {
+        dest = dest.split("?", 1)[0]!.replace(/\\([()])/g, "$1");
+        try { dest = decodeURIComponent(dest); } catch { /* literal % */ }
+      }
+      if (!dest || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(dest)) continue;
+      links.push({ line: index + 1, raw: line.slice(m.index, start.lastIndex), target: dest, kind });
     }
-
-    // Backtick code span opener
-    if (ch === "`") {
-      const start = i;
-      while (i < len && raw[i] === "`") i++;
-      const runLen = i - start;
-      const closePos = findClosingTicks(runLen, i, paraEndForLine[lineIdx] ?? len);
-      if (closePos !== -1) {
-        codeSpanTicks = runLen;
-        codeSpanClosePos = closePos;
-      }
-      continue;
-    }
-
-    // Backslash escape
-    if (ch === "\\" && i + 1 < len && raw[i + 1] !== "\n") {
-      i += 2;
-      continue;
-    }
-
-    // Wikilink / embed: [[...]] or ![[...]]
-    const isEmbed = ch === "!" && i + 2 < len && raw[i + 1] === "[" && raw[i + 2] === "[";
-    const isWiki = ch === "[" && i + 1 < len && raw[i + 1] === "[";
-    if (isEmbed || isWiki) {
-      const start = i;
-      const innerStart = isEmbed ? i + 3 : i + 2;
-      let j = innerStart;
-      let foundClose = false;
-      while (j < len) {
-        const c = raw[j]!;
-        if (c === "\n" || c === "\r" || c === "[") break;
-        if (c === "]" && j + 1 < len && raw[j + 1] === "]") {
-          foundClose = true;
-          break;
-        }
-        j++;
-      }
-      if (foundClose) {
-        const inner = raw.slice(innerStart, j);
-        const beforePipe = inner.split(/\\?\|/)[0]!.trim();
-        const target = beforePipe.split("#")[0]!.trim();
-        if (target) {
-          links.push({
-            line: lineNum,
-            raw: raw.slice(start, j + 2),
-            target,
-            kind: isEmbed ? "embed" : "wikilink",
-          });
-        }
-        i = j + 2;
-        continue;
-      }
-      i = innerStart;
-      continue;
-    }
-
-    // Standard Markdown link/image: [label](dest) or ![alt](dest)
-    const isMdStart = (ch === "!" && i + 1 < len && raw[i + 1] === "[" && (i + 2 >= len || raw[i + 2] !== "["))
-      || (ch === "[" && (i + 1 >= len || raw[i + 1] !== "["));
-    if (isMdStart) {
-      const start = i;
-      const labelStart = ch === "!" ? i + 2 : i + 1;
-      let j = labelStart;
-      let closedBracket = -1;
-      while (j < len) {
-        const c = raw[j]!;
-        if (c === "\n" || c === "\r" || c === "[") break;
-        if (c === "\\" && j + 1 < len && raw[j + 1] !== "\n") { j += 2; continue; }
-        if (c === "]") { closedBracket = j; break; }
-        j++;
-      }
-      if (closedBracket === -1) {
-        // Advance directly to where we stopped (O(n) guaranteed — never rescan label text).
-        i = j > start ? j : start + 1;
-        continue;
-      }
-      if (closedBracket + 1 >= len || raw[closedBracket + 1] !== "(") {
-        i = closedBracket + 1;
-        continue;
-      }
-      if (closedBracket + 2 < noCloseParenBefore) {
-        i = closedBracket + 2;
-        continue;
-      }
-
-      // Scan destination with balanced parentheses or angle brackets, skipping quoted link titles.
-      let k = closedBracket + 2;
-      while (k < len && (raw[k] === " " || raw[k] === "\t")) k++;
-      let dest = "";
-      let closeParen = -1;
-      if (k < len && raw[k] === "<") {
-        const angleStart = k + 1;
-        k++;
-        while (k < len && raw[k] !== ">" && raw[k] !== "\n" && raw[k] !== "\r") {
-          if (checkBudget()) return { links, timedOut: true };
-          if (raw[k] === "\\" && k + 1 < len && raw[k + 1] !== "\n") { k += 2; continue; }
-          k++;
-        }
-        if (k < len && raw[k] === ">") {
-          dest = raw.slice(angleStart, k).trim();
-          k++;
-          let titleQuote: '"' | "'" | undefined;
-          while (k < len && raw[k] !== "\n" && raw[k] !== "\r") {
-            if (checkBudget()) return { links, timedOut: true };
-            const c = raw[k]!;
-            if (titleQuote) {
-              if (c === "\\" && k + 1 < len && raw[k + 1] !== "\n") { k += 2; continue; }
-              if (c === titleQuote) titleQuote = undefined;
-              k++;
-              continue;
-            }
-            if (c === '"' || c === "'") { titleQuote = c; k++; continue; }
-            if (c === ")") { closeParen = k; break; }
-            k++;
-          }
-        }
-      } else {
-        const destStart = k;
-        let depth = 0;
-        let destEnd = -1;
-        let titleQuote: '"' | "'" | undefined;
-        while (k < len) {
-          if (checkBudget()) return { links, timedOut: true };
-          const c = raw[k]!;
-          if (c === "\n" || c === "\r") break;
-          if (titleQuote) {
-            if (c === "\\" && k + 1 < len && raw[k + 1] !== "\n") { k += 2; continue; }
-            if (c === titleQuote) titleQuote = undefined;
-            k++;
-            continue;
-          }
-          if (c === "\\" && k + 1 < len && raw[k + 1] !== "\n") { k += 2; continue; }
-          if (destEnd !== -1 && (c === '"' || c === "'")) { titleQuote = c; k++; continue; }
-          if (c === "(" && destEnd === -1) { depth++; k++; continue; }
-          if (c === ")") {
-            if (depth === 0) {
-              if (destEnd === -1) destEnd = k;
-              closeParen = k;
-              break;
-            }
-            depth--;
-            k++;
-            continue;
-          }
-          if ((c === " " || c === "\t") && depth === 0 && destEnd === -1) {
-            destEnd = k;
-          }
-          k++;
-        }
-        if (closeParen !== -1 && destEnd !== -1) {
-          dest = raw.slice(destStart, destEnd).trim();
-        }
-      }
-
-      if (closeParen !== -1) {
-        if (dest && !dest.startsWith("#") && !/^[a-z][a-z0-9+.-]*:/i.test(dest)) {
-          dest = dest.split("#")[0]!.split("?")[0]!.trim();
-          if (dest) {
-            try { dest = decodeURIComponent(dest); } catch { /* Keep literal if malformed percent-encoding. */ }
-            if (dest && !dest.includes("\0")) {
-              links.push({
-                line: lineNum,
-                raw: raw.slice(start, closeParen + 1),
-                target: dest,
-                kind: "markdown",
-              });
-            }
-          }
-        }
-        i = closeParen + 1;
-        continue;
-      }
-      // Failed to find a closing `)` before end of line/EOF: no subsequent `(` on this line
-      // can close either if we hit line end without any `)` — remember this bound to stay O(n).
-      if (k >= len || raw[k] === "\n" || raw[k] === "\r") {
-        noCloseParenBefore = Math.max(noCloseParenBefore, k);
-      }
-      i = closedBracket + 2;
-      continue;
-    }
-
-    i++;
   }
-
   return { links, timedOut: false };
 }
 

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until, fixture } from "./helpers.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
 const ends = (h: ReturnType<typeof setup>) => h.events.filter(e => e.kind === "turn-end");
@@ -49,10 +49,10 @@ test("handshake is lazy for sessions, honest capabilities; remote errors never e
   assert.deepEqual((h.sent[0]!.params as { clientCapabilities: unknown }).clientCapabilities, { elicitation: { form: {} } });
   await h.manager.ensureSession("1");
   await assert.rejects(h.client.setConfigOption(h.manager.snapshot("1").state.activeSessionId!, "model", "bad"), error =>
-    error instanceof Error && error.message === "ACP 请求失败（错误代码 -32602）");
+    error instanceof Error && error.message === "Backend RPC failed (-32602)");
 });
 test("initialize timeout rejects safely and cleans the owned process", async t => {
-  const client = new RpcAcpClient(() => new StdioTransport({ binary: process.execPath, args: [fixture, "hang-initialize"] }), 100);
+  const client = new AgyBackend(() => new StdioTransport({ binary: process.execPath, args: [fixture, "hang-initialize"] }), 100);
   t.after(() => client.dispose());
   await assert.rejects(client.ensureConnected(), /ACP 初始化失败/);
   assert.equal(client.connected, false);

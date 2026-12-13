@@ -1,49 +1,60 @@
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { argumentsFor, flag, value } from "../../core/args.js";
+import { optionalStat, writeFileAtomic, readBoundedFile } from "../../core/safe-fs.js";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 import { ProfileError, guardProfileDirectory, readProfileEnv } from "../../profiles.js";
 import { launchPath, resolveWandaHome } from "../../env-file.js";
 import { type CliContext } from "./context.js";
-import { DEFAULT_ENV_TEMPLATE, setEnvValue, quoteEnvPath, askProfile } from "./setup.js";
 
-function writeSecretEnvFile(target: string, content: string, force: boolean): void {
+export const DEFAULT_ENV_TEMPLATE = `TELEGRAM_BOT_TOKEN=
+TELEGRAM_ALLOWED_USER_IDS=
+BOT_LOCALE=auto
+DEFAULT_CWD=~/.wanda/workspace
+STATE_FILE=~/.wanda/state/state.json
+AGY_BINARY=agy
+# Optional: KNOWLEDGE_ROOT=  (see docs/reference.md for all options)
+`;
+
+export function setEnvValue(template: string, key: string, value: string): string {
+  const line = `${key}=${value}`;
+  const pattern = new RegExp(`^${key}=.*$`, "m");
+  return pattern.test(template) ? template.replace(pattern, () => line) : template.trimEnd() + "\n" + line + "\n";
+}
+
+// Shared by profile creation and init; preserve spaces/# and refuse dotenv injection.
+export function quoteEnvPath(value: string): string {
+  if (/[\r\n\x00'"]/u.test(value)) throw new ProfileError("Unsupported characters in profile path.");
+  return /[\s#]/u.test(value) ? `'${value}'` : value;
+}
+
+export async function askProfile(ctx: CliContext, question: string, secret = false): Promise<string> {
+  if (ctx.prompt) return ctx.prompt(question);
+  if (!secret) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try { return await rl.question(question); } finally { rl.close(); }
+  }
+  // readline's terminal mode owns raw input; its echo output goes only to a sink.
+  ctx.stderr(question);
+  const sink = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const rl = createInterface({ input: process.stdin, output: sink, terminal: true });
+  try { return await rl.question(""); } finally { rl.close(); sink.end(); ctx.stderr(""); }
+}
+
+function writeSecretEnvFile(target: string, content: string, expectedStat: fs.Stats | null): void {
   const verify = guardProfileDirectory(dirname(target), fs, true);
-  if (fs.existsSync(target)) {
-    const stat = fs.lstatSync(target);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1) throw new ProfileError("Refusing to write to a symlink, hardlink or non-file .env path.");
-    if (!force) throw new Error(`.env already exists at ${target} (use --force to overwrite).`);
-  }
-  verify();
-  const fd = fs.openSync(target, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | (force ? 0 : fs.constants.O_EXCL), 0o600);
-  try {
-    verify();
-    const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || opened.nlink !== 1) throw new ProfileError("Unsafe .env file.");
-    fs.ftruncateSync(fd, 0);
-    fs.fchmodSync(fd, 0o600);
-    fs.writeFileSync(fd, content, "utf8");
-  } finally {
-    fs.closeSync(fd);
-  }
+  if (writeFileAtomic(target, content, { expectedStat, beforePublish: verify }).uncertain)
+    throw new ProfileError("Published .env but directory sync failed. Inspect before retrying.");
 }
 
 export async function runInit(args: string[], ctx: CliContext): Promise<number> {
-  let explicitEnv: string | undefined;
-  let force = false;
-  let nonInteractive = !ctx.isTTY;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--force") { force = true; continue; }
-    if (arg === "--non-interactive" || arg === "-y") { nonInteractive = true; continue; }
-    if (arg === "--env-file") {
-      const value = args[++i];
-      if (!value || value.startsWith("--")) { ctx.stderr("[FAIL] Missing --env-file path."); return 1; }
-      explicitEnv = value;
-      continue;
-    }
-    ctx.stderr(`[FAIL] Unknown option for init: ${arg}`);
-    return 1;
-  }
+  let parsed;
+  try { parsed = argumentsFor(args, { force: flag, "env-file": value, "non-interactive": { ...flag, short: "y" } }); }
+  catch { ctx.stderr("[FAIL] Usage: wanda init [--force] [-y] [--env-file <path>]"); return 1; }
+  const { force, "env-file": explicitEnv } = parsed.values;
+  const nonInteractive = !ctx.isTTY || parsed.values["non-interactive"];
   const nextCommand = ctx.profile && ctx.profile.name !== "default" ? `wanda -p ${ctx.profile.name}` : "wanda";
   const wandaHome = resolveWandaHome(ctx.env, ctx.home);
   const workspace = ctx.profile?.workspace ?? resolve(wandaHome, "workspace");
@@ -60,10 +71,11 @@ export async function runInit(args: string[], ctx: CliContext): Promise<number> 
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
-  const exists = fs.existsSync(envFile);
+  const exists = optionalStat(envFile) ?? null;
+  if (exists && (!exists.isFile() || exists.nlink !== 1)) throw new ProfileError("Refusing to write to a symlink, hardlink or non-file .env path.");
   if (exists && !force) {
     if (ctx.profile) readProfileEnv(ctx.profile, { secrets: ctx.secrets });
-    const existing = fs.readFileSync(envFile, "utf8");
+    const existing = new TextDecoder("utf8", { fatal: true }).decode(readBoundedFile(envFile, 128 * 1024, { singleLink: true, noFollow: true, rejectBinary: true }).data);
     const parsed = parseEnv(existing);
     const missingToken = !parsed.TELEGRAM_BOT_TOKEN?.trim();
     const missingUsers = !parsed.TELEGRAM_ALLOWED_USER_IDS?.trim();
@@ -84,7 +96,7 @@ export async function runInit(args: string[], ctx: CliContext): Promise<number> 
       if (userIds) updated = setEnvValue(updated, "TELEGRAM_ALLOWED_USER_IDS", userIds);
     }
     if (updated !== existing) {
-      writeSecretEnvFile(envFile, updated, true);
+      writeSecretEnvFile(envFile, updated, exists);
       ctx.stdout(`[OK] Updated .env (0600): ${envFile}`);
     } else {
       ctx.stdout(`[OK] Existing .env kept: ${envFile}`);
@@ -109,7 +121,7 @@ export async function runInit(args: string[], ctx: CliContext): Promise<number> 
     if (userIds) content = setEnvValue(content, "TELEGRAM_ALLOWED_USER_IDS", userIds);
   }
 
-  writeSecretEnvFile(envFile, content, force);
+  writeSecretEnvFile(envFile, content, exists);
   ctx.stdout(`[OK] Initialized Wanda home: ${wandaHome}`);
   ctx.stdout(`[OK] Created .env (0600): ${envFile}`);
   ctx.stdout("Next steps:");

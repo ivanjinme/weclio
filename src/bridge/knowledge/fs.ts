@@ -1,20 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, closeSync, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync, type Stats } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, opendirSync, openSync, readSync, closeSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
+import { z } from "zod";
+import { BinaryFileError, readBoundedFile } from "../../core/safe-fs.js";
 import { validateKnowledgeRoot } from "../../config.js";
-import { isValidInboxRelativePath, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, within } from "../../path-utils.js";
+import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, within } from "../../path-utils.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
 import {
   isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain,
-  type InboxChainStatus, type PrefixCheckFs,
 } from "../file-safety.js";
 import { redactHistory } from "../../core/text-redaction.js";
-import { BinaryFileError, readFdBounded, sameNode } from "../safe-io.js";
 
-export {
-  isValidInboxRelativePath, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, validateInboxPrefixChain,
-  type InboxChainStatus, type PrefixCheckFs,
-};
+export { validateInboxPrefixChain, KNOWLEDGE_BASE_EXCLUDED };
 export const KNOWLEDGE_RG_PATHS = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"] as const;
 export const KNOWLEDGE_SENSITIVE_GLOBS = [
   ...[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/{gh,gcloud,wanda,agy-telegram-bot}", ".wanda/state", ".wanda/bots/*/state", ".wanda/profiles/*/state", ".git/config", ".gemini/config"].flatMap(name => [`!**/${name}`, `!**/${name}/**`]),
@@ -32,30 +29,16 @@ export interface KnowledgeBaseOptions {
   rgBinary?: string | null;
 }
 
-export interface KnowledgeContext {
-  root: string;
-  rootStat: Stats;
-  clean: (text: string, limit: number) => string;
-  blocked: (path: string) => boolean;
-  excludedDirectory: (name: string) => boolean;
-  verifyRoot: () => void;
-  directories: (path: string) => () => void;
+
+export { extractMarkdownLinks, buildLinkIndex, resolveLinkTarget, type ParsedLink } from "./markdown-links.js";
+export const scopeFields = {
+  scope: z.string().refine(s => !s || isValidRelativeKnowledgePath(s)).optional(),
+  includeArchive: z.boolean().optional(),
+};
+export function truncateResponse<T>(result: T, maxBytes: number, trim: () => boolean): T {
+  while (Buffer.byteLength(JSON.stringify(result)) > maxBytes && trim()) { /* drop lowest-priority item */ }
+  return result;
 }
-
-export interface SafeReadResult {
-  raw: string;
-  stat: Stats;
-  bytesRead: number;
-}
-
-export { extractMarkdownLinks, buildLinkIndex, resolveLinkTarget, type ParsedLink, type LinkIndex } from "./markdown-links.js";
-
-export interface FileInventory {
-  engine: "rg" | "node";
-  files: string[];
-  budgetReached: boolean;
-}
-
 export interface InboxInfo {
   path: string;
   absPath: string;
@@ -78,12 +61,9 @@ export function normalizeRelPosix(rel: string): string {
   return rel.split(sep).join("/").replace(/^\.\//, "");
 }
 
-export function textCleaner(root: string): (text: string, limit: number) => string {
-  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), tail = String.raw`[^\s"'<>)\]\x60]*`;
-  const paths = new RegExp(String.raw`(^|[\s"'(\[=:\x60])(?:~\/${tail}|[A-Za-z]:\\${tail}|(?:${escaped}|\/(?:Users|home|etc|var|tmp|private|opt|root|srv|mnt|Volumes|Applications|Library|System|usr|bin|sbin|proc|dev))(?=\/|$|[\s"'<>)\]\x60])(?:\/${tail})?)`, "g");
-  return (text, limit) => Array.from(redactHistory(text).replace(/[\p{Cc}\p{Cf}]/gu, "")
-    .replace(paths, "$1[path hidden]")).slice(0, limit).join("");
-}
+
+const clean = (text: string, limit: number) =>
+  Array.from(redactHistory(text).replace(/[\p{Cc}\p{Cf}]/gu, "")).slice(0, limit).join("");
 
 export function rgExecutable(injected: string | null | undefined): string | undefined {
   if (injected === null) return;
@@ -93,220 +73,130 @@ export function rgExecutable(injected: string | null | undefined): string | unde
   }
 }
 
-export function openKnowledgeContext(
-  options: KnowledgeBaseOptions,
-  excluded: readonly string[] = KNOWLEDGE_TOOL_EXCLUDED,
-  includeArchive = false,
-): KnowledgeContext {
+
+export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: readonly string[] = KNOWLEDGE_TOOL_EXCLUDED, includeArchive = false) {
   if (!options.knowledgeRoot) knowledgeUnsafe();
   const root = validateKnowledgeRoot(options.knowledgeRoot, options.allowedRoots, options.stateFile);
-  const rootStat = lstatSync(root), rawRoot = resolve(options.knowledgeRoot), clean = textCleaner(root);
-  if (root !== rawRoot || !rootStat.isDirectory() || rootStat.isSymbolicLink()) knowledgeUnsafe();
-  const states = protectedStatePaths(options.stateFile);
-  const blocked = (path: string) => isSensitivePath(path) || isProtectedStatePath(path, states);
-  const excludedSet = new Set(excluded.map(name => name.toLowerCase()));
-  const excludedDirectory = (name: string) => excludedSet.has(name.toLowerCase()) || (!includeArchive && name.toLowerCase() === "archive");
-  const verifyRoot = () => {
-    if (validateKnowledgeRoot(options.knowledgeRoot!, options.allowedRoots, options.stateFile) !== root ||
-      !sameNode(rootStat, lstatSync(root)) || realpathSync(rawRoot) !== root) knowledgeUnsafe();
-  };
-  const directories = (path: string) => {
-    if (!within(path, root)) knowledgeUnsafe();
-    const parts = relative(root, path).split(sep).filter(Boolean);
-    const chain: Array<{ path: string; stat: Stats }> = [{ path: root, stat: rootStat }];
-    let current = root;
-    for (const part of parts) {
-      current = resolve(current, part);
-      if (excludedDirectory(part) || blocked(current)) knowledgeUnsafe();
-      const stat = lstatSync(current);
-      if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(current) !== current) knowledgeUnsafe();
-      chain.push({ path: current, stat });
-    }
-    const verify = () => {
-      verifyRoot();
-      for (const d of chain) {
-        const now = lstatSync(d.path);
-        if (!now.isDirectory() || now.isSymbolicLink() || !sameNode(d.stat, now) || realpathSync(d.path) !== d.path || blocked(d.path)) knowledgeUnsafe();
-      }
-    };
-    verify();
-    return verify;
-  };
-  return { root, rootStat, clean, blocked, excludedDirectory, verifyRoot, directories };
-}
-
-export function runRgFileList(
-  binary: string,
-  cwd: string,
-  verifyCwd: () => void,
-  flags: string[],
-  exclusions: string[],
-  timeoutMs: number,
-  maxBuffer: number,
-): string[] | undefined {
-  if (timeoutMs < 1) return;
-  verifyCwd();
-  const run = spawnSync(binary, [
-    ...flags, "--hidden", "--no-ignore", "--no-follow", "--null", "--glob-case-insensitive",
-    ...exclusions.flatMap(g => ["--glob", g]), "--", ".",
-  ], {
-    cwd, env: {}, shell: false, timeout: Math.max(1, Math.floor(timeoutMs)),
-    maxBuffer, killSignal: "SIGKILL", encoding: "utf8",
-  });
-  verifyCwd();
-  if (!run.error && !run.signal && (run.status === 0 || run.status === 1)) {
-    return run.status === 1 ? [] : run.stdout.split("\0").filter(Boolean);
+  if (root !== resolve(options.knowledgeRoot)) knowledgeUnsafe();
+  const states = protectedStatePaths(options.stateFile), exclusions = new Set(excluded.map(n => n.toLowerCase()));
+  if (!includeArchive) exclusions.add("archive");
+  const blocked = (path: string) => !within(path, root) || isSensitivePath(path) || isProtectedStatePath(path, states);
+  const excludedDirectory = (name: string) => exclusions.has(name.toLowerCase());
+  function check(path: string, directory = false) {
+    const real = realpathSync(path);
+    if (real !== path || blocked(real) || relative(root, directory ? path : dirname(path)).split(sep).some(excludedDirectory)) knowledgeUnsafe();
+    const stat = lstatSync(path);
+    if (directory ? !stat.isDirectory() : !stat.isFile()) knowledgeUnsafe();
+    return stat;
   }
+  check(root, true);
+  return { root, clean, check, blocked, excludedDirectory, options, globs: [...exclusions].map(n => "!**/" + n + "/**") };
 }
+export type KnowledgeContext = ReturnType<typeof openKnowledgeContext>;
 
-export function enumerateKnowledgeFiles(
-  ctx: KnowledgeContext,
-  scope: string,
-  verifyScope: () => void,
-  options: {
-    rgBinary?: string | null;
-    excluded: readonly string[];
-    includeArchive: boolean;
-    maxFiles: number;
-    maxEntries: number;
-    maxDepth: number;
-    rgBytes: number;
-    remainingMs: () => number;
-  },
-): FileInventory {
-  const binary = rgExecutable(options.rgBinary);
-  if (binary && options.remainingMs() > 0) {
-    const globs = options.excluded.map(name => `!**/${name}/**`);
-    if (!options.includeArchive) globs.push("!**/[Aa][Rr][Cc][Hh][Ii][Vv][Ee]/**");
-    const listed = runRgFileList(binary, scope, verifyScope, ["--files"], globs, options.remainingMs(), options.rgBytes);
-    if (listed) {
-      const files: string[] = [];
-      let budgetReached = false;
-      for (const candidate of listed.sort()) {
-        if (files.length >= options.maxFiles) { budgetReached = true; break; }
-        const cleaned = normalizeRelPosix(candidate);
-        if (!cleaned || isAbsolute(cleaned) || cleaned.split("/").includes("..") || cleaned.includes("\0")) continue;
-        if (cleaned.split("/").length - 1 > options.maxDepth) { budgetReached = true; continue; }
-        const abs = resolve(scope, cleaned);
-        if (!within(abs, scope) || ctx.blocked(abs)) continue;
-        files.push(cleaned);
-      }
-      return { engine: "rg", files, budgetReached };
-    }
-  }
-  const files: string[] = [];
+type WalkLimits = { files: number; entries: number; depth: number; milliseconds: number; rgBytes: number };
+/** rg supplies candidates only. Both engines use the same root, budgets and final reader. */
+export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimits, filter?: { anchor?: string; links?: string[] }) {
+  const end = performance.now() + limits.milliseconds, expired = () => performance.now() >= end;
+  const verify = () => ctx.check(scope, true);
+  verify();
+  const files: string[] = [], dirs: string[] = [], stats = new Map<string, Stats>();
   let entries = 0, budgetReached = false;
-  const walk = (dir: string, depth: number) => {
-    if (options.remainingMs() <= 0 || entries >= options.maxEntries || files.length >= options.maxFiles) { budgetReached = true; return; }
-    if (depth > options.maxDepth) { budgetReached = true; return; }
-    const verify = ctx.directories(dir), names: string[] = [];
-    const handle = opendirSync(dir);
+  const binary = rgExecutable(ctx.options.rgBinary);
+  const rg = (flags: string[], globs = ctx.globs) => {
+    if (!binary || expired()) return;
+    verify();
+    const run = spawnSync(binary, [...flags, "--hidden", "--no-ignore", "--no-follow", "--null", "--glob-case-insensitive",
+      ...globs.flatMap(g => ["--glob", g]), "--", "."], { cwd: scope, env: {}, shell: false, encoding: "utf8",
+      timeout: Math.max(1, Math.floor(end - performance.now())), maxBuffer: limits.rgBytes, killSignal: "SIGKILL" });
+    verify();
+    if (!run.error && !run.signal && (run.status === 0 || run.status === 1))
+      return run.status === 1 ? [] : run.stdout.split("\0").filter(Boolean).map(normalizeRelPosix);
+  };
+  const anchor = filter?.anchor;
+  let names = rg(["--files"]), matching: Set<string> | undefined;
+  if (names && (anchor || filter?.links)) {
+    const terms = anchor ? [anchor, ...(/[i\u0307]/u.test(anchor) ? ["\u0130"] : [])] : filter!.links!;
+    const body = rg(["--files-with-matches", "--fixed-strings", "--ignore-case", "--max-filesize", "512K",
+      ...terms.flatMap(term => ["-e", term])], [...ctx.globs, ...KNOWLEDGE_SENSITIVE_GLOBS]);
+    if (!body) names = undefined;
+    else {
+      matching = new Set(body);
+      for (const name of names) {
+        const rel = relative(ctx.root, resolve(scope, name)).toLowerCase();
+        if (anchor && rel.includes(anchor) || /(?:^|\/)(?:\.env\..*(?:example|sample|template)|id_[^/]+\.pub)(?:\/|$)/.test(rel)) matching.add(name);
+      }
+      if (anchor) names = [...matching];
+    }
+  }
+  const add = (name: string, depth: number) => {
+    if (!isValidRelativeKnowledgePath(name, 4096)) return;
+    if (depth > limits.depth) { budgetReached = true; return; }
+    const abs = resolve(scope, name), rel = normalizeRelPosix(relative(ctx.root, abs));
+    if (ctx.blocked(abs) || clean(rel, rel.length) !== rel) return;
+    try { stats.set(rel, ctx.check(abs)); files.push(rel); } catch { /* unsafe or removed */ }
+  };
+  function walk(dir: string, depth: number) {
+    if (depth > limits.depth || expired() || entries >= limits.entries) { budgetReached = true; return; }
+    ctx.check(dir, true);
+    const handle = opendirSync(dir), children = [];
     try {
-      for (let entry; (entry = handle.readSync());) {
-        if (++entries > options.maxEntries || options.remainingMs() <= 0) { budgetReached = true; break; }
-        names.push(entry.name);
+      for (let item; (item = handle.readSync());) {
+        if (++entries > limits.entries || expired()) { budgetReached = true; break; }
+        children.push(item);
       }
     } finally { handle.closeSync(); }
-    verify();
-    for (const name of names.sort()) {
-      if (options.remainingMs() <= 0 || files.length >= options.maxFiles) { budgetReached = true; break; }
-      const path = resolve(dir, name);
-      if (ctx.blocked(path)) continue;
-      try {
-        const stat = lstatSync(path);
-        if (stat.isSymbolicLink()) continue;
-        if (stat.isDirectory()) { if (!ctx.excludedDirectory(name)) walk(path, depth + 1); }
-        else if (stat.isFile()) files.push(normalizeRelPosix(relative(scope, path)));
-      } catch { /* Skip unreadable or concurrently removed entries. */ }
+    for (const item of children.sort((a, b) => a.name < b.name ? -1 : 1)) {
+      if (expired() || files.length >= limits.files) { budgetReached = true; break; }
+      const path = resolve(dir, item.name);
+      if (item.isFile()) add(relative(scope, path), depth);
+      else if (item.isDirectory() && !ctx.excludedDirectory(item.name) && !ctx.blocked(path)) {
+        dirs.push(relative(ctx.root, path));
+        try { walk(path, depth + 1); } catch { budgetReached = true; }
+      }
     }
-  };
-  walk(scope, 0);
-  return { engine: "node", files, budgetReached };
+  }
+  if (names) for (const name of new Set(names.sort())) {
+    if (expired() || files.length >= limits.files) { budgetReached = true; break; }
+    add(name, name.split("/").length - 1);
+  } else { budgetReached = !!binary; walk(scope, 0); }
+  verify();
+  return { engine: names ? "rg" as const : "node" as const, files, dirs, stats, matching, expired, budgetReached, verify };
 }
 
-export function readSafeUtf8File(
-  ctx: KnowledgeContext,
-  path: string,
-  maxBytes: number,
-  remainingBudget?: number,
-): { kind: "ok"; value: SafeReadResult } | { kind: "budget" } | { kind: "skip"; chargedBytes: number } {
-  let fd: number | undefined;
+export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, remaining = Infinity, head = false):
+  { kind: "ok"; value: { raw: string; stat: Stats; bytesRead: number } } | { kind: "budget" } | { kind: "skip"; chargedBytes: number } {
   let chargedBytes = 0;
   try {
-    const verify = ctx.directories(dirname(path)), before = lstatSync(path);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > maxBytes || !(before.mode & 0o444)) {
-      return { kind: "skip", chargedBytes: 0 };
-    }
-    const allowance = remainingBudget === undefined ? maxBytes : Math.min(maxBytes, remainingBudget - 1);
-    if (allowance < 0 || before.size > allowance) return { kind: "budget" };
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const check = () => {
-      verify();
-      const stat = fstatSync(fd!), now = lstatSync(path);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > allowance || !now.isFile() || now.nlink !== 1 ||
-        !sameNode(before, stat) || !sameNode(stat, now) || realpathSync(path) !== path) knowledgeUnsafe();
-      return stat;
-    };
-    const stat = check();
-    chargedBytes = allowance + 1;
+    const stat = ctx.check(path);
+    if (!(stat.mode & 0o444) || !head && stat.size > maxBytes) return { kind: "skip", chargedBytes };
+    if (stat.size > remaining) return { kind: "budget" };
     let data: Buffer;
-    try { data = readFdBounded(fd, allowance, { rejectBinary: true }); }
-    catch (error) {
-      if (error instanceof BinaryFileError) chargedBytes = error.bytesRead;
-      throw error;
-    }
+    if (head && stat.size > maxBytes) {
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try { data = Buffer.alloc(maxBytes); data = data.subarray(0, readSync(fd, data)); }
+      finally { closeSync(fd); }
+      if (data.includes(0)) return { kind: "skip", chargedBytes: data.length };
+    } else data = readBoundedFile(path, maxBytes, { allowedRoots: [ctx.root], noFollow: true, rejectBinary: true }).data;
     chargedBytes = data.length;
-    const after = check();
-    if (data.includes(0) || stat.size !== data.length || stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) {
-      return { kind: "skip", chargedBytes };
-    }
-    const raw = new TextDecoder("utf-8", { fatal: true }).decode(data);
+    const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, { stream: head && stat.size > maxBytes });
     return { kind: "ok", value: { raw, stat, bytesRead: data.length } };
-  } catch {
-    return { kind: "skip", chargedBytes };
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+  } catch (e) { return { kind: "skip", chargedBytes: e instanceof BinaryFileError ? e.bytesRead : chargedBytes }; }
 }
 
-/**
- * Safely reads at most `maxBytes` from the start of a regular UTF-8 file (regardless of
- * total file size), verifying identity/mtime before and after reading and cleanly
- * trimming only an incomplete trailing multibyte UTF-8 sequence when truncated.
- */
-export function readHeadUtf8File(ctx: KnowledgeContext, path: string, maxBytes: number): string | undefined {
-  let fd: number | undefined;
-  try {
-    const verify = ctx.directories(dirname(path)), before = lstatSync(path);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || !(before.mode & 0o444)) return;
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const check = () => {
-      verify();
-      const stat = fstatSync(fd!), now = lstatSync(path);
-      if (!stat.isFile() || stat.nlink !== 1 || !now.isFile() || now.nlink !== 1 ||
-        !sameNode(before, stat) || !sameNode(stat, now) || realpathSync(path) !== path) knowledgeUnsafe();
-      return stat;
-    };
-    const stat = check();
-    const targetBytes = Math.min(maxBytes, stat.size);
-    if (targetBytes <= 0) return "";
-    const buf = Buffer.allocUnsafe(targetBytes);
-    let total = 0;
-    while (total < targetBytes) {
-      const n = readSync(fd, buf, total, targetBytes - total, total);
-      if (n <= 0) break;
-      total += n;
+/** A credential can be revealed by another line. Only emit lines that survive both passes.
+ * Links are in source order; redact each line once even when it contains many links. */
+export function visibleLines(raw: string) {
+  const lines = raw.split(/\r?\n/), safe = new Set(redactHistory(raw).split(/\r?\n/));
+  let last = 0, visible: string | undefined;
+  return (line: number) => {
+    if (last !== line) {
+      const text = redactHistory(lines[line - 1] ?? "");
+      visible = safe.has(text) ? text : undefined;
+      last = line;
     }
-    const after = check();
-    if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs) return;
-    const slice = buf.subarray(0, total);
-    if (slice.includes(0)) return;
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    // Streaming fatal decode rejects invalid UTF-8 bytes (e.g. 0x80, 0xFF) while cleanly
-    // buffering only a genuinely incomplete valid multibyte sequence at the prefix boundary.
-    return decoder.decode(slice, { stream: stat.size > total });
-  } catch { return; }
-  finally { if (fd !== undefined) closeSync(fd); }
+    return visible;
+  };
 }
 
 export function dateKeyFrom(text: string): number {
@@ -348,7 +238,7 @@ export function formatUtcTimestamp(mtimeMs: number): string {
   return new Date(Math.floor(mtimeMs / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-export function probeInboxDirectory(ctx: KnowledgeContext, stateFile: string, configuredInbox?: string): InboxInfo | undefined {
+export function probeInbox(ctx: KnowledgeContext, stateFile: string, configuredInbox?: string): InboxInfo | undefined {
   if (configuredInbox) {
     const cleanRel = configuredInbox.trim().replace(/\/+$/, "");
     const status = validateInboxPrefixChain(ctx.root, cleanRel, stateFile);

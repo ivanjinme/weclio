@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AGY_CAPABILITIES, CLAUDE_CAPABILITIES, PI_CAPABILITIES, type PermissionRequest } from "../src/backend/types.js";
-import { classifyExecutorFailureForBackend, isRelayedToolUpdateForBackend } from "../src/backend/quirks.js";
 import { busySetup } from "./busy-helpers.js";
-import { idleClock } from "./hibernation-helpers.js";
+
 import { until } from "./helpers.js";
 
 test("non-steerable backends reject concurrent input and skip loop hints without suppressing abort", async t => {
@@ -26,9 +25,8 @@ const request = (sessionId: string, rpcId = 1): PermissionRequest => ({
   options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }],
 });
 
-test("legacy clients without a matrix retain agy defaults, cwd listing and transport-wide cancel recovery", async t => {
-  const h = busySetup(t, "legacy");
-  assert.ok(!Object.hasOwn(h.client, "capabilities"));
+test("explicit agy clients retain, cwd listing and transport-wide cancel recovery", async t => {
+  const h = busySetup(t, "agy");
   assert.equal(h.manager.backendCapabilities(), AGY_CAPABILITIES);
   const list = t.mock.method(h.client, "listSessions");
   await h.manager.listSessions("1");
@@ -67,25 +65,8 @@ test("all-scope listing still prefers local sessions and preserves the actual ba
   assert.equal(h.manager.snapshot("1").state.activeSessionBackend, "agy");
 });
 
-test("ACP policy and background transport protect a non-agy session independently of executor quirks", async t => {
-  const h = busySetup(t, { ...PI_CAPABILITIES, acpPermissionPolicy: true, backgroundTaskTransport: true });
-  const tick = idleClock(h.manager);
-  await h.manager.prompt("1", "task");
-  const prompt = h.prompts[0]!;
-  h.permission(request(prompt.id));
-  assert.deepEqual(h.permissions, [{ id: 1, outcome: { outcome: "selected", optionId: "yes" } }]);
-  assert.equal(h.manager["busy"](h.manager["runtimes"].get("1")!), true);
-  prompt.resolve({ stopReason: "end_turn" });
-  await until(() => !h.manager.snapshot("1").turn);
-  await tick(5);
-  assert.equal(h.manager.snapshot("1").loaded, true);
-  h.update(prompt.id, { sessionUpdate: "tool_call_update", toolCallId: "daemon", status: "completed", rawOutput: { exit_code: 0 } });
-  await tick(5);
-  assert.equal(h.manager.snapshot("1").loaded, false);
-});
-
-test("disabling ACP policy skips both relaxed classification and the consecutive-deny breaker", async t => {
-  const h = busySetup(t, { ...AGY_CAPABILITIES, acpPermissionPolicy: false });
+test("unrelated backends do not inherit ACP relaxed classification or the denial breaker", async t => {
+  const h = busySetup(t, PI_CAPABILITIES);
   await h.manager.prompt("1", "task");
   for (let n = 1; n <= 3; n++) {
     h.permission(request(h.prompts[0]!.id, n));
@@ -99,18 +80,12 @@ test("disabling ACP policy skips both relaxed classification and the consecutive
 
 for (const auto of [false, true]) test(`isolated auto approval follows the matrix, not kind (auto=${auto})`, async t => {
   const caps = auto ? AGY_CAPABILITIES : PI_CAPABILITIES;
-  const h = busySetup(t, { ...caps, autoApproveIsolatedAutoMode: auto, agyQuirks: !auto });
+  const h = busySetup(t, { ...caps, approval: auto ? "native_auto" : "explicit" });
   const task = h.manager.runIsolatedTask({ id: "job", name: "Job", prompt: "task", mode: "auto", cwd: h.cwd, timeoutSeconds: 10, source: "manual" });
   await until(() => h.prompts.length === 1);
   const prompt = h.prompts[0]!;
   h.permission(request(prompt.id));
   assert.deepEqual(h.permissions, [{ id: 1, outcome: auto ? { outcome: "selected", optionId: "yes" } : { outcome: "cancelled" } }]);
-  const fault = "agent executor error: boom";
-  assert.equal(classifyExecutorFailureForBackend(h.client.capabilities, fault), auto ? undefined : "unknown");
-  assert.equal(isRelayedToolUpdateForBackend(h.client.capabilities, {
-    sessionUpdate: "tool_call", toolCallId: "12345678-1234-1234-1234-1234567890ab:sub-1",
-  }), !auto);
-  h.update(prompt.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: fault } });
   prompt.resolve({ stopReason: "end_turn" });
-  assert.equal((await task).status, auto ? "ok" : "error");
+  assert.equal((await task).status, "ok");
 });

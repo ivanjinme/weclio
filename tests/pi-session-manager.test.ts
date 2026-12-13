@@ -155,8 +155,8 @@ for (const operation of ["new", "resume"] as const) for (const failure of ["save
     assert.equal(failed, true);
     const after = h.manager.snapshot("1"), failedPid = h.launches.at(-1)!.pid;
     assert.equal(after.loaded, false); assert.deepEqual(after.state, before.state);
-    assert.deepEqual(after.options, before.options); assert.equal(after.version, before.version);
-    assert.deepEqual(after.contextUsage, before.contextUsage); assert.deepEqual(after.availableCommandList, before.availableCommandList);
+    assert.deepEqual(after.options, []); assert.equal(after.version, before.version);
+    assert.equal(after.contextUsage, undefined); assert.deepEqual(after.availableCommandList, []);
     assert.deepEqual(h.store.get("1"), stored);
     assert.ok(h.stops.some(stop => stop.pid === failedPid));
     assert.throws(() => process.kill(failedPid!, 0), (error: unknown) => (error as NodeJS.ErrnoException).code === "ESRCH");

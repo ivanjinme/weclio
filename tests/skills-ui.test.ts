@@ -69,12 +69,12 @@ for (const locale of ["en", "zh"] as const) test("skills during a running turn p
   const state = readFileSync(h.stateFile), sent = h.sent.length;
   now += 900;
   for (const command of ["/skills", "/skills demo", "/skills missing", "/skills ../bad", "/skills draft", "/skills use", "/skills use missing", "/skills use ../bad"]) {
-    await h.message(command); assert.equal(entry.activity, activity); assert.equal(entry.recoverySuspended, false);
+    await h.message(command); assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false);
     assert.equal(h.manager.snapshot("1").turn, turn); assert.deepEqual(readFileSync(h.stateFile), state);
   }
   assert.equal(h.sent.length, sent); assert.equal(h.launches(), 1);
-  now += 100; watch.tick(); assert.equal(turn.canceling, true);
-  await until(() => h.events.filter(e => e.kind === "turn-end").length === 2);
+  h.client.sessions.turns.get(turn.sessionId)!.recovery!.tick(Date.now() + 1100); assert.ok(h.sent.some(f => f.method === "session/cancel"));
+  await until(() => h.events.filter(e => e.kind === "turn-end").length === 1);
 });
 test("skills never flush queued input and are reserved against native passthrough", async t => {
   const h = mockTelegram(t, {}, "normal", { messageBatchMs: 60_000 }); put(h.cwd);

@@ -4,7 +4,6 @@ import { MAX_CWD_BOOKMARKS, type CwdBookmark } from "../config.js";
 import { resolveLocale, t, type Locale } from "../i18n.js";
 import { redact } from "../logger.js";
 import { CardActionStore, clearCardButtons, type BoundCardAction } from "./action-store.js";
-import { parseChatKey } from "./topics.js";
 import { MENU_TTL, type TelegramUiHost } from "./ui-host.js";
 
 interface CwdAction extends BoundCardAction { rawPath: string; path: string }
@@ -26,7 +25,7 @@ function buttonLabels(bookmarks: CwdBookmark[], current: string, locale: Locale)
 }
 
 export function createCwdUi(host: TelegramUiHost) {
-  const { bot, config, manager, shutdownSignal, isTopicDeleted, ct, key, reply, deliveryError } = host;
+  const { config, manager, shutdownSignal, isTopicDeleted, ct, key, reply, deliveryError } = host;
   const actions = new CardActionStore<CwdAction>(256, MENU_TTL);
   // Identity survives token consumption, so superseding a card also cancels pending sends and queued clicks.
   const cards = new Map<string, CwdCard>();
@@ -72,20 +71,18 @@ export function createCwdUi(host: TelegramUiHost) {
       await host.flushInbound(chatKey);
       if (!live(chatKey, card)) return;
       const current = manager.snapshot(chatKey).state.defaultCwd, bookmarks = bookmarksFor(ctx);
-      const messageId = await reply(ctx, renderCwdView(ctx));
-      if (!live(chatKey, card)) return;
-      if (!bookmarks.some(b => b.path !== current)) { cards.delete(chatKey); return; }
-      card.messageId = messageId;
-      card.expires = Date.now() + MENU_TTL;
+      if (!bookmarks.some(b => b.path !== current)) { cards.delete(chatKey); await reply(ctx, renderCwdView(ctx)); return; }
+      const draft = actions.draft(chatKey, card.expires);
       const labels = buttonLabels(bookmarks, current, manager.locale(chatKey));
       const keyboard = new InlineKeyboard();
       bookmarks.forEach(({ rawPath, path }, i) => {
-        const token = actions.add({ chatKey, messageId, rawPath, path }, { evictMessage: true, expiresAt: card.expires });
+        const token = draft.add({ rawPath, path });
         if (i % 2 === 0 && i > 0) keyboard.row();
         keyboard.text(labels[i]!, "cwd:" + token);
       });
-      await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, messageId, { reply_markup: keyboard });
-      if (!live(chatKey, card) && !shutdownSignal.aborted && !isTopicDeleted(chatKey)) await clearCardButtons(host, chatKey, messageId);
+      const messageId = await reply(ctx, renderCwdView(ctx), keyboard);
+      if (live(chatKey, card)) { card.messageId = messageId; draft.bind(messageId); }
+      else if (!shutdownSignal.aborted && !isTopicDeleted(chatKey)) await clearCardButtons(host, chatKey, messageId);
     } catch (error) {
       if (cards.get(chatKey) === card) clearChat(chatKey, false);
       throw error;

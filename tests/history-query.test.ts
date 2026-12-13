@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSy
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { queryHistory, type HistoryQueryResult } from "../src/bridge/memory/history-query.js";
-import { MAX_HISTORY_BYTES, scanHistory, searchHistory, type HistoryOptions } from "../src/bridge/memory/history.js";
+import { type HistoryOptions } from "../src/bridge/memory/history.js";
 import { formatHistoryResult, parseHistoryArgs } from "../src/bridge/memory/history-cli.js";
 import { runCli } from "../src/cli.js";
 
@@ -58,13 +58,13 @@ test("scroll default 5 and max 20, edges and chronological order; interleaved se
   assert.equal(zero.messages!.length, 1); assert.equal(zero.hasBefore, false); assert.equal(zero.hasAfter, true);
   assert.equal(h.query({ sessionId: "s1", anchor: "id-1", window: 21 }).kind, "error");
 });
-test("scroll cannot cross malformed rows or unfinished tails, including a cross-month boundary", t => {
+test("scroll skips malformed rows and unfinished tails, including a cross-month boundary", t => {
   const h = setup(t);
   const v2 = (id: string) => row(id, { v: 2, id, origin: "interactive" });
   h.put(v2("old") + "{unfinished", "2026-05"); h.put(v2("first") + "broken\n" + v2("last"));
-  assert.deepEqual(ok(h.query({ sessionId: "s1", anchor: "first" })).messages!.map(r => r.text), ["first"]);
+  assert.deepEqual(ok(h.query({ sessionId: "s1", anchor: "first" })).messages!.map(r => r.text), ["old", "first", "last"]);
   h.put(v2("old"), "2026-05");
-  assert.deepEqual(ok(h.query({ sessionId: "s1", anchor: "first" })).messages!.map(r => r.text), ["old", "first"]);
+  assert.deepEqual(ok(h.query({ sessionId: "s1", anchor: "first" })).messages!.map(r => r.text), ["old", "first", "last"]);
   h.put(v2("first") + v2("unterminated").trimEnd());
   assert.equal(ok(h.query({ query: "unterminated" })).messages!.length, 0);
 });
@@ -120,16 +120,11 @@ test("restricted regex is bounded and invalid combinations/path arguments are re
   for (const query of ["/a.*b/", "/a+b/", "/(a+)+$/", "/a+a+$/", "/(?=a)/", "/a{999999}/", "/x/g", "/unterminated", "/" + "a".repeat(121) + "/"]) assert.equal(h.query({ query }).kind, "error");
   for (const input of [{ path: h.root }, { sessionId: "s1" }, { anchor: "a" }, { window: 5 }, { limit: 21 }, { query: "a", anchor: "a", sessionId: "s1" }, { includeInternal: "true" }, { query: "a ".repeat(300) }]) assert.equal(h.query(input).kind, "error");
 });
-test("shared byte/file budgets explicitly report partial results and preserve legacy compatibility", t => {
-  const h = setup(t); h.put(Buffer.concat([Buffer.alloc(MAX_HISTORY_BYTES, 120), Buffer.from("\n" + row("needle"))]));
-  assert.equal(ok(h.query({ query: "needle" })).budgetReached, true);
-  assert.equal(ok(h.query({ query: "needle" })).messages!.length, 1);
-  assert.equal(scanHistory(h.options).budgetReached, true);
-  assert.equal(h.query({ sessionId: "s1", anchor: "absent" }).budgetReached, true);
-  h.put(row("needle"));
+test("oversized rows do not hide subsequent data or older months", t => {
+  const h = setup(t); h.put(Buffer.concat([Buffer.alloc(500000, 120), Buffer.from("\n" + row("needle"))]));
   for (let year = 2020; year < 2023; year++) for (let month = 1; month <= 12; month++) h.put(row("needle"), `${year}-${String(month).padStart(2, "0")}`);
-  assert.equal(ok(h.query()).budgetReached, true);
-  assert.equal(searchHistory(h.options, "2026-06 needle").kind, "ok");
+  assert.equal(ok(h.query()).sessions![0]!.messageCount, 37);
+  assert.equal(ok(h.query({ query: "needle", month: "2026-06" })).messages!.length, 1);
 });
 test("unsafe linked archives are refused, missing roots never created and flags disable new retrieval", t => {
   const h = setup(t), outside = resolve(h.root, "outside"); writeFileSync(outside, row("needle"));
@@ -195,4 +190,26 @@ test("multi-term search relaxes AND to OR only on zero strict hits, ranking by m
   const longRelaxed = ok(h2.query({ query: "firstterm secondterm missingterm" }));
   assert.equal(longRelaxed.relaxed, true);
   assert.match(longRelaxed.messages![0]!.text, /secondterm/);
+});
+
+test("CLI and structured calls request the same chat-scoped adjacent context", t => {
+  const h = setup(t);
+  h.put(row("question") + row("different chat", { chatKey: "other", role: "assistant" }) + row("answer", { role: "assistant" }));
+  const args = parseHistoryArgs(["search", "question", "--context", "--chat-key", "paseo"]);
+  const result = ok(h.query(args.input));
+  assert.equal(result.messages![0]!.neighbor!.text, "answer");
+  assert.doesNotMatch(formatHistoryResult(result), /different chat/);
+  assert.match(formatHistoryResult(result), /Context · assistant/);
+});
+
+for (const sort of ["recent", "relevance"]) test(sort + ": substring AND wins over token-only OR", t => {
+  const h = setup(t);
+  h.put(row("foobar alpha 项目知识库目录 docs/Ｗanda项目/file.md") + row("alpha") + row("bar"));
+  for (const query of ["bar", "oob", "bar alpha", "目知识库目", "nda项目/file.md alpha"]) {
+    const result = ok(h.query({ query, sort }));
+    assert.equal(result.relaxed, undefined, query);
+    assert.ok(result.messages!.some(m => m.text.includes("foobar")), query);
+    assert.equal(result.messages!.length, query === "bar" ? 2 : 1);
+  }
+  assert.equal(ok(h.query({ query: "oob absent", sort })).relaxed, true);
 });

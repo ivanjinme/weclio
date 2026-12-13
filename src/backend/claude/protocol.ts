@@ -58,6 +58,15 @@ export const frameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.enum(["keep_alive", "rate_limit_event", "thinking_tokens", "tool_progress", "tool_use_summary", "auth_status", "prompt_suggestion"]) }),
 ]);
 export type Frame = z.infer<typeof frameSchema>;
+const knownTypes = new Set<string>(frameSchema.options.flatMap(({ shape: { type } }) => type instanceof z.ZodEnum ? type.options : [type.value]));
+export function decodeFrame(raw: Record<string, unknown>): Frame | undefined {
+  if (typeof raw.type !== "string" || !raw.type || "response" in raw && raw.type !== "control_response" ||
+      "request" in raw && raw.type !== "control_request") throw invalid();
+  if (!knownTypes.has(raw.type) && !raw.type.startsWith("control_")) return;
+  const parsed = frameSchema.safeParse(raw);
+  if (!parsed.success) throw invalid();
+  return parsed.data;
+}
 export const initSchema = z.object({ session_id: identifier, cwd: z.string(), permissionMode: z.string(), tools: z.array(identifier),
   mcp_servers: z.array(z.object({ name: identifier, status: identifier })) });
 export const boundarySchema = z.object({ pre_tokens: count, post_tokens: count.optional() });

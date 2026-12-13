@@ -83,10 +83,9 @@ test("oversize memory may strictly shrink while still over limit, never grow or 
   assert.equal(h.write({ op: "add", text: "中", expectedVersion: v }).kind, "error");
   assert.equal(h.write({ op: "add", text: "a", expectedVersion: v }).kind, "ok"); assert.equal(h.disk().length, MAX_MEMORY_BYTES);
 });
-for (const kind of ["symlink", "hardlink", "directory", "fifo", "permission", "binary", "invalid-utf8", "oversize", "outside", "parent-symlink", "state"]) test("unsafe memory fails closed on read AND write: " + kind, t => {
+for (const kind of ["symlink", "directory", "fifo", "permission", "binary", "invalid-utf8", "oversize", "outside", "parent-symlink", "state"]) test("unsafe memory fails closed on read AND write: " + kind, t => {
   const h = fixture(t); h.put("original");
   if (kind === "symlink") { fs.renameSync(h.path, h.path + ".target"); fs.symlinkSync(h.path + ".target", h.path); }
-  if (kind === "hardlink") fs.linkSync(h.path, h.path + ".target");
   if (["directory", "fifo"].includes(kind)) { fs.unlinkSync(h.path); if (kind === "directory") fs.mkdirSync(h.path); else execFileSync("mkfifo", [h.path]); }
   if (kind === "permission") fs.chmodSync(h.path, 0);
   if (kind === "binary") h.put(Buffer.from([0]));
@@ -104,18 +103,18 @@ for (const text of ["token=PRIVATE_SENTINEL", "Bearer PRIVATE_SENTINEL", "sk-abc
   const r = h.write({ expectedVersion: v, op: "batch", operations: [{ op: "add", text: " allowed" }, { op: "add", text: "\n" + text }] });
   assert.ok(r.kind === "error" && r.error === "unsafe_content"); assert.doesNotMatch(JSON.stringify(r), /PRIVATE_SENTINEL|abcdefghijklmnop|new authority/); assert.equal(h.disk().toString(), "safe");
 });
-test("locks are exclusive 0600 metadata, live/dead/malformed locks never TTL-stolen; bounded timeout", t => {
+test("locks are exclusive 0600 metadata, live/malformed locks never TTL-stolen; bounded timeout", t => {
   const h = fixture(t);
-  for (const metadata of [JSON.stringify({ pid: process.pid, createdAt: "2000-01-01" }), JSON.stringify({ pid: 2147483647, createdAt: "2000-01-01" }), "partial"]) {
+  for (const metadata of [JSON.stringify({ pid: process.pid, createdAt: "2000-01-01" }), "partial"]) {
     fs.writeFileSync(h.lock, metadata); const start = performance.now();
     const r = h.write({ expectedVersion: "missing", op: "add", text: "fact" });
-    assert.ok(r.kind === "error" && r.error === "lock_timeout"); assert.ok(performance.now() - start < 1500);
+    assert.ok(r.kind === "error" && r.error === (metadata === "partial" ? "unavailable" : "lock_timeout")); assert.ok(performance.now() - start < 1500);
     assert.equal(fs.readFileSync(h.lock, "utf8"), metadata); assert.equal(fs.existsSync(h.path), false); fs.unlinkSync(h.lock);
   }
   const original = fs.fsyncSync; let observed = false;
-  t.mock.method(fs, "fsyncSync", (fd: number) => { if (!observed) { observed = true; assert.equal(fs.statSync(h.lock).mode & 0o777, 0o600); assert.equal(JSON.parse(fs.readFileSync(h.lock, "utf8")).pid, process.pid); } return original(fd); });
+  t.mock.method(fs, "fsyncSync", (fd: number) => { if (!observed && fs.existsSync(h.lock)) { observed = true; assert.equal(fs.statSync(h.lock).mode & 0o777, 0o600); assert.equal(JSON.parse(fs.readFileSync(h.lock, "utf8")).pid, process.pid); } return original(fd); });
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  assert.equal(h.write({ expectedVersion: "missing", op: "add", text: "fact" }).kind, "ok"); assert.equal(fs.existsSync(h.lock), false);
+  assert.equal(h.write({ expectedVersion: "missing", op: "add", text: "fact" }).kind, "ok"); assert.equal(fs.existsSync(h.lock), false); assert.ok(observed);
 });
 for (const phase of ["fsync", "rename", "external-edit", "inode-replace", "parent-replace"]) test("atomic write fault/race cleans owned temp and leaves original or external update: " + phase, t => {
   const h = fixture(t); h.put("original"); const version = h.read().version;
@@ -146,7 +145,11 @@ test("multi-process writers with one base version have one winner; reviewed retr
   const module = pathToFileURL(resolve("src/bridge/memory/store.ts")).href;
   const script = (i: number, retry: boolean) => `import {memoryWrite,memoryRead} from ${JSON.stringify(module)};
     const o=${JSON.stringify(h.options)};let v=${JSON.stringify(h.read().version)},r;
-    for(let n=0;n<20;n++){r=memoryWrite(o,{expectedVersion:v,op:'add',text:'writer-${i}\\n'});if(r.kind==='ok'||!${retry})break;v=memoryRead(o).version;}
+    for(let n=0;n<20;n++){r=memoryWrite(o,{expectedVersion:v,op:'add',text:'writer-${i}\\n'});if(r.kind==='ok')break;
+      // An O_EXCL winner can still be writing metadata. Unsafe locks now fail immediately.
+      // Retry that admission with the SAME snapshot; only a reviewed conflict may advance v.
+      if(r.error==='unavailable'||r.error==='lock_timeout'){await new Promise(done=>setTimeout(done,10));continue;}
+      if(!${retry}||r.error!=='conflict')break;v=memoryRead(o).version;}
     console.log(JSON.stringify(r));`;
   const first = await Promise.all(Array.from({ length: 4 }, (_, i) => child(script(i, false))));
   assert.equal(first.filter(r => r.kind === "ok").length, 1); assert.equal(first.filter(r => r.error === "conflict").length, 3);
@@ -161,7 +164,7 @@ test("bounded reads reject concurrent growth on read and write", t => {
   assert.equal(memoryRead(h.options).kind, "error"); assert.equal(h.write({ expectedVersion: hash("small"), op: "add", text: "new" }).kind, "error");
 });
 
-test("a contending process waits for the lock owner to finish, then rereads and writes", async t => {
+test("a contending process reports busy without spinning and can retry after release", async t => {
   const h = fixture(t);
   const code = `import fs from 'node:fs'; const lock=${JSON.stringify(h.lock)};
     const fd=fs.openSync(lock,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW|fs.constants.O_WRONLY,0o600);
@@ -171,8 +174,10 @@ test("a contending process waits for the lock owner to finish, then rereads and 
   t.after(() => { if (p.exitCode === null) p.kill(); });
   const closed = new Promise<void>((done, reject) => { p.once("error", reject); p.once("close", code => code === 0 ? done() : reject(new Error("lock owner failed"))); });
   await new Promise<void>(done => p.stdout.once("data", () => done()));
-  const start = performance.now(), r = h.write({ expectedVersion: "missing", op: "add", text: "after owner" });
-  assert.equal(r.kind, "ok"); assert.ok(performance.now() - start >= 80); await closed;
+  const input = { expectedVersion: "missing", op: "add", text: "after owner" };
+  const busy = h.write(input);
+  assert.equal(busy.kind, "error"); assert.equal(busy.error, "lock_timeout");
+  await closed; assert.equal(h.write(input).kind, "ok");
   assert.equal(h.disk().toString(), "after owner"); assert.equal(fs.existsSync(h.lock), false);
 });
 test("lock replacement is rejected without unlinking another owner's lock", t => {
@@ -197,4 +202,15 @@ test("exclusive temp file is verified before any write, including hardlink races
   assert.equal(h.write({ expectedVersion: version, op: "add", text: "private new text" }).kind, "error");
   assert.equal(h.disk().toString(), "original"); assert.equal(fs.readFileSync(alias).length, 0);
   assert.equal(fs.existsSync(h.lock), false);
+});
+
+test("user-authored Memory and topic hardlinks can be read but not replaced", t => {
+  const h = fixture(t); h.put("shared"); fs.mkdirSync(resolve(h.cwd, "memory"));
+  fs.linkSync(h.path, resolve(h.cwd, "memory/note.md"));
+  for (const topic of [undefined, "note"]) {
+    const read = memoryRead(h.options, topic);
+    assert.equal(read.kind, "ok"); assert.equal(read.text, "shared");
+    assert.equal(h.write({ topic, expectedVersion: read.version, op: "add", text: "edit" }).kind, "error");
+  }
+  assert.equal(h.disk().toString(), "shared");
 });

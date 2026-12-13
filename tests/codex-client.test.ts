@@ -7,12 +7,13 @@ import { fileURLToPath } from "node:url";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { CodexDecoder } from "../src/backend/codex/transport.js";
 import { classify, commandMethod, mcpMethod, patchMethod, PatchIndex } from "../src/backend/codex/approvals.js";
-import { checkCodexVersion, parseSupportedCodexVersion } from "../src/backend/codex/version.js";
+import { backendCli } from "../src/backend/registry.js";
+const { parse: parseSupportedCodexVersion, checkVersion: checkCodexVersion } = backendCli.codex;
 import { CODEX_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { CronScheduler, jobDigest } from "../src/bridge/cron/scheduler.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { temp, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
@@ -187,6 +188,8 @@ test("relaxed permits ordinary shell and patches across configured roots but fen
     for (const dir of [cwd, knowledgeRoot, allowed, nested]) {
       assert.equal(patch(resolve(dir, "note.md")), "allow"); assert.equal(shell(dir), "allow");
     }
+    assert.notEqual(shell(cwd, "wanda review approve deadbeef"), "allow");
+    assert.notEqual(patch(resolve(cwd, ".agents/skills/x/SKILL.md")), "allow");
     assert.equal(patch(resolve(knowledgeRoot, "old"), resolve(nested, "new")), "allow");
     for (const dir of [outside, ssh, resolve(allowed, "link"), nested + "/.."]) assert.notEqual(shell(dir), "allow");
     for (const path of [file, "hard", resolve(allowed, "link/note"), resolve(allowed, "dangling/note"), nested + "/../escape", resolve(outside, "note"),
@@ -280,7 +283,7 @@ test("cancelled session opens unsubscribe the late native id without adopting it
   const opening = h.client.newSession(h.cwd, { ephemeral: true, signal: controller.signal, resetOnTimeout: false,
     onLateResult: result => closed.resolve(h.client.closeSession((result as { sessionId: string }).sessionId)) });
   await until(() => h.calls("thread/start").length);
-  controller.abort(); await assert.rejects(opening, /codex_cancelled/);
+  controller.abort(); await assert.rejects(opening, /rpc_aborted/);
   writeFileSync(resolve(h.root, "trace.release"), "");
   await closed.promise;
   assert.deepEqual(h.calls("thread/unsubscribe"), [{ threadId: "thread-1" }]);
@@ -305,7 +308,7 @@ test("saved guarded mode overrides an auto profile before new, resume and backgr
   assert.equal(h.calls("turn/start")[0].sandboxPolicy.type, "readOnly");
 });
 
-test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only digest-approved explicit full cron gets never", async t => {
+test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only approved explicit full cron gets never", async t => {
   const h = setup(t), store = new StateStore(h.stateFile);
   store.set("1", { preferredMode: "auto", defaultCwd: h.cwd, updatedAt: new Date().toISOString() });
   const manager = new SessionManager(h.client, store, { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
@@ -327,12 +330,12 @@ test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only
   const view = scheduler.listJobs().jobs;
   assert.equal(view[2]?.mode, "plan");
   const full = view[0]!;
-  assert.equal(scheduler.approveJob(full.id, jobDigest({ ...full, approvalScope: undefined })).kind, "digest_mismatch");
+  assert.equal(scheduler.setEnabled(full.id, true, "stale"), false);
   assert.equal(scheduler.triggerJob(full.id), "started");
   await until(() => !scheduler.listJobs().jobs[0]?.running);
   assert.equal(h.calls("turn/start").at(-1).sandboxPolicy.type, "readOnly");
   for (const job of view) {
-    assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok");
+    assert.ok(scheduler.setEnabled(job.id, true));
     assert.equal(scheduler.triggerJob(job.id), "started");
   }
   await until(() => h.calls("turn/start").length === 7 && h.replies().length === 4);
@@ -346,6 +349,7 @@ for (const locale of ["zh", "en"] as const) test(`Codex /usage, /provider and /s
   const h = mockTelegram(t, { queryUsage: async () => assert.fail("agy quota must not run") }, "phase2", { locale });
   const codex = setup(t);
   t.mock.method(h.manager, "backendCapabilities", () => CODEX_CAPABILITIES);
+  t.mock.method(h.manager, "supportsProviders", () => false);
   t.mock.method(h.manager, "getRateLimits", () => codex.client.getRateLimits());
   const last = () => String(h.calls.findLast(c => c.method === "sendMessage")?.payload.text);
   await h.message("/usage"); assert.match(last(), /25%/); assert.match(last(), /45\.5/); assert.match(last(), /Weekly|每周/); assert.doesNotMatch(last(), /private/);

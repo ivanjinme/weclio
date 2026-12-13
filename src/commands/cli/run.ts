@@ -1,21 +1,16 @@
+import * as fs from "node:fs";
+import { log, setLogStream } from "../../logger.js";
+import { argumentsFor, value } from "../../core/args.js";
 import { expandPath } from "../../path-utils.js";
 import { rememberSensitive } from "../../profiles.js";
 import { RestartGuard } from "../../runtime/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "../../runtime/instance-lock.js";
-import { type CliContext, loadCliLaunch } from "./context.js";
+import { type CliContext, loadCliLaunch, resolveEnvFile } from "./context.js";
 
 export async function runForegroundCommand(args: string[], ctx: CliContext): Promise<number> {
   let explicitEnv: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--env-file") {
-      const value = args[++i];
-      if (!value || value.startsWith("--")) { ctx.stderr("[FAIL] Missing --env-file path."); return 1; }
-      explicitEnv = value;
-    } else {
-      ctx.stderr(`[FAIL] Unknown option for run: ${args[i]}`);
-      return 1;
-    }
-  }
+  try { explicitEnv = argumentsFor(args, { "env-file": value }).values["env-file"]; }
+  catch { ctx.stderr("[FAIL] Usage: wanda run [--env-file <path>]"); return 1; }
   const launch = loadCliLaunch(ctx, explicitEnv);
   rememberSensitive(launch.env, ctx.secrets!);
   const { env } = launch;
@@ -34,4 +29,33 @@ export async function runForegroundCommand(args: string[], ctx: CliContext): Pro
     const { main } = await import("../../index.js");
     return await main(lock, launch);
   } finally { lock.release(); }
+}
+
+export async function runAcpProxyCommand(args: string[], ctx: CliContext): Promise<number> {
+  setLogStream("stderr");
+  const endOfOptions = args.indexOf("--");
+  const hasEnvArg = (endOfOptions < 0 ? args : args.slice(0, endOfOptions)).some(arg => arg === "--env-file" || arg.startsWith("--env-file="));
+  const proxyEnv: NodeJS.ProcessEnv = { ...ctx.env };
+  if (ctx.runtimeLaunch) proxyEnv.WANDA_ENV_FILE = ctx.runtimeLaunch.source!.envFile;
+  else if (!hasEnvArg && !proxyEnv.WANDA_ENV_FILE?.trim() && !proxyEnv.AGY_BOT_ENV_FILE?.trim()) {
+    const candidate = resolveEnvFile(undefined, ctx.appRoot, ctx.env, ctx.home, ctx.cwd);
+    if (fs.existsSync(candidate)) proxyEnv.WANDA_ENV_FILE = candidate;
+  }
+  const runProxy = ctx.runProxy ?? (await import("../../acp-proxy/proxy.js")).runProxy;
+  try {
+    const result = await runProxy(args, proxyEnv, ctx.runtimeLaunch);
+    if (result.signal) { process.kill(process.pid, result.signal); return 1; }
+    return result.code ?? 1;
+  } catch {
+    log("startup_failed");
+    return 1;
+  }
+}
+
+export async function runMcpCommand(args: string[], ctx: CliContext): Promise<number> {
+  setLogStream("stderr");
+  if (args.length) { ctx.stderr("wanda mcp accepts no arguments; configure brain environment explicitly."); return 1; }
+  const startMcp = ctx.startMcp ?? (await import("../../mcp/entry.js")).startMcp;
+  try { await startMcp(ctx.env); return 0; }
+  catch { ctx.stderr("wanda_mcp_failed"); return 1; }
 }

@@ -33,9 +33,9 @@ test("clean release entry points run offline without source, loaders or protocol
   assert.ok(run(["dist/cli.js", "--help"]).startsWith(`Wanda ${pkg.version} `));
   assert.equal(run(["dist/cli.js", "--version"]).split("\n")[0], `wanda ${pkg.version}`);
   assert.equal(run(["--input-type=module", "-e", `import { main } from './dist/index.js'; if (typeof main !== 'function') process.exit(1)`]), "");
-  assert.match(run(["dist/ops/service.js", "invalid"], "", 1), /^\[FAIL\] Expected command:/);
-  assert.equal(run(["dist/ops/paseo.js"]), "");
-  assert.equal(run(["--input-type=module", "-e", `import { parsePaseoArgs } from './dist/ops/paseo.js'; parsePaseoArgs(['status'])`]), "");
+  assert.equal(run(["dist/commands/service/execute.js"]), "");
+  assert.equal(run(["dist/commands/cli/paseo.js"]), "");
+  assert.equal(run(["--input-type=module", "-e", `import { parsePaseoArgs } from './dist/commands/cli/paseo.js'; parsePaseoArgs(['status'])`]), "");
   assert.match(run(["dist/cli.js", "paseo", "--help"]), /^Usage:[\s\S]*paseo status/);
   const context = JSON.parse(run(["dist/cli.js", "brain-context", "--env-file", envFile, "--json"]));
   assert.equal(context.defaultCwd, workspace);

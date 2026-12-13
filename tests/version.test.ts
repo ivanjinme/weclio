@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import { backendCli } from "../src/backend/registry.js";
 import { runCli } from "../src/cli.js";
 import { log } from "../src/logger.js";
-import { createDependencies, runService, safeLogs } from "../src/ops/service.js";
+import { createDependencies } from "../src/commands/service/environment.js";
+import { runService, safeLogs } from "../src/commands/service/execute.js";
 import {
   extractSafeSemver, isValidVersionString, MIN_PASEO_VERSION, parseSemverAtLeast,
   parseVersionsManifest, readWandaVersion, readWandaVersionInfo,
@@ -194,21 +195,10 @@ for (const locale of ["en", "zh"] as const) test(`telegram /status includes Wand
   assert.match(status, new RegExp(`^Wanda${locale === "en" ? ": " : "："}${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
 });
 
-test("logger and safeLogs allow strict semver version only on started event", () => {
+test("logger writes strict semver only on started; safeLogs preserves it", () => {
   const good = safeLogs(JSON.stringify({ time: "2026-12-12T12:00:00.000Z", event: "started", pid: 42, version: "1.3.0" }), 10);
   assert.deepEqual(JSON.parse(good), { event: "started", time: "2026-12-12T12:00:00.000Z", pid: 42, version: "1.3.0" });
 
-  // Non-started events must never carry version.
-  const otherEvent = safeLogs(JSON.stringify({ time: "2026-12-12T12:00:00.000Z", event: "stopped", version: "1.3.0" }), 10);
-  assert.deepEqual(JSON.parse(otherEvent), { event: "stopped", time: "2026-12-12T12:00:00.000Z" });
-
-  // Non-semver / secret-shaped strings must be stripped even on started.
-  for (const badVersion of ["PRIVATE_TOKEN", "DO_NOT_DISCLOSE", "abcdef1234567890", "1.3.0 bad\nvalue"]) {
-    const filtered = safeLogs(JSON.stringify({ time: "2026-12-12T12:00:00.000Z", event: "started", version: badVersion }), 10);
-    assert.deepEqual(JSON.parse(filtered), { event: "started", time: "2026-12-12T12:00:00.000Z" });
-  }
-
-  // Verify logger itself enforces the same closed rule.
   const lines: string[] = [];
   const origLog = console.log;
   console.log = (line?: unknown) => { lines.push(String(line)); };

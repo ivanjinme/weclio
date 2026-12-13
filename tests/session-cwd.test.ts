@@ -4,7 +4,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeSessionCwd, normalizeSessionCwds } from "../src/backend/agy/session-cwd.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import type { SessionInfo } from "../src/backend/types.js";
 import { temp } from "./helpers.js";
 import { busySetup } from "./busy-helpers.js";
@@ -90,7 +90,7 @@ test("session list caches within each call only, keeps nullish cwd and never mut
 test("normalized ACP summaries support manager local filtering and resume", async t => {
   const h = busySetup(t), cwd = resolve(h.root, "中文 space"); mkdirSync(cwd);
   await h.manager.setCwd("1", cwd);
-  const rpc = new RpcAcpClient(() => { throw new Error("no transport expected"); });
+  const rpc = new AgyBackend(() => { throw new Error("no transport expected"); });
   rpc["call"] = async () => ({ sessions: [
     { sessionId: "local", cwd: pathToFileURL(cwd).href },
     { sessionId: "encoded", cwd: resolve(h.root, encodeURIComponent("中文 space")) },
@@ -103,9 +103,9 @@ test("normalized ACP summaries support manager local filtering and resume", asyn
   assert.equal(h.manager.snapshot("1").state.activeSessionCwd, cwd);
   assert.equal(h.manager.snapshot("1").state.activeSessionId, "local");
 });
-test("RpcAcpClient.listSessions normalizes its parsed response and preserves optional fields", async t => {
+test("AgyBackend.listSessions normalizes its parsed response and preserves optional fields", async t => {
   const root = temp(t), cwd = resolve(root, "中文 space"); mkdirSync(cwd);
-  const client = new RpcAcpClient(() => { throw new Error("no transport expected"); });
+  const client = new AgyBackend(() => { throw new Error("no transport expected"); });
   const sessions = [{ sessionId: "1", cwd: pathToFileURL(cwd).href, title: "中文" },
     { sessionId: "2", cwd: resolve(root, encodeURIComponent("中文 space")) }, { sessionId: "3", cwd: null }, { sessionId: "4" }];
   client["call"] = async () => ({ sessions });

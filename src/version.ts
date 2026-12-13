@@ -2,6 +2,12 @@ import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+export function backendRequirements(): Record<string, string> {
+  const manifest = parseVersionsManifest(fs.readFileSync(new URL("../versions.json", import.meta.url), "utf8"));
+  if (!manifest?.requirements?.backends) throw new Error("missing_backend_requirements");
+  return manifest.requirements.backends;
+}
+
 export const MIN_PASEO_VERSION = "0.20.2";
 
 export interface VersionsRequirements {

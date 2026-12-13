@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createContribution } from "../index.server.js";
 import { loadProviderBinding } from "../server/config.js";
-import { buildChildEnv, buildSelectorArgs, type BrainContextPayload, type HistoryAppendRequest, type WandaCliRunner } from "../server/wanda-cli.js";
+import { defaultWandaCliRunner, buildChildEnv, buildSelectorArgs, type BrainContextPayload, type HistoryAppendRequest, type WandaCliRunner } from "../server/wanda-cli.js";
 
 function makeTempConfig(t: test.TestContext, body: unknown, mode = 0o600) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-wanda-brain-test-")));
@@ -245,7 +245,7 @@ test("corrupt global config does not block unrelated providers; bound Pi provide
   );
 });
 
-test("agent.turn.after skips without frozen binding, honors revocation/deletion, deduplicates concurrent notifications, and isolates per-message errors (B2/B3/B8/N3)", async (t) => {
+test("agent.turn.after skips without frozen binding, freezes policy until reopening, deduplicates concurrent notifications, and isolates per-message errors (B2/B3/B8/N3)", async (t) => {
   const { root, configPath } = makeTempConfig(t, {
     wandaBinary: "/usr/local/bin/wanda",
     providers: { "wanda-karen": { profile: "karen", archiveHistory: true } },
@@ -291,6 +291,7 @@ test("agent.turn.after skips without frozen binding, honors revocation/deletion,
                   hasOlder: true,
                   startCursor: { epoch: "ep-1", seq: 10 },
                   entries: [
+                    { provider: "wanda-karen", turnId: "turn-3", item: { type: "user_message", text: "After close" } },
                     { provider: "wanda-karen", turnId: "turn-2", item: { type: "user_message", text: "Second turn" } },
                     { provider: "wanda-karen", turnId: "turn-2", item: { type: "assistant_message", text: "Second answer" } },
                   ],
@@ -320,8 +321,16 @@ test("agent.turn.after skips without frozen binding, honors revocation/deletion,
   );
   assert.equal(appended.length, 0);
 
-  // 2. Open agent to establish frozen binding, then fire TWO concurrent identical turn-1 notifications.
+  // The fake CLI resolves on the next microtask: close wins before publication.
+  const late = openHook({ request: makeOpenRequest(agent.provider, agent.id, root) }, { signal: new AbortController().signal });
+  await hooks.get("agent.close.after")!({ agent });
+  assert.equal(await late, undefined);
+  await turnAfter({ agent, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: fakePaseo, signal: new AbortController().signal });
+  assert.equal(appended.length, 0);
+
+  // 2. Viewing history does not displace the interactive binding. Duplicate notifications share it.
   await openHook({ request: makeOpenRequest("wanda-karen", "agent-99", root) }, { signal: new AbortController().signal });
+  await openHook({ request: { ...makeOpenRequest(agent.provider, agent.id, root), purpose: "history" } }, { signal: new AbortController().signal });
   await Promise.all([
     turnAfter({ agent, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: fakePaseo, signal: new AbortController().signal }),
     turnAfter({ agent, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: fakePaseo, signal: new AbortController().signal }),
@@ -337,7 +346,7 @@ test("agent.turn.after skips without frozen binding, honors revocation/deletion,
   );
   assert.equal(appended.filter((a) => a.idempotencyKey === "paseo:agent-99:turn-2:assistant").length, 1);
 
-  // 4. Revoking archiveHistory=false live must stop archiving even with existing frozen binding.
+  // 4. The open agent keeps its binding; retry the role that failed.
   writeFileSync(
     configPath,
     JSON.stringify({ wandaBinary: "/usr/local/bin/wanda", providers: { "wanda-karen": { profile: "karen", archiveHistory: false } } }),
@@ -348,9 +357,10 @@ test("agent.turn.after skips without frozen binding, honors revocation/deletion,
     { agent, turnId: "turn-2", outcome: { kind: "completed" } },
     { paseo: fakePaseo, signal: new AbortController().signal },
   );
-  assert.equal(appended.length, 3);
+  assert.equal(appended.length, 4);
 
-  // 5. Removing binding completely must also stop archiving.
+  // 5. Closing the agent releases the snapshot.
+  await hooks.get("agent.close.after")!({ agent });
   writeFileSync(
     configPath,
     JSON.stringify({ wandaBinary: "/usr/local/bin/wanda", providers: {} }),
@@ -358,8 +368,28 @@ test("agent.turn.after skips without frozen binding, honors revocation/deletion,
   );
   chmodSync(configPath, 0o600);
   await turnAfter(
-    { agent, turnId: "turn-2", outcome: { kind: "completed" } },
+    { agent, turnId: "turn-3", outcome: { kind: "completed" } },
     { paseo: fakePaseo, signal: new AbortController().signal },
   );
-  assert.equal(appended.length, 3);
+  assert.equal(appended.length, 4);
+});
+
+test("real CLI adapter pipes JSON, pins the selector and rejects oversized output and aborts", async t => {
+  const { root } = makeTempConfig(t, {});
+  const wandaBinary = join(root, "fixture with spaces");
+  writeFileSync(wandaBinary, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] !== "-p" || args[1] !== "default") process.exit(2);
+if (args[2] === "history") {
+  const { text } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  console.log(JSON.stringify({ kind: "ok", status: "appended", id: text }));
+} else if (args.includes("huge")) console.log("x".repeat(530000));
+else console.log(JSON.stringify({profile:"default",defaultCwd:"/",instructions:"ok",mcpEnabled:false,historyArchiveEnabled:true,proxySource:"paseo"}));
+`, { mode: 0o700 });
+  const binding = { providerId: "example", bindingKey: "profile:default", wandaHome: root, wandaBinary, profile: "default" };
+  const cli = defaultWandaCliRunner;
+  assert.equal((await cli.fetchBrainContext(binding, root)).instructions, "ok");
+  assert.equal((await cli.appendHistory(binding, { sessionId:"a", cwd: root, role:"user", kind:"message", text:"hello", idempotencyKey:"x" })).id, "hello");
+  await assert.rejects(cli.fetchBrainContext(binding, "huge"), /wanda_cli_failed/);
+  await assert.rejects(cli.fetchBrainContext(binding, root, AbortSignal.abort()));
 });

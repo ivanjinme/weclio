@@ -1,13 +1,10 @@
 import { z } from "zod";
-import { redactSecrets } from "../../core/secrets.js";
-import { ftsExpression, readHistoryIndex, type HistoryIndex } from "./history-index.js";
-import { anchors, candidates, neighbors, regexBudget, sessionEdges, type Eligibility } from "./history-index-query.js";
-import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
-import { scanHistory, type HistoryOptions, type HistoryRow } from "./history-archive.js";
-import { historyExcerpt, safeRegex } from "./history.js";
+import { cleanHistoryField } from "../../core/text-redaction.js";
+import { EmptyArchive, tokenizeForFts, withHistory, monthName, type HistoryOptions, type HistoryRow } from "./history-db.js";
 
 const identifier = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s));
 export const historyQuerySchema = z.object({
+  chatKey: identifier.optional(), month: z.string().regex(monthName).optional(), context: z.boolean().optional(),
   sort: z.enum(["recent", "relevance"]).optional(),
   query: z.string().trim().max(512).optional(), sessionId: identifier.optional(),
   anchor: z.string().min(1).max(256).optional(), window: z.number().int().min(0).max(20).optional(),
@@ -18,7 +15,7 @@ export const historyQuerySchema = z.object({
 export type HistoryQuery = z.infer<typeof historyQuerySchema>;
 export type QueryError = "invalid_arguments" | "invalid_regex" | "invalid_time" | "disabled" | "anchor_not_found" | "anchor_session_mismatch" | "ambiguous_anchor";
 export interface QueryMessage {
-  anchor: string; ts: string; sessionId?: string; chatKey: string; cwd?: string;
+  anchor: string; threadId?: number; neighbor?: QueryMessage; ts: string; sessionId?: string; chatKey: string; cwd?: string;
   role: string; kind: string; origin: string; text: string; truncated: boolean;
 }
 export interface QuerySession {
@@ -31,7 +28,6 @@ export type HistoryQueryResult = { kind: "error"; error: QueryError; budgetReach
   messages?: QueryMessage[]; sessions?: QuerySession[];
   scope: "bounded_archive"; // Counts/edges describe the scanned, filtered archive, never a full ACP transcript.
 };
-const clean = (s: string, limit: number) => Array.from(cleanHistoryField(s)).slice(0, limit).join("");
 function bound(raw: string | undefined, now: number): number | undefined {
   if (raw === undefined) return;
   const relative = /^(\d{1,6})(h|d|w)$/i.exec(raw);
@@ -44,31 +40,53 @@ function bound(raw: string | undefined, now: number): number | undefined {
   if (!Number.isFinite(ms) || /T24:/.test(raw)) throw new Error();
   return ms;
 }
-function boundedRegex(pattern: string): boolean {
-  if (!safeRegex(pattern)) return false;
-  // Even one unanchored `.*` can be quadratic over many long nonmatching rows.
-  // New APIs allow optional/bounded repetition (<=100 via safeRegex), not unbounded * or +.
-  let inClass = false;
+
+function safeRegex(pattern: string): boolean {
+  let inClass = false, variable = 0, quantifiers = 0, previous = "";
   for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === "\\") { i++; continue; }
-    if (c === "[") inClass = true;
-    else if (c === "]") inClass = false;
-    else if (!inClass && (c === "*" || c === "+")) return false;
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[++i];
+      if (!inClass && next && /[1-9k]/.test(next)) return false;
+      previous = "atom"; continue;
+    }
+    if (ch === "[" && !inClass) { inClass = true; continue; }
+    if (ch === "]" && inClass) { inClass = false; previous = "atom"; continue; }
+    if (inClass) continue;
+    if (ch === "(" && pattern[i + 1] === "?" && pattern[i + 2] !== ":") return false;
+    if (ch === "?" && pattern[i - 1] === "(" && pattern[i + 1] === ":") continue;
+    if ("*+?{".includes(ch)) {
+      if (ch === "*" || ch === "+" || previous === ")" || previous === "quantifier") return false;
+      if (++quantifiers > 8) return false;
+      if (ch === "{") {
+        const bound = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(i));
+        if (!bound || Number(bound[1]) > 100 || (bound[2] !== undefined && (!bound[2] || Number(bound[2]) > 100))) return false;
+        if (bound[2] !== undefined && ++variable > 1) return false;
+        i += bound[0].length - 1;
+      } else if (++variable > 1) return false;
+      previous = "quantifier";
+    } else previous = ch;
   }
   return true;
 }
-const origin = (row: Eligibility) => row.origin ?? (row.kind === "scheduled" ? "scheduled" : "legacy");
-const scheduled = (row: HistoryRow) => origin(row) === "scheduled" || row.kind === "scheduled";
-const newer = (a: HistoryRow, b: HistoryRow) => Date.parse(b.ts) - Date.parse(a.ts) || b.file.localeCompare(a.file) || b.offset - a.offset;
-function message(row: HistoryRow, at = 0, size = 800): QueryMessage {
-  const text = historyExcerpt(clean(row.text, 16000), at, size);
-  return { anchor: row.anchor, ts: new Date(row.ts).toISOString(), ...(row.sessionId ? { sessionId: row.sessionId } : {}),
-    chatKey: clean(row.chatKey, 128), ...(typeof row.cwd === "string" ? { cwd: clean(row.cwd, 512) } : {}),
-    role: row.role, kind: row.kind, origin: origin(row), text, truncated: row.truncated === true || text !== row.text };
+export function historyExcerpt(text: string, offset: number, length: number): string {
+  const chars = Array.from(text), at = Array.from(text.slice(0, offset)).length;
+  const start = Math.max(0, Math.min(at - Math.floor(length / 3), chars.length - length));
+  return (start ? "…" : "") + chars.slice(start, start + length).join("") + (start + length < chars.length ? "…" : "");
 }
-/** All callers share bounded safe scanning. No filenames, cwd or SQL accepted from tool arguments. */
-export function queryHistory(options: HistoryOptions, input: unknown): HistoryQueryResult {
+
+function message(row: HistoryRow, at = 0, size = 800): QueryMessage {
+  const text = historyExcerpt(cleanHistoryField(row.text), at, size);
+  return { anchor: row.anchor, ts: row.ts, sessionId: row.sessionId, chatKey: row.chatKey, threadId: row.threadId,
+    cwd: row.cwd, role: row.role, kind: row.kind, origin: row.origin ?? (row.kind === "scheduled" ? "scheduled" : "legacy"),
+    text, truncated: !!row.truncated || text !== row.text };
+}
+const decode = (r: { [key: string]: unknown }) => JSON.parse(String(r.body)) as HistoryRow;
+const newest = "ts DESC,filename DESC,line DESC";
+const oldest = "ts,filename,line";
+
+/** The third argument is a local-only review window, never supplied by an MCP caller. */
+export function queryHistory(options: HistoryOptions, input: unknown, review?: { since?: string }): HistoryQueryResult {
   const parsed = historyQuerySchema.safeParse(input);
   if (!parsed.success) return { kind: "error", error: "invalid_arguments" };
   if (options.historyArchiveEnabled === false) return { kind: "error", error: "disabled" };
@@ -82,111 +100,108 @@ export function queryHistory(options: HistoryOptions, input: unknown): HistoryQu
   let regex: RegExp | undefined, terms: string[] = [];
   if (q.query?.startsWith("/")) {
     const match = /^\/([\s\S]*)\/(i?)$/.exec(q.query);
-    if (!match || !match[1] || Array.from(match[1]).length > 120 || !boundedRegex(match[1])) return { kind: "error", error: "invalid_regex" };
+    if (!match || !match[1] || Array.from(match[1]).length > 120 || !safeRegex(match[1])) return { kind: "error", error: "invalid_regex" };
     try { regex = new RegExp(match[1], "iu"); } catch { return { kind: "error", error: "invalid_regex" }; }
   } else if (q.query) {
-    terms = [...new Set(q.query.toLowerCase().split(/\s+/u))];
+    terms = [...new Set(q.query.normalize("NFKC").toLowerCase().split(/\s+/u))];
     if (terms.length > 16) return { kind: "error", error: "invalid_arguments" };
   }
-  const expression = q.sort === "relevance" ? ftsExpression(q.query!) : undefined;
-  const limit = q.limit ?? 8, scope = { ...q, after, before, expression };
-  const eligible = (r: Eligibility) => !r.anchor.startsWith("\x7f") && redactHistory(r.anchor) === r.anchor &&
-    (!r.sessionId || identifier.safeParse(r.sessionId).success && redactHistory(r.sessionId) === r.sessionId) &&
-    (!q.excludeSessionId || r.sessionId !== q.excludeSessionId) &&
-    (q.includeInternal || !["memory_consolidation", "review"].includes(origin(r))) &&
-    (after === undefined || Date.parse(r.ts) >= after) && (before === undefined || Date.parse(r.ts) < before);
-  function run(view?: HistoryIndex): HistoryQueryResult {
-    const scan = view ? undefined : scanHistory(options);
-    const base = { kind: "ok" as const, budgetReached: scan?.budgetReached ?? false, unavailable: view?.unavailable ?? scan!.unavailable,
-      ...(after !== undefined ? { after: new Date(after).toISOString() } : {}),
-      ...(before !== undefined ? { before: new Date(before).toISOString() } : {}), scope: "bounded_archive" as const };
-    if (q.anchor) {
-      const fail = (error: QueryError): HistoryQueryResult => ({ ...base, kind: "error", error });
-      const found = view ? anchors(view, q.anchor) : scan!.rows.filter((r): r is HistoryRow => !!r && r.anchor === q.anchor);
-      if (found.length > 1) return fail("ambiguous_anchor");
-      const anchor = found[0];
-      if (!anchor) return fail("anchor_not_found");
-      if (!anchor.sessionId || anchor.sessionId !== q.sessionId) return fail("anchor_session_mismatch");
-      if (!eligible(anchor)) return fail("anchor_not_found");
-      const window = q.window ?? 5;
-      function* fromScan(step: number) {
-        const rows = scan!.rows;
-        for (let i = rows.indexOf(anchor!) + step; i >= 0 && i < rows.length; i += step) {
-          const row = rows[i]; if (!row) break;
-          if (row.sessionId === q.sessionId) yield row;
+
+  const limit = q.limit ?? 8, where: string[] = ["1"], args: string[] = [];
+  const filter = (condition: string, value?: string) => { if (value !== undefined) { where.push(condition); args.push(value); } };
+  filter("sessionId=?", q.sessionId); filter("chatKey=?", q.chatKey);
+  filter("sessionId IS NOT ?", q.excludeSessionId ?? undefined);
+  filter("filename=?", q.month && q.month + ".jsonl");
+  if (!q.includeInternal) where.push("origin NOT IN ('memory_consolidation','review')");
+  const base = { kind: "ok" as const, budgetReached: false, unavailable: false, scope: "bounded_archive" as const,
+    after: after === undefined ? undefined : new Date(after).toISOString(),
+    before: before === undefined ? undefined : new Date(before).toISOString() };
+  filter("ts>=?", base.after); filter("ts<?", base.before);
+  const scope = where.join(" AND ");
+  try {
+    return withHistory<HistoryQueryResult>(options, (db, unavailable): HistoryQueryResult => {
+      base.unavailable = unavailable;
+      if (review) {
+        const rows = db.prepare(`SELECT body FROM messages WHERE origin='interactive' AND kind!='scheduled'
+          AND ts>? ORDER BY ${oldest} LIMIT 81`).all(review.since ?? "").map(decode);
+        // Never advance a timestamp-only cursor halfway through a group of simultaneous messages.
+        const next = rows[80]?.ts;
+        if (next) while (rows.at(-1)?.ts === next) rows.pop();
+        return { ...base, mode: "search" as const, messages: rows.map(r => message(r, 0, 16000)), hasMore: !!next,
+          unavailable: unavailable || !!next && !rows.length };
+      }
+      if (q.anchor) {
+        const found = db.prepare("SELECT body FROM messages WHERE anchor=? LIMIT 2").all(q.anchor);
+        if (found.length > 1) return { kind: "error", error: "ambiguous_anchor" };
+        if (found.length && decode(found[0]!).sessionId !== q.sessionId) return { kind: "error", error: "anchor_session_mismatch" };
+        const hit = db.prepare(`SELECT body FROM messages WHERE anchor=? AND ${scope}`).get(q.anchor, ...args);
+        if (!hit) return { kind: "error", error: "anchor_not_found" };
+        const row = decode(hit), width = q.window ?? 5;
+        const side = (later: boolean) => db.prepare(`SELECT body FROM messages WHERE ${scope} AND chatKey=?
+          AND (ts,filename,line) ${later ? ">" : "<"} (?,?,?) ORDER BY ${later ? oldest : newest} LIMIT ?`)
+          .all(...args, row.chatKey, row.ts, row.file, row.line, width + 1).map(decode);
+        const prev = side(false), next = side(true);
+        return { ...base, mode: "scroll" as const, hasBefore: prev.length > width, hasAfter: next.length > width,
+          hasMore: prev.length > width || next.length > width,
+          messages: [...prev.slice(0, width).reverse(), row, ...next.slice(0, width)].map(r => message(r)) };
+      }
+      if (!q.query) {
+        const rows = db.prepare(`WITH edges AS (
+          SELECT COALESCE('session:'||sessionId,'unknown:'||anchor) AS key,
+            first_value(id) OVER w AS first, last_value(id) OVER w AS last, count(*) OVER w AS n
+          FROM messages WHERE ${scope} WINDOW w AS (PARTITION BY sessionId,chatKey,CASE WHEN sessionId IS NULL THEN anchor END
+            ORDER BY ${oldest} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING))
+          SELECT a.body,b.body AS latest,key,n FROM (SELECT DISTINCT * FROM edges)
+            JOIN messages a ON a.id=first JOIN messages b ON b.id=last
+          ORDER BY b.ts DESC,b.filename DESC,b.line DESC LIMIT ?`).all(...args, limit + 1);
+        return { ...base, mode: "sessions" as const, hasMore: rows.length > limit, sessions: rows.slice(0, limit).map(r => {
+          const first = message(decode(r), 0, 120), last = message(decode({ body: r.latest }), 0, 120);
+          return { groupId: String(r.key), sessionId: last.sessionId, chatKey: last.chatKey, cwd: last.cwd, origin: last.origin,
+            firstAt: first.ts, lastAt: last.ts, first: first.text, last: last.text, messageCount: Number(r.n), latestAnchor: last.anchor };
+        }) };
+      }
+      const tokens = regex ? [] : [...new Set(tokenizeForFts(q.query))].map(t => '"' + t.replaceAll('"', '""') + '"*');
+      const priority = q.sessionId ? "" : "(origin='scheduled' OR kind='scheduled'),";
+      const hits: QueryMessage[] = [];
+      function collect(relaxed: boolean) {
+        // FTS ranks token matches, but token boundaries must not decide membership.
+        // Literal substrings (including inside words) share one predicate for both sorts.
+        const ranked = q.sort === "relevance" && tokens.length > 0;
+        const source = ranked ? "messages LEFT JOIN (SELECT rowid AS mid,rank AS score FROM messages_fts WHERE messages_fts MATCH ?) ON mid=messages.id" : "messages";
+        const score = terms.map(() => "(instr(normalized,?)>0)").join("+") || "0";
+        const order = priority + (relaxed ? "coverage DESC," : "") + (ranked ? "coalesce(score,0)," : "") + newest;
+        const values = [...terms, ...(ranked ? [tokens.join(" OR ")] : []), ...args];
+        const statement = db.prepare(`SELECT body, ${score} AS coverage FROM ${source}
+          WHERE ${scope} AND coverage>=${relaxed ? 1 : terms.length} ORDER BY ${order}${regex ? "" : " LIMIT " + (limit + 1)}`);
+        let remaining = 8 * 1024 * 1024;
+        for (const item of statement.iterate(...values)) {
+          const row = decode(item);
+          if (regex && (remaining -= row.text.length) < 0) { base.budgetReached = true; break; }
+          const lower = row.text.normalize("NFKC").toLowerCase();
+          const positions = terms.map(t => lower.indexOf(t)).filter(n => n >= 0);
+          if (regex ? !regex.test(row.text) : positions.length < (relaxed ? 1 : terms.length)) continue;
+          const hit = message(row, regex ? row.text.search(regex) : Math.min(...positions), 300);
+          if (q.context && row.kind === "message") {
+            const user = row.role === "user";
+            const adjacent = db.prepare(`SELECT body FROM messages WHERE ${scope} AND sessionId IS ? AND chatKey=?
+              AND (ts,filename,line) ${user ? ">" : "<"} (?,?,?) ORDER BY ${user ? oldest : newest} LIMIT 1`)
+              .get(...args, row.sessionId ?? null, row.chatKey, row.ts, row.file, row.line);
+            const pair = adjacent && decode(adjacent);
+            if (pair && pair.threadId === row.threadId && pair.kind === "message" && pair.role !== row.role && pair.origin === row.origin)
+              hit.neighbor = message(pair, 0, 240);
+          }
+          hits.push(hit); if (hits.length > limit) break;
         }
       }
-      const side = (later: boolean) => {
-        const rows: HistoryRow[] = [];
-        for (const row of view ? neighbors(view, anchor, later) : fromScan(later ? -1 : 1)) {
-          if (!eligible(row)) break;
-          rows.push(row); if (rows.length > window) break;
-        }
-        return rows;
-      };
-      const older = side(false), later = side(true);
-      return { ...base, mode: "scroll" as const, hasMore: older.length > window || later.length > window,
-        hasBefore: older.length > window, hasAfter: later.length > window,
-        messages: [...older.slice(0, window).reverse(), anchor, ...later.slice(0, window)].map(r => message(r)) };
-    }
-    if (q.query) {
-      const ranked = !!(expression && view?.ranking);
-      type Hit = { row: HistoryRow & { score?: number }; at: number; matched: number };
-      const strict: Hit[] = [], partial: Hit[] = [];
-      const order = (a: Hit, b: Hit) => (q.sessionId ? 0 : Number(scheduled(a.row)) - Number(scheduled(b.row))) ||
-        b.matched - a.matched || (a.row.score ?? 0) - (b.row.score ?? 0) || newer(a.row, b.row);
-      const keep = (bucket: Hit[], hit: Hit) => {
-        bucket.push(hit);
-        if (!view || ranked || bucket === partial) bucket.sort(order);
-        if (bucket.length > limit + 1) bucket.pop();
-      };
-      const withinBudget = regexBudget();
-      const collect = (requireAll: boolean) => {
-        for (const row of view ? candidates(view, terms, scope, regex, requireAll) : scan!.rows) {
-          if (!row || (q.sessionId && row.sessionId !== q.sessionId)) continue;
-          if (!view && regex && !withinBudget(row.text)) { base.budgetReached = true; break; }
-          const text = view ? redactSecrets(row.text) : row.text;
-          const lower = regex ? "" : text.toLowerCase();
-          const matched = terms.filter(term => lower.includes(term));
-          const at = regex ? regex.exec(text)?.index ?? -1 : matched.length === terms.length ? lower.indexOf(terms[0]!) :
-            matched.length ? Math.min(...matched.map(term => lower.indexOf(term))) : -1;
-          if (at < 0 || !eligible(row)) continue;
-          const hit = { row, at, matched: matched.length };
-          if (matched.length === terms.length) {
-            keep(strict, hit);
-            // Indexed stream already visits the entire ordinary bucket before scheduled.
-            if (view && !ranked && strict.length > limit) break;
-          } else if ((!view || !requireAll) && !strict.length) keep(partial, hit);
-        }
-      };
-      collect(true);
-      if (view && terms.length >= 2 && !strict.length) collect(false);
-      if (view?.budgetReached) base.budgetReached = true;
-      const hits = strict.length ? strict : partial;
-      return { ...base, mode: "search" as const, ...(!strict.length && hits.length ? { relaxed: true } : {}),
-        hasMore: hits.length > limit, messages: hits.slice(0, limit).map(({ row, at }) => message(row, at, 300)) };
-    }
-    const groups = view ? sessionEdges(view, scope, limit, eligible) : scanEdges(scan!.rows, eligible);
-    return { ...base, mode: "sessions" as const, hasMore: groups.length > limit,
-      sessions: groups.slice(0, limit).map(({ key, first, last, count }) => {
-        const meta = message(last);
-        return { groupId: key, sessionId: meta.sessionId, chatKey: meta.chatKey, cwd: meta.cwd, origin: meta.origin,
-          firstAt: new Date(first.ts).toISOString(), lastAt: meta.ts, first: historyExcerpt(clean(first.text, 16000), 0, 120),
-          last: historyExcerpt(clean(last.text, 16000), 0, 120), messageCount: count, latestAnchor: last.anchor };
-      }) };
+      collect(false);
+      const relaxed = !hits.length && terms.length > 1;
+      if (relaxed) collect(true);
+      return { ...base, mode: "search" as const, ...(relaxed && hits.length ? { relaxed: true } : {}),
+        hasMore: hits.length > limit, messages: hits.slice(0, limit) };
+    });
+  } catch (e) {
+    if (e instanceof EmptyArchive && q.anchor) return { kind: "error", error: "anchor_not_found" };
+    return { ...base, unavailable: !(e instanceof EmptyArchive), hasMore: false, ...(review || q.query || q.anchor
+      ? { mode: q.anchor ? "scroll" as const : "search" as const, messages: [] } : { mode: "sessions" as const, sessions: [] }) };
   }
-  return readHistoryIndex(options, run, undefined, !!expression) ?? run();
-}
-
-function scanEdges(rows: Array<HistoryRow | undefined>, eligible: (r: HistoryRow) => boolean) {
-  const groups = new Map<string, HistoryRow[]>();
-  for (const row of rows) {
-    if (!row || !eligible(row)) continue;
-    const key = row.sessionId ? "session:" + row.sessionId : "unknown:" + row.anchor;
-    const group = groups.get(key) ?? []; group.push(row); groups.set(key, group);
-  }
-  return [...groups].map(([key, group]) => {
-    group.sort(newer);
-    return { key, last: group[0]!, first: group.at(-1)!, count: group.length };
-  }).sort((a, b) => newer(a.last, b.last));
 }

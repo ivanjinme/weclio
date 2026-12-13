@@ -1,12 +1,13 @@
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import type {
-  AcpConfigOption, AgentBackendKind, BackendCapabilities, CompatibleAgentBackend, SessionInfo, SessionUpdate,
+  AgentBackendKind, BackendCapabilities, AgentBackend, SessionInfo, SessionUpdate,
 } from "../../backend/types.js";
 import { canonicalPath } from "../../path-utils.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills } from "../skills/skills.js";
 import { sessionBackend, type FrontendProvider, type StateStore } from "../state-store.js";
-import { StaleChatOperation, type Runtime } from "./types.js";
+import { detachSession, StaleChatOperation, type LiveSession, type Runtime } from "./types.js";
 
 export function recentUniqueSessions(sessions: SessionInfo[]): SessionInfo[] {
   const timestamp = (s: SessionInfo) => { const n = Date.parse(s.updatedAt ?? ""); return Number.isFinite(n) ? n : 0; };
@@ -21,44 +22,36 @@ export function normalizedCwd(path: string | null | undefined): string | undefin
 }
 
 export interface SessionLifecycleHost {
+  readonly controls: import("./chat-control.js").ChatControl;
   readonly runtimes: Map<string, Runtime>;
-  readonly queues: Map<string, Promise<unknown>>;
   readonly earlyMetadata: Map<string, Map<string, SessionUpdate>>;
   readonly sessionInstructionsEnabled: boolean;
-  store(): StateStore;
-  config(): {
+  readonly store: StateStore;
+  readonly config: {
     cancelTimeoutMs: number;
     defaultCwd: string;
     geminiFallbackModel?: string;
     geminiFallbackEffort?: string;
   };
-  client(): CompatibleAgentBackend;
+  client(): AgentBackend;
   provider(): FrontendProvider;
   backendCapabilities(): Readonly<BackendCapabilities>;
   isStopping(): boolean;
   isSwitching(): boolean;
-  hasIsolatedRun(client: CompatibleAgentBackend, sessionId: string): boolean;
+  hasIsolatedRun(client: AgentBackend, sessionId: string): boolean;
   runtime(chatKey: string): Runtime;
   cwd(path: string): string;
   memoryOptions(): MemoryOptions;
-  checkGeneration(chatKey: string, gen: number): void;
-  control<T>(chatKey: string, action: () => Promise<T>): Promise<T>;
-  guarded<T>(chatKey: string, action: (gen: number) => Promise<T>, expired: T): Promise<T>;
   userInput(chatKey: string): void;
-  save(chatKey: string, r: Runtime): void;
-  clearMetadata(r: Runtime): void;
-  metadata(r: Runtime, update: SessionUpdate): void;
+  save(chatKey: string, r: Pick<Runtime, "state">): void;
+  metadata(r: LiveSession, update: SessionUpdate): void;
   clearQueue(chatKey: string, notify?: boolean): void;
-  flushAndResetAsyncOutput(chatKey: string): void;
-  resetAsyncOutput(chatKey: string): void;
-  deleteBackgroundTasks(sessionId: string): void;
+  readonly asyncOutput: import("./async-output.js").AsyncOutputBuffer;
   invalidateApprovals(chatKey: string, status: CardStatus): void;
   invalidateQuestions(chatKey: string, status: CardStatus): void;
   cancelRuntime(chatKey: string, r: Runtime): Promise<boolean>;
   adjustOpeningSessions(delta: number): number;
   adjustReadOnlyInFlight(delta: number): void;
-  adopt(chatKey: string, r: Runtime, candidate: Runtime,
-    session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number, assertLive?: () => void): Promise<void>;
 }
 
 /** Owns session acquisition, adoption, preference replay, listing/resolution, and config/cwd mutations. */
@@ -69,9 +62,9 @@ export class SessionLifecycle {
 
   constructor(private readonly host: SessionLifecycleHost) {}
 
-  async closeProviderSession(client: CompatibleAgentBackend, id: string): Promise<void> {
+  async closeProviderSession(client: AgentBackend, id: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeoutMs = this.host.config().cancelTimeoutMs;
+    const timeoutMs = this.host.config.cancelTimeoutMs;
     try {
       await Promise.race([
         Promise.resolve().then(() => client.closeSession(id, { timeoutMs, resetOnTimeout: false })).catch(() => {}),
@@ -81,68 +74,73 @@ export class SessionLifecycle {
   }
 
   async ensure(r: Runtime, chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
-    this.host.checkGeneration(chatKey, gen);
+    this.host.controls.checkGeneration(chatKey, gen);
     r.idleMs = 0;
-    await this.host.client().ensureConnected(); this.host.checkGeneration(chatKey, gen);
+    await this.host.client().ensureConnected(); this.host.controls.checkGeneration(chatKey, gen);
     assertLive?.();
     if (r.state.activeSessionId && sessionBackend(r.state) !== this.host.backendCapabilities().kind) {
       delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend;
       delete r.state.activeSessionProvider; delete r.state.sessionInstructionsPending;
-      r.handoffPending = undefined; r.loaded = false; r.options = []; r.version++; this.host.clearMetadata(r);
+      r.handoffPending = undefined; detachSession(r); r.version++;
       this.host.save(chatKey, r);
     }
     if ((r.state.activeSessionProvider ?? "subscription") !== this.host.provider()) {
       r.handoffPending ??= { fromProvider: r.state.activeSessionProvider ?? "subscription", previousSessionId: r.state.activeSessionId };
-      delete r.state.activeSessionId; r.loaded = false;
+      delete r.state.activeSessionId; detachSession(r);
     }
     if (r.state.activeSessionId && this.isSessionInUse(chatKey, r.state.activeSessionId))
       throw new UiError(UiErrorCode.SessionInUse);
-    if (r.loaded) return;
+    if (r.session) return;
     const cwd = this.host.cwd(r.state.activeSessionCwd ?? r.state.defaultCwd);
     if (assertLive && (!r.state.activeSessionId || cwd !== r.state.activeSessionCwd)) throw new StaleChatOperation();
     await this.openSession(chatKey, r, cwd, gen, r.state.activeSessionId, false, assertLive);
-    this.host.checkGeneration(chatKey, gen);
+    this.host.controls.checkGeneration(chatKey, gen);
   }
 
   private async openSession(chatKey: string, r: Runtime, cwd: string, gen: number, sessionId?: string, explicitResume = false, assertLive?: () => void): Promise<void> {
-    this.host.checkGeneration(chatKey, gen);
+    this.host.controls.checkGeneration(chatKey, gen);
     // Reserve synchronously before the RPC await: different chat queues may resume concurrently.
     if (sessionId) {
       if (this.isSessionInUse(chatKey, sessionId)) throw new UiError(UiErrorCode.SessionInUse);
       this.resumingSessions.set(sessionId, chatKey);
     }
     const client = this.host.client();
-    // Detached candidate doubles as the pre-adoption snapshot. Never expose a tentative
-    // ID/options/metadata through r, even while replay awaits backend configuration.
-    const candidate: Runtime = { ...r, state: { ...r.state }, options: structuredClone(r.options),
-      contextUsage: r.contextUsage && { ...r.contextUsage }, availableCommands: new Map(r.availableCommands),
-      sessionAllowedPermissions: new Set(r.sessionAllowedPermissions), commandsWaiters: new Set() };
-    // Explicit /resume never re-injects first-turn instructions; lazy wake-up preserves them.
-    // Clear only the candidate so a failed resume retains the original retryable state.
-    if (explicitResume) delete candidate.state.sessionInstructionsPending;
-    this.host.resetAsyncOutput(chatKey);
-    if (r.state.activeSessionId) this.host.deleteBackgroundTasks(r.state.activeSessionId);
-    r.loaded = false; this.host.adjustOpeningSessions(1);
+    const epoch = r.sessionEpoch;
+    this.host.asyncOutput.resetSession(chatKey);
+    this.host.adjustOpeningSessions(1);
     try {
       // Scoped modes must be in effect at thread creation, before preference replay.
-      const initial = this.host.backendCapabilities().scopedApprovalMode && r.state.preferredMode
+      const initial = this.host.backendCapabilities().approval === "guarded" && r.state.preferredMode
         ? { approvalMode: r.state.preferredMode } : undefined;
       const session = sessionId
         ? await client.resumeSession(sessionId, cwd, assertLive ? { ...initial, requireExisting: true } : initial)
         : await client.newSession(cwd, initial);
       try {
-        this.host.checkGeneration(chatKey, gen);
+        this.host.controls.checkGeneration(chatKey, gen);
         assertLive?.();
         if (assertLive && session.sessionId !== sessionId) throw new StaleChatOperation();
         if (this.isSessionInUse(chatKey, session.sessionId)) throw new UiError(UiErrorCode.SessionInUse);
         this.resumingSessions.set(session.sessionId, chatKey);
-        await this.host.adopt(chatKey, r, candidate, session, cwd, !sessionId, gen, assertLive);
+        const live: LiveSession = { options: session.configOptions, contextWarnTier: 0,
+          availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set() };
+        await this.replay(live, session.sessionId, r.state, chatKey, gen, assertLive);
+        this.host.controls.checkGeneration(chatKey, gen); assertLive?.();
+        if (this.host.runtimes.get(chatKey) !== r || r.sessionEpoch !== epoch) throw new StaleChatOperation();
+        for (const update of this.host.earlyMetadata.get(session.sessionId)?.values() ?? []) this.host.metadata(live, update);
+        if (sessionId && this.host.sessionInstructionsEnabled) live.skillSnapshot = snapshotBotSkills(this.host.memoryOptions());
+        // Read durable preferences after replay: locale/footer may change outside the queue.
+        const state = { ...r.state, activeSessionId: session.sessionId, activeSessionCwd: cwd,
+          activeSessionProvider: this.host.provider(), activeSessionBackend: this.host.backendCapabilities().kind };
+        if (explicitResume) delete state.sessionInstructionsPending;
+        if (!sessionId && this.host.sessionInstructionsEnabled) state.sessionInstructionsPending = true;
+        this.host.save(chatKey, { state });
+        this.host.controls.checkGeneration(chatKey, gen);
+        r.state = state; r.session = live; r.version++; r.sessionEpoch++; r.idleMs = 0;
       } catch (error) {
         // The original binding was never changed: failed new stays unbound, failed
         // resume retains its retryable ID. Do not release another chat's live handle.
-        r.loaded = false;
         if (!this.isSessionInUse(chatKey, session.sessionId) && !this.host.hasIsolatedRun(client, session.sessionId)) {
-          try { await client.closeSession(session.sessionId, { timeoutMs: this.host.config().cancelTimeoutMs, resetOnTimeout: false }); }
+          try { await client.closeSession(session.sessionId, { timeoutMs: this.host.config.cancelTimeoutMs, resetOnTimeout: false }); }
           catch { /* Cleanup is scoped to this handle, never reset the shared backend. */ }
         }
         throw error;
@@ -156,66 +154,36 @@ export class SessionLifecycle {
     }
   }
 
-  async adopt(chatKey: string, r: Runtime, candidate: Runtime,
-    session: { sessionId: string; configOptions: AcpConfigOption[] }, cwd: string, isNew: boolean, gen: number, assertLive?: () => void): Promise<void> {
-    this.host.checkGeneration(chatKey, gen);
-    const epoch = candidate.sessionEpoch;
-    this.host.clearMetadata(candidate);
-    candidate.state.activeSessionId = session.sessionId; candidate.state.activeSessionCwd = cwd; candidate.state.activeSessionProvider = this.host.provider();
-    candidate.state.activeSessionBackend = this.host.backendCapabilities().kind;
-    if (isNew && this.host.sessionInstructionsEnabled) candidate.state.sessionInstructionsPending = true;
-    candidate.options = session.configOptions; candidate.version++;
-    // Stage replay and early metadata; loaded chats remain eligible for normal updates.
-    await this.replay(candidate, chatKey, gen, assertLive); this.host.checkGeneration(chatKey, gen); assertLive?.();
-    if (this.host.runtimes.get(chatKey) !== r || r.sessionEpoch !== epoch) throw new StaleChatOperation();
-    for (const update of this.host.earlyMetadata.get(session.sessionId)?.values() ?? []) this.host.metadata(candidate, update);
-    candidate.skillSnapshot = !isNew && this.host.sessionInstructionsEnabled ? snapshotBotSkills(this.host.memoryOptions()) : undefined;
-    // Locale and /footer bypass the control queue and may change during open or replay.
-    if (r.state.locale !== undefined) candidate.state.locale = r.state.locale;
-    if (r.state.footerEnabled !== undefined) candidate.state.footerEnabled = r.state.footerEnabled;
-    this.host.save(chatKey, candidate);
-    this.host.checkGeneration(chatKey, gen);
-    // Publish only session binding/metadata, not mutable turn/queue/input bookkeeping.
-    const keys = ["state", "options", "version", "compactFlushPending", "idleMs", "lastSkillNudgeAt", "lastSkillNudgeSkill",
-      "skillSnapshot", "skillSnapshotPending", "sessionEpoch", "instructionsInFlight", "contextWarnTier", "contextUsage",
-      "lastTurnUsage", "availableCommands", "commandsReady", "sessionAllowedPermissions", "consecutivePermissionDenies", "modeRevision"] as const;
-    Object.assign(r, Object.fromEntries(keys.map(key => [key, candidate[key]])));
-    r.loaded = true; r.idleMs = 0;
-    for (const done of [...r.commandsWaiters]) done();
-  }
-
-  private async replay(r: Runtime, chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
-    const provider = this.host.provider(), cfg = this.host.config();
-    const model = provider === "gemini_api" ? r.state.apiPreferredModel ?? cfg.geminiFallbackModel ?? "gemini-4-neon" : r.state.preferredModel;
-    const effort = provider === "gemini_api" ? r.state.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? "medium" : r.state.preferredEffort;
+  private async replay(r: LiveSession, sessionId: string, state: Runtime["state"], chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
+    const provider = this.host.provider(), cfg = this.host.config;
+    const model = provider === "gemini_api" ? state.apiPreferredModel ?? cfg.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : state.preferredModel;
+    const effort = provider === "gemini_api" ? state.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : state.preferredEffort;
     // Model selection changes the available thought levels; inspect the refreshed options next.
-    for (const [id, value] of [["model", model], ["thought_level", effort], ["mode", r.state.preferredMode]]) {
+    for (const [id, value] of [["model", model], ["thought_level", effort], ["mode", state.preferredMode]]) {
       const option = r.options.find(o => o.id === id);
       if (value && option && option.currentValue !== value && option.options.some(o => o.value === value)) {
-        const options = await this.host.client().setConfigOption(r.state.activeSessionId!, id!, value);
-        this.host.checkGeneration(chatKey, gen); assertLive?.(); r.options = options; r.version++;
+        const options = await this.host.client().setConfigOption(sessionId, id!, value);
+        this.host.controls.checkGeneration(chatKey, gen); assertLive?.(); r.options = options;
       }
     }
   }
 
   async closeCurrent(chatKey: string, r: Runtime, gen: number, preserveBinding = false): Promise<void> {
-    this.host.checkGeneration(chatKey, gen);
+    this.host.controls.checkGeneration(chatKey, gen);
     this.host.clearQueue(chatKey, true);
-    this.host.flushAndResetAsyncOutput(chatKey);
-    const wasLoaded = r.loaded;
+    this.host.asyncOutput.flush(chatKey); this.host.asyncOutput.resetSession(chatKey);
+    const wasLoaded = r.session;
     r.handoffPending = undefined;
-    r.loaded = false; // Ignore late updates while session/close is in flight.
+    if (r.session) detachSession(r);
     this.host.invalidateApprovals(chatKey, { code: "closed" });
     this.host.invalidateQuestions(chatKey, { code: "closed" });
-    if (r.state.activeSessionId) this.host.deleteBackgroundTasks(r.state.activeSessionId);
-    if (!preserveBinding) this.host.clearMetadata(r);
     if (r.state.activeSessionId && wasLoaded) {
       // A missing close acknowledgement must not reset other topics on the shared transport.
       try { await this.host.client().closeSession(r.state.activeSessionId, { resetOnTimeout: false }); } catch { /* already closed is idempotent */ }
     }
-    this.host.checkGeneration(chatKey, gen);
+    this.host.controls.checkGeneration(chatKey, gen);
     if (preserveBinding) return; // Keep the original retryable binding until adoption commits.
-    r.loaded = false; r.options = []; r.version++;
+    r.version++;
     delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend; delete r.state.sessionInstructionsPending;
     this.host.save(chatKey, r);
   }
@@ -225,32 +193,32 @@ export class SessionLifecycle {
     const backendKind = this.host.backendCapabilities().kind, provider = this.host.provider();
     return this.host.hasIsolatedRun(this.host.client(), sessionId) || (resuming !== undefined && resuming !== chatKey) ||
       [...this.host.runtimes].some(([key, other]) => key !== chatKey && other.state.activeSessionId === sessionId && sessionBackend(other.state) === backendKind && (other.state.activeSessionProvider ?? "subscription") === provider) ||
-      this.host.store().entries().some(([key, state]) => key !== chatKey && state.activeSessionId === sessionId && sessionBackend(state) === backendKind && (state.activeSessionProvider ?? "subscription") === provider);
+      this.host.store.entries().some(([key, state]) => key !== chatKey && state.activeSessionId === sessionId && sessionBackend(state) === backendKind && (state.activeSessionProvider ?? "subscription") === provider);
   }
 
   newSession(chatKey: string, path?: string, force = false): Promise<void> {
     this.host.userInput(chatKey);
-    return this.host.guarded(chatKey, async gen => {
+    return this.host.controls.guarded(chatKey, async gen => {
       const r = this.host.runtime(chatKey);
       if (r.tracker.activeTurn && !force) throw new UiError(UiErrorCode.TaskRunning);
       const cwd = this.host.cwd(path ?? r.state.defaultCwd);
       if (r.tracker.activeTurn) await this.host.cancelRuntime(chatKey, r);
-      this.host.checkGeneration(chatKey, gen);
-      await this.host.client().ensureConnected(); this.host.checkGeneration(chatKey, gen);
-      await this.closeCurrent(chatKey, r, gen); this.host.checkGeneration(chatKey, gen);
+      this.host.controls.checkGeneration(chatKey, gen);
+      await this.host.client().ensureConnected(); this.host.controls.checkGeneration(chatKey, gen);
+      await this.closeCurrent(chatKey, r, gen); this.host.controls.checkGeneration(chatKey, gen);
       await this.openSession(chatKey, r, cwd, gen);
     }, undefined);
   }
 
   resumeSession(chatKey: string, session: SessionInfo): Promise<void> {
     this.host.userInput(chatKey);
-    return this.host.guarded(chatKey, async gen => {
+    return this.host.controls.guarded(chatKey, async gen => {
       const r = this.host.runtime(chatKey);
       if (r.tracker.activeTurn) throw new UiError(UiErrorCode.ResumeWhileRunning);
       const backendKind = this.host.backendCapabilities().kind, provider = this.host.provider();
       const sourceBackend = this.sessionBackends.get(session);
       if ((sourceBackend !== undefined && sourceBackend !== backendKind) ||
-        (sourceBackend === undefined && this.host.store().entries().some(([, state]) =>
+        (sourceBackend === undefined && this.host.store.entries().some(([, state]) =>
           state.activeSessionId === session.sessionId && sessionBackend(state) !== backendKind)))
         throw new UiError(UiErrorCode.BackendChanged);
       const source = this.sessionProviders.get(session);
@@ -259,7 +227,7 @@ export class SessionLifecycle {
       // candidates must first be proven to exist in the current provider's own list.
       if (source === undefined && (provider === "gemini_api" ||
         (r.state.activeSessionId === session.sessionId && (r.state.activeSessionProvider ?? "subscription") !== provider))) {
-        const candidates = await this.providerSessions(r.state.defaultCwd); this.host.checkGeneration(chatKey, gen);
+        const candidates = await this.providerSessions(r.state.defaultCwd); this.host.controls.checkGeneration(chatKey, gen);
         if (!candidates.some(candidate => candidate.sessionId === session.sessionId &&
           normalizedCwd(candidate.cwd) === normalizedCwd(session.cwd))) throw new UiError(UiErrorCode.ProviderChanged);
       }
@@ -267,8 +235,8 @@ export class SessionLifecycle {
       if (this.isSessionInUse(chatKey, session.sessionId))
         throw new UiError(UiErrorCode.SessionInUse);
       const cwd = this.host.cwd(session.cwd ?? r.state.defaultCwd);
-      await this.host.client().ensureConnected(); this.host.checkGeneration(chatKey, gen);
-      await this.closeCurrent(chatKey, r, gen, true); this.host.checkGeneration(chatKey, gen);
+      await this.host.client().ensureConnected(); this.host.controls.checkGeneration(chatKey, gen);
+      await this.closeCurrent(chatKey, r, gen, true); this.host.controls.checkGeneration(chatKey, gen);
       await this.openSession(chatKey, r, cwd, gen, session.sessionId, true);
     }, undefined);
   }
@@ -285,7 +253,7 @@ export class SessionLifecycle {
     // Wait for existing controls without becoming control work ourselves, but fence provider switches.
     this.host.adjustReadOnlyInFlight(1);
     try {
-      await this.host.queues.get(chatKey)?.catch(() => {});
+      await this.host.controls.queues.get(chatKey)?.catch(() => {});
       if (this.host.isStopping()) throw new UiError(UiErrorCode.Stopping);
       if (this.host.isSwitching()) throw new UiError(UiErrorCode.ProviderSwitching);
       const cwd = this.host.runtime(chatKey).state.defaultCwd;
@@ -303,7 +271,7 @@ export class SessionLifecycle {
       if (selected) return selected;
       throw new UiError(UiErrorCode.SessionsRequired);
     }
-    const all = recentUniqueSessions(await this.host.control(chatKey, () => this.providerSessions(this.host.runtime(chatKey).state.defaultCwd)));
+    const all = recentUniqueSessions(await this.host.controls.control(chatKey, () => this.providerSessions(this.host.runtime(chatKey).state.defaultCwd)));
     const exact = all.find(s => s.sessionId === query);
     if (exact) return exact;
     const matches = query ? all.filter(s => s.sessionId.startsWith(query)) : [];
@@ -313,8 +281,8 @@ export class SessionLifecycle {
 
   setConfig(chatKey: string, id: string, value: string): Promise<void> {
     this.host.userInput(chatKey);
-    return this.host.guarded(chatKey, async gen => {
-      const r = this.host.runtime(chatKey); await this.ensure(r, chatKey, gen); this.host.checkGeneration(chatKey, gen);
+    return this.host.controls.guarded(chatKey, async gen => {
+      const r = this.host.runtime(chatKey); await this.ensure(r, chatKey, gen); this.host.controls.checkGeneration(chatKey, gen);
       await this.applyConfig(chatKey, r, gen, id, value);
     }, undefined);
   }
@@ -322,12 +290,12 @@ export class SessionLifecycle {
   /** Inside the caller's control transaction. A successful remote change is not rolled back. */
   async applyConfig(chatKey: string, r: Runtime, gen: number, id: string, value: string, onApplied?: () => void): Promise<void> {
     const epoch = r.sessionEpoch;
-    const option = r.options.find(o => o.id === id);
+    const option = r.session?.options.find(o => o.id === id);
     if (!option || !option.options.some(o => o.value === value)) throw new UiError(UiErrorCode.UnsupportedOption);
     const options = await this.host.client().setConfigOption(r.state.activeSessionId!, id, value);
     onApplied?.();
-    if (!r.loaded || r.sessionEpoch !== epoch || this.host.isStopping()) throw new StaleChatOperation();
-    this.host.checkGeneration(chatKey, gen); r.options = options; r.version++;
+    if (!r.session || r.sessionEpoch !== epoch || this.host.isStopping()) throw new StaleChatOperation();
+    this.host.controls.checkGeneration(chatKey, gen); r.session.options = options; r.version++;
     const provider = this.host.provider();
     if (id === "model") {
       if (provider === "gemini_api") r.state.apiPreferredModel = value; else r.state.preferredModel = value;
@@ -336,23 +304,20 @@ export class SessionLifecycle {
     } else if (id === "mode") {
       r.state.preferredMode = value;
       const caps = this.host.backendCapabilities();
-      if (caps.scopedApprovalMode) r.state.preferredModeBackend = caps.kind;
+      if (caps.approval === "guarded") r.state.preferredModeBackend = caps.kind;
       else delete r.state.preferredModeBackend;
-      r.modeRevision++;
-      r.sessionAllowedPermissions.clear();
-      r.consecutivePermissionDenies = 0;
       this.host.invalidateApprovals(chatKey, { code: "cancelled" });
     }
     this.host.save(chatKey, r);
   }
 
   resetCwd(chatKey: string): Promise<void> {
-    return this.setCwd(chatKey, this.host.config().defaultCwd);
+    return this.setCwd(chatKey, this.host.config.defaultCwd);
   }
 
   setCwd(chatKey: string, path: string): Promise<void> {
     this.host.userInput(chatKey);
-    return this.host.control(chatKey, async () => this.saveDefaultCwd(chatKey, this.host.runtime(chatKey), this.host.cwd(path)));
+    return this.host.controls.control(chatKey, async () => this.saveDefaultCwd(chatKey, this.host.runtime(chatKey), this.host.cwd(path)));
   }
 
   /** Called inside a chat control with an already validated directory. save() also mutates updatedAt. */

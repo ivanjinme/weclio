@@ -11,11 +11,12 @@ import { Output, parseStats } from "../src/backend/claude/protocol.js";
 import { redact, redactSecrets, redactStreamingSecrets } from "../src/logger.js";
 import { ClaudeDecoder } from "../src/backend/claude/transport.js";
 import { classify, modes } from "../src/backend/claude/approvals.js";
-import { checkClaudeVersion, parseSupportedClaudeVersion } from "../src/backend/claude/version.js";
+import { backendCli } from "../src/backend/registry.js";
+const { parse: parseSupportedClaudeVersion, checkVersion: checkClaudeVersion } = backendCli.claude;
 import { CLAUDE_CAPABILITIES, type ElicitationRequest, type SessionUpdate } from "../src/backend/types.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { parseQuestionForm } from "../src/bridge/session/questions.js";
-import { CronScheduler, jobDigest } from "../src/bridge/cron/scheduler.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { buildCrossCwdSkillIndex } from "../src/bridge/skills/skills.js";
 import { loadConfig, loadBrainConfig } from "../src/config.js";
@@ -30,7 +31,7 @@ function setup(t: TestContext, scenario = "normal", options: ConstructorParamete
   const client = new ClaudeCodeClient({ ...options, env: { HOME: root, TELEGRAM_BOT_TOKEN: "private", GEMINI_API_KEY: "private",
     CLAUDECODE: "1", CLAUDE_CODE_PERMISSION_MODE: "auto", NODE_OPTIONS: "bad" },
     spawn: ((binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
-      assert.equal(binary, "claude"); assert.deepEqual(opts!.env, { HOME: root }); assert.ok(opts!.detached);
+      assert.equal(binary, "claude"); assert.deepEqual(opts!.env, { HOME: root, WANDA_AGENT_SUBPROCESS: "1" }); assert.ok(opts!.detached);
       launches.push(args); return spawn(process.execPath, [fixture, trace, scenario, ...args], opts!);
     }) as typeof spawn });
   t.after(() => client.dispose()); client.configureBrain(brain);
@@ -95,7 +96,8 @@ test("Claude decoder handles UTF-8, multi-frame chunks, truncation, size and amb
   const frames: unknown[] = [], d = new ClaudeDecoder(f => frames.push(f));
   for (const b of Buffer.from('{"type":"system","subtype":"status","value":"你好"}\r\n')) d.push(Buffer.from([b]));
   d.push(Buffer.from('{"type":"keep_alive"}\n{"type":"keep_alive"}\n')); d.end(); assert.equal(frames.length, 3);
-  for (const f of ["[]", "{", '{"type":"result"}', '{"type":"control_response","response":{}}', '{"type":"keep_alive","request":{}}'])
+  d.push(Buffer.from('{"type":"future_event","extra":123}\n')); assert.equal(frames.length, 3);
+  for (const f of ['{"type":"control_future"}', '{"type":"future_event","request":{}}', "[]", "{", '{"type":"result"}', '{"type":"control_response","response":{}}', '{"type":"keep_alive","request":{}}'])
     assert.throws(() => d.push(Buffer.from(f + "\n")));
   assert.throws(() => new ClaudeDecoder(() => {}, 3).push(Buffer.from("1234")));
   d.push(Buffer.from("{}")); assert.throws(() => d.end());
@@ -186,7 +188,11 @@ for (const policy of ["strict", "relaxed"] as const) for (const mode of modes) t
     const verdict = classify(name, input, mode, policy, h.cwd, h.brain);
     assert.equal(typeof verdict === "string" ? verdict : "card", plan ? "deny" : auto ? "allow" : "card");
   }
-  for (const [name, input] of [["Bash", { command: "pwd", extra: "unsafe" }], ["mcp__wanda_brain__memory_read", {}],
+  assert.notEqual(classify("Write", { file_path: "shared/skills/x/SKILL.md", content: "x" }, "default", "relaxed", h.cwd, h.brain), "allow");
+  assert.notEqual(classify("Bash", { command: "/opt/bin/wanda -b x memory restore backup --yes" }, "default", "relaxed", h.cwd, h.brain), "allow");
+  const bash = (args: Record<string, unknown>) => classify("Bash", args, mode, policy, h.cwd, h.brain);
+  assert.deepEqual(bash({ command: "pwd", extra: "future" }), bash({ command: "pwd" }));
+  for (const [name, input] of [["Bash", { command: "pwd", dangerouslyDisableSandbox: true }], ["Bash", { command: 7 }], ["mcp__wanda_brain__memory_read", {}],
     ["mcp__wanda-brain__memory_write", {}], ["Write", { file_path: "file" }]] as const)
     assert.equal(classify(name, input, mode, policy, h.cwd, h.brain), "deny");
 });
@@ -196,6 +202,7 @@ test("Claude Grep accepts file-plus-glob without weakening path checks", t => {
   const grep = (path: string, glob: string, mode: "plan" | "default" = "plan") =>
     classify("Grep", { pattern: "foo", path, glob }, mode, "strict", h.cwd, h.brain);
   assert.equal(grep("src/index.ts", "*.ts"), "allow");
+  assert.equal(classify("Grep", { pattern: "x", path: h.brain.stateFile, file_path: "src" }, "plan", "strict", h.cwd, h.brain), "deny");
   assert.equal(grep("src/index.ts", "*.ts", "default"), "allow");
   assert.equal(grep("src", "*.ts"), "allow");
   for (const glob of ["../*.ts", ".env", ".claude/*"]) assert.equal(grep("src/index.ts", glob), "deny");
@@ -266,6 +273,27 @@ test("Claude lists only owned matching cwd; no first message; rejects changed in
   renameSync(file, file + ".new"); symlinkSync(file + ".new", file); await assert.rejects(h.client.resumeSession(id, h.cwd));
   assert.deepEqual(await h.client.listSessions(), []);
 });
+test("Claude uses one private index across clients; rejects corrupt, linked and mismatched receipts", async t => {
+  const h = setup(t), index = h.brain.stateFile + ".claude-sessions.json";
+  const { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.prompt(sessionId, "do not index this prompt").promise;
+  await h.client.closeSession(sessionId);
+  const other = new ClaudeCodeClient({ env: { HOME: h.root } });
+  other.configureBrain(h.brain); t.after(() => other.dispose());
+  assert.deepEqual((await other.listSessions()).map(s => s.sessionId), [sessionId]);
+  const data = readFileSync(index, "utf8");
+  assert.doesNotMatch(data, /do not index this prompt/);
+  assert.equal(statSync(index).mode & 0o777, 0o600);
+  for (const invalid of ["{", JSON.stringify({ [randomUUID()]: JSON.parse(data)[sessionId] })]) {
+    writeFileSync(index, invalid);
+    assert.deepEqual(await other.listSessions(), []);
+    await assert.rejects(h.client.resumeSession(sessionId, h.cwd));
+  }
+  writeFileSync(index, data); renameSync(index, index + ".saved"); symlinkSync(index + ".saved", index);
+  assert.deepEqual(await other.listSessions(), []);
+  await assert.rejects(h.client.newSession(h.cwd));
+  assert.equal(readFileSync(index + ".saved", "utf8"), data);
+});
 test("Claude lists and resumes large transcripts with UTF-8 split across both sample boundaries", async t => {
   const h = setup(t), { sessionId: id } = await h.client.newSession(h.cwd);
   await h.client.prompt(id, "private first message").promise; await h.client.closeSession(id);
@@ -311,10 +339,10 @@ test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; on
   t.after(() => scheduler.stop());
   const view = scheduler.listJobs().jobs, full = view[0]!;
   assert.equal(view[2]?.mode, "plan");
-  assert.equal(scheduler.approveJob(full.id, jobDigest({ ...full, approvalScope: undefined })).kind, "digest_mismatch");
+  assert.equal(scheduler.setEnabled(full.id, true, "stale"), false);
   assert.equal(scheduler.triggerJob(full.id), "started"); await until(() => !scheduler.listJobs().jobs[0]?.running);
   for (const job of view) {
-    assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok"); assert.equal(scheduler.triggerJob(job.id), "started");
+    assert.ok(scheduler.setEnabled(job.id, true)); assert.equal(scheduler.triggerJob(job.id), "started");
     await until(() => !scheduler.listJobs().jobs.find(j => j.id === job.id)?.running);
   }
   assert.deepEqual(h.launches.slice(3).map(a => arg(a, "--permission-mode")), ["plan", "default", "plan", "plan"]);
@@ -330,6 +358,7 @@ test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; on
 test("Claude /usage reads existing session only, contextualizes estimated cost and subscription windows", async t => {
   const h = setup(t), telegram = mockTelegram(t, {}, "phase2", { locale: "en" });
   t.mock.method(telegram.manager, "backendCapabilities", () => CLAUDE_CAPABILITIES);
+  t.mock.method(telegram.manager, "supportsProviders", () => false);
   const last = () => String(telegram.calls.findLast(c => c.method === "sendMessage")?.payload.text);
   await telegram.message("/usage"); assert.match(last(), /No active/); assert.equal(h.launches.length, 0);
   const { sessionId } = await h.client.newSession(h.cwd);
@@ -337,4 +366,31 @@ test("Claude /usage reads existing session only, contextualizes estimated cost a
   await telegram.message("/usage"); assert.match(last(), /Claude Code/); assert.match(last(), /max/); assert.match(last(), /25%/);
   assert.match(last(), /Weekly: 46.5%/); assert.match(last(), /120 \/ 1000/); assert.match(last(), /Estimated session cost/);
   assert.doesNotMatch(last(), /Messages:|undefined/);
+});
+
+test("v2.2 receipt upgrade: discover only verified private owners, resume after idle close and restart", async t => {
+  const h = setup(t), dir = h.brain.stateFile + ".claude-sessions";
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(h.file("x")), { recursive: true });
+  const receipt = (kind: string) => {
+    const id = randomUUID(), file = h.file(id);
+    writeFileSync(file, JSON.stringify({ type: "user", sessionId: id, cwd: h.cwd }) + "\n");
+    const stat = statSync(file);
+    const row = { id, cwd: h.cwd, sent: kind !== "unsent", identity: kind === "replaced" ? "0:1" : stat.dev + ":" + stat.ino };
+    if (kind !== "foreign") writeFileSync(resolve(dir, kind === "wrong-id" ? randomUUID() : id), JSON.stringify(row), { mode: kind === "public" ? 0o644 : 0o600 });
+    return id;
+  };
+  const id = receipt("valid"), bad = ["foreign", "unsent", "replaced", "public", "wrong-id"].map(receipt);
+  assert.deepEqual((await h.client.listSessions()).map(s => s.sessionId), [id]);
+  assert.equal(statSync(dir + ".json").mode & 0o777, 0o600);
+  for (const other of bad) await assert.rejects(h.client.resumeSession(other, h.cwd));
+  await h.client.resumeSession(id, h.cwd); await h.client.closeSession(id);
+  await h.client.resumeSession(id, h.cwd, { requireExisting: true });
+  assert.equal(arg(h.launches.at(-1)!, "--resume"), id);
+  await h.client.dispose();
+  renameSync(dir, dir + ".old");
+  const restarted = new ClaudeCodeClient({ env: { HOME: h.root }, spawn: ((_bin: string, args: string[], options: Parameters<typeof spawn>[2]) =>
+    spawn(process.execPath, [fixture, resolve(h.root, "trace"), "normal", ...args], options)) as typeof spawn });
+  t.after(() => restarted.dispose()); restarted.configureBrain(h.brain);
+  assert.equal((await restarted.resumeSession(id, h.cwd, { requireExisting: true })).sessionId, id);
 });

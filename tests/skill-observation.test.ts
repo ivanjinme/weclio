@@ -6,9 +6,8 @@ import { setup, until, temp } from "./helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { readSkillUsage } from "../src/bridge/skills/usage.js";
-import { AcpProxy } from "../src/backend/agy/proxy.js";
-import { loadBrainConfig, loadConfig } from "../src/config.js";
-import type { BridgeEvent } from "../src/bridge/session/manager.js";
+import { AcpProxy } from "../src/acp-proxy/proxy.js";
+import { loadBrainConfig } from "../src/config.js";
 
 test("live observation never waits on an active usage lock", async t => {
   const h = setup(t, { historyArchiveEnabled: false }); await h.manager.newSession("1");
@@ -27,7 +26,6 @@ test("live observation never waits on an active usage lock", async t => {
   assert.equal(readFileSync(lock, "utf8"), "active writer");
 });
 
-const nudges = (h: ReturnType<typeof setup>) => h.events.filter((e): e is Extract<BridgeEvent, { kind: "skill-nudge" }> => e.kind === "skill-nudge");
 const usage = (h: ReturnType<typeof setup>) => readSkillUsage(h.manager.memoryOptions()).store.skills;
 function synthetic(h: ReturnType<typeof setup>, options: { done?: number; failed?: number; skills?: string[]; explicit?: string[]; text?: string; origin?: "interactive" | "memory_consolidation"; outcome?: "completed" | "cancelled" | "failed" } = {}) {
   const r = h.manager["runtimes"].get("1")!;
@@ -55,7 +53,7 @@ test("turn skill sets are validated, deduplicated, bounded and reset (including 
 });
 
 for (const outcome of ["completed", "cancelled", "failed"] as const) test("Telegram observation on " + outcome + " with archiving disabled", async t => {
-  const h = setup(t, { historyArchiveEnabled: false, skillNudgeMinTools: 0 });
+  const h = setup(t, { historyArchiveEnabled: false,  });
   await h.manager.prompt("1", "silent-hold", "explicit request", "explicit");
   await emitUpdate(h, { sessionUpdate: "tool_call", toolCallId: "read", rawInput: { path: resolve(h.cwd, ".agents/skills/observed/SKILL.md") }, status: "in_progress" });
   await emitUpdate(h, { sessionUpdate: "tool_call_update", toolCallId: "read", locations: [{ path: resolve(h.cwd, ".agents/skills/observed/references/check.md") }], status: "completed" });
@@ -70,11 +68,11 @@ for (const outcome of ["completed", "cancelled", "failed"] as const) test("Teleg
   assert.deepEqual(usage(h).explicit!.channels, { telegram: 1, acp: 0 });
   assert.equal(usage(h).outside, undefined); assert.equal(existsSync(resolve(h.cwd, "history")), false);
   assert.equal(JSON.parse(readFileSync(h.stateFile, "utf8")).version, 1);
-  assert.doesNotMatch(readFileSync(h.stateFile, "utf8"), /usedSkills|explicitSkills|lastSkillNudge/);
+  assert.doesNotMatch(readFileSync(h.stateFile, "utf8"), /usedSkills|explicitSkills/);
 });
 
 test("explicit /skills use records usage without tool paths; tool failures and consolidation exclusion", async t => {
-  const h = mockTelegram(t, {}, "normal", { skillNudgeMinTools: 0 });
+  const h = mockTelegram(t, {}, "normal", {  });
   const path = resolve(h.cwd, ".agents/skills/demo/SKILL.md"); mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, "---\nname: demo\ndescription: demo\n---\nVerified steps");
   await h.message("/skills use demo task"); await until(() => !h.manager.snapshot("1").turn);
@@ -82,63 +80,15 @@ test("explicit /skills use records usage without tool paths; tool failures and c
   synthetic(h, { skills: ["demo"], failed: 1 });
   assert.equal(usage(h).demo!.turnFailures, 1);
   synthetic(h, { skills: ["demo"], failed: 2, origin: "memory_consolidation" });
-  assert.equal(usage(h).demo!.uses, 2); assert.equal(nudges(h).length, 0);
+  assert.equal(usage(h).demo!.uses, 2);
 });
 
-const cases = [
-  { label: "explicit friction wins", done: 12, failed: 2, skills: ["implicit", "skill-manager"], explicit: ["explicit"], reason: "skill_friction", selected: "explicit" },
-  { label: "implicit friction", done: 1, failed: 1, skills: ["skill-manager", "implicit"], reason: "skill_friction", selected: "implicit" },
-  { label: "manager excluded", done: 6, failed: 1, skills: ["skill-manager"], reason: "complex_recovery" },
-  { label: "recovery precedes workflow", done: 10, failed: 1, reason: "complex_recovery" },
-  { label: "workflow", done: 10, reason: "complex_workflow" },
-  { label: "below recovery threshold", done: 5, failed: 1 },
-  { label: "below workflow threshold", done: 9 },
-  { label: "proposal suppresses", done: 12, text: "[[skill-proposal: " + "a".repeat(64) + "]]" },
-  { label: "fenced proposal does not suppress", done: 12, text: "```\n[[skill-proposal: " + "a".repeat(64) + "]]\n```", reason: "complex_workflow" },
-  { label: "invalid proposal directive does not suppress", done: 12, text: "[[skill-proposal: abc]]", reason: "complex_workflow" },
-  { label: "cancelled suppresses", done: 12, outcome: "cancelled" as const },
-  { label: "failed suppresses", done: 12, outcome: "failed" as const },
-  { label: "consolidation suppresses", done: 12, origin: "memory_consolidation" as const },
-];
-for (const c of cases) test("nudge priority/suppression: " + c.label, async t => {
-  const h = setup(t, { historyArchiveEnabled: false }); await h.manager.newSession("1"); synthetic(h, c);
-  assert.equal(nudges(h).length, c.reason ? 1 : 0);
-  if (c.reason) { assert.equal(nudges(h)[0]!.reason, c.reason); assert.equal(nudges(h)[0]!.skillName, c.selected); }
-});
-for (const min of [0, 3, 50]) test("configured nudge threshold " + min, async t => {
-  const h = setup(t, { historyArchiveEnabled: false, skillNudgeMinTools: min }); await h.manager.newSession("1");
-  synthetic(h, { done: min || 100, failed: 1 }); assert.equal(nudges(h).length, min ? 1 : 0);
-});
-
-test("nudge cooldown, different friction exception, expiry and session/reset lifecycle", async t => {
-  const h = setup(t, { historyArchiveEnabled: false }); await h.manager.newSession("1");
-  synthetic(h, { failed: 1, explicit: ["demo"] }); synthetic(h, { done: 12 }); synthetic(h, { failed: 1, skills: ["demo"] });
-  assert.equal(nudges(h).length, 1);
-  synthetic(h, { failed: 1, skills: ["other"] }); assert.equal(nudges(h).length, 2);
-  const r = h.manager["runtimes"].get("1")!; r.lastSkillNudgeAt = Date.now() - 30 * 60 * 1000;
-  synthetic(h, { done: 12 }); assert.equal(nudges(h).length, 3);
-  await h.manager.newSession("1"); synthetic(h, { done: 12 }); assert.equal(nudges(h).length, 4);
-  h.manager["clearMetadata"](r); assert.equal(r.lastSkillNudgeAt, undefined); assert.equal(r.lastSkillNudgeSkill, undefined);
-  const turn = r.tracker.register(r.state.activeSessionId!, "old"); turn.completedTools = 20;
-  r.state.activeSessionId = "changed"; r.tracker.settle("old"); assert.equal(nudges(h).length, 4);
-});
-
-test("corrupt observation storage never prevents turn-end or overwrites original state", async t => {
+test("corrupt observation storage self-heals without blocking turn-end", async t => {
   const h = setup(t); await h.manager.newSession("1");
   const path = resolve(dirname(h.stateFile), "skill-usage.json"); writeFileSync(path, "CORRUPT");
   synthetic(h, { skills: ["demo"] });
-  assert.ok(h.events.some(e => e.kind === "turn-end")); assert.equal(readFileSync(path, "utf8"), "CORRUPT");
+  assert.ok(h.events.some(e => e.kind === "turn-end")); assert.equal(JSON.parse(readFileSync(path, "utf8")).skills.demo.uses, 1);
   assert.equal(h.manager.snapshot("1").turn, undefined);
-});
-
-for (const raw of ["", "-1", "1", "2", "51", "6.0", "3e0", " 6", "6 ", "+6"]) test("reject invalid Telegram nudge config " + JSON.stringify(raw), t => {
-  const root = temp(t), env = { TELEGRAM_BOT_TOKEN: "fake", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state.json"), ALLOWED_CWD_ROOTS: root, SKILL_NUDGE_MIN_TOOLS: raw };
-  assert.throws(() => loadConfig(env, root, { readOnly: true }));
-  assert.doesNotThrow(() => loadBrainConfig(env, root, { readOnly: true }));
-});
-for (const raw of [undefined, "0", "3", "6", "50"]) test("valid nudge config " + raw, t => {
-  const root = temp(t), config = loadConfig({ TELEGRAM_BOT_TOKEN: "fake", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state.json"), ALLOWED_CWD_ROOTS: root, SKILL_NUDGE_MIN_TOOLS: raw }, root, { readOnly: true });
-  assert.equal(config.skillNudgeMinTools, raw === undefined ? 6 : Number(raw));
 });
 
 for (const archive of [true, false]) for (const ending of ["success", "tool-failure", "error", "cancelled", "close"] as const)

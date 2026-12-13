@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { loadLongTermMemory, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, MEMORY_FILENAME } from "../src/bridge/memory/memory.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { loadConfig } from "../src/config.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { log } from "../src/logger.js";
 import { setup, temp, until } from "./helpers.js";
 import type { PromptContentBlock } from "../src/backend/types.js";

@@ -1,11 +1,11 @@
-import { lstatSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalPath, expandPath, within } from "../path-utils.js";
+import { canonicalPath, expandPath } from "../path-utils.js";
 import { discoverProfiles, inferWandaHome, readProfileEnv, resolveSharedDir, type ProfileLayout } from "../profiles.js";
 import { isProtectedStatePath, protectedStatePaths } from "./file-safety.js";
-import { readSafeUtf8Snapshot, sameNode } from "./safe-io.js";
+import { readBoundedFile } from "../core/safe-fs.js";
 import { cleanMemoryText, scanMemory, truncateUtf8Lines, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
 import { isSensitivePath } from "../sensitive-paths.js";
 
@@ -56,45 +56,17 @@ function readSafeRegularFile(
   maxBytes: number,
 ): { kind: "missing" | "skipped" } | { kind: "ok"; text: string } {
   try {
-    const roots = allowedRoots.map(canonicalPath);
-    const lexicalRoots = [...allowedRoots.map(r => resolve(r)), ...roots];
+    if (parentDirs.some(dir => !lstatSync(dir).isDirectory())) return { kind: "skipped" };
     const states = protectedStatePaths(stateFile);
-    const blocked = (p: string) => isProtectedStatePath(p, states) || isSensitivePath(p);
-    const dirSnapshots: Array<{ path: string; stat: Stats; canonical: string }> = [];
-    for (const dir of parentDirs) {
-      let s: Stats;
-      try { s = lstatSync(dir); } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        return { kind: code === "ENOENT" || code === "ENOTDIR" ? "missing" : "skipped" };
-      }
-      if (!s.isDirectory() || s.isSymbolicLink()) return { kind: "skipped" };
-      const canonicalDir = realpathSync(dir);
-      if (blocked(dir) || blocked(canonicalDir)) return { kind: "skipped" };
-      dirSnapshots.push({ path: dir, stat: s, canonical: canonicalDir });
-    }
-    const verifyDirs = (): boolean => dirSnapshots.every(item => {
-      const now = lstatSync(item.path);
-      return now.isDirectory() && !now.isSymbolicLink() && sameNode(item.stat, now) && realpathSync(item.path) === item.canonical;
+    const { data } = readBoundedFile(rawFile, maxBytes, {
+      allowedRoots, isSensitivePath, isProtectedStatePath: p => isProtectedStatePath(p, states),
+      noFollow: true, rejectBinary: true,
     });
-    let before: Stats;
-    try { before = lstatSync(rawFile); } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return { kind: code === "ENOENT" || code === "ENOTDIR" ? "missing" : "skipped" };
-    }
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > maxBytes || !(before.mode & 0o444)) {
-      return { kind: "skipped" };
-    }
-    const canonical = realpathSync(rawFile);
-    if (!lexicalRoots.some(r => within(rawFile, r)) || !roots.some(r => within(canonical, r)) || blocked(rawFile) || blocked(canonical)) {
-      return { kind: "skipped" };
-    }
-    const fail = (): never => { throw new Error("skipped"); };
-    const snap = readSafeUtf8Snapshot(rawFile, maxBytes, () => {
-      if (!verifyDirs() || realpathSync(rawFile) !== canonical) fail();
-    }, fail, { requireReadableMode: true, ignoreBOM: true });
-    if (!snap) return { kind: "missing" };
-    return { kind: "ok", text: snap.text };
-  } catch { return { kind: "skipped" }; }
+    return { kind: "ok", text: new TextDecoder("utf8", { fatal: true }).decode(data) };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { kind: code === "ENOENT" || code === "ENOTDIR" ? "missing" : "skipped" };
+  }
 }
 
 function stripHtmlComments(text: string): string {

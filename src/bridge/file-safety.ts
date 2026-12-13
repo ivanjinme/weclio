@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, isValidInboxRelativePath, within } from "../path-utils.js";
 import { isSensitivePath } from "../sensitive-paths.js";
-export { FileReadLimitError, BinaryFileError, readFdBounded } from "./safe-io.js";
+export { FileReadLimitError, BinaryFileError, readFdBounded } from "../core/safe-fs.js";
 
 export type InboxChainStatus = "exists" | "missing" | "invalid";
 export interface PrefixCheckFs {
@@ -13,7 +13,7 @@ export interface PrefixCheckFs {
 // One shared set for runtime/coordination files, including reserved future state names.
 // Reserving names does not implement proposals, review or a cache.
 export function protectedStatePaths(stateFile: string): string[] {
-  const files = [resolve(stateFile), ...["wanda.lock", "restart-guard.json", "cron-state.json", "cron-deliveries.json", "cron-kv.json", "cron-outputs.json", "cron-broadcasts.json", "memory.lock", "memory-backups", "review.lock", "review-state.json", "review-proposals.json", "skills.lock", "skill-proposals.json", "skill-ledger.json", "skill-usage.json", "skill-usage.lock", "cache", "gemini-api-profile", "pi-sessions"]
+  const files = [resolve(stateFile), ...["wanda.lock", "restart-guard.json", "cron-state.json", "cron-deliveries.json", "cron-kv.json", "cron-outputs.json", "cron-broadcasts.json", "memory.lock", "memory-backups", "review.lock", "review-state.json", "review-proposals.json", "skills.lock", "skill-proposals.json", "skill-ledger.json", "skill-history.json", "skill-usage.json", "skill-usage.lock", "cache", "gemini-api-profile", "pi-sessions"]
     .map(name => resolve(dirname(stateFile), name))];
   return [...new Set(files.flatMap(path => [path, canonicalPath(path)]))];
 }

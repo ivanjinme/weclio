@@ -14,7 +14,7 @@ import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { appendHistory, scanHistory } from "../src/bridge/memory/history.js";
 import { loadLongTermMemory } from "../src/bridge/memory/memory.js";
 import { memoryInstructions } from "../src/bridge/session/instructions.js";
-import { memoryConsolidationPrompt } from "../src/i18n.js";
+import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
 
 function fixture(t: TestContext) {
   const root = temp(t), cwd = resolve(root, "brain"), stateFile = resolve(root, "state/state.json"); fs.mkdirSync(cwd); fs.mkdirSync(dirname(stateFile));

@@ -58,7 +58,7 @@ cpSync(new URL('../dist', import.meta.url), out + '/dist', {recursive:true});\n`
   });
   const pack = (missing?: string) => {
     const payload = resolve(root, "payload"); mkdirSync(payload);
-    for (const path of ["dist/cli.js", "dist/index.js", "dist/acp-proxy.js", "dist/mcp/entry.js", "dist/ops/service.js", "package.json"]) {
+    for (const path of ["dist/cli.js", "dist/index.js", "dist/acp-proxy.js", "dist/mcp/entry.js", "dist/commands/service/execute.js", "package.json"]) {
       if (path === missing) continue;
       mkdirSync(dirname(resolve(payload, path)), { recursive: true });
       writeFileSync(resolve(payload, path), path === "package.json" ? '{"type":"module"}' : path === "dist/cli.js"

@@ -1,10 +1,11 @@
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import type { RetryOffer } from "../bridge/session/failed-inputs.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
-import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
-import type { QuotaProbe } from "../backend/usage.js";
+import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
+import type { QuotaProbe } from "../backend/registry.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
@@ -57,8 +58,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     // A loaded model without thought_level does not support effort. Don't show a stale preference.
     if (!options.length) {
       if (manager.activeProvider() === "gemini_api") {
-        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? "gemini-4-neon";
-        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? "medium";
+        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL;
+        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT;
       } else {
         const defaults = {
           agy: {}, pi: { model: config.piModel, effort: config.piThinking },
@@ -152,8 +153,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         }
         const canRetry = !probe.hadToolCalls && manager.canRetryLastFailed(chatKey);
         const text = tr(chatKey, quota.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
-          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? "gemini-4-neon",
-          effort: config.geminiFallbackEffort ?? "medium", background: tr(chatKey, "providerBackground"),
+          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL,
+          effort: config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT, background: tr(chatKey, "providerBackground"),
         }) + (canRetry ? "" : "\n" + tr(chatKey, "providerNoReplay"));
         if (expiresAt !== undefined) {
           await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt, api: canRetry ? "retry" : "switch" });
@@ -170,7 +171,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "provider-switched") {
       deps.retryUi.clear();
       registry.invalidateProvider(); cwdUi.clear();
-      registry.clearSessionCards(); skillsUi.clearNudges();
+      registry.clearSessionCards();
       return;
     }
     if (e.kind === "chat-deleted") {
@@ -178,14 +179,13 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       registry.clearChat(e.chatKey);
       batcher.clearChat(e.chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
-      getScheduler()?.broadcasts.clearChat(e.chatKey);
+      getScheduler()?.clearChat(e.chatKey);
       cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
       output.forgetChat(e.chatKey); return;
     }
     if (shutdownSignal.aborted || isTopicDeleted(e.chatKey)) return;
     if (e.kind === "bg-done" || e.kind === "queue-paused" || e.kind === "queue-dispatched") { busyUi.handleEvent(e); return; }
     if (e.kind === "rate-limit-detected") { deliverRecovery(e.chatKey, e.retryOffer, e); return; }
-    if (e.kind === "skill-nudge") { skillsUi.handleNudgeEvent(e); return; }
     if (e.kind === "context-warning") {
       // finish() queues its own ordered operations asynchronously, possibly many chunks/files.
       // Wait outside ordered() to avoid overtaking the final or deadlocking that queue.

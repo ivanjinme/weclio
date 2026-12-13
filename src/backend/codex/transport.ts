@@ -1,9 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
-import { MAX_FRAME_BYTES } from "../framing.js";
-import { JsonlDecoder } from "../jsonl.js";
-import { stopProcessGroup } from "../process-group.js";
+import { JsonlProcess } from "../stdio-process.js";
+import { RpcChannel } from "../rpc-channel.js";
+import { JsonlDecoder, MAX_FRAME_BYTES } from "../jsonl.js";
 import { BackendRpcError, type AcpCallOptions, type RpcId } from "../types.js";
 
 export type Fields = Record<string, unknown>;
@@ -36,124 +35,56 @@ export interface ServerOptions {
   onFrame(server: CodexServer, frame: EventFrame): void;
   onDisconnect(server: CodexServer): void;
 }
-interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 const sqliteBusy = /sqlite_state_initialization|database is locked/i;
 const disconnected = () => new Error("codex_disconnected");
 
-/** A connection is a generation fence. Requests, event handlers and cleanup never migrate to a replacement process. */
 export class CodexServer {
-  private readonly child: ChildProcessWithoutNullStreams;
-  private readonly startTime?: string;
-  private readonly closed: Promise<void>;
-  private readonly pending = new Map<number, Pending>();
-  private sequence = 0;
+  private proc: JsonlProcess<EventFrame | Reply>;
+  private rpc = new RpcChannel(() => this.fail());
   private cleanup?: Promise<void>;
-  private stopped = false;
-  private stderrTail = "";
   sqliteContention = false;
   stderrBytes = 0;
-  get exitCode() { return this.child.exitCode; }
-  get exitSignal() { return this.child.signalCode; }
-  get pid() { return this.child.pid; }
-  get alive() { return !this.stopped; }
+  get exitCode() { return this.proc.child.exitCode; }
+  get exitSignal() { return this.proc.child.signalCode; }
+  get pid() { return this.proc.pid; }
+  get alive() { return !this.cleanup; }
   constructor(private options: ServerOptions) {
-    const child = this.child = (options.spawn ?? spawn)(options.binary, ["app-server", "--stdio"], {
-      cwd: options.cwd, detached: true, env: options.env, stdio: ["pipe", "pipe", "pipe"],
-    }) as ChildProcessWithoutNullStreams;
-    this.startTime = captureProcessFingerprint(child.pid)?.startTime;
-    const decoder = new CodexDecoder(frame => {
-      if (this.stopped) return;
-      if ("method" in frame) { options.onFrame(this, frame); return; }
-      const p = typeof frame.id === "number" && this.pending.get(frame.id);
-      if (!p) return; // A timed-out caller no longer owns the reply.
-      if (frame.error) {
-        if (sqliteBusy.test(frame.error.message)) this.sqliteContention = true;
-        p.reject(BackendRpcError.from(frame.error.code, frame.error.message));
-      } else p.resolve(frame.result);
-    }, options.maxOutput ? 256 * 1024 : MAX_FRAME_BYTES);
-    let received = 0;
-    const fail = () => this.fail();
-    this.closed = new Promise<void>(resolve => child.once("close", () => { resolve(); fail(); }));
-    for (const emitter of [child, child.stdin, child.stdout, child.stderr]) emitter.on("error", fail);
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (options.maxOutput && (received += chunk.length) > options.maxOutput) return fail();
-      try { decoder.push(chunk); } catch { fail(); }
+    let tail = "";
+    this.proc = new JsonlProcess({ ...options, args: ["app-server", "--stdio"], gracefulExitMs: 180, waitForClose: true,
+      decoder: emit => new CodexDecoder(emit, options.maxOutput ? 256 * 1024 : MAX_FRAME_BYTES),
+      frame: frame => {
+        if ("method" in frame) return options.onFrame(this, frame);
+        const e = frame.error;
+        if (e && sqliteBusy.test(e.message)) this.sqliteContention = true;
+        this.rpc.accept(frame.id, frame.result, e && BackendRpcError.from(e.code, e.message));
+      },
+      fail: () => this.fail(),
+      stderr: chunk => {
+        this.stderrBytes += chunk.length;
+        if (options.maxOutput && this.stderrBytes > 1024 * 1024) return this.fail();
+        const text = tail + chunk.toString("utf8");
+        tail = text.slice(-64);
+        if (sqliteBusy.test(text)) this.sqliteContention = true;
+      },
     });
-    child.stdout.once("end", () => { try { decoder.end(); } catch { /* truncated frame */ } fail(); });
-    child.stderr.on("data", (chunk: Buffer) => {
-      this.stderrBytes += chunk.length;
-      if (options.maxOutput && this.stderrBytes > 1024 * 1024) return fail();
-      const text = this.stderrTail + chunk.toString("utf8");
-      this.stderrTail = text.slice(-64);
-      if (sqliteBusy.test(text)) this.sqliteContention = true;
-    });
-    child.once("exit", fail);
   }
-  private fail(): void {
-    if (this.stopped) return;
+  private fail() {
+    if (!this.alive) return;
     void this.close().catch(() => {});
     this.options.onDisconnect(this);
   }
-  send(frame: Fields, onSent?: () => void): void {
-    if (this.stopped) throw disconnected();
-    const line = JSON.stringify(frame) + "\n";
-    if (Buffer.byteLength(line) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
-    if (this.child.stdin.writableLength > MAX_FRAME_BYTES) { this.fail(); throw disconnected(); }
-    this.child.stdin.write(line, error => {
-      if (error) this.fail();
-      else try { onSent?.(); } catch { /* advisory */ }
-    });
+  send(frame: Fields, onSent?: () => void) {
+    if (!this.alive) throw disconnected();
+    this.proc.enqueue(frame, onSent);
   }
-  call(method: string, params: Fields, options: AcpCallOptions = {}, accept?: (value: unknown) => void): Promise<unknown> {
-    const id = ++this.sequence;
-    return new Promise((resolve, reject) => {
-      if (this.stopped || options.signal?.aborted || this.pending.size >= 256) return reject(disconnected());
-      let abandoned = false;
-      const clear = () => {
-        clearTimeout(timer); this.pending.delete(id); options.signal?.removeEventListener("abort", abort);
-      };
-      const abort = () => {
-        abandoned = true; reject(new Error("codex_cancelled"));
-        if (!options.onLateResult) clear();
-      };
-      const timer = setTimeout(() => {
-        clear(); reject(new Error("codex_timeout"));
-        if (options.resetOnTimeout !== false) this.fail();
-      }, options.timeoutMs ?? 30_000);
-      this.pending.set(id, {
-        resolve: value => {
-          clear();
-          try {
-            // Bind the turn before decoding the next frame, even in the same pipe read.
-            if (abandoned) options.onLateResult?.(value); else accept?.(value);
-            resolve(value);
-          } catch { reject(new Error("codex_invalid_response")); }
-        },
-        reject: error => { clear(); reject(error); },
-      });
-      options.signal?.addEventListener("abort", abort, { once: true });
-      try { this.send({ id, method, params }, options.onSent); }
-      catch (error) { clear(); reject(error); }
-    });
+  call(method: string, params: Fields, options: AcpCallOptions = {}, accept?: (value: unknown) => void) {
+    return this.rpc.request((id, mark) => {
+      if (mark()) this.send({ id, method, params }, options.onSent);
+    }, { ...options, accept }).promise;
   }
-  close(): Promise<void> {
-    if (this.cleanup) return this.cleanup;
-    this.stopped = true;
-    for (const p of this.pending.values()) p.reject(disconnected());
-    return this.cleanup = this.reclaim();
-  }
-  private async reclaim() {
-    const child = this.child;
-    const wait = async (ms: number) => {
-      const timer = new AbortController();
-      try { return await Promise.race([this.closed.then(() => true), delay(ms, false, { signal: timer.signal })]); }
-      finally { timer.abort(); }
-    };
-    try {
-      child.stdin.end(); await wait(180);
-      await stopProcessGroup(child.pid, { expectedStartTime: this.startTime, graceMs: 300 });
-      if (!await wait(1000)) throw new Error("codex_cleanup_failed");
-    } finally { child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy(); }
+  close() {
+    this.rpc.rejectAll("codex_disconnected");
+    return this.cleanup ??= this.proc.reclaim();
   }
 }
 

@@ -1,32 +1,19 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { resolve } from "node:path";
-import { SkillProposalService, MAX_SKILL_PROPOSALS_PER_TURN, skillProposalHasUnsafeControl, type SkillProposal, type SkillProposalResult } from "../bridge/skills/proposals.js";
-import {
-  formatSkillLedgerButton, formatSkillLedgerDetails, formatSkillLedgerSummary,
-  formatSkillProposalButton, formatSkillProposalDetails, formatSkillProposalSummary,
-} from "../bridge/skills/proposal-format.js";
+import { SkillProposalService, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult } from "../bridge/skills/store.js";
+import { changeId, summary, details } from "../bridge/skills/format.js";
 import { auditBotSkills, formatSkillAuditReport } from "../bridge/skills/audit.js";
 import { readSkillUsage } from "../bridge/skills/usage.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills/skills.js";
-import { parseChatKey } from "./topics.js";
 import { sessionBackend } from "../bridge/state-store.js";
-import type { BridgeEvent } from "../bridge/session/manager.js";
-import { log, redactSecrets } from "../logger.js";
+import { redactSecrets } from "../logger.js";
 import { checkAbort, splitText, splitPlainText, renderTables } from "./formatter.js";
-import { t, resolveLocale, cleanSkillFocus, skillDraftPrompt, skillUsePrompt, type Locale, type MessageKey } from "../i18n.js";
+import { cleanSkillFocus, skillDraftPrompt, skillUsePrompt } from "../bridge/session/prompts.js";
+import { t, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
 import { CardActionStore, clearCardButtons } from "./action-store.js";
-import { MEMORY_TTL, MENU_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
+import { MENU_TTL, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
 
-interface SkillAction { chatKey: string; messageId: number; proposalId: string; digest: string; expires: number }
-interface SkillShowAction { chatKey: string; messageId: number; proposalId: string; digest: string; expires: number }
-interface SkillMenu { proposalIds: string[]; expires: number }
-interface SkillNudgeAction { chatKey: string; sessionId: string; messageId: number; skillName?: string; expires: number }
-
-const MAX_SKILL_ACTIONS = 128;
-const MAX_SKILL_SHOW_ACTIONS = 256;
-const MAX_SKILL_MENUS = 128;
-const MAX_SKILL_HISTORY_ACTIONS = 128;
-const MAX_SKILL_HISTORY_SHOW_ACTIONS = 256;
+type Card = { chatKey: string; messageId: number; expires: number; group: "sh" | "sp"; id: string; decision: boolean };
 
 export interface SkillsUiDependencies {
   skillProposals: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> &
@@ -39,12 +26,7 @@ export interface SkillsUiDependencies {
 
 export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies) {
   const { skillProposals } = deps;
-  const skillNudgeActions = new CardActionStore<SkillNudgeAction>(64, MEMORY_TTL);
-  const skillActions = new CardActionStore<SkillAction>(MAX_SKILL_ACTIONS, MENU_TTL);
-  const skillShowActions = new CardActionStore<SkillShowAction>(MAX_SKILL_SHOW_ACTIONS, MENU_TTL);
-  const skillHistoryShowActions = new CardActionStore<{ chatKey: string; messageId: number; entryId: string; expires: number }>(MAX_SKILL_HISTORY_SHOW_ACTIONS, MENU_TTL);
-  const skillHistoryActions = new CardActionStore<{ chatKey: string; messageId: number; entryId: string; digest: string; expires: number }>(MAX_SKILL_HISTORY_ACTIONS, MENU_TTL);
-  const skillMenus = new Map<string, SkillMenu>();
+  const actions = new CardActionStore<Card>(256, MENU_TTL);
   const inFlightSkillSends = new Set<SkillFlight>();
 
   const isFlightLive = (flight: SkillFlight) =>
@@ -56,46 +38,16 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
   };
   const releaseFlight = (flight: SkillFlight) => { inFlightSkillSends.delete(flight); };
 
-  const prune = () => {
-    const now = Date.now();
-    skillNudgeActions.prune();
-    skillActions.prune();
-    skillShowActions.prune();
-    skillHistoryShowActions.prune();
-    skillHistoryActions.prune();
-    for (const [chatKey, menu] of skillMenus) if (menu.expires <= now) skillMenus.delete(chatKey);
-  };
   const clearChat = (chatKey: string) => {
-    skillNudgeActions.deleteChat(chatKey);
-    for (const entry of inFlightSkillSends) if (entry.chatKey === chatKey) entry.invalidated = true;
-    skillActions.deleteChat(chatKey);
-    skillShowActions.deleteChat(chatKey);
-    skillHistoryShowActions.deleteChat(chatKey);
-    skillHistoryActions.deleteChat(chatKey);
-    skillMenus.delete(chatKey);
+    actions.deleteChat(chatKey);
+    for (const f of inFlightSkillSends) if (f.chatKey === chatKey) f.invalidated = true;
   };
-  const clearNudges = () => {
-    for (const action of skillNudgeActions.values()) host.deliver(() => host.removeProviderButtons(action.chatKey, action.messageId));
-    skillNudgeActions.clear();
-  };
-
-  const skillProposalErrorKey = (result: Extract<SkillProposalResult, { kind: "error" }>): MessageKey => {
-    const keys: Record<string, MessageKey> = {
-      busy: "skillProposalBusy", state_invalid: "skillProposalReadOnly", state_budget: "skillProposalReadOnly",
-      digest_mismatch: "skillProposalFingerprint", conflict: "skillProposalConflict", expired: "skillProposalExpired",
-      not_pending: "skillProposalExpired", missing: "skillProposalMissing", approval_uncertain: "skillProposalUncertain",
-    };
-    if (result.readOnly || result.error === "state_invalid") log("skill_proposal_state_invalid");
-    return keys[result.error] ?? "skillProposalFailed";
-  };
-  const skillLedgerErrorKey = (result: Extract<SkillProposalResult, { kind: "error" }>): MessageKey => {
-    const keys: Record<string, MessageKey> = {
-      missing: "skillLedgerMissing", conflict: "skillLedgerConflict", digest_mismatch: "skillLedgerFingerprint",
-      busy: "skillProposalBusy", state_invalid: "skillLedgerReadOnly", state_budget: "skillLedgerReadOnly",
-      approval_uncertain: "skillLedgerUncertain",
-    };
-    if (result.readOnly || result.error === "state_invalid") log("skill_ledger_state_invalid");
-    return keys[result.error] ?? "skillLedgerFailed";
+  const errorKey = (result: Extract<SkillProposalResult, { kind: "error" }>, history: boolean): MessageKey => {
+    if (result.error === "applied_queue_unsaved") return "skillQueueUnsaved";
+    if (result.error === "busy") return "skillProposalBusy";
+    if (result.error === "conflict") return history ? "skillLedgerConflict" : "skillProposalConflict";
+    if (result.error === "missing") return history ? "skillLedgerMissing" : "skillProposalMissing";
+    return history ? "skillLedgerFailed" : "skillProposalFailed";
   };
   const sendSkillChunks = async (flight: SkillFlight, text: string, keyboard?: InlineKeyboard) => {
     let messageId: number | undefined;
@@ -106,75 +58,31 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     }
     return isFlightLive(flight) ? messageId : undefined;
   };
-  const resolveSkillId = (chatKey: string, raw: string): string => {
-    if (!/^#?[1-9]\d*$/.test(raw)) return raw;
-    const menu = skillMenus.get(chatKey);
-    if (!menu || menu.expires <= Date.now()) return raw;
-    return menu.proposalIds[Number(raw.replace(/^#/, "")) - 1] ?? raw;
-  };
-  const sendSkillDetail = async (
-    chatKey: string, locale: Locale, p: SkillProposal, readOnly: boolean,
-    parentFlight?: SkillFlight,
-  ) => {
-    const flight = parentFlight ?? { chatKey, invalidated: false };
-    if (!parentFlight) inFlightSkillSends.add(flight);
-    try {
-      if (!isFlightLive(flight)) return;
-      if (readOnly) log("skill_proposal_state_invalid");
-      const actionable = p.status === "pending" && Date.parse(p.expiresAt) > Date.now() && !readOnly && !skillProposalHasUnsafeControl(p);
-      // Store already validates and scans all material; show the ENTIRE proposal verbatim, split
-      // across plain-text chunks without rewriting Markdown. The button binds only after all sends succeed.
-      const details = formatSkillProposalDetails(p, locale, { commandPrefix: "/skills", telegramHint: true, actionable, compact: true });
-      prune();
-      const token = skillActions.reserveToken();
-      const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillProposalApproveButton"), "sp:a:" + token).text(t(locale, "reviewRejectButton"), "sp:r:" + token) : undefined;
-      const messageId = await sendSkillChunks(flight, (readOnly ? t(locale, "skillProposalReadOnly") + "\n\n" : "") + details, keyboard);
-      if (messageId !== undefined && actionable && isFlightLive(flight)) {
-        skillActions.remember(token, { chatKey, messageId, proposalId: p.proposalId, digest: p.digest });
-      }
-    } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
-  };
-  const sendSkillList = async (
-    chatKey: string, locale: Locale, proposals: SkillProposal[], header: string, footer: string, readOnly: boolean,
-    parentFlight?: { chatKey: string; invalidated: boolean },
-  ) => {
-    const flight = parentFlight ?? { chatKey, invalidated: false };
-    if (!parentFlight) inFlightSkillSends.add(flight);
-    try {
-      if (!isFlightLive(flight)) return;
-      if (readOnly) log("skill_proposal_state_invalid");
-      const shown = proposals.slice(0, 20);
-      prune();
-      const pendingTokens: Array<{ token: string; proposalId: string; digest: string }> = [];
-      const keyboard = shown.length ? new InlineKeyboard() : undefined;
-      const reservedShow = new Set<string>();
-      shown.forEach((p, index) => {
-        const token = skillShowActions.reserveToken(reservedShow);
-        reservedShow.add(token);
-        pendingTokens.push({ token, proposalId: p.proposalId, digest: p.digest });
-        keyboard!.text(formatSkillProposalButton(p, index, locale), "sp:s:" + token);
-        if (index < shown.length - 1) keyboard!.row();
-      });
-      const text = [
-        readOnly ? t(locale, "skillProposalReadOnly") : "",
-        header,
-        ...shown.map((p, index) => formatSkillProposalSummary(p, index, locale, { compact: true })),
-        proposals.length > shown.length ? t(locale, "skillProposalsListTruncated", { count: proposals.length - shown.length }) : "",
-        shown.length ? footer : "",
-      ].filter(Boolean).join("\n\n");
-      const messageId = await sendSkillChunks(flight, text, keyboard);
-      if (messageId === undefined || !isFlightLive(flight)) return;
-      prune();
-      if (!shown.length) { skillMenus.delete(chatKey); return; }
-      const expires = Date.now() + MENU_TTL;
-      for (const item of pendingTokens) {
-        skillShowActions.remember(item.token, { chatKey, messageId, proposalId: item.proposalId, digest: item.digest }, { expiresAt: expires });
-      }
-      skillMenus.delete(chatKey);
-      while (skillMenus.size >= MAX_SKILL_MENUS) skillMenus.delete(skillMenus.keys().next().value!);
-      skillMenus.set(chatKey, { proposalIds: shown.map(p => p.proposalId), expires });
-    } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
-  };
+
+  async function cards(flight: SkillFlight, locale: Locale, result: SkillProposalResult, history = false) {
+    if (result.kind === "error") return sendSkillChunks(flight, t(locale, errorKey(result, history)));
+    const detail = result.proposal ?? result.entry, group = history ? "sh" : "sp";
+    const rows = detail ? [detail] : result.entries ?? result.proposals ?? [];
+    if (!rows.length) return sendSkillChunks(flight, t(locale, history ? "skillHistoryEmpty" : "skillProposalsEmpty"));
+    const keyboard = new InlineKeyboard(), bindings = actions.draft(flight.chatKey);
+    const lines = [t(locale, history ? "skillHistoryTitle" : "skillProposalsTitle")];
+    const limit = history ? 10 : 20;
+    for (const row of rows.slice(0, limit)) {
+      const token = bindings.add({ group, id: changeId(row), decision: !!detail });
+      if (!detail) {
+        const label = summary(row, locale);
+        lines.push(label);
+        keyboard.text(label, group + ":s:" + token).row();
+      } else if (history) keyboard.text(t(locale, "skillRollbackButton"), "sh:r:" + token);
+      else keyboard.text(t(locale, "skillProposalApproveButton"), "sp:a:" + token).text(t(locale, "reviewRejectButton"), "sp:r:" + token);
+    }
+    if (rows.length > limit) lines.push(history ? t(locale, "skillHistoryTruncated") :
+      t(locale, "skillProposalsListTruncated", { count: rows.length - limit }));
+    lines.push(t(locale, history ? "skillHistoryHint" : "skillProposalsHint"));
+    const messageId = await sendSkillChunks(flight, detail ? details(detail, locale, false) : lines.join("\n"), keyboard);
+    if (messageId && isFlightLive(flight)) bindings.bind(messageId);
+  }
+
   const sendSkillProposals = async (chatKey: string, ids: string[], truncated: number, signal?: AbortSignal, parentFlight?: SkillFlight) => {
     const flight = parentFlight ?? { chatKey, invalidated: false, signal };
     flight.signal ??= signal;
@@ -183,49 +91,17 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
       // locale() may allocate a runtime: never touch it after deletion/abort, even for empty IDs.
       if (!isFlightLive(flight) || (!ids.length && !truncated)) return;
       const locale = resolveLocale(undefined, host.config.locale ?? "auto", host.manager.locale(chatKey));
-      const unique = [...new Set(ids)].filter(id => /^[a-f0-9]{64}$/.test(id));
+      const unique = [...new Set(ids)].filter(id => /^[a-f0-9]{8}$/.test(id));
       for (const id of unique.slice(0, MAX_SKILL_PROPOSALS_PER_TURN)) {
         if (signal) checkAbort(signal);
         if (!isFlightLive(flight)) return;
         // Only exact protected-store records can become cards; model text never supplies material.
         const result = skillProposals.show(id);
-        if (result.kind === "error") { await host.send(chatKey, t(locale, skillProposalErrorKey(result)), undefined, signal); continue; }
-        if (result.proposal?.proposalId !== id || result.proposal.status !== "pending") continue;
-        await sendSkillDetail(chatKey, locale, result.proposal, !!result.readOnly, flight);
+        if (result.kind === "error" || result.proposal?.proposalId === id) await cards(flight, locale, result);
       }
       const count = truncated + Math.max(0, unique.length - MAX_SKILL_PROPOSALS_PER_TURN);
       if (count && isFlightLive(flight)) await host.send(chatKey, t(locale, "skillProposalsTruncated", { count }), undefined, signal);
     } finally { if (!parentFlight) inFlightSkillSends.delete(flight); }
-  };
-
-  const handleNudgeEvent = (e: Extract<BridgeEvent, { kind: "skill-nudge" }>) => {
-    const final = host.getFinalJob(e.chatKey) ?? Promise.resolve();
-    host.deliver(async () => {
-      const flight: SkillFlight = { chatKey: e.chatKey, invalidated: false };
-      inFlightSkillSends.add(flight);
-      const live = () => isFlightLive(flight) && host.manager.snapshot(e.chatKey).loaded &&
-        host.manager.snapshot(e.chatKey).state.activeSessionId === e.sessionId;
-      try {
-        await final;
-        await host.ordered(e.chatKey, async () => {
-          if (!live()) return;
-          prune();
-          const token = skillNudgeActions.reserveToken();
-          const text = host.tr(e.chatKey, e.reason === "skill_friction" ? "skillNudgeFriction" :
-            e.reason === "complex_recovery" ? "skillNudgeRecovery" : "skillNudgeWorkflow",
-            { name: e.skillName ?? "", completed: e.completedTools, failed: e.failedTools });
-          const keyboard = new InlineKeyboard().text(host.tr(e.chatKey, e.skillName ? "skillNudgeRevise" : "skillNudgeDraft"), "sn:d:" + token)
-            .text(host.tr(e.chatKey, "skillNudgeDismiss"), "sn:x:" + token);
-          const message = await host.send(e.chatKey, text, keyboard);
-          if (!live()) {
-            // Even an invalidated in-flight card must not leave actionable buttons.
-            await clearCardButtons(host, e.chatKey, message.message_id);
-            return;
-          }
-          skillNudgeActions.remember(token, { chatKey: e.chatKey, sessionId: e.sessionId, messageId: message.message_id, skillName: e.skillName });
-        });
-      } finally { inFlightSkillSends.delete(flight); }
-    });
   };
 
   const registerCommand = () => {
@@ -242,63 +118,24 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
         finally { inFlightSkillSends.delete(flight); }
         return;
       }
-      if (proposalAction === "history" || proposalAction === "rollback") {
-        // Purely local: never flush inbound input, start ACP or persist session state.
-        if (!(proposalAction === "history" && parts.length <= 2 || proposalAction === "rollback" && (parts.length === 2 || parts.length === 3))) {
+      if (proposalAction && ["history", "proposals", "rollback", "show", "approve", "reject"].includes(proposalAction)) {
+        const history = proposalAction === "history" || proposalAction === "rollback", id = parts[1] ?? "";
+        if (proposalAction === "history" ? parts.length > 2 : proposalAction === "proposals" ? parts.length !== 1 :
+          parts.length !== 2 || !/^[a-f0-9]{8}$/.test(id)) {
           await host.reply(ctx, host.ct(ctx, "skillProposalsUsage")); return;
         }
-        const result = proposalAction === "history" ? skillProposals.history?.(parts[1], 11) : skillProposals.rollback?.(parts[1]!, parts[2] ?? "");
+        const result = proposalAction === "history" ? skillProposals.history?.(parts[1], 11) :
+          proposalAction === "rollback" ? skillProposals.rollback?.(id) :
+          proposalAction === "proposals" ? skillProposals.list() : proposalAction === "show" ? skillProposals.show(id) :
+          proposalAction === "approve" ? skillProposals.approve(id) : skillProposals.reject(id);
         if (!result) { await host.reply(ctx, host.ct(ctx, "skillLedgerFailed")); return; }
-        if (result.kind === "error") { await host.reply(ctx, host.ct(ctx, skillLedgerErrorKey(result))); return; }
-        if (proposalAction === "rollback") { await host.reply(ctx, host.ct(ctx, "skillRollbackDone")); return; }
-        const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
-        const flight = { chatKey, invalidated: false };
-        inFlightSkillSends.add(flight);
-        try {
-          if (result.readOnly) log("skill_ledger_state_invalid");
-          prune();
-          const entries = result.entries ?? [], shown = entries.slice(0, 10);
-          const pending: Array<{ token: string; entryId: string }> = [];
-          const keyboard = shown.length ? new InlineKeyboard() : undefined;
-          const reservedHist = new Set<string>();
-          shown.forEach((entry, index) => {
-            const token = skillHistoryShowActions.reserveToken(reservedHist);
-            reservedHist.add(token);
-            pending.push({ token, entryId: entry.entryId });
-            keyboard!.text(formatSkillLedgerButton(entry, index, locale), "sh:s:" + token);
-            if (index < shown.length - 1) keyboard!.row();
-          });
-          const text = [result.readOnly ? t(locale, "skillLedgerReadOnly") : "",
-            t(locale, shown.length ? "skillHistoryTitle" : "skillHistoryEmpty"),
-            ...shown.map((entry, index) => formatSkillLedgerSummary(entry, index, locale, { compact: true })),
-            entries.length > 10 ? t(locale, "skillHistoryTruncated") : "", shown.length ? t(locale, "skillHistoryHint") : ""].filter(Boolean).join("\n\n");
-          const messageId = await sendSkillChunks(flight, text, keyboard);
-          if (messageId === undefined || !isFlightLive(flight)) return;
-          prune();
-          for (const item of pending) {
-            skillHistoryShowActions.remember(item.token, { chatKey, messageId, entryId: item.entryId });
-          }
-        } finally { inFlightSkillSends.delete(flight); }
-        return;
-      }
-      if (proposalAction && ["proposals", "show", "approve", "reject"].includes(proposalAction)) {
-        if (!(proposalAction === "proposals" && parts.length === 1 || proposalAction === "show" && parts.length === 2 ||
-          proposalAction === "approve" && (parts.length === 2 || parts.length === 3) || proposalAction === "reject" && parts.length === 2)) {
-          await host.reply(ctx, host.ct(ctx, "skillProposalsUsage")); return;
+        if (result.kind === "ok" && ["approve", "reject", "rollback"].includes(proposalAction)) {
+          await host.reply(ctx, host.ct(ctx, history ? "skillRollbackDone" : proposalAction === "approve" ? "skillProposalApproved" : "skillProposalRejected"));
+          return;
         }
-        const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
-        const id = parts[1] ?? "";
-        const result = proposalAction === "proposals" ? skillProposals.list() :
-          proposalAction === "show" ? skillProposals.show(resolveSkillId(chatKey, id)) :
-          proposalAction === "approve" ? skillProposals.approve(id, parts[2] ?? "") : skillProposals.reject(id);
-        if (result.kind === "error") { await host.reply(ctx, host.ct(ctx, skillProposalErrorKey(result))); return; }
-        if (proposalAction === "proposals") {
-          const proposals = result.proposals ?? [];
-          await sendSkillList(chatKey, locale, proposals, t(locale, proposals.length ? "skillProposalsTitle" : "skillProposalsEmpty"),
-            t(locale, "skillProposalsHint"), !!result.readOnly);
-        } else if (proposalAction === "show") {
-          if (result.proposal) await sendSkillDetail(chatKey, locale, result.proposal, !!result.readOnly);
-        } else await host.reply(ctx, host.ct(ctx, proposalAction === "approve" ? "skillProposalApproved" : "skillProposalRejected"));
+        const flight = createFlight(chatKey);
+        try { await cards(flight, resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey)), result, history); }
+        finally { releaseFlight(flight); }
         return;
       }
       const action = /^(draft|use)(?:\s+([\s\S]*))?$/.exec(name);
@@ -363,143 +200,34 @@ export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies)
     }));
   };
 
-  const handleCallback = (ctx: Context, data: string, chatKey: string, ack: (text: string) => Promise<unknown>): Promise<void> | undefined => {
-    const nudge = /^sn:([dx]):([a-f0-9]{16})$/.exec(data);
-    if (nudge) return (async () => {
-      // Look up & consume before pruning so an expired bound card still clears its buttons cleanly until the next periodic prune.
-      const action = skillNudgeActions.consume(nudge[2]!, chatKey, ctx.callbackQuery!.message?.message_id, { allowExpired: true });
-      prune();
-      if (!action) { await ack(host.ct(ctx, "skillNudgeExpired")); return; }
-      const { threadNotFound } = await clearCardButtons(host, chatKey, action.messageId);
-      if (threadNotFound) return;
-      const live = () => {
-        const { state } = host.manager.snapshot(chatKey);
-        return !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey) && action.expires > Date.now() &&
-          state.activeSessionId === action.sessionId && sessionBackend(state) === host.manager.backendKind() &&
-          (state.activeSessionProvider ?? "subscription") === host.manager.activeProvider();
-      };
-      if (!live()) { await ack(host.ct(ctx, "skillNudgeExpired")); return; }
-      if (nudge[1] === "x") { await ack(host.ct(ctx, "skillNudgeDismissed")); return; }
-      if (host.manager.snapshot(chatKey).turn) { await ack(host.ct(ctx, "skillDraftBusy")); return; }
-      await ack(host.ct(ctx, "skillNudgeRequested"));
-      if (!live()) return;
-      host.manager.userInput(chatKey); await host.flushInbound(chatKey);
-      if (!live()) { await host.reply(ctx, host.ct(ctx, "skillNudgeExpired")); return; }
-      const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
-      const focus = action.skillName ? t(locale, "skillNudgeFocus", { name: action.skillName }) : "";
-      const result = await host.manager.promptSkillDraft(chatKey, action.sessionId,
-        skillDraftPrompt(locale, resolve(host.manager.memoryOptions().defaultCwd, ".agents", "skills"), focus),
-        "/skills draft" + (focus ? " " + focus : ""));
-      if (result !== "started" && !host.isTopicDeleted(chatKey))
-        await host.reply(ctx, host.ct(ctx, result === "busy" ? "skillDraftBusy" : "skillNudgeExpired"));
-    })();
-    if (data.startsWith("sn:")) return (async () => { await ack(host.ct(ctx, "skillNudgeExpired")); })();
-    const historyShow = /^sh:s:([a-f0-9]{16})$/.exec(data);
-    if (historyShow) return (async () => {
-      prune();
-      const action = skillHistoryShowActions.consume(historyShow[1]!, chatKey, ctx.callbackQuery!.message?.message_id);
-      if (!action) { await ack(host.ct(ctx, "skillLedgerExpired")); return; }
-      const result = skillProposals.showHistory?.(action.entryId);
-      if (!result || result.kind === "error") { await ack(host.ct(ctx, result ? skillLedgerErrorKey(result) : "skillLedgerFailed")); return; }
-      const entry = result.entry;
-      if (!entry || entry.entryId !== action.entryId) { await ack(host.ct(ctx, "skillLedgerMissing")); return; }
-      const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
-      const flight = { chatKey, invalidated: false };
-      inFlightSkillSends.add(flight);
+  function handleCallback(ctx: Context, data: string, chatKey: string, ack: (text: string) => Promise<unknown>) {
+    const match = /^(sh|sp):([sar]):([a-f0-9]{16})$/.exec(data);
+    if (!match) return;
+    return (async () => {
+      const [, group, op, token] = match, history = group === "sh";
+      const bound = actions.get(token!);
+      const card = bound?.group === group && bound?.decision === (op !== "s") && !(history && op === "a")
+        ? actions.consume(token!, chatKey, ctx.callbackQuery?.message?.message_id) : undefined;
+      if (!card) { await ack(host.ct(ctx, history ? "skillLedgerExpired" : "skillProposalExpired")); return; }
+      const flight = createFlight(chatKey);
       try {
-        if (result.readOnly) log("skill_ledger_state_invalid");
-        const actionable = !!entry.canRollback && !result.readOnly;
-        const details = formatSkillLedgerDetails(entry, locale, { commandPrefix: "/skills", telegramHint: true, actionable, compact: true });
-        const decisionToken = skillHistoryActions.reserveToken();
-        const keyboard = actionable ? new InlineKeyboard().text(t(locale, "skillRollbackButton"), "sh:r:" + decisionToken) : undefined;
-        await ack(t(locale, "reviewOpened"));
-        const messageId = await sendSkillChunks(flight, (result.readOnly ? t(locale, "skillLedgerReadOnly") + "\n\n" : "") + details, keyboard);
-        if (messageId !== undefined && actionable && isFlightLive(flight)) {
-          skillHistoryActions.remember(decisionToken, { chatKey, messageId, entryId: entry.entryId, digest: entry.digest });
-        }
-      } finally { inFlightSkillSends.delete(flight); }
-    })();
-    const historyRollback = /^sh:r:([a-f0-9]{16})$/.exec(data);
-    if (historyRollback) return (async () => {
-      prune();
-      const action = skillHistoryActions.consume(historyRollback[1]!, chatKey, ctx.callbackQuery!.message?.message_id);
-      if (!action) { await ack(host.ct(ctx, "skillLedgerExpired")); return; }
-      const result = skillProposals.rollback?.(action.entryId, action.digest);
-      const receipt = host.ct(ctx, !result ? "skillLedgerFailed" : result.kind === "error" ? skillLedgerErrorKey(result) : "skillRollbackDone");
-      try {
-        // Leave room for the receipt even when the original detail fills a chunk.
-        const original = ctx.callbackQuery!.message;
-        const text = original && "text" in original ? original.text ?? "" : "";
-        const prefix = splitPlainText(redactSecrets(text), 4096 - receipt.length - 4)[0] ?? "";
-        const updated = prefix + (prefix.length < text.length ? "…" : "") + "\n\n" + receipt;
-        await host.editText(chatKey, action.messageId, updated, { reply_markup: { inline_keyboard: [] } });
-      } catch (error) { host.deliveryError(error); }
-      await ack(receipt.slice(0, 200));
-      await host.reply(ctx, receipt);
-    })();
-    if (data.startsWith("sh:")) return (async () => { await ack(host.ct(ctx, "skillLedgerExpired")); })();
-    const skillShow = /^sp:s:([a-f0-9]{16})$/.exec(data);
-    if (skillShow) return (async () => {
-      prune();
-      const action = skillShowActions.consume(skillShow[1]!, chatKey, ctx.callbackQuery!.message?.message_id);
-      if (!action) { await ack(host.ct(ctx, "skillProposalExpired")); return; }
-      const flight = { chatKey, invalidated: false };
-      inFlightSkillSends.add(flight);
-      try {
-        // Serialize edits and re-check live tokens: concurrent clicks may carry stale keyboards.
-        // Remove consumed buttons even when loading or digest validation subsequently fails.
-        try {
-          await host.ordered(chatKey, async () => {
-            if (!isFlightLive(flight)) return;
-            const rows = (ctx.callbackQuery!.message?.reply_markup?.inline_keyboard ?? []).map(row => row.filter(button => {
-              if (!("callback_data" in button)) return true;
-              const match = /^sp:s:([a-f0-9]{16})$/.exec(button.callback_data);
-              if (!match) return true;
-              const remaining = skillShowActions.get(match[1]!);
-              return !!remaining && remaining.chatKey === chatKey && remaining.messageId === action.messageId && remaining.expires > Date.now();
-            })).filter(row => row.length);
-            await host.bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, action.messageId, { reply_markup: { inline_keyboard: rows } });
-          });
-        } catch (error) { host.deliveryError(error); }
+        await ack(host.ct(ctx, op === "s" ? "reviewOpened" : "approvalSubmitted"));
+        if (op !== "s") await clearCardButtons(host, chatKey, card.messageId);
         if (!isFlightLive(flight)) return;
-        const locale = resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey));
-        const result = skillProposals.show(action.proposalId);
-        if (result.kind === "error") {
-          const message = t(locale, skillProposalErrorKey(result));
-          await ack(message); if (isFlightLive(flight)) await host.reply(ctx, message); return;
-        }
-        if (result.proposal?.proposalId !== action.proposalId || result.proposal.digest !== action.digest) {
-          await ack(t(locale, "skillProposalFingerprint")); return;
-        }
-        await ack(t(locale, "reviewOpened"));
-        if (!isFlightLive(flight)) return;
-        await sendSkillDetail(chatKey, locale, result.proposal, !!result.readOnly, flight);
-      } finally { inFlightSkillSends.delete(flight); }
+        const result = op === "s" ? history ? skillProposals.showHistory?.(card.id) : skillProposals.show(card.id) :
+          history ? skillProposals.rollback?.(card.id) : op === "a" ? skillProposals.approve(card.id) : skillProposals.reject(card.id);
+        if (!result) return;
+        if (op === "s") await cards(flight, resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", host.manager.locale(chatKey)), result, history);
+        else await host.reply(ctx, host.ct(ctx, result.kind === "error" ? errorKey(result, history) :
+          history ? "skillRollbackDone" : op === "a" ? "skillProposalApproved" : "skillProposalRejected"));
+      } finally { releaseFlight(flight); }
     })();
-    const skillApproval = /^sp:([ar]):([a-f0-9]{16})$/.exec(data);
-    if (skillApproval) return (async () => {
-      prune();
-      const action = skillActions.consume(skillApproval[2]!, chatKey, ctx.callbackQuery!.message?.message_id);
-      if (!action) { await ack(host.ct(ctx, "skillProposalExpired")); return; }
-      const result = skillApproval[1] === "a" ? skillProposals.approve(action.proposalId, action.digest) : skillProposals.reject(action.proposalId, action.digest);
-      await clearCardButtons(host, chatKey, action.messageId);
-      await ack(host.ct(ctx, result.kind === "ok" ? "approvalSubmitted" : "skillProposalExpired"));
-      await host.reply(ctx, host.ct(ctx, result.kind === "error" ? skillProposalErrorKey(result) : skillApproval[1] === "a" ? "skillProposalApproved" : "skillProposalRejected"));
-    })();
-    if (data.startsWith("sp:")) return (async () => { await ack(host.ct(ctx, "skillProposalExpired")); })();
-    return undefined;
-  };
-
+  }
   const dispose = () => {
-    skillNudgeActions.clear(); skillActions.clear(); skillShowActions.clear();
-    skillHistoryActions.clear(); skillHistoryShowActions.clear(); skillMenus.clear();
+    actions.clear();
     for (const entry of inFlightSkillSends) entry.invalidated = true;
     inFlightSkillSends.clear();
   };
-
-  return {
-    registerCommand, handleCallback, handleNudgeEvent, sendSkillProposals,
-    createFlight, releaseFlight, isFlightLive, clearNudges, prune, clearChat, dispose,
-    inFlightCount: () => inFlightSkillSends.size,
-  };
+  return { registerCommand, handleCallback, sendSkillProposals, createFlight, releaseFlight, isFlightLive,
+    prune: () => actions.prune(), clearChat, dispose, inFlightCount: () => inFlightSkillSends.size };
 }

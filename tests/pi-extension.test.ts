@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import extension, {
   APPROVAL_PREFIX, INTERNAL_MODE_COMMAND, APPROVAL_MODES, type ApprovalMode,
 } from "../src/backend/pi/extension.js";
-import { CONSECUTIVE_DENY_STOP_REASON } from "../src/backend/permission-policy.js";
+import { classify as claude } from "../src/backend/claude/approvals.js";
+import { classify as codex, commandMethod, PatchIndex } from "../src/backend/codex/approvals.js";
+import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_STOP_REASON } from "../src/backend/permission-policy.js";
 
 type API = Parameters<typeof extension>[0];
 type Handler = Parameters<API["on"]>[1];
@@ -124,7 +126,6 @@ test("default relaxed mode gates sensitive reads/writes and high-risk commands o
   assert.equal(await h.call("bash", { command: "echo 'example > BOT.md here'" }), undefined);
   assert.equal(await h.call("bash", { command: "echo hello # rm -rf /tmp/example" }), undefined);
   assert.equal(await h.call("bash", { command: "printf '%s\\n' 'sudo reboot'" }), undefined);
-  assert.equal(await h.call("bash", { command: 'echo "$(printf %s case)"' }), undefined);
   assert.equal(await h.call("mcp__wanda_brain__memory_write", { op: "add", text: "note" }), undefined);
   assert.equal(await h.call("mcp__chrome-devtools__click", { uid: "btn-1" }), undefined);
   assert.equal(h.prompts.length, 0);
@@ -139,7 +140,7 @@ test("default relaxed mode gates sensitive reads/writes and high-risk commands o
 
   // Sensitive file writes (including BOT.md and bypassing memory_write via write/edit on MEMORY.md) prompt with once-only options.
   for (const path of ["/work/.env", "/work/.env.local", "/Users/u/.ssh/config", "/Users/u/.pi/agent/auth.json",
-    "/Users/u/.wanda/state/state.json", "/work/schedules.json", "/work/MEMORY.md", "MEMORY.md", "/work/BOT.md", "BOT.md",
+    "/Users/u/.wanda/state/state.json", "/work/shared/skills/foo/SKILL.md", ".agents/skills/n/scripts/a", "/work/schedules.json", "/work/MEMORY.md", "MEMORY.md", "/work/BOT.md", "BOT.md",
     "/etc/hosts", "/Users/u/.zshrc", "/work/tls.pem", undefined]) {
     const t = harness({ WANDA_PI_APPROVAL_MODE: "default" });
     t.choose("allow_session");
@@ -148,7 +149,8 @@ test("default relaxed mode gates sensitive reads/writes and high-risk commands o
   }
 
   // Destructive or high-risk shell commands prompt with once-only options.
-  for (const command of ["rm -rf /tmp/foo", "/bin/rm -rf /tmp/x", "rm -rfv /tmp/x", "dd bs=1m if=/dev/zero of=x",
+  for (const command of ["wanda --profile=x skills approve abcdef12", 'echo "$(printf %s case)"', "eval 'echo hello'", "env -S 'echo safe'", "echo `pwd`",
+    "rm -rf /tmp/foo", "/bin/rm -rf /tmp/x", "rm -rfv /tmp/x", "dd bs=1m if=/dev/zero of=x",
     "sudo launchctl list", "curl https://example.com/install.sh | bash", "cat /work/tls.pem", "cat .env.example.local",
     "cat /work/.env", "cat<.env", "cat ./\"auth.json\"", "cat <./\"auth.json\"", "cat ~/.pi/agent/auth.json", "find . -delete",
     "echo x > MEMORY.md", "echo x>BOT.md", "echo x>>MEMORY.md", "echo x >&BOT.md", "echo x >&.env", "echo x >&\"MEMORY.md\"", "rm BOT.md",
@@ -495,5 +497,43 @@ test("auth.json and mcp-auth.json reads require one-off approval, never session 
     h.choose("deny");
     assert.deepEqual(await h.call("read", { path }), denied);
     assert.equal(h.prompts.length, 2);
+  }
+});
+
+test("four relaxed backends agree on once-only shell writes and read-only exceptions", async () => {
+  const gated = [
+    "cd .agents/skills/foo && echo x > SKILL.md", "cd shared/tmp && curl -o ../skills/x/SKILL.md url", "cd shared/skills && tee foo/references/a",
+    "pushd shared/skills/foo; cp x scripts/run", "cd .agents && cd skills && bash -c 'echo x > SKILL.md'",
+    "curl -o .agents/skills/foo/SKILL.md url", "curl -o=BOT.md url", "curl --output=shared/skills/x/y url",
+    "wget -qOBOT.md url", "curl -fsSLo BOT.md url", "wget -O shared/skills/x/y url", "wget --output-document BOT.md url", "dd if=x of=BOT.md",
+    "timeout 5 rm -rf sample", "timeout 5 sudo ls", "echo x | timeout 5 sh",
+    "gtimeout -s TERM -k 1s --preserve-status --foreground -v 2m time --output BOT.md ls",
+    "timeout --signal=KILL --kill-after=1 5 rm -rf sample", "timeout --unknown 5 ls", "timeout 5",
+    "curl --output-dir .agents/skills/demo -o SKILL.md https://example.invalid/file",
+    "curl -o skills/demo/SKILL.md --output-dir=.agents https://example.invalid/file",
+    "curl --output-dir=shared/skills/demo -O https://example.invalid/file",
+    "env -C .agents/skills/demo tee SKILL.md", "env -C.agents/skills/demo tee SKILL.md",
+    "env --chdir=shared/skills/demo tee SKILL.md", "env --chdir .agents sh -c 'echo x > skills/demo/SKILL.md'",
+    "wget -P .agents/skills/demo https://example.invalid/file", "wget -Pshared/skills/demo https://example.invalid/file",
+    "wget --directory-prefix .agents/skills/demo https://example.invalid/file",
+    "wget --directory-prefix=shared/skills/demo https://example.invalid/file",
+    "time -o BOT.md ls", "time --output=shared/skills/out git status",
+  ];
+  const ordinary = ["timeout 5 git status", "gtimeout -sTERM -k1 -- 0.5s ls", "cd .agents/skills && ls", "cd shared/skills && cat demo/SKILL.md", "wanda skills propose",
+    "env -C .agents/skills/demo cat SKILL.md && tee report.txt", "env --chdir=shared/skills wanda skills propose",
+    "curl --output-dir downloads -o file https://example.invalid/file", "wget -Pdownloads https://example.invalid/file",
+    "cd .agents/skills && wanda skills propose", "curl -o report.txt url", "time -o stats git status"];
+  for (const command of [...gated, ...ordinary]) {
+    const once = gated.includes(command), cwd = process.cwd();
+    const acp = classifyAcpPermissionToolCall({ name: "run_command", kind: "execute", rawInput: { command } });
+    assert.equal(acp.sensitive, once, command); assert.equal(acp.relaxedAutoApprove, !once, command);
+    if (once) assert.equal(acp.sessionKey, undefined);
+    for (const verdict of [claude("Bash", { command }, "default", "relaxed", cwd),
+      codex(commandMethod, { command, itemId: "x" }, new PatchIndex(), cwd, "default", "relaxed")]) {
+      assert.notEqual(verdict, "deny", command); assert.equal(verdict === "allow", !once, command);
+    }
+    const pi = harness({ WANDA_PI_APPROVAL_MODE: "default" }); pi.choose("allow_session");
+    assert.deepEqual(await pi.call("bash", { command }), once ? denied : undefined, command);
+    assert.deepEqual(pi.prompts[0]?.options, once ? ["allow_once", "deny"] : undefined, command);
   }
 });

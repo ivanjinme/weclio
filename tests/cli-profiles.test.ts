@@ -8,7 +8,7 @@ import { loadBrainConfig } from "../src/config.js";
 import { resolveRuntimeBotRouting, encodeRuntimeRouting } from "../src/runtime-routing.js";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { runCli, type CliContext } from "../src/cli.js";
-import { parseProxyArgs } from "../src/backend/agy/proxy.js";
+import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 import { log, setLogStream } from "../src/logger.js";
@@ -254,7 +254,7 @@ test("--all start/stop skip missing services; status failure does not abort; uns
   }
   const status = await h.cli(["status", "--all"]); assert.equal(status.code, 1); assert.match(status.text, /profile: beta/);
   for (const args of [["install", "--all"], ["uninstall", "--all"], ["logs", "--all"], ["doctor", "--all", "--env-file", "x"],
-    ["restart", "--all", "--label", "x"], ["restart", "--all", "--all"], ["start", "--all", "--typo"]]) assert.equal((await h.cli(args)).code, 1);
+    ["start", "--all", "--log-file=x"], ["restart", "--all", "--label", "x"], ["restart", "--all", "--all"], ["start", "--all", "--typo"]]) assert.equal((await h.cli(args)).code, 1);
 });
 test("empty --all friendly output; doctor fails; cross-profile checks include conflicts and anomalous entry warnings", async t => {
   const h = fixture(t);
@@ -347,7 +347,7 @@ for (const selector of ["short", "equals", "environment"]) test(`profile option 
   const h = fixture(t), p = h.configure("writing");
   const prefix = selector === "short" ? ["-p", "writing"] : selector === "equals" ? ["--profile=writing"] : [];
   const env = selector === "environment" ? { WANDA_PROFILE: "writing" } : {};
-  for (const args of [["skills", "proposals", "--all", "--json"], ["review", "list", "--all", "--json"],
+  for (const args of [["skills", "proposals", "--json"], ["review", "list", "--json"],
     ...["--all", "--env-file", "--env-file=literal"].map(term => ["history", "search", "--json", "--", term])]) {
     const result = await h.cli([...prefix, ...args], { env });
     assert.equal(result.code, 0, result.text); assert.doesNotThrow(() => JSON.parse(result.text));
@@ -818,6 +818,8 @@ test("bot create preflights unsafe shared paths before creating bot dir, allowin
   assert.equal(fs.existsSync(h.layout("news").profileDir), false);
 
   fs.unlinkSync(resolve(h.wandaHome, "shared", "skills"));
+  fs.writeFileSync(resolve(h.home, "user.md"), "shared");
+  fs.linkSync(resolve(h.home, "user.md"), resolve(h.wandaHome, "shared/USER.md"));
   res = await h.cli(["bot", "create", "news", "-y"]);
   assert.equal(res.code, 0, res.text);
   assert.equal(fs.existsSync(resolve(h.layout("news").workspace, "BOT.md")), true);
@@ -938,8 +940,8 @@ test("runtime Stark: all Brain commands use the selected physical workspace and 
     assert.ok(fs.readFileSync(resolve(p.workspace, "MEMORY.md"), "utf8").includes(marker));
     assert.ok(fs.readFileSync(resolve(dirname(p.stateFile), "skill-proposals.json"), "utf8").includes(marker));
     const service = new ReviewService({ defaultCwd: p.workspace, stateFile: p.stateFile, allowedRoots: [h.home], historyArchiveEnabled: true },
-      { model: async input => ({ proposals: [{ operation: { op: "add", text: "Review " + marker },
-        sourceAnchors: input.events.map(e => e.anchor), rationale: marker, uncertainty: "Check." }] }) });
+      async prompt => JSON.stringify({ proposals: [{ operation: { op: "add", text: "Review " + marker },
+        sourceAnchors: [JSON.parse(prompt.split("\n").at(-1)!).newEvents[0].anchor], rationale: marker, uncertainty: "Check." }] }));
     assert.equal((await service.run()).kind, "ok");
   }
   const cases: [string, string[], string[], NodeJS.ProcessEnv][] = [
@@ -949,7 +951,7 @@ test("runtime Stark: all Brain commands use the selected physical workspace and 
   ];
   for (const [name, prefix, suffix, extra] of cases) {
     const env = Object.freeze({ ...h.env, ...extra });
-    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals", "--all"], ["review", "list", "--all"], ["brain-context"]]) {
+    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals"], ["review", "list"], ["brain-context"]]) {
       const out = await h.cli([...prefix, ...args, "--json", ...suffix], { env });
       assert.equal(out.code, 0, out.text);
       const data = JSON.parse(out.text);
@@ -1055,7 +1057,7 @@ test("unbound/corrupt routing, missing winning selector, unsafe file and target 
     const env = { WANDA_RUNTIME_ROUTE };
     const version = await h.cli(["version"], { env });
     assert.match(version.text, /unbound/); assert.doesNotMatch(version.text, /env:|profile:|private-data/);
-    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals", "--all"], ["review", "list", "--all"],
+    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals"], ["review", "list"],
       ["run"], ["acp-proxy", "acp", "--", "--env-file", "literal"], ["service", "start"], ["paseo", "sync"], ["init"]]) {
       const result = await h.cli(args, { env });
       assert.equal(result.code, 1); assert.match(result.text, /-p <name>/); assert.doesNotMatch(result.text, /private-data/);
@@ -1109,14 +1111,12 @@ test("real wanda run entry: one profile snapshot drives instance lock, RestartGu
     import { inspectInstanceLock } from "./src/runtime/instance-lock.ts";
     import { runCli } from "./src/cli.ts";
     const file = ${JSON.stringify(p.envFile)}, ino = fs.statSync(file).ino;
-    const read = fs.readFileSync;
+    const close = fs.closeSync;
     let reads = 0, locked = false, binary;
-    fs.readFileSync = function(path, ...rest) {
-      const result = read(path, ...rest);
-      if (path === file || typeof path === "number" && fs.fstatSync(path).ino === ino) {
-        reads++;
-        fs.writeFileSync(file, "AGENT_BACKEND=invalid\\n");
-      }
+    fs.closeSync = function(fd) {
+      const snapshot = fs.fstatSync(fd).ino === ino;
+      const result = close(fd);
+      if (snapshot) { reads++; fs.writeFileSync(file, "AGENT_BACKEND=invalid\\n"); }
       return result;
     };
     syncBuiltinESMExports();

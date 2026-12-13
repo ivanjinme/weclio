@@ -101,9 +101,10 @@ function reply(req) {
     return;
   }
   delta("think", "thinking_delta");
-  if (text === "env") delta(JSON.stringify({ args, telegram: process.env.TELEGRAM_BOT_TOKEN ?? null, fallback: process.env.GEMINI_FALLBACK_API_KEY ?? null,
+  if (text === "env") delta(JSON.stringify({ args, agent: process.env.WANDA_AGENT_SUBPROCESS, telegram: process.env.TELEGRAM_BOT_TOKEN ?? null, fallback: process.env.GEMINI_FALLBACK_API_KEY ?? null,
     gemini: process.env.GEMINI_API_KEY ?? null, allowedIds: process.env.TELEGRAM_ALLOWED_USER_IDS ?? null }));
   else delta("reply:" + text + (req.images?.length ? ":images=" + req.images.length : ""));
+  if (args.includes("--no-tools") && text === "env") { settled(); return; }
   output({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "read", args: { path: "test.txt" } });
   if (!text.startsWith("unclosed")) output({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "read", isError: text === "tool-fail" });
   output({ type: "message_end", message: { role: "assistant", stopReason: /^(429|503|unknown)/.test(text) ? "error" : "stop",

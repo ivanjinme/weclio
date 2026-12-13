@@ -27,8 +27,12 @@ test("first actual delivery after a pipe failure still includes bridge, BOT and 
   writeFileSync(resolve(h.cwd, "MEMORY.md"), "STABLE_MEMORY_FACT");
   await h.manager.ensureSession("1");
   const transport = h.transports[0]!, send = transport.send.bind(transport);
-  t.mock.method(transport, "send", (frame: JsonRpcMessage) => frame.method === "session/prompt"
-    ? Promise.reject(new Error("write failed before delivery")) : send(frame));
+  t.mock.method(transport, "send", (frame: JsonRpcMessage, before?: () => boolean, sent?: () => void) => {
+    if (frame.method !== "session/prompt") return send(frame, before, sent);
+    // Simulate stdin failing after write starts but before acknowledgement.
+    if (before && !before()) return Promise.resolve();
+    return Promise.reject(new Error("write failed before delivery"));
+  });
   await h.manager.prompt("1", "not delivered");
   await until(() => !h.client.connected && !h.manager.snapshot("1").turn);
   assert.equal(persisted(h), true);
@@ -89,7 +93,7 @@ test("onSent uses the live locale state and contains save failure without losing
   t.mock.method(h.store, "set", () => { throw new Error("private diagnostic"); });
   calls[0]!.ack(); calls[0]!.ack();
   assert.equal(pending(h), undefined); assert.equal(h.manager.snapshot("1").state.locale, "zh");
-  assert.ok(h.manager["runtimes"].get("1")!.skillSnapshot);
+  assert.ok(h.manager["runtimes"].get("1")!.session?.skillSnapshot);
   assert.deepEqual(logs.map(line => JSON.parse(line).event), ["state_invalid"]);
   assert.doesNotMatch(logs.join(""), /private/);
   calls[0]!.resolve(); await h.manager.prompt("1", "next"); assert.equal(calls[1]!.text, "next"); calls[1]!.resolve();

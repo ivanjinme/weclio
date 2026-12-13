@@ -1,9 +1,8 @@
 export interface WatchOptions {
   cancelTimeoutMs?: number; quietNoticeMs?: number; now?: () => number;
   onTimeout: (sessionId: string) => void; onQuiet?: (sessionId: string) => void;
-  stallTimeoutMs?: number; onStall?: (sessionId: string) => void;
 }
-interface Entry { activity: number; cancelAt?: number; busy: boolean; quietSent: boolean; stallSent: boolean; recoverySuspended: boolean }
+interface Entry { activity: number; cancelAt?: number; busy: boolean; quietSent: boolean }
 export class Watch {
   private entries = new Map<string, Entry>();
   private lastTick: number;
@@ -13,21 +12,26 @@ export class Watch {
     this.now = options.now ?? Date.now;
     this.lastTick = this.now();
   }
-  start(): void { this.timer ??= setInterval(() => this.tick(), 250); this.timer.unref(); }
-  track(id: string): void { this.entries.set(id, { activity: this.now(), busy: false, quietSent: false, stallSent: false, recoverySuspended: false }); }
+  start(): void {
+    if (!this.timer) {
+      this.lastTick = this.now();
+      this.timer = setInterval(() => this.tick(), 250).unref();
+    }
+  }
+  track(id: string): void {
+    if (!this.entries.size) this.start();
+    this.entries.set(id, { activity: this.now(), busy: false, quietSent: false });
+  }
   activity(id: string, busy = false): void {
     const entry = this.entries.get(id);
-    if (entry) { entry.activity = this.now(); entry.busy = busy; entry.quietSent = false; entry.stallSent = false; }
+    if (entry) { entry.activity = this.now(); entry.busy = busy; entry.quietSent = false; }
   }
-  suspendStall(id: string): void { const e = this.entries.get(id); if (e) e.recoverySuspended = true; }
-  // Rearm reporting only; user suspension lasts until the next track().
-  clearStall(id: string): void { const e = this.entries.get(id); if (e) e.stallSent = false; }
   setBusy(id: string, busy: boolean): void { const e = this.entries.get(id); if (e) e.busy = busy; }
   cancel(id: string): void {
     const entry = this.entries.get(id);
     if (entry && entry.cancelAt === undefined) entry.cancelAt = this.now();
   }
-  finish(id: string): void { this.entries.delete(id); }
+  finish(id: string): void { this.entries.delete(id); if (!this.entries.size) this.dispose(); }
   tick(): void {
     const now = this.now(), jump = now - this.lastTick;
     this.lastTick = now;
@@ -40,11 +44,7 @@ export class Watch {
     }
     for (const [id, e] of this.entries) {
       if (e.cancelAt !== undefined && now - e.cancelAt >= (this.options.cancelTimeoutMs ?? 5000)) {
-        this.entries.delete(id); this.options.onTimeout(id); continue;
-      }
-      if (e.cancelAt === undefined && !e.busy && !e.recoverySuspended && !e.stallSent &&
-        (this.options.stallTimeoutMs ?? 0) > 0 && now - e.activity >= this.options.stallTimeoutMs!) {
-        e.stallSent = true; this.options.onStall?.(id);
+        this.finish(id); this.options.onTimeout(id); continue;
       }
       if (e.cancelAt === undefined && !e.busy && !e.quietSent &&
         (this.options.quietNoticeMs ?? 0) > 0 && now - e.activity >= this.options.quietNoticeMs!) {

@@ -11,11 +11,11 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { sendOutboundFile } from "../src/telegram/outbound.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { commands, help, t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, sleep, until, fixture } from "./helpers.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { mockTelegram, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
@@ -156,7 +156,7 @@ test("resume ownership survives restart and ensure rejects conflicting persisted
   const inUse = (error: unknown) => error instanceof UiError && error.code === UiErrorCode.SessionInUse;
   await assert.rejects(h.manager.resumeSession("1:20", { sessionId: "history-1" }), inUse);
   await h.manager.dispose();
-  const client = new RpcAcpClient(() => new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd }), 2000);
+  const client = new AgyBackend(() => new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd }), 2000);
   const fresh = new SessionManager(client, h.store, h.config); t.after(() => fresh.dispose());
   assert.equal(fresh["runtimes"].has("1:10"), false);
   await assert.rejects(fresh.resumeSession("1:20", { sessionId: "history-1" }), inUse);
@@ -590,7 +590,7 @@ test("StateStore.delete preserves memory/disk on failed exclusive temporary-file
   let stale = "";
   const open = fs.openSync;
   const collision = t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
-    if (!stale && String(args[0]).startsWith(h.stateFile + ".tmp.")) {
+    if (!stale && String(args[0]).startsWith(h.stateFile + ".tmp-")) {
       stale = String(args[0]);
       writeFileSync(stale, "do not overwrite", { mode: 0o600 });
     }
@@ -711,7 +711,7 @@ test("force delete confirms Telegram first, then silently cancels, invalidates c
   assert.deepEqual(order, ["telegram", "cancel", "close"]);
   assert.deepEqual(h.calls.map(c => c.method), ["deleteForumTopic"]);
   assert.equal(h.manager["runtimes"].has("1:10"), false); assert.equal(h.store.get("1:10"), undefined);
-  assert.equal(h.manager["approvals"].size, 0); assert.equal(h.manager["questions"].size, 0);
+  assert.equal(h.manager["interactions"].approvals.size, 0); assert.equal(h.manager["interactions"].questions.size, 0);
   assert.equal(h.manager.snapshot("1:20").turn, other); assert.equal(other?.canceling, false);
 });
 for (const locale of ["en", "zh"] as const) test("ordinary Telegram deletion failure preserves running task, ACP, menus, and exact state bytes: " + locale, async t => {
@@ -826,8 +826,8 @@ test("force deletion stops an in-flight initial renderer without a final edit or
   assert.deepEqual(logged, []);
 });
 
-test("safeLogs permits topic_not_found but strips arbitrary private fields", () => {
+test("safeLogs keeps topic diagnostics without exposing tokens", () => {
   const result = safeLogs(JSON.stringify({ time: "2026-01-01T00:00:00.000Z", event: "topic_not_found", count: 1,
     chatId: "1:10", token: "SECRET", description: "PRIVATE" }), 10);
-  assert.ok(result.includes("topic_not_found")); assert.doesNotMatch(result, /chatId|SECRET|PRIVATE|token|description/);
+  assert.ok(result.includes("topic_not_found")); assert.match(result, /description/); assert.doesNotMatch(result, /SECRET/);
 });

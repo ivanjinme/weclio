@@ -1,12 +1,13 @@
+import { BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import type { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import { CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../permission-policy.js";
+import { type PermissionPolicy } from "../permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
-  type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
-  type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions, type SessionUpdate } from "../types.js";
+  type CompactResult, type ElicitationResult, type PermissionOutcome,
+  type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions } from "../types.js";
 import { availableTools, classify, modes, nativeMode, Questions, type Input, type Mode } from "./approvals.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { boundarySchema, configOptions, identifier, initialize, initSchema, invalid, Output, parseStats, userMessage,
@@ -15,6 +16,7 @@ import { ClaudeSessions } from "./sessions.js";
 import { ClaudeProcess } from "./transport.js";
 
 interface Options {
+  noTools?: boolean;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
   model?: string; effort?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
 }
@@ -24,17 +26,16 @@ interface Session extends Settings {
   published?: boolean; proc?: ClaudeProcess; closing?: Promise<void>; turn?: Turn; advertised?: Set<string>; requests: Set<string>;
 }
 interface Turn {
-  boundary?: CompactResult; output: Output; denies: number; onPermissionAbort?: () => void;
+  boundary?: CompactResult; output: Output; denies: DenyCircuitBreaker; onPermissionAbort?: () => void;
   done: ReturnType<typeof Promise.withResolvers<PromptResult>>; timer?: NodeJS.Timeout;
 }
 interface Callback { session: Session; proc: ClaudeProcess; turn: Turn; id: string; input: Input; questions?: Questions }
-const listen = <T>(set: Set<T>, fn: T) => { set.add(fn); return () => { set.delete(fn); }; };
 const request = z.object({ subtype: z.literal("can_use_tool"), tool_name: identifier,
   input: z.custom<Input>(v => !!v && typeof v === "object" && !Array.isArray(v) && !Object.hasOwn(v, "__proto__")),
   tool_use_id: identifier, agent_id: z.null().optional(), mcp_server: z.object({ name: z.literal("wanda-brain"), source: z.literal("dynamic") }).optional() });
 const unavailable = () => new Error("claude_session_unavailable");
 
-export class ClaudeCodeClient implements AgentBackend {
+export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
   readonly capabilities = CLAUDE_CAPABILITIES;
   private readonly env: NodeJS.ProcessEnv;
   private brain?: BrainMcpOptions;
@@ -43,12 +44,7 @@ export class ClaudeCodeClient implements AgentBackend {
   private callbacks = new Map<RpcId, Callback>();
   private sequence = 0;
   private disposed = false;
-  private updates = new Set<(id: string, update: SessionUpdate) => void>();
-  private permissions = new Set<(req: PermissionRequest) => void>();
-  private questions = new Set<(req: ElicitationRequest) => void>();
-  private withdrawals = new Set<(id: string, rpcId: RpcId) => void>();
-  private disconnects = new Set<(reason: string, id?: string) => void>();
-  constructor(private options: Options = {}) {
+  constructor(private options: Options = {}) { super();
     this.env = buildBackendChildEnv(options.env, options.runtimeRouting, "claude");
     this.store = new ClaudeSessions(this.env);
     if (!Number.isSafeInteger(options.maxSessions ?? 8) || (options.maxSessions ?? 8) < 1) throw invalid();
@@ -58,11 +54,6 @@ export class ClaudeCodeClient implements AgentBackend {
     if (this.sessions.size) throw new Error("claude_busy");
     this.brain = brain; this.store = new ClaudeSessions(this.env, brain);
   }
-  onSessionUpdate(fn: (id: string, update: SessionUpdate) => void) { return listen(this.updates, fn); }
-  onPermissionRequest(fn: (req: PermissionRequest) => void) { return listen(this.permissions, fn); }
-  onElicitationRequest(fn: (req: ElicitationRequest) => void) { return listen(this.questions, fn); }
-  onRequestCancelled(fn: (id: string, rpcId: RpcId) => void) { return listen(this.withdrawals, fn); }
-  onDisconnect(fn: (reason: string, id?: string) => void) { return listen(this.disconnects, fn); }
   async ensureConnected() { if (this.disposed) throw unavailable(); }
   async listSessions(cwd?: string) { return this.store.list(cwd); }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
@@ -93,7 +84,7 @@ export class ClaudeCodeClient implements AgentBackend {
     if (options.requireExisting && flag !== "--resume") throw unavailable();
     s.advertised = undefined; s.requests.clear(); s.state = "starting";
     const proc: ClaudeProcess = new ClaudeProcess({ binary: this.options.binary ?? "claude", spawn: this.options.spawn, env: this.env,
-      id: s.id, mode: s.mode, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
+      id: s.id, mode: s.mode, noTools: this.options.noTools, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
       frame: f => { if (s.proc === proc && !s.closing) this.frame(s, proc, f); },
       disconnect: () => { if (s.proc === proc) this.detach(s); },
     });
@@ -196,7 +187,7 @@ export class ClaudeCodeClient implements AgentBackend {
   private begin(s: Session, content: string | PromptContentBlock[], compact: boolean, options: AcpCallOptions) {
     options.signal?.throwIfAborted();
     const frame = userMessage(content);
-    const turn: Turn = { denies: 0, onPermissionAbort: options.onPermissionAbort, done: Promise.withResolvers(), output: new Output(update => {
+    const turn: Turn = { denies: new DenyCircuitBreaker(), onPermissionAbort: options.onPermissionAbort, done: Promise.withResolvers(), output: new Output(update => {
       for (const fn of this.updates) fn(s.id, update);
     }) };
     const abort = () => { if (s.turn === turn) void this.cancel(s.id).catch(() => {}); };
@@ -236,7 +227,7 @@ export class ClaudeCodeClient implements AgentBackend {
     if (f.type === "system" && f.subtype === "init") {
       const init = initSchema.parse(f), allowed = availableTools(s.mode, s.brain);
       const brain = s.brain && s.brain.mcpEnabled !== false;
-      if (!t || init.cwd !== s.cwd || init.permissionMode !== nativeMode(s.mode) || init.tools.some(name => !allowed.has(name)) ||
+      if (!t || init.cwd !== s.cwd || init.permissionMode !== nativeMode(s.mode) || init.tools.some(name => this.options.noTools || !allowed.has(name)) ||
           init.mcp_servers.length !== (brain ? 1 : 0) || init.mcp_servers.some(m => m.name !== "wanda-brain" || m.status !== "connected")) throw invalid();
       s.advertised = new Set(init.tools); return;
     }
@@ -275,7 +266,7 @@ export class ClaudeCodeClient implements AgentBackend {
       return this.ask(cb);
     }
     const verdict = classify(name, input, s.mode, this.options.permissionPolicy ?? "relaxed", s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR);
-    if (verdict === "allow") { turn.denies = 0; return this.reply(proc, id, input); }
+    if (verdict === "allow") { turn.denies.reset(); return this.reply(proc, id, input); }
     if (verdict === "deny" || s.unattended || !this.permissions.size) return deny();
     const rpcId = ++this.sequence; this.callbacks.set(rpcId, cb);
     for (const fn of this.permissions) fn({ rpcId, sessionId: s.id, toolCall: { ...verdict, name }, options: [
@@ -294,10 +285,10 @@ export class ClaudeCodeClient implements AgentBackend {
   async respondPermission(key: RpcId, outcome: PermissionOutcome) {
     const cb = this.take(key, false); if (!cb) return;
     const allow = outcome.outcome === "selected" && outcome.optionId === "allow";
-    const trip = !allow && outcome.outcome === "selected" && ++cb.turn.denies >= CONSECUTIVE_DENY_LIMIT;
+    const trip = !allow && outcome.outcome === "selected" && cb.turn.denies.deny();
     if (trip) cb.turn.onPermissionAbort?.();
     this.reply(cb.proc, cb.id, allow ? cb.input : undefined);
-    if (allow) cb.turn.denies = 0;
+    if (allow) cb.turn.denies.reset();
     else if (trip) await this.cancel(cb.session.id);
   }
   async respondElicitation(key: RpcId, result: ElicitationResult) {

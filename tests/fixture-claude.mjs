@@ -4,8 +4,8 @@ import { createInterface } from "node:readline";
 
 const [trace, scenario, ...args] = process.argv.slice(2);
 const arg = key => args[args.indexOf(key) + 1];
-const review = args.includes("--safe-mode"), mode = arg("--permission-mode"), cwd = process.cwd();
-const id = review ? "review" : arg(args.includes("--resume") ? "--resume" : "--session-id");
+const mode = arg("--permission-mode"), cwd = process.cwd();
+const id = arg(args.includes("--resume") ? "--resume" : "--session-id");
 const line = f => JSON.stringify(f) + "\n";
 const send = f => process.stdout.write(line(f));
 const event = f => send({ session_id: id, ...f });
@@ -27,30 +27,8 @@ function ask(tool_name, input, extra = {}) {
   return request_id;
 }
 const question = (question, multiSelect = false) => ({ question, multiSelect, header: "Title", options: [{ label: "A" }, { label: "B" }] });
-function runReview() {
-  const answer = '{"proposals":[]}';
-  if (scenario === "wait") { setInterval(() => {}, 1000); return; }
-  event({ type: "system", subtype: "ui_invalidate" });
-  if (scenario !== "missing") event({ type: "system", subtype: "init", tools: scenario === "tools" ? ["Read"] : [],
-    mcp_servers: scenario === "mcp" ? [{ name: "server" }] : [] });
-  if (scenario === "auth") event({ type: "auth_status", isAuthenticating: false, output: ["not answer text"] });
-  if (scenario === "auth-tool") event({ type: "auth_status", event: tool });
-  if (scenario === "tool") assistant([tool]);
-  if (scenario === "nested") event({ type: "system", subtype: "status", event: { type: "tool_result" } });
-  if (scenario === "control") ask("Read", { file_path: "file" });
-  if (scenario === "result-tool") event({ type: "user", message: { content: [{ type: "tool_result" }] } });
-  if (scenario === "large") assistant([text("x".repeat(70000))]);
-  if (scenario === "scan") for (let i = 0; i < 50; i++) event({ type: "thinking_tokens", text: "x".repeat(100000) });
-  if (scenario === "exit") process.exitCode = 1;
-  event({ type: "system", subtype: "thinking_tokens" });
-  assistant([{ type: "thinking", thinking: "not answer text" }]);
-  message(answer);
-  if (scenario === "hook") event({ type: "system", subtype: "hook_started" });
-  if (scenario === "truncated") process.stdout.write('{"type":');
-}
 for await (const raw of createInterface({ input: process.stdin })) {
   const f = JSON.parse(raw);
-  if (review) { runReview(); continue; }
   appendFileSync(trace, line(f));
   if (f.type === "control_request") {
     const subtype = f.request.subtype;
@@ -82,10 +60,12 @@ for await (const raw of createInterface({ input: process.stdin })) {
       mkdirSync(dir, { recursive: true });
       appendFileSync(resolve(dir, id + ".jsonl"), line({ type: "user", sessionId: id, cwd, message: f.message }));
     }
-    const tools = arg("--tools").split(",");
+    const tools = arg("--tools").split(",").filter(Boolean);
+    if (scenario === "review-tools") tools.push("Read");
     if (args.includes("--mcp-config")) tools.push("mcp__wanda-brain__memory_read");
     event({ type: "system", subtype: "init", cwd, permissionMode: mode, tools,
       mcp_servers: args.includes("--mcp-config") ? [{ name: scenario === "wrong" ? "wanda_brain" : "wanda-brain", status: "connected" }] : [] });
+    if (scenario === "review") { message(JSON.stringify({ args, cwd, mode })); continue; }
     if (scenario === "runtime") {
       if (current.startsWith("foreign:")) { message("[[skill-proposal: " + current.slice(8) + "]]"); continue; }
       if (current === "inside" || current === "outside") {

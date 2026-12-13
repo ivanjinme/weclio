@@ -4,10 +4,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, relative, resolve } from "node:path";
 import { runCli } from "../src/cli.js";
 import { parseSkillsArgs } from "../src/bridge/skills/cli.js";
-import { SkillProposalService } from "../src/bridge/skills/proposals.js";
+import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { BUILTIN_SKILL_MANAGER_MD } from "../src/bridge/skills/skills.js";
 import { recordSkillUsage } from "../src/bridge/skills/usage.js";
-import { skillDraftPrompt } from "../src/i18n.js";
+import { skillDraftPrompt } from "../src/bridge/session/prompts.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { temp } from "./helpers.js";
 
@@ -47,7 +47,7 @@ test("audit segments long untrusted findings safely and does not invalidate guar
     findings: Array.from({ length: 150 }, (_, i) => ({ code: "broken_reference" as const, severity: "warning" as const, skill: "skill-" + i, path: "references/<unsafe>.md" })) }) }, "stall-recovery", { stallRecoveryEnabled: true, stallTimeoutMs: 60_000, languageCode: "en" });
   await h.manager.prompt("1", "silent-hold");
   const turn = h.manager.snapshot("1").turn, before = readFileSync(h.stateFile), sent = h.sent.length;
-  const invalidate = t.mock.method(h.manager["recovery"], "invalidate"); const start = h.calls.length;
+  const invalidate = t.mock.method(h.manager, "userInput"); const start = h.calls.length;
   await h.message("/skills audit");
   assert.equal(invalidate.mock.callCount(), 0); assert.equal(h.sent.length, sent); assert.equal(h.manager.snapshot("1").turn, turn);
   assert.deepEqual(readFileSync(h.stateFile), before);
@@ -81,11 +81,11 @@ test("CLI multi-file propose -> show -> approve -> history -> rollback", async t
     { path: "scripts/check.sh", action: "create", content: "#!/bin/sh\nprintf 'ok\\n'\n", executable: true },
     { path: "references/check.md", action: "create", content: "Check expected output." },
   ] })])).proposal;
-  assert.equal((await run(["show", proposal.proposalId])).proposal.files.length, 2);
-  await run(["approve", proposal.proposalId, proposal.digest]);
+  assert.equal(Object.keys((await run(["show", proposal.proposalId])).proposal.after.files).length, 3);
+  await run(["approve", proposal.proposalId]);
   assert.equal(statSync(resolve(cwd, ".agents/skills/demo/scripts/check.sh")).mode & 0o777, 0o700);
-  const entry = (await run(["history", "demo"])).entries[0]; assert.equal(entry.files.length, 2);
-  await run(["rollback", entry.entryId, entry.digest]); assert.equal(existsSync(resolve(cwd, ".agents/skills/demo")), false);
+  const entry = (await run(["history", "demo"])).entries[0]; assert.equal(Object.keys(entry.after.files).length, 3);
+  await run(["rollback", entry.entryId]); assert.equal(existsSync(resolve(cwd, ".agents/skills/demo")), false);
 });
 for (const locale of ["en", "zh"] as const) test("Telegram multi-file proposal/details/approval/history/rollback stays local: " + locale, async t => {
   const h = mockTelegram(t, {}, "normal", { languageCode: locale });

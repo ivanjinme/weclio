@@ -16,7 +16,8 @@ import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_BYT
 import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
 import wandaPiExtension, { APPROVAL_PREFIX } from "../src/backend/pi/extension.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
-import { createDependencies, runService } from "../src/ops/service.js";
+import { createDependencies } from "../src/commands/service/environment.js";
+import { runService } from "../src/commands/service/execute.js";
 import { t as text } from "../src/i18n.js";
 import { setup, temp, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
@@ -179,6 +180,23 @@ for (const rgMode of ["default", "node"] as const) {
   });
 }
 
+test("link reports cap a dense line without losing counts or exposing credential context", t => {
+  const h = fixture(t);
+  const note = "[[Missing]] ".repeat(500) + "\npassword=hiddenReference42\n[[hiddenReference42]]";
+  writeNote(h.knowledgeRoot, "Dense.md", note);
+  const health = knowledgeHealth(h.options, { checks: ["broken_links"], limitPerCheck: 2 });
+  assert.equal(health.kind, "ok");
+  if (health.kind === "ok") {
+    assert.equal(health.summary.broken_links, 500);
+    assert.equal(health.issues.broken_links?.length, 2);
+    assert.equal(health.truncated.broken_links, true);
+  }
+  const result = knowledgeLinks(h.options, { path: "Dense.md", direction: "outlinks" });
+  assert.equal(result.kind, "ok");
+  if (result.kind === "ok") assert.equal(result.counts.outlinks, 500);
+  assert.doesNotMatch(JSON.stringify([health, result]), /hiddenReference42/);
+});
+
 test("extractMarkdownLinks stays linear O(n) on adversarial unclosed brackets/parens and honors deadline", () => {
   const pathological = "x" + "[a](".repeat(8000) + "\n" + "[".repeat(16_000) + "\nx " + "`".repeat(4000) + "\n[[RealTarget]]";
   const start = performance.now();
@@ -264,7 +282,7 @@ test("knowledge_capture creates inbox by default, serializes YAML tags safely, b
   writeFileSync(sharedLockFile, "held-by-default-profile\n", { mode: 0o600 });
   const contendedAppend = knowledgeCapture({ ...h.options, stateFile: lokiState, now: fixedNow }, {
     mode: "append",
-    content: "Should wait and time out on shared inbox lock",
+    content: "Should fail immediately on shared inbox lock",
   });
   assert.equal(contendedAppend.kind, "error");
   if (contendedAppend.kind === "error") assert.equal(contendedAppend.error, "lock_timeout");
@@ -937,4 +955,17 @@ test("L2 starter skill templates are valid, self-deferring to vault conventions,
   }
   const releaseScript = readFileSync(resolve("scripts/package-release.mjs"), "utf8");
   assert.match(releaseScript, /templates",\s*"skills"/);
+});
+
+test("frontmatter keeps hashes inside quotes and accepts indentless sequences under keys", () => {
+  for (const line of ['title: "Wanda #1" # comment', "title: 'Draft #2'", 'tags: ["one # tag", two]',
+    "tags:\n- a\n- b", "authors: # list\n- name: Rob\n  team: Wanda"]) {
+    assert.equal(inspectFrontmatter("---\n" + line + "\n---\n"), undefined, line);
+  }
+  assert.equal(inspectFrontmatter("---\ntags:\n- # empty\n---"), "empty_tag");
+  assert.equal(inspectFrontmatter("---\n- orphan\n---"), "non_mapping_root");
+});
+test("escaped parentheses resolve literally and code spans stop at paragraph boundaries", () => {
+  const raw = "`unclosed [[one]]\n \n[[two]] [a](A\\(2\\).md) `code [[hidden]]`";
+  assert.deepEqual(extractMarkdownLinks(raw).links.map(l => l.target), ["one", "two", "A(2).md"]);
 });

@@ -10,14 +10,14 @@ import type { CwdBookmark } from "../src/config.js";
 import type { LocalePreference } from "../src/i18n.js";
 import type { PermissionPolicy } from "../src/backend/permission-policy.js";
 import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
-import type { RecoveryOptions } from "../src/bridge/session/recovery.js";
+import type { RecoveryOptions } from "../src/backend/agy/recovery.js";
 
 export const TEST_TOKEN = "42:offline-test-only";
 const botInfo: Bot["botInfo"] = { id: 42, is_bot: true, first_name: "fixture", username: "fixture_bot", can_join_groups: false,
   can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false,
   has_topics_enabled: false, allows_users_to_create_topics: false, supports_guest_queries: false,
   needs_inline_query_location: false, has_topic_sidebar: false, can_manage_bots: false, supports_join_request_queries: false };
-export interface TelegramCall { method: string; payload: Record<string, unknown> }
+export interface TelegramCall { resultId?: number; method: string; payload: Record<string, unknown> }
 export interface TelegramMockOptions {
   cwdBookmarks?: CwdBookmark[];
   hasTopicsEnabled?: boolean;
@@ -25,7 +25,7 @@ export interface TelegramMockOptions {
   // Return undefined to use the default response; throw to inject a failure.
   api?: (method: string, payload: Record<string, unknown>, signal?: AbortSignal) => unknown | Promise<unknown>;
 }
-export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; skillNudgeMinTools?: number; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; permissionPolicy?: PermissionPolicy; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
+export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; permissionPolicy?: PermissionPolicy; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const h = setup(t, { mode, ...options });
   const ui = createTelegramBot({ geminiFallbackApiKey: options.geminiFallbackApiKey, cwdBookmarks: options.cwdBookmarks, knowledgeRoot: h.config.knowledgeRoot, historyArchiveEnabled: options.historyArchiveEnabled, token: TEST_TOKEN, allowedIds: new Set(options.allowedIds ?? [1]), agyBinary: "offline-agy", locale: options.locale, messageBatchMs: options.messageBatchMs, albumDebounceMs: options.albumDebounceMs }, h.manager,
     () => ({ version: "1.5.22", pid: h.client.pid, connected: h.client.connected }), {
@@ -43,7 +43,7 @@ export function mockTelegram(t: TestContext, services: BotServices = {}, mode = 
   ui.bot.api.config.use(async (_prev, method, payload, signal) => {
     const record = payload as unknown as Record<string, unknown>;
     // Copy mutable inline keyboards so assertions see what was actually sent.
-    calls.push({ method, payload: structuredClone(record) });
+    calls.push({ method, payload: structuredClone(record), ...(method === "sendMessage" ? { resultId: next } : {}) });
     const intercepted = await options.api?.(method, record, signal as AbortSignal | undefined);
     if (intercepted !== undefined) return { ok: true, result: intercepted } as Awaited<ReturnType<typeof _prev>>;
     let result: unknown = true;

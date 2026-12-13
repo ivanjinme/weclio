@@ -119,9 +119,9 @@ Outside `auto` mode, matching any redline below always requires explicit once-on
 ## Special Tasks (`/btw`, `/bg`, Cron)
 
 - `/btw` (quick ask): always uses an isolated `plan` session. Safe reads, including verified Codex local reads, are allowed; writes and other commands are declined.
-- `/bg` (background task): inherits `PERMISSION_POLICY`. Same-backend tasks retain the chat's `/mode` even with explicit backend or provider selection; cross-backend tasks use `plan`. Outside `plan`, ordinary work runs silently under `relaxed`, redlines pop up `[Background Task #id]` once-only cards, and an independent 3-denial breaker stops only that background job without disturbing foreground turns.
-- agy / Pi Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); schedule creation/updates remain gated by 64-char SHA-256 digest review.
-- Codex / Claude Code Cron: omitted mode, `auto`, and manually triggered unapproved jobs run as `plan`. Only explicit `mode: "full"` with the current digest approved disables approvals. Old grants from other backends do not count. `/bg` inherits the foreground mode; `/btw` always uses `plan`.
+- `/bg` (background task): inherits `PERMISSION_POLICY`. Runs on the current client with the chat’s model, effort and `/mode`; no target flags. Outside `plan`, ordinary work runs silently under `relaxed`, redlines pop up `[Background Task #id]` once-only cards, and an independent 3-denial breaker stops only that background job without disturbing foreground turns.
+- agy / Pi Cron (scheduled tasks): runs in unattended isolated sessions defaulting to `full` (mapped to `auto`); new or modified definitions must be confirmed before automatic execution.
+- Codex / Claude Code Cron: omitted mode, `auto`, and manually triggered unapproved jobs run as `plan`. Only explicit `mode: "full"` with the current definition confirmed disables approvals. `/bg` inherits the foreground mode; `/btw` always uses `plan`.
 
 ## Honest Boundary
 

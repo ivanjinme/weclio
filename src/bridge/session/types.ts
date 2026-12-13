@@ -32,7 +32,6 @@ export type BridgeEvent =
   | { kind: "rate-limit-detected"; chatKey: string; hadToolCalls: boolean; revision: number; expiresAt?: number; retryOffer?: RetryOffer }
   | { kind: "retry-invalidated"; chatKey: string }
   | { kind: "chat-deleted"; chatKey: string }
-  | { kind: "skill-nudge"; chatKey: string; sessionId: string; reason: "skill_friction" | "complex_recovery" | "complex_workflow"; skillName?: string; completedTools: number; failedTools: number }
   | { kind: "context-warning"; chatKey: string; sessionId: string; tier: 1 | 2; usage: ContextUsage & { percent: number } }
   | { kind: "async-output"; chatKey: string; text: string }
   | { kind: "async-typing"; chatKey: string }
@@ -53,15 +52,23 @@ export interface Runtime {
   idleMs: number;
   inputRevision: number; rateLimitRevision?: number; interactiveInputRevision?: number; retryOffered?: boolean;
   handoffPending?: { fromProvider: FrontendProvider; previousSessionId?: string };
-  state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
+  state: ChatState; version: number; tracker: TurnTracker;
+  input?: AbortController; sessionEpoch: number; session?: LiveSession;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
-  lastSkillNudgeAt?: number; lastSkillNudgeSkill?: string;
+}
+export interface LiveSession {
+  options: AcpConfigOption[];
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
-  skillSnapshotPending?: SkillSnapshot; sessionEpoch: number;
+  skillSnapshotPending?: SkillSnapshot;
   instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
-  sessionAllowedPermissions: Set<string>; consecutivePermissionDenies: number; modeRevision: number;
+}
+
+export function detachSession(r: Runtime) {
+  const old = r.session;
+  r.session = undefined; r.sessionEpoch++; r.idleMs = 0; r.compactFlushPending = undefined;
+  old?.commandsWaiters.forEach(done => done());
 }
 
 export class StaleChatOperation extends Error {}

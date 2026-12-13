@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import { acquireLock, readBoundedFile, writeFileAtomic } from "../src/core/safe-fs.js";
+import { temp } from "./helpers.js";
+
+for (const code of ["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]) test("directory sync unsupported: " + code, t => {
+  const file = resolve(temp(t), "dir/file"), sync = fs.fsyncSync;
+  let attempted = false;
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (!fs.fstatSync(fd).isDirectory()) return sync(fd);
+    attempted = true;
+    throw Object.assign(new Error(), { code });
+  });
+  assert.equal(writeFileAtomic(file, "ok").uncertain, false);
+  assert.ok(attempted);
+  assert.equal(fs.readFileSync(file, "utf8"), "ok");
+});
+
+test("bounded atomic writes reject stale versions and oversized UTF-8 before publication", t => {
+  const file = resolve(temp(t), "file");
+  const { stat } = writeFileAtomic(file, "v1", { expectedStat: null });
+  writeFileAtomic(file, "v2", { expectedStat: stat });
+  assert.throws(() => writeFileAtomic(file, "v3", { expectedStat: stat }));
+  assert.throws(() => writeFileAtomic(file, "界", { maxBytes: 2 }));
+  assert.equal(readBoundedFile(file, 2).data.toString(), "v2");
+});
+
+test("a lock released after EEXIST is retried once without claiming recovery", t => {
+  const path = resolve(temp(t), "race.lock"), owner = acquireLock(path), link = fs.linkSync;
+  let attempts = 0;
+  t.mock.method(fs, "linkSync", (...args: Parameters<typeof fs.linkSync>) => {
+    if (args[1] === path && ++attempts === 1) {
+      owner.release();
+      throw Object.assign(new Error(), { code: "EEXIST" });
+    }
+    return link(...args);
+  });
+  const lock = acquireLock(path);
+  assert.equal(attempts, 2); assert.equal(lock.recovered, false);
+  lock.verify(); lock.release();
+});
+
+test("release during metadata open also gets exactly one exclusive retry", t => {
+  const path = resolve(temp(t), "read-race.lock"), owner = acquireLock(path), open = fs.openSync;
+  let attempts = 0, released = false;
+  const link = fs.linkSync;
+  t.mock.method(fs, "linkSync", (...args: Parameters<typeof fs.linkSync>) => { attempts++; return link(...args); });
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
+    if (args[0] === path && !released) { released = true; owner.release(); }
+    return open(...args);
+  });
+  const lock = acquireLock(path);
+  assert.equal(attempts, 2); assert.equal(lock.recovered, false); lock.release();
+});
+
+test("plain cooperative lock metadata recovers a dead PID but never steals a live lock", t => {
+  const path = resolve(temp(t), "test.lock");
+  fs.writeFileSync(path, JSON.stringify({ pid: 2147483647, createdAt: new Date().toISOString() }));
+  const lock = acquireLock(path);
+  assert.ok(lock.recovered);
+  assert.throws(() => acquireLock(path), /occupied/);
+  lock.release();
+  assert.equal(fs.existsSync(path), false);
+});

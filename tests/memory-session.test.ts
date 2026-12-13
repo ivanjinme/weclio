@@ -7,7 +7,7 @@ import { setup, until } from "./helpers.js";
 import { emitUpdate } from "./telegram-helpers.js";
 import { imagePrompt } from "../src/telegram/attachments.js";
 import { Watch } from "../src/bridge/session/watch.js";
-import { continuationPrompt } from "../src/bridge/session/recovery.js";
+import { continuationPrompt } from "../src/backend/agy/recovery.js";
 import type { BridgeEvent } from "../src/bridge/session/manager.js";
 
 type Harness = ReturnType<typeof setup>;
@@ -74,7 +74,7 @@ test("document captions beginning with a slash remain ordinary archived input", 
   await h.manager.document("1", Buffer.from("data"), "report.txt", "text/plain", "/not-a-command caption"); await idle(h);
   await h.manager.submitBatch("1", { images: [], documents: [{ data: Buffer.from("data"), name: "batch.txt", mimeType: "text/plain" }], text: "/not-a-command batch" }); await idle(h);
   assert.deepEqual(records(h).filter(r => r.role === "user").map(r => r.text), [
-    "[file: report.txt]\n/not-a-command caption", "/not-a-command batch\n[file: batch.txt]",
+    "[file: report.txt]\n/not-a-command caption", "[file: batch.txt]\n/not-a-command batch",
   ]);
 });
 test("native and direct slash commands and automatic recovery input never enter archive", async t => {
@@ -83,7 +83,7 @@ test("native and direct slash commands and automatic recovery input never enter 
   for (const command of ["/swarm build", "/compact"]) { assert.equal(await h.manager.nativeCommand("1", command), true); await idle(h); }
   await h.manager.prompt("1", "/compact details"); await idle(h);
   await h.manager.prompt("1", "silent-hold");
-  const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now; now += 1000; watch.tick();
+  const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now; h.client.sessions.turns.values().next().value!.recovery!.tick(now + 1100);
   await until(() => h.sent.some(f => f.method === "session/prompt" && JSON.stringify(f.params).includes("System Auto-Recovery"))); await idle(h);
   assert.deepEqual(records(h).filter(r => r.role === "user").map(r => r.text), ["silent-hold"]);
   assert.ok(!JSON.stringify(records(h)).includes(continuationPrompt(1)));
@@ -201,13 +201,12 @@ test("automatic continuation preserves consolidation origin without archiving it
   await h.manager.newSession("1");
   await h.manager.promptMemory("1", h.manager.snapshot("1").state.activeSessionId!, "silent-hold");
   await emitUpdate(h, chunk("before recovery"));
-  const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now; now += 1000; watch.tick();
+  const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now; h.client.sessions.turns.values().next().value!.recovery!.tick(now + 1100);
   await until(() => h.sent.some(frame => frame.method === "session/prompt" && JSON.stringify(frame.params).includes("System Auto-Recovery")));
   await idle(h);
   const rows = records(h);
   assert.deepEqual(rows.map(row => [row.role, row.origin, row.kind]), [
-    ["user", "memory_consolidation", "message"], ["assistant", "memory_consolidation", "partial"],
-    ["assistant", "memory_consolidation", "message"],
+    ["user", "memory_consolidation", "message"], ["assistant", "memory_consolidation", "message"],
   ]);
   assert.doesNotMatch(JSON.stringify(rows), /System Auto-Recovery/);
 });
@@ -218,7 +217,7 @@ test("disabled archiving also covers consolidation turns", async t => {
 });
 test("promptMemory checks session and busy state atomically in the control queue without rejected recovery invalidation", async t => {
   const h = setup(t); await h.manager.newSession("1"); const id = h.manager.snapshot("1").state.activeSessionId!;
-  const invalidate = t.mock.method(h.manager["recovery"], "invalidate");
+  const invalidate = t.mock.method(h.manager, "userInput");
   assert.equal(await h.manager.promptMemory("1", "stale", "memory"), "expired"); assert.equal(invalidate.mock.callCount(), 0);
   const pending = h.manager.prompt("1", "silent-hold");
   const busy = h.manager.promptMemory("1", id, "must not steer"); await pending; const count = invalidate.mock.callCount();

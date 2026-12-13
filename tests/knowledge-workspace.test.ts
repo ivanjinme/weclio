@@ -7,16 +7,17 @@ import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { UiError, UiErrorCode, t as text } from "../src/i18n.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
-  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
+  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
 import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skills/usage.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
-import { SkillProposalService, skillProposalDigest } from "../src/bridge/skills/proposals.js";
-import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron/scheduler.js";
+import { SkillProposalService } from "../src/bridge/skills/store.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import type { IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { AcpProxy } from "../src/backend/agy/proxy.js";
-import { createDependencies, runService } from "../src/ops/service.js";
+import { AcpProxy } from "../src/acp-proxy/proxy.js";
+import { createDependencies } from "../src/commands/service/environment.js";
+import { runService } from "../src/commands/service/execute.js";
 import { runCli } from "../src/cli.js";
 import { setup, temp, until } from "./helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
@@ -93,8 +94,8 @@ test("unbound defaults, prompt bytes, skill listing and state version retain the
   const defaultConfig = loadBrainConfig({}, h.root, { readOnly: true });
   assert.equal(defaultConfig.defaultCwd, resolve(h.root, ".wanda/workspace"));
   for (const [channel, bytes, hash] of [
-    ["telegram", 6376, "7b13bb5702936f534881ebb45eab9c9775f3c107e135eb9ecdd046184df8498f"],
-    ["acp", 3761, "7b96a350bda52bc06fcdccce5a9778d3b09ae6732c934e7c7ecc20016e98fde0"],
+    ["telegram", 5857, "c465f4ddffe05601b383ca15da3d0427040f55d505acfa32b5f423e1d8f210b2"],
+    ["acp", 3897, "1c9587b6e6c465549f04996161f56bcea7ccb97dbc328eeac344441ead268765"],
   ] as const) {
     const prompt = buildSessionInstructions({ defaultCwd: "/wanda/workspace", stateFile: "/wanda/state/state.json", allowedRoots: ["/wanda"], channel }).text;
     assert.equal(Buffer.byteLength(prompt), bytes); assert.equal(createHash("sha256").update(prompt).digest("hex"), hash);
@@ -181,11 +182,10 @@ test("Cron reads schedules only from the Bot brain and executes implicit/explici
   t.after(() => scheduler.stop());
   const jobs = scheduler.listJobs().jobs;
   assert.deepEqual(jobs.map(j => j.cwd), [h.defaultCwd, h.project]);
-  for (const job of jobs) assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok");
+  for (const job of jobs) assert.ok(scheduler.setEnabled(job.id, true));
   scheduler.tick(); await until(() => starts.length === 2 && scheduler.listJobs().jobs.every(j => !j.running));
   assert.deepEqual(starts.map(j => j.cwd), [h.defaultCwd, h.project]);
-  const legacy = new SchedulesStore({ ...h.options, knowledgeRoot: undefined, allowedIds: new Set([1]) }).read();
-  assert.equal(legacy.kind, "ok"); if (legacy.kind === "ok") assert.equal(legacy.config.jobs[0]!.cwd, h.defaultCwd);
+  assert.equal(jobs[0]!.cwd, h.defaultCwd);
   assert.equal(tree(h.knowledgeRoot), before);
 });
 
@@ -295,7 +295,7 @@ test("read-only audit and CLI resolve references under each root, detect cross-r
   assert.equal(tree(h.root), before);
 });
 
-test("seed, propose, approve and rollback never target knowledge skills; digests stay compatible", t => {
+test("seed, propose, approve and rollback never target knowledge skills; short IDs remain scoped", t => {
   const h = fixture(t); skill(h.knowledgeRoot, "research", "ORIGINAL_KNOWLEDGE");
   const before = tree(h.knowledgeRoot);
   assert.equal(seedSkillManager(h.options).kind, "seeded");
@@ -308,16 +308,16 @@ test("seed, propose, approve and rollback never target knowledge skills; digests
   const proposal = service.propose({ name: "research", action: "create", rationale: "private workflow", content: content("research", "BOT_PRIVATE_COPY") });
   assert.equal(proposal.kind, "ok"); if (proposal.kind !== "ok" || !proposal.proposal) return assert.fail("missing proposal");
   const p = proposal.proposal;
-  assert.equal(p.digest, skillProposalDigest(p)); assert.equal(p.baseSkillHash, "missing");
+  assert.match(p.proposalId, /^[a-f0-9]{8}$/); assert.equal(p.before.files["SKILL.md"], null);
   assert.equal(tree(h.knowledgeRoot), before);
-  assert.equal(service.approve(p.proposalId, p.digest).kind, "ok");
+  assert.equal(service.approve(p.proposalId).kind, "ok");
   const botPath = resolve(h.defaultCwd, ".agents/skills/research/SKILL.md"); assert.match(readFileSync(botPath, "utf8"), /BOT_PRIVATE_COPY/);
   const history = service.history(); assert.equal(history.kind, "ok");
   if (history.kind !== "ok" || !history.entries?.[0]) return assert.fail("missing ledger entry");
-  const entry = history.entries[0]; assert.equal(service.rollback(entry.entryId, entry.digest).kind, "ok");
+  const entry = history.entries[0]; assert.equal(service.rollback(entry.entryId).kind, "ok");
   assert.equal(existsSync(botPath), false); assert.equal(tree(h.knowledgeRoot), before);
-  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-proposals.json"), "utf8")).version, 1);
-  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-ledger.json"), "utf8")).version, 1);
+  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-proposals.json"), "utf8")).version, 2);
+  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-history.json"), "utf8")).version, 1);
 });
 
 test("doctor checks configured knowledge existence/type/isolation, stays silent when absent, and never mkdirs", async t => {

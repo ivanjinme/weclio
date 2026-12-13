@@ -34,7 +34,7 @@ test("resume reservation and early metadata are scoped to the candidate; adoptio
   const session = { sessionId: "shared", cwd };
   const resume = manager.resumeSession("1", session);
   await opened.promise;
-  const r = manager["runtimes"].get("1")!, epoch = r.sessionEpoch, mode = r.modeRevision;
+  const r = manager["runtimes"].get("1")!, epoch = r.sessionEpoch;
   assert.equal(manager["lifecycle"]["resumingSessions"].get("shared"), "1");
   await assert.rejects(manager.resumeSession("2", session), { code: UiErrorCode.SessionInUse });
   assert.equal(manager["lifecycle"]["resumingSessions"].get("shared"), "1");
@@ -45,10 +45,10 @@ test("resume reservation and early metadata are scoped to the candidate; adoptio
   release.resolve();
   await resume;
   assert.equal(r.sessionEpoch, epoch + 1);
-  assert.equal(r.modeRevision, mode + 1);
+  assert.ok(r.session);
   assert.equal(r.inputRevision, revision);
   assert.equal(r.queueDrain, drain);
-  assert.deepEqual(r.contextUsage, { used: 8, size: 80 });
+  assert.deepEqual(r.session.contextUsage, { used: 8, size: 80 });
   assert.equal(manager["earlyMetadata"].size, 0);
   assert.equal(manager["lifecycle"]["resumingSessions"].size, 0);
 });

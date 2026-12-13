@@ -4,7 +4,7 @@ import { unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
-import type { BackendErrorKind as AcpErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
+import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
 export const MAX_TURN_TEXT_CHARS = 512 * 1024;
 const MAX_TOOL_IDS = 2048;
 function remember(ids: Set<string>, id: string): void {
@@ -20,13 +20,13 @@ function isAgentTool(update: SessionUpdate): boolean {
   return [update.name, update.kind, update.title].some(value => typeof value === "string" &&
     (collaborationTool.test(value) || collaborationTitle.test(value.trim())));
 }
-export type CancelSource = "user" | "recovery" | "loop" | "permission" | "lifecycle";
+export type CancelSource = "user" | "loop" | "permission" | "lifecycle";
 export interface ActiveTurn {
   cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required";
   replayRisk: boolean; hadToolCalls: boolean;
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;
-  failureKind?: AcpErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
+  failureKind?: BackendErrorKind; substantiveProgress: boolean; cancelConfirmed?: boolean;
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
   thoughtChars: number; currentSegmentText: string; completedSegments: string[];
   completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number; lastFinishedTool?: string;
@@ -38,9 +38,9 @@ export type TurnOutcome = "completed" | "cancelled" | "failed";
 export function rawTurnText(turn: ActiveTurn): string {
   return [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
 }
-export function turnText(turn: ActiveTurn): string {
+export function turnText(turn: ActiveTurn, streaming = false): string {
   const text = rawTurnText(turn);
-  return (turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
+  return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
 export class TurnTracker {

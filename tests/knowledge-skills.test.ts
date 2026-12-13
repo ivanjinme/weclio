@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
-import { AcpProxy } from "../src/backend/agy/proxy.js";
+import { AcpProxy } from "../src/acp-proxy/proxy.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, snapshotBotSkills, type SkillOptions } from "../src/bridge/skills/skills.js";

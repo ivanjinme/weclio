@@ -4,12 +4,13 @@ import { request as httpsRequest } from "node:https";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseEnv } from "node:util";
+import { parseEnv, parseArgs as parseOptions } from "node:util";
 import {
   SKILL_DEP_NAME_PATTERN, type BuiltinSkillManagerStatus,
   type SkillDependencyInventory, type SkillOptions,
 } from "../../bridge/skills/skills.js";
 import { KNOWLEDGE_RG_PATHS } from "../../bridge/knowledge/fs.js";
+import { redactDiagnostics } from "../../core/diagnostics.js";
 import { type ProfileLayout } from "../../profiles.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
@@ -31,41 +32,30 @@ export function validateLabel(label: string): string {
 export function parseArgs(args: string[]): Options {
   const command = args[0] as Command;
   if (!commands.includes(command)) fail("Expected command: doctor, install, uninstall, start, stop, restart, status or logs.");
-  const options: Options = { command, lines: 50, dryRun: false };
-  const seen = new Set<string>();
-  for (let i = args[1] === "--" ? 2 : 1; i < args.length; i++) {
-    const flag = args[i]!;
-    if (seen.has(flag)) fail("Duplicate option.");
-    seen.add(flag);
-    if (flag === "--quiet-if-clean") {
-      if (command !== "doctor") fail("--quiet-if-clean is only supported for doctor.");
-      options.quietIfClean = true; continue;
-    }
-    if (flag === "--dry-run") { options.dryRun = true; continue; }
-    if (!["--label", "--node", "--env-file", "--log-file", "--lines"].includes(flag)) fail("Unknown option.");
-    const value = args[++i];
-    if (value === undefined || value.startsWith("--")) fail("Missing option value.");
-    clean(value);
-    switch (flag) {
-      case "--label": options.label = validateLabel(value); break;
-      case "--node":
-        if (!isAbsolute(value)) fail("--node must be an absolute path.");
-        options.node = value; break;
-      case "--env-file": case "--log-file":
-        if (!value) fail("File paths must not be empty.");
-        if (flag === "--env-file") options.envFile = value; else options.logFile = value;
-        break;
-      case "--lines":
-        if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 1000) fail("--lines must be an integer from 1 to 1000.");
-        options.lines = Number(value); break;
-    }
-  }
-  return options;
+  const string = { type: "string" } as const, flag = { type: "boolean" } as const;
+  const result = (() => {
+    try {
+      return parseOptions({ args: args.slice(args[1] === "--" ? 2 : 1), tokens: true, options: {
+        label: string, node: string, "env-file": string, "log-file": string, lines: string, "dry-run": flag, "quiet-if-clean": flag,
+      } });
+    } catch { return fail("Unknown option. Check required values."); }
+  })();
+  const { values: v, tokens } = result;
+  if (tokens.some(t => t.kind !== "option")) fail("Unknown option.");
+  if (tokens.length !== Object.keys(v).length) fail("Duplicate option.");
+  for (const value of Object.values(v)) if (typeof value === "string") clean(value);
+  if (v["quiet-if-clean"] && command !== "doctor") fail("--quiet-if-clean is only supported for doctor.");
+  if (v.node !== undefined && !isAbsolute(v.node)) fail("--node must be an absolute path.");
+  if (v["env-file"] === "" || v["log-file"] === "") fail("File paths must not be empty.");
+  const lines = v.lines ?? "50";
+  if (!/^\d+$/.test(lines) || +lines < 1 || +lines > 1000) fail("--lines must be an integer from 1 to 1000.");
+  return { command, lines: +lines, dryRun: !!v["dry-run"], quietIfClean: v["quiet-if-clean"],
+    label: v.label === undefined ? undefined : validateLabel(v.label), node: v.node, envFile: v["env-file"], logFile: v["log-file"] };
 }
 export function isTransient(path: string): boolean {
   return /(?:^|\/)(?:fnm_multishells|\.cache|tmp)(?:\/|$)|\/var\/folders(?:\/|$)/.test(path);
 }
-export interface CommandResult { code: number; stdout: string }
+export interface CommandResult { code: number; stdout: string; stderr?: string }
 export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv) => CommandResult;
 export type TelegramProbeOutcome = "reachable" | "http_error" | "unreachable";
 export interface Dependencies {
@@ -160,9 +150,9 @@ export const execute: Runner = (binary, args, env) => {
       env, encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     }) };
   } catch (error) {
-    // Never propagate Error.message, stderr or command text: they may contain credentials.
-    const result = error as { status?: number; stdout?: unknown };
-    return { code: result.status || 1, stdout: typeof result.stdout === "string" ? result.stdout : "" };
+    const result = error as { status?: number; stdout?: string; stderr?: string; message?: string };
+    return { code: result.status || 1, stdout: result.stdout ?? "",
+      stderr: redactDiagnostics(result.stderr?.trim() || result.message || "Command failed") };
   }
 };
 export function createDependencies(overrides: Partial<Dependencies> = {}): Dependencies {
@@ -172,7 +162,6 @@ export function createDependencies(overrides: Partial<Dependencies> = {}): Depen
     env: process.env, fs, run: execute, ...overrides,
   };
 }
-export const sensitiveKey = /token|secret|password|passwd|api[_-]?key|authorization|credential|private[_-]?key|telegram_allowed_user_ids/i;
 export function childEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // Allowlist instead of copying process.env: no dotenv values or NODE_OPTIONS reach probes.
   const result: NodeJS.ProcessEnv = {};
@@ -210,6 +199,7 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
 }
 
 export function statusSummary(platform: string, result: CommandResult): string {
+  if (result.code && result.stderr) return redactDiagnostics(result.stderr);
   if (platform === "darwin") {
     const number = (key: string) => new RegExp(`"?${key}"?\\s*=\\s*(-?\\d+)\\s*;?(?:\\s|$)`).exec(result.stdout)?.[1] ?? "unknown";
     return `PID=${number("PID")} LastExitStatus=${number("LastExitStatus")}`;

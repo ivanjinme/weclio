@@ -1,34 +1,14 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { isAgentBackendKind } from "../backend/types.js";
-import type { ExecutionSelection } from "../bridge/session/execution-target.js";
 import type { BridgeEvent } from "../bridge/session/manager.js";
 import { validateCwd } from "../config.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { redactSecrets } from "../logger.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import { renderTables, splitText } from "./formatter.js";
-import type { TelegramUiHost } from "./ui-host.js";
+import { MAX_PENDING_DELIVERIES, type TelegramUiHost } from "./ui-host.js";
 
-// Only leading selection flags are interpreted. "--" preserves a literal task.
-export function parseBackgroundTask(arg: string): { task: string; selection: ExecutionSelection } | undefined {
-  const selection: ExecutionSelection = {};
-  let task = arg;
-  while (task.startsWith("--")) {
-    if (task.startsWith("-- ")) { task = task.slice(3).trimStart(); break; }
-    const match = /^--(backend|provider|model|effort)(?:=|\s+)(\S+)\s+([\s\S]+)$/.exec(task);
-    if (!match) {
-      if (/^--(?:backend|provider|model|effort)\b/.test(task) || Object.keys(selection).length) return;
-      break;
-    }
-    const key = match[1] as keyof ExecutionSelection, value = match[2]!;
-    if (Object.hasOwn(selection, key) || value.startsWith("--")) return;
-    if (key === "backend") {
-      if (!isAgentBackendKind(value)) return;
-      selection.backend = value;
-    } else selection[key] = value;
-    task = match[3]!.trimStart();
-  }
-  return task ? { task, selection } : undefined;
+export function parseBackgroundTask(arg: string): string {
+  return arg.trim().replace(/^--(?:\s+|$)/, "").trim();
 }
 
 export function createBusyUi(host: TelegramUiHost) {
@@ -61,19 +41,26 @@ export function createBusyUi(host: TelegramUiHost) {
     host.bot.command("btw", host.safe(async ctx => {
       const question = host.argument(ctx), chatKey = host.key(ctx);
       if (!question) { await host.reply(ctx, host.ct(ctx, "btwUsage")); return; }
+      if (host.pendingDeliveries() >= MAX_PENDING_DELIVERIES) throw new UiError(UiErrorCode.SideTaskLimitReached);
+      const done = host.manager.runSideQuestion(chatKey, question);
+      void done.catch(() => {}); // The acknowledgement may fail before delivery is admitted.
       const flight = { chatKey, invalidated: false }; flights.add(flight);
+      let admitted = false;
       try {
-        const done = host.manager.runSideQuestion(chatKey, question);
         await host.ordered(chatKey, () => host.reply(ctx, host.ct(ctx, "btwWorking")));
-        const result = await done;
-        const final = host.getFinalJob(chatKey) ?? Promise.resolve(); await final.catch(() => {});
-        await host.ordered(chatKey, async () => {
-          if (flight.invalidated) return;
-          const text = result.status === "ok" ? result.text : host.ct(ctx, result.errorKind === "tool_loop" ? "sideToolLoop" :
-            result.status === "timeout" ? "sideTimeout" : result.status === "cancelled" ? "sideCancelled" : "sideFailed");
-          await formatted(chatKey, host.ct(ctx, "btwHeader") + "\n\n" + text);
+        admitted = host.deliver(async () => {
+          try {
+            const result = await done;
+            await host.getFinalJob(chatKey)?.catch(() => {});
+            await host.ordered(chatKey, async () => {
+              if (flight.invalidated || host.shutdownSignal.aborted) return;
+              const text = result.status === "ok" ? result.text : host.ct(ctx, result.errorKind === "tool_loop" ? "sideToolLoop" :
+                result.status === "timeout" ? "sideTimeout" : result.status === "cancelled" ? "sideCancelled" : "sideFailed");
+              await formatted(chatKey, host.ct(ctx, "btwHeader") + "\n\n" + text);
+            });
+          } finally { flights.delete(flight); }
         });
-      } finally { flights.delete(flight); }
+      } finally { if (!admitted) flights.delete(flight); }
     }));
     host.bot.command("bg", host.safe(async ctx => {
       const chatKey = host.key(ctx), arg = host.argument(ctx);
@@ -81,16 +68,12 @@ export function createBusyUi(host: TelegramUiHost) {
       const cancel = /^cancel\s+(#?[a-f0-9]{4}|all)$/i.exec(arg);
       if (cancel) { await host.reply(ctx, host.ct(ctx, "bgCancelResult", { count: host.manager.cancelBackgroundTask(chatKey, cancel[1]!.toLowerCase()) })); return; }
       const parsed = parseBackgroundTask(arg);
-      if (!parsed) return host.reply(ctx, "/bg [--backend agy|pi|codex|claude] [--provider …] [--model …] [--effort …] -- …");
+      if (!parsed) return showBackground(ctx);
       await host.ordered(chatKey, async () => {
-        const task = host.manager.startBackgroundTask(chatKey, parsed.task, parsed.selection);
+        const task = host.manager.startBackgroundTask(chatKey, parsed);
         await host.reply(ctx, host.ct(ctx, "bgStarted", { id: task.id, preview: task.promptPreview }),
           new InlineKeyboard().text(host.ct(ctx, "bgCancel", { id: task.id }), "bg:c:" + task.id));
       });
-    }));
-    host.bot.callbackQuery(/^bg:c:[a-f0-9]{4}$/, host.safe(async ctx => {
-      const count = host.manager.cancelBackgroundTask(host.key(ctx), ctx.callbackQuery!.data!.slice(5));
-      await ctx.answerCallbackQuery({ text: host.ct(ctx, "bgCancelResult", { count }) });
     }));
     host.bot.command("queue", host.safe(async ctx => {
       const chatKey = host.key(ctx), arg = host.argument(ctx);
@@ -103,13 +86,17 @@ export function createBusyUi(host: TelegramUiHost) {
       if (result?.item) await host.reply(ctx, host.ct(ctx, "queueAdded", { position: result.position, preview: result.item.preview }),
         new InlineKeyboard().text(host.ct(ctx, "queueView"), "qu:l").text(host.ct(ctx, "queueDelete", { n: result.position }), "qu:d:" + result.item.id));
     }));
-    host.bot.callbackQuery(/^qu:(?:[lrc]|d:[a-f0-9]{8})$/, host.safe(async ctx => {
-      const key = host.key(ctx), data = ctx.callbackQuery!.data!;
+  };
+  const handleCallback = async (ctx: Context, data: string) => {
+      const key = host.key(ctx);
+      if (/^bg:c:[a-f0-9]{4}$/.test(data)) {
+        const count = host.manager.cancelBackgroundTask(key, data.slice(5));
+        await ctx.answerCallbackQuery({ text: host.ct(ctx, "bgCancelResult", { count }) }); return;
+      }
       if (data === "qu:c") host.manager.clearQueue(key);
       else if (data === "qu:r") host.manager.resumeQueue(key);
       else if (data.startsWith("qu:d:")) host.manager.removeQueuedTask(key, data.slice(5));
       await ctx.answerCallbackQuery(); await showQueue(ctx);
-    }));
   };
   const handleEvent = (e: BridgeEvent): boolean => {
     if (e.kind === "bg-done") {
@@ -124,8 +111,7 @@ export function createBusyUi(host: TelegramUiHost) {
             const header = host.tr(e.chatKey, result.status === "ok" ? "bgDone" : result.status === "cancelled" ? "bgCancelled" :
               result.status === "timeout" ? "bgTimeout" : result.errorKind === "tool_loop" ? "bgToolLoop" : "bgError", { id: task.id, seconds: Math.round(result.durationMs / 1000) });
             const { text, requests, truncated } = extractOutboundFiles(redactSecrets(result.text));
-            const reason = result.errorKind === "backend_version_check_failed" ? "\n" + host.tr(e.chatKey, "backendVersionFailed")
-              : result.errorKind && result.errorKind !== "tool_loop" ? " (" + result.errorKind + ")" : "";
+            const reason = result.errorKind && result.errorKind !== "tool_loop" ? " (" + result.errorKind + ")" : "";
             await formatted(e.chatKey, header + reason + (text.trim() ? "\n\n" + text : ""));
             if (!flight.invalidated && result.status === "ok" && (requests.length || truncated)) {
               const paths = host.manager.memoryOptions();
@@ -151,5 +137,5 @@ export function createBusyUi(host: TelegramUiHost) {
     });
     return true;
   };
-  return { register, handleEvent, clearChat, beforeTurnOutput: (chatKey: string) => queueNotices.get(chatKey) ?? Promise.resolve() };
+  return { register, handleCallback, handleEvent, clearChat, beforeTurnOutput: (chatKey: string) => queueNotices.get(chatKey) ?? Promise.resolve() };
 }

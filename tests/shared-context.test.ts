@@ -13,7 +13,7 @@ import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill } from "../src/bri
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { piSharedSkills, piSkillPaths } from "../src/backend/pi/resources.js";
 import { isSensitivePath } from "../src/sensitive-paths.js";
-import { parseProxyArgs } from "../src/backend/agy/proxy.js";
+import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
 
 function writeSkill(root: string, name: string, description: string, extraBody = "Steps:\n1. Run check.\n") {
   const dir = resolve(root, name);
@@ -320,14 +320,14 @@ test("piSkillPaths enforces strict no-fallthrough for incomplete/unsafe private 
   assert.ok(audit.degradedSources.includes("skills"));
 });
 
-test("shared USER.md rejects hardlinks and invalid UTF-8; roster resolves custom DEFAULT_CWD; proxy respects WANDA_BOT", t => {
+test("shared USER.md accepts hardlinks but rejects invalid UTF-8; roster resolves custom DEFAULT_CWD; proxy respects WANDA_BOT", t => {
   const h = setupMultiBot(temp(t));
   const userFile = resolve(h.sharedDir, "USER.md");
   const opts = { defaultCwd: h.eng.workspace, stateFile: h.eng.stateFile, allowedRoots: [h.home] };
 
   fs.writeFileSync(userFile, "## About Me\n- Hardlink test\n", { mode: 0o600 });
   fs.linkSync(userFile, resolve(h.sharedDir, "USER.md.hardlink"));
-  assert.equal(loadSharedUserProfile(opts).kind, "skipped");
+  assert.equal(loadSharedUserProfile(opts).kind, "ok");
   fs.unlinkSync(resolve(h.sharedDir, "USER.md.hardlink"));
 
   fs.writeFileSync(userFile, Buffer.from([0xff, 0xfe, 0x00]));

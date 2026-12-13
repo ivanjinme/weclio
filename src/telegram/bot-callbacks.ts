@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { MEMORY_FILENAME } from "../bridge/memory/memory.js";
 import { sessionBackend, type FrontendProvider } from "../bridge/state-store.js";
-import { memoryConsolidationPrompt } from "../i18n.js";
+import { resolveLocale } from "../i18n.js";
+import { memoryConsolidationPrompt } from "../bridge/session/prompts.js";
 import { log } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
@@ -16,6 +17,7 @@ import type { TelegramUiHost } from "./ui-host.js";
 export interface BotCallbacksDeps {
   host: TelegramUiHost;
   registry: UiRegistry;
+  busyUi: ReturnType<typeof import("./busy-ui.js").createBusyUi>;
   retryUi: ReturnType<typeof createRetryUi>;
   skillsUi: ReturnType<typeof createSkillsUi>;
   reviewUi: ReturnType<typeof createReviewUi>;
@@ -37,6 +39,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
     if (shutdownSignal.aborted) return;
     const data = ctx.callbackQuery!.data!, chatKey = key(ctx);
     const ack = (text: string) => telegramRetry(() => ctx.answerCallbackQuery({ text }));
+    if (/^(?:bg:c:[a-f0-9]{4}|qu:(?:[lrc]|d:[a-f0-9]{8}))$/.test(data)) return deps.busyUi.handleCallback(ctx, data);
     if (data.startsWith("fr:")) return deps.retryUi.handleCallback(ctx, data, ack);
     if (data.startsWith("cwd:")) return cwdUi.handleCallback(ctx, data.slice(4), ack);
     if (data.startsWith("pv:")) {
@@ -105,6 +108,9 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       catch (error) { deliveryError(error); }
       if (result !== "started") await reply(ctx, status);
       return;
+    }
+    if (data.startsWith("p:") || data.startsWith("q:")) {
+      manager.setLocale(chatKey, resolveLocale(ctx.from?.language_code, host.config.locale ?? "auto", manager.locale(chatKey)));
     }
     const question = /^q:([a-f0-9]{8}):(cancel|submit|t:\d{1,2}|\d{1,2})$/.exec(data);
     if (question) {

@@ -2,7 +2,6 @@ import { InlineKeyboard, type Context } from "grammy";
 import { RETRY_TTL, type RetryOffer } from "../bridge/session/failed-inputs.js";
 import { resolveLocale, t } from "../i18n.js";
 import { CardActionStore, type BoundCardAction } from "./action-store.js";
-import { parseChatKey } from "./topics.js";
 import type { TelegramUiHost } from "./ui-host.js";
 
 interface Card extends BoundCardAction {
@@ -32,10 +31,10 @@ export function createRetryUi(host: TelegramUiHost) {
   const clear = (chatKey?: string) => remove(actions.deleteMatching(a => chatKey === undefined || a.chatKey === chatKey));
   const prune = () => remove(actions.deleteMatching(a => !live(a)));
   const warning = (key: string, offer?: RetryOffer) => offer?.replayRisk ? "\n" + tr(key, "retryWarning") : "";
-  const keyboard = (card: Card, phase: "first" | "models", api?: "switch" | "retry") => {
-    const { chatKey, offer } = card, keys = new InlineKeyboard();
+  const keyboard = (card: Omit<Card, "messageId">, phase: "first" | "models", api?: "switch" | "retry") => {
+    const { chatKey, offer } = card, keys = new InlineKeyboard(), draft = actions.draft(chatKey, card.expires);
     const add = (name: string, kind: Action["kind"], model?: string) => {
-      const token = actions.add({ ...card, kind, model }, { expiresAt: card.expires, evictMessage: true });
+      const token = draft.add({ offer, revision: card.revision, kind, model });
       keys.text(name, "fr:" + token).row();
     };
     if (phase === "models") {
@@ -47,16 +46,16 @@ export function createRetryUi(host: TelegramUiHost) {
       if (api === "retry") add(tr(chatKey, "providerRetryButton"), "gemini");
       if (api) add(tr(chatKey, "providerApiButton"), "api");
     }
-    return keys;
+    return { keys, draft };
   };
-  const attach = async (card: Card, phase: "first" | "models", api?: "switch" | "retry") => {
+  const attach = async (card: Card) => {
     const { chatKey, messageId } = card;
     if (!live(card)) return removeProviderButtons(chatKey, messageId);
     prune();
-    const reply_markup = keyboard(card, phase, api);
+    const { keys, draft } = keyboard(card, "models");
     try {
-      if (phase === "models") await host.editText(chatKey, messageId, tr(chatKey, "retryChoose") + warning(chatKey, card.offer), { reply_markup });
-      else await host.bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, messageId, { reply_markup });
+      await host.editText(chatKey, messageId, tr(chatKey, "retryChoose") + warning(chatKey, card.offer), { reply_markup: keys });
+      if (live(card)) draft.bind(messageId);
     } catch (error) {
       actions.deleteMessage(chatKey, messageId);
       await removeProviderButtons(chatKey, messageId); throw error;
@@ -70,9 +69,11 @@ export function createRetryUi(host: TelegramUiHost) {
     const card = { chatKey, offer, revision: quota?.revision, expires };
     if (!live(card)) return;
     const body = [quota?.text, offer && tr(chatKey, "retryPrompt")].filter(Boolean).join("\n\n") + warning(chatKey, offer);
-    const message = await host.send(chatKey, body);
-    if (!live(card) || (!offer && !quota?.api)) return;
-    await attach({ ...card, messageId: message.message_id }, "first", quota?.api);
+    prune();
+    const { keys, draft } = keyboard(card, "first", quota?.api);
+    const message = await host.send(chatKey, body, draft.size ? keys : undefined);
+    if (live(card)) draft.bind(message.message_id);
+    else if (draft.size) await removeProviderButtons(chatKey, message.message_id);
   };
   const handleCallback = async (ctx: Context, data: string, ack: (text: string) => Promise<unknown>) => {
     const chatKey = host.key(ctx), messageId = ctx.callbackQuery?.message?.message_id;
@@ -87,7 +88,7 @@ export function createRetryUi(host: TelegramUiHost) {
     const { kind, offer } = action;
     const answered = ack(tr(chatKey, kind === "cancel" ? "retryCancel" : "setting")).catch(host.deliveryError);
     if (kind === "choose") {
-      await Promise.all([answered, attach(action, "models")]); return;
+      await Promise.all([answered, attach(action)]); return;
     }
     const removal = removeProviderButtons(chatKey, action.messageId);
     if (kind === "cancel") { manager.userInput(chatKey); await Promise.all([answered, removal]); return; }

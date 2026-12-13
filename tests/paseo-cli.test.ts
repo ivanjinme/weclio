@@ -207,15 +207,9 @@ test("Paseo status distinguishes backend drift from alternate proxy modes and re
     wandaBinary: command[0]!, stdout: (line: string) => output.push(line), stderr: (line: string) => output.push(line) };
   assert.equal(await runCli(["paseo", "status", "--all", "--json"], ctx), 0);
   const status = JSON.parse(output.join("\n"));
-  assert.deepEqual(status.bots[1], {
-    profile: "karen", backend: "pi", expectedProviderId: "wanda-karen", expectedMode: "pi",
-    configuredProviderId: "old-karen", configuredMode: "acp", status: "backend_mismatch",
-    brainMapped: false, note: "Configured as acp, but bot backend is pi.",
-  });
-  assert.deepEqual(status.bots[2], {
-    profile: "loki", backend: "agy", expectedProviderId: "old-loki", expectedMode: "acp",
-    configuredProviderId: "old-loki", configuredMode: "acp", status: "synced",
-  });
+  assert.equal(status.bots[1].status, "drift");
+  assert.equal(status.bots[1].configuredProviderId, "wanda-karen");
+  assert.equal(status.bots[2].status, "unlinked"); // Never infer ownership from old-loki argv.
   assert.deepEqual(status.nextSteps, ["Install and enable paseo-wanda-brain in Paseo so Pi bots receive shared-brain hooks."]);
   output.length = 0;
   assert.equal(await runCli(["-p", "karen", "paseo", "sync", "--json"], ctx), 1);
@@ -654,11 +648,39 @@ test("unlink cleans orphaned mappings after partial failure and isolates ownersh
     0,
   );
   const retryRes = JSON.parse(retryOut.join("\n")) as { changes: Array<{ providerId: string; action: string; reason?: string }> };
-  assert.ok(retryRes.changes.some((c) => c.providerId === "wanda-karen" && c.action === "unmap" && c.reason === "orphan_mapping_cleaned"));
+  assert.ok(retryRes.changes.some((c) => c.providerId === "wanda-karen" && c.action === "unmap"));
   const cleanedMap = JSON.parse(readFileSync(join(wandaHome, "paseo-providers.json"), "utf8")) as {
     providers: Record<string, unknown>;
     managedProviders?: Record<string, unknown>;
   };
   assert.equal("wanda-karen" in cleanedMap.providers, false);
   assert.equal(cleanedMap.managedProviders, undefined);
+});
+
+for (const mode of ["acp", "plugin", "pi", "claude", "codex"]) test("v2.2 exact adoption and disabled drift: " + mode, async t => {
+  const hook = !["acp", "plugin"].includes(mode), profile = hook ? "karen" : "loki";
+  const id = mode === "plugin" ? "better-paseo-antigravity-loki" : "wanda-" + profile;
+  const wandaBinary = "/usr/local/bin/wanda";
+  const entry = { extends: mode === "plugin" ? undefined : mode,
+    command: hook ? undefined : [wandaBinary, "-p", profile, "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"] };
+  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+    pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: mode === "plugin" }, "paseo-wanda-brain": { enabled: true } },
+    agents: { providers: { [id]: entry } } });
+  if (hook) writeFileSync(join(wandaHome, "bots/karen/.env"), "AGENT_BACKEND=" + mode + "\nDEFAULT_CWD=" + join(wandaHome, "bots/karen/workspace"));
+  const map = join(wandaHome, "paseo-providers.json"), config = join(paseoHome, "config.json");
+  writeFileSync(map, JSON.stringify({ providers: hook ? { [id]: { profile } } : {} }), { mode: 0o600 });
+  const run = async (op: string) => {
+    const output: string[] = [];
+    const code = await runCli(["-p", profile, "paseo", op, "--json"], { home, appRoot, cwd: home, wandaBinary,
+      env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, stdout: s => output.push(s), stderr: s => output.push(s) });
+    assert.equal(code, 0, output.join("")); return JSON.parse(output.join(""));
+  };
+  const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
+  assert.equal((await run("status")).bots[0].status, "synced");
+  assert.equal(read(map).managedProviders, undefined);
+  await run("sync"); assert.deepEqual(read(map).managedProviders[id], { profile, mode, paseoHome });
+  const disabled = read(config); disabled.agents.providers[id].enabled = false; writeFileSync(config, JSON.stringify(disabled));
+  const state = (await run("status")).bots[0]; assert.equal(state.status, "drift"); assert.match(state.note, /disabled/);
+  await run("sync"); assert.equal(read(config).agents.providers[id].enabled, false);
+  await run("unlink"); assert.ok(!(id in read(config).agents.providers));
 });

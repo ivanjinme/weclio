@@ -66,8 +66,8 @@ Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compoundin
 - Private topics & file delivery: zero-config Telegram Threaded Mode isolation per topic, 10MB image/file uploads, and safe `[[send-file: ...]]` / `/send` delivery up to 50MB with strict path allowlists. ([Topics](./docs/reference.md#private-topics-threaded-mode) · [Files](./docs/reference.md#agent-file-delivery))
 - Layered long-term memory & SQLite FTS5 history recall: three-tier progressive disclosure across shared `shared/USER.md`, frozen `BOT.md` + 16 KiB `MEMORY.md`, and on-demand `memory/<topic>.md` notes with atomic pre-write backups; redacted monthly `history/YYYY-MM.jsonl` stays the plain-text source of truth while a private rebuildable SQLite FTS5 cache powers instant `wanda-brain` MCP recall and compact `/history` Q&A cards, paired with topic-aware anti-entropy `/review` proposals. ([Architecture](./docs/memory-architecture.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
 - Native knowledge base & LLM Wiki tools: optionally mount `KNOWLEDGE_ROOT` for five millisecond local MCP primitives (`knowledge_overview`, `knowledge_search` via `rg`, `knowledge_links`, `knowledge_health`, `knowledge_capture`), zero-token `/note` capture, silent weekly vault audits, and optional Starter skill templates. ([Usage Guide](./docs/usage-guide.md) · [Details](./docs/reference.md#long-term-memory-and-local-history))
-- Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, post-turn nudges, and content-addressed snapshot rollback. ([Details](./docs/reference.md#skill-manager))
-- Resilient Cron & Heartbeat: isolated temporary-session schedules, digest-bound approval, decoupled delivery retry, per-job KV state, deterministic `preflight` scripts, `contextFrom` chaining, incident deduplication, quota backoff, and reply-to-broadcast continuity. ([Details](./docs/reference.md#scheduled-tasks-and-heartbeat))
+- Self-evolving skill lifecycle: proposal-first Bot skills under `.agents/skills/`, supporting `scripts/` and `references/`, usage telemetry, read-only `/skills audit`, one-tap approvals, and multi-file snapshot rollback. ([Details](./docs/reference.md#skill-manager))
+- Cron & Heartbeat: one-tap confirmation, `preflight` filters, delivery retries and direct replies to broadcasts. Use `/cron model` for one bot-wide model on the current provider. [Details](./docs/reference.md#scheduled-tasks-and-heartbeat)
 - Paseo / ACP shared brain (Agent Mode): one-command `wanda paseo sync --all --install-plugin --reload` integration—`agy` bots run via `wanda acp-proxy` (automatically using named `better-paseo-antigravity` slots when installed, or generic ACP otherwise), while Claude Code, Codex and Pi Agent bots share the single bundled [`paseo-wanda-brain`](./plugins/paseo-wanda-brain/README.md) hook plugin so desktop and Telegram sessions share `BOT.md`, `MEMORY.md`, skills, and history without Telegram credentials. ([Paseo Setup Guide](./docs/paseo.md) · [Templates](./templates/paseo/paseo.config.providers.example.json))
 
 ## Quick Start
@@ -153,7 +153,7 @@ CODEX_EFFORT=
 CODEX_APPROVAL_MODE=default
 ```
 
-Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and approval of the current digest.
+Blank model and effort use CLI defaults. `/mode auto` disables approval and sandboxing. Codex Cron defaults to read-only; unattended full access requires explicit `mode: "full"` and confirmation of the current definition.
 
 ### 4. Verify and Start
 
@@ -236,7 +236,7 @@ pnpm build && pnpm start    # or `pnpm dev`
 | `/commands` | | List native commands advertised by the active session (e.g. `/swarm`, `/plan`) |
 | `/memory`, `/history`, `/review` | `[subcommand]` | Inspect `MEMORY.md`, search local archives, or review/approve memory proposals |
 | `/skills` | `[audit \| name \| draft \| use \| proposals \| history \| rollback]` | Browse, invoke, propose, approve, audit, or roll back Bot & optional `KNOWLEDGE_ROOT` skills; eligible skills also register in Telegram's `/` menu as direct `/<skill> [task]` shortcuts |
-| `/cron` | `[show \| approve \| on \| off \| run \| cancel \| resend \| discard \| ack \| kv]` | Manage scheduled tasks, pending deliveries, incidents, and job KV |
+| `/cron` | `[show \| on \| off \| run \| cancel \| model]` | Inspect, confirm or control schedules and set the shared model |
 | `/help` | | Show command help |
 
 Sending plain text while a turn is running steers the active task. Use `/queue` for follow-ups instead: successful turns drain FIFO; cancellation, errors, tool-loop aborts and disconnects pause the queue. `/new`, `/resume`, deletion, provider switching and restart clear it. A running queue blocks idle hibernation; a paused one does not.
@@ -259,7 +259,7 @@ wanda acp-proxy acp --disable-telemetry --process-per-session
 wanda brain-context [--cwd <path>] [--json]
 wanda history search|scroll|sessions|append|index ...
 wanda memory read|write|topics|backups|restore ...
-wanda review run|list|show|approve|reject ...
+wanda review [list|run|show <id>|approve <id>|reject <id>|reject-all]
 wanda skills propose|proposals|show|approve|reject|history|rollback|audit ...
 wanda mcp
 ```
@@ -284,7 +284,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 - Private-chat allowlist only; group chats and unlisted users are silently ignored.
 - No OS sandbox: the underlying agent CLI runs with your local OS user permissions—always review permission prompts and scheduled task definitions carefully.
 - One profile, one process separates runtime state, environment variables, credential configuration and failure blast radius; processes under the same OS user are not filesystem sandboxes.
-- Offline/scheduled `/review` requires proposal-first, digest-bound approval. Interactive explicit instructions may authorize cooperative direct `memory_write`, protected by optimistic version checks, safety scanning and a consecutive-failure circuit breaker for single-user usability.
+- Offline/scheduled `/review` requires explicit approval by 8-character proposal ID and checks the target version. Interactive explicit instructions may authorize cooperative direct `memory_write`, protected by optimistic version checks, safety scanning and a consecutive-failure circuit breaker for single-user usability.
 - Automatic review is opt-in (`REVIEW_AUTO_ENABLED=false`) and uses the selected backend. agy uses a temporary workspace, `plan`, `--sandbox`, no MCP and denied permissions. Pi disables tools, extensions, MCP, skills and context discovery, sends the prompt via stdin, and uses a minimal environment retaining `HOME` for `auth.json` without injecting arbitrary API keys. Both are defense in depth, not OS-enforced isolation.
 - Offline test suite (no external network, quota usage, or real service managers):
 

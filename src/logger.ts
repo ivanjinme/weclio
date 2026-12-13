@@ -1,5 +1,5 @@
 import { localizeRedactions, type Locale } from "./i18n.js";
-import { isValidVersionString } from "./version.js";
+import { backendRequirements, isValidVersionString } from "./version.js";
 import { redactSecrets } from "./core/secrets.js";
 export { registerSecret, redactSecrets, redactStreamingSecrets } from "./core/secrets.js";
 
@@ -15,12 +15,7 @@ export const LOG_EVENTS = [
   "restart_guard_state_invalid", "pid_reuse_avoided", "review_run_started", "review_run_completed",
   "review_run_failed", "review_state_invalid", "review_auto_started", "review_auto_skipped_limit",
   "review_auto_skipped_busy", "skill_proposal_state_invalid", "skill_ledger_state_invalid", "skill_usage_state_invalid",
-  "cron_kv_state_invalid", "cron_kv_commit_failed", "cron_output_state_invalid", "cron_broadcast_state_invalid", "cron_preflight_silent",
-  "cron_preflight_failed", "cron_incident_suppressed", "cron_incident_acked", "cron_quota_backoff",
-  "cron_skipped_backoff", "cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain",
-  "cron_delivery_resent", "cron_delivery_discarded", "cron_config_invalid", "cron_state_invalid",
-  "cron_run_started", "cron_run_completed", "cron_run_silent", "cron_run_failed",
-  "cron_run_timeout", "cron_run_cancelled", "cron_skipped_busy", "cron_skipped_unapproved",
+  "cron_config_invalid", "cron_state_invalid", "cron_delivery_failed",
   "instance_already_running", "instance_lock_failed", "instance_lock_recovered",
 ] as const;
 export const LOG_EVENT_SET: ReadonlySet<string> = new Set(LOG_EVENTS);
@@ -30,7 +25,7 @@ export function setLogStream(stream: "stdout" | "stderr"): void { logStream = st
 
 export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string } = {}): void {
   const line = JSON.stringify({ time: new Date().toISOString(), event,
-    ...(event === "startup_failed" ? { hint: "请检查 .env、Node.js >=24 与所选后端（agy >=1.5.15、claude >=2.1.346、codex >=0.177.3 或 pi >=1.8.0）；认证失败请在宿主机终端完成对应 CLI 登录。" } : {}),
+    ...(event === "startup_failed" ? { hint: `请检查 .env、Node.js >=24 与所选后端（${Object.entries(backendRequirements()).map(([k, v]) => k + " " + v).join("、")}）；认证失败请在宿主机终端完成对应 CLI 登录。` } : {}),
     ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
     ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),
     ...(typeof fields.count === "number" ? { count: fields.count } : {}),

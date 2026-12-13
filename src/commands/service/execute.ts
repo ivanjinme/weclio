@@ -1,88 +1,37 @@
-import * as fs from "node:fs";
-import { randomBytes } from "node:crypto";
+import { writeFileAtomic, optionalStat, sameNode } from "../../core/safe-fs.js";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig, type Config } from "../../config.js";
-import { canonicalPath } from "../../path-utils.js";
-import { LOG_EVENT_SET } from "../../logger.js";
-import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, requireProfile } from "../../profiles.js";
+import { readEnvFileSafe, resolveEnvFile, launchPath, normalizeLaunchEnv } from "../../env-file.js";
+import { redactDiagnostics } from "../../core/diagnostics.js";
+import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, redactProfileOutput, rememberSensitive, requireProfile } from "../../profiles.js";
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "../../runtime/restart-guard.js";
-import { isValidVersionString } from "../../version.js";
 import {
   OpsError, fail, clean, validateLabel, parseArgs, type Dependencies, servicePathDirectories,
-  createDependencies, sensitiveKey, childEnvironment, resolvePersistentNode, parseDotEnv, statusSummary,
+  createDependencies, type CommandResult, childEnvironment, resolvePersistentNode, statusSummary,
 } from "./environment.js";
 import { renderLaunchdPlist } from "./launchd.js";
 import { renderSystemdUnit } from "./systemd.js";
 
-// Create/check one component at a time; never traverse a symlink parent, even during mkdir.
-function serviceDirectories(io: Dependencies["fs"], directory: string) {
-  const paths: string[] = [];
-  for (let p = resolve(directory);; p = dirname(p)) { paths.unshift(p); if (dirname(p) === p) break; }
-  const dirs: Array<{ path: string; stat: fs.Stats }> = [];
-  const verify = () => {
-    for (const d of dirs) {
-      const now = io.lstatSync(d.path);
-      if (!now.isDirectory() || now.isSymbolicLink() || now.dev !== d.stat.dev || now.ino !== d.stat.ino)
-        fail("Service configuration directory changed.");
-    }
-  };
-  for (const path of paths) {
-    verify();
-    try { io.mkdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    const stat = io.lstatSync(path);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) fail("Refusing a symlink service directory.");
-    dirs.push({ path, stat });
-  }
-  verify();
-  return { dirs, verify };
-}
-function atomicServiceWrite(io: Dependencies["fs"], target: string, content: string): void {
-  const { dirs, verify } = serviceDirectories(io, dirname(target));
-  const checkTarget = () => {
-    verify();
-    try {
-      const s = io.lstatSync(target);
-      if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1) fail("Refusing an unsafe service configuration.");
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  };
-  const temp = target + ".tmp." + randomBytes(8).toString("hex");
-  let fd: number | undefined, dir: number | undefined, created = false;
-  try {
-    checkTarget();
-    dir = io.openSync(dirname(target), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    const parent = io.fstatSync(dir), expected = dirs.at(-1)!.stat;
-    if (parent.dev !== expected.dev || parent.ino !== expected.ino) fail("Service configuration directory changed.");
-    fd = io.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644);
-    created = true;
-    const checkTemp = () => {
+function atomicServiceWrite(io: Dependencies["fs"], target: string, content: string) {
+  const verify = guardProfileDirectory(dirname(target), io, true);
+  const expectedStat = optionalStat(target, io) ?? null;
+  if (expectedStat && (!expectedStat.isFile() || expectedStat.nlink !== 1)) fail("Refusing an unsafe service configuration.");
+  const result = writeFileAtomic(target, content, { io, expectedStat, mode: 0o644,
+    beforePublish(temp, stat) {
       verify();
-      const a = io.fstatSync(fd!), b = io.lstatSync(temp);
-      if (!a.isFile() || !b.isFile() || b.isSymbolicLink() || a.nlink !== 1 || b.nlink !== 1 || a.dev !== b.dev || a.ino !== b.ino)
-        fail("Service temporary configuration changed.");
-    };
-    checkTemp(); io.fchmodSync(fd, 0o644); io.writeFileSync(fd, content); io.fsyncSync(fd);
-    checkTemp(); checkTarget();
-    // rename replaces a raced-in symlink/hardlink entry, never truncates its referent.
-    io.renameSync(temp, target); created = false; io.fsyncSync(dir);
-  } finally {
-    for (const descriptor of [fd, dir]) if (descriptor !== undefined) { try { io.closeSync(descriptor); } catch { /* Suppress native paths. */ } }
-    if (created) { try { verify(); io.unlinkSync(temp); } catch { /* Never clean through changed parents. */ } }
-  }
+      const actual = io.lstatSync(temp);
+      if (!sameNode(stat, actual) || actual.nlink !== 1) fail("Service temporary configuration changed.");
+    },
+  });
+  if (result.uncertain) fail("Service configuration published; directory sync failed. Check before retrying.");
 }
 export function safeLogs(raw: string, lines: number): string {
-  return raw.trimEnd().split("\n").slice(-lines).map(line => {
-    try {
-      // Journal's short format prefixes the JSON; never return that prefix or unknown fields.
-      const record = JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
-      if (typeof record.event !== "string" || !LOG_EVENT_SET.has(record.event)) return "[log entry suppressed]";
-      const safe: Record<string, unknown> = { event: record.event };
-      if (typeof record.time === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(record.time)) safe.time = record.time;
-      for (const key of ["pid", "count", "attempt"])
-        if (Number.isSafeInteger(record[key]) && Number(record[key]) >= 0) safe[key] = record[key];
-      if (record.event === "started" && isValidVersionString(record.version)) safe.version = record.version.trim();
-      return JSON.stringify(safe);
-    } catch { return "[log entry suppressed]"; }
-  }).join("\n");
+  if (lines <= 0) return "";
+  return redactDiagnostics(raw).replace(/\r?\n$/, "").split(/\r?\n/).slice(-lines).join("\n");
+}
+function commandFailure(binary: string, result: CommandResult): string {
+  const detail = redactDiagnostics(result.stderr?.trim() || result.stdout.trim());
+  return `${binary} failed (exit ${result.code})` + (detail ? ": " + detail : "");
 }
 function launchdHasRunningPid(stdout: string): boolean {
   const match = /"?PID"?\s*=\s*(\d+)\s*;?(?:\s|$)/.exec(stdout);
@@ -92,15 +41,7 @@ export interface ServiceResult { exitCode: number; output: string; hasWarnings?:
 export async function runService(args: string[], deps = createDependencies()): Promise<ServiceResult> {
   const output: string[] = [];
   const secrets = new Set<string>();
-  const remember = (env: NodeJS.ProcessEnv) => {
-    for (const [key, value] of Object.entries(env)) {
-      if (value && sensitiveKey.test(key)) {
-        secrets.add(value);
-        if (key === "TELEGRAM_ALLOWED_USER_IDS") for (const id of value.split(",")) if (id.trim()) secrets.add(id.trim());
-      }
-    }
-  };
-  remember(deps.env);
+  rememberSensitive(deps.env, secrets);
   let exitCode = 0, quietIfClean = false;
   try {
     const o = parseArgs(args);
@@ -110,13 +51,9 @@ export async function runService(args: string[], deps = createDependencies()): P
     if (deps.profile && (o.label || o.envFile)) fail("Profile routing cannot be combined with --label or --env-file.");
     const label = validateLabel(deps.profile?.label ?? o.label ?? (mac ? "com.wanda.service" : "wanda"));
     const unit = label.endsWith(".service") ? label : label + ".service";
-    const expand = (p: string) => resolve(deps.cwd, p === "~" ? deps.home : p.startsWith("~/") ? resolve(deps.home, p.slice(2)) : p);
-    const wandaHome = deps.env.WANDA_HOME?.trim() ? expand(deps.env.WANDA_HOME.trim()) : resolve(deps.home, ".wanda");
-    const repoEnv = resolve(deps.repoRoot, ".env"), homeEnv = resolve(wandaHome, ".env");
+    const expand = (path: string) => launchPath(path, deps.cwd, deps.home);
     const isFile = (path: string) => { try { return deps.fs.statSync(path).isFile(); } catch { return false; } };
-    const defaultEnvFile = canonicalPath(deps.repoRoot) === canonicalPath(resolve(wandaHome, "app"))
-      ? homeEnv : (isFile(repoEnv) ? repoEnv : isFile(homeEnv) ? homeEnv : repoEnv);
-    const envFile = expand(deps.profile?.envFile ?? o.envFile ?? deps.env.WANDA_ENV_FILE?.trim() ?? defaultEnvFile);
+    const envFile = resolveEnvFile(deps.profile?.envFile ?? o.envFile, deps.repoRoot, deps.env, deps.home, deps.cwd, deps.fs.existsSync);
     const logFile = expand(o.logFile ?? deps.profile?.logFile ?? resolve(deps.home, "Library/Logs", label + ".log"));
     const target = mac ? resolve(deps.home, "Library/LaunchAgents", label + ".plist")
       : resolve(deps.home, ".config/systemd/user", unit);
@@ -124,8 +61,8 @@ export async function runService(args: string[], deps = createDependencies()): P
     if (deps.profile && deps.profile.name !== "default") requireProfile(deps.profile, deps.fs);
     let parsed: NodeJS.ProcessEnv | undefined;
     try {
-      parsed = deps.profile ? readProfileEnv(deps.profile, { fs: deps.fs }) : parseDotEnv(deps.fs.readFileSync(envFile, "utf8"));
-      remember(parsed);
+      parsed = deps.profile ? readProfileEnv(deps.profile, deps) : readEnvFileSafe(envFile, false, deps);
+      rememberSensitive(parsed, secrets);
     } catch (error) {
       if (deps.profile && (error as NodeJS.ErrnoException).code !== "ENOENT") fail("Unsafe or unreadable profile .env (details suppressed).");
       // Missing config is reported by doctor/install; stopping/removing a service remains possible.
@@ -136,16 +73,20 @@ export async function runService(args: string[], deps = createDependencies()): P
     for (const value of [envFile, logFile, target, deps.repoRoot]) clean(value);
     noSecrets([label, envFile, logFile, target, deps.repoRoot, o.node ?? deps.execPath]);
     const childEnv = childEnvironment(deps.env);
-    const call = (binary: string, argv: string[]) => deps.run(binary, argv, childEnv);
+    const call = (binary: string, argv: string[]): CommandResult => {
+      try { return deps.run(binary, argv, childEnv); }
+      catch (error) { return fail(binary + ": " + redactDiagnostics(error instanceof Error ? error.message : String(error))); }
+    };
     const plan = (binary: string, argv: string[], ignoreFailure = false) => {
       noSecrets([binary, ...argv]);
       if (o.dryRun) { output.push(`Run: ${JSON.stringify([binary, ...argv])}`); return; }
       const result = call(binary, argv);
-      if (result.code !== 0 && !ignoreFailure) fail("Service command failed; check the user service manager/session (raw output suppressed).");
+      if (result.code !== 0 && !ignoreFailure) fail(commandFailure(binary, result));
     };
     const stopLaunchd = () => {
       if (o.dryRun) { plan("launchctl", ["bootout", service]); return; }
-      if (call("launchctl", ["bootout", service]).code === 0) return;
+      const stopped = call("launchctl", ["bootout", service]);
+      if (stopped.code === 0) return;
       const probe = call("launchctl", ["list", label]);
       // A failed per-label query alone is ambiguous. Require a successful full
       // listing without the label, not just a missing PID or a particular exit code.
@@ -156,19 +97,13 @@ export async function runService(args: string[], deps = createDependencies()): P
         if (listing.code === 0 && /^PID\s+Status\s+Label$/.test(rows[0] ?? "") &&
           entries.every(match => match !== null) && !entries.some(match => match?.[1] === label)) return;
       }
-      fail("Service still loaded or stop status unknown; configuration retained.");
+      fail("Service still loaded or stop status unknown; configuration retained. " + commandFailure("launchctl", stopped));
     };
     const statusCommand: [string, string[]] = mac ? ["launchctl", ["list", label]]
       : ["systemctl", ["--user", "status", unit, "--no-pager"]];
     const configEnv = (): NodeJS.ProcessEnv => {
       if (!parsed) fail(".env is missing or unreadable.");
-      // The daemon runs in repoRoot, regardless of the invoking terminal's cwd.
-      const env = { ...parsed };
-      const configPath = (p: string) => p === "~" || p.startsWith("~/") ? p : resolve(deps.repoRoot, p);
-      for (const key of ["DEFAULT_CWD", "STATE_FILE"]) if (env[key]) env[key] = configPath(env[key]);
-      if (env.KNOWLEDGE_ROOT?.trim()) env.KNOWLEDGE_ROOT = configPath(env.KNOWLEDGE_ROOT.trim());
-      if (env.ALLOWED_CWD_ROOTS?.trim()) env.ALLOWED_CWD_ROOTS = env.ALLOWED_CWD_ROOTS.split(",").map(p => configPath(p.trim())).join(",");
-      return env;
+      return normalizeLaunchEnv(parsed, deps.repoRoot, deps.home);
     };
     const config = (): Config => {
       if (!parsed) fail(".env is missing or unreadable.");
@@ -226,7 +161,7 @@ export async function runService(args: string[], deps = createDependencies()): P
             fail("Existing user service does not clearly bind this bot's .env (such as a legacy profiles/ or custom service); uninstall or migrate it before installing.");
           }
         }
-        if (mac) serviceDirectories(deps.fs, dirname(logFile));
+        if (mac) guardProfileDirectory(dirname(logFile), deps.fs, true);
         atomicServiceWrite(deps.fs, target, content);
       }
       resetGuard(installConfig);
@@ -238,20 +173,23 @@ export async function runService(args: string[], deps = createDependencies()): P
         } else {
           // bootout can finish asynchronously on macOS; retry bootstrap briefly on transient unload races.
           const wait = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
-          let bootstrapped = false;
-          for (const delay of [0, 300, 600, 1000]) {
-            if (delay > 0) await wait(delay);
-            noSecrets(["launchctl", "bootstrap", domain, target]);
-            if (call("launchctl", ["bootstrap", domain, target]).code === 0) { bootstrapped = true; break; }
+          const args = ["bootstrap", domain, target];
+          noSecrets(["launchctl", ...args]);
+          let bootstrap = call("launchctl", args);
+          for (const delay of [300, 600, 1000]) {
+            if (bootstrap.code === 0) break;
+            await wait(delay);
+            bootstrap = call("launchctl", args);
           }
-          if (!bootstrapped) fail("Service command failed; check the user service manager/session (raw output suppressed).");
+          if (bootstrap.code) fail(commandFailure("launchctl bootstrap", bootstrap));
           // RunAtLoad=true already starts the freshly bootstrapped service; use non-killing kickstart
           // only to ensure startup, and tolerate a transient race when launchd already reports a live PID.
           noSecrets(["launchctl", "kickstart", service]);
-          if (call("launchctl", ["kickstart", service]).code !== 0) {
+          const kickstart = call("launchctl", ["kickstart", service]);
+          if (kickstart.code !== 0) {
             const probe = call("launchctl", ["list", label]);
             if (probe.code !== 0 || !launchdHasRunningPid(probe.stdout)) {
-              fail("Service command failed; check the user service manager/session (raw output suppressed).");
+              fail(commandFailure("launchctl kickstart", kickstart));
             }
           }
         }
@@ -324,21 +262,19 @@ export async function runService(args: string[], deps = createDependencies()): P
         if (o.dryRun) plan("journalctl", argv);
         else {
           const result = call("journalctl", argv);
-          if (result.code !== 0) fail("Journal unavailable; check the user session (raw output suppressed).");
+          if (result.code !== 0) fail(commandFailure("journalctl", result));
           output.push(safeLogs(result.stdout, o.lines));
         }
       }
     }
   } catch (error) {
     exitCode = 1;
-    output.push("[FAIL] " + (error instanceof OpsError ? error.message : "Operation failed (details suppressed to protect credentials)."));
+    output.push("[FAIL] " + redactDiagnostics(error instanceof Error ? error.message : String(error)));
   }
   let text = output.join("\n");
   const cleanReport = exitCode === 0 && !/\[(?:WARN|FAIL)\]/.test(text);
   // Defense in depth, including numerals in status/log summaries and escaped dry-run paths.
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length))
-    for (const form of new Set([secret, JSON.stringify(secret).slice(1, -1), secret.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]!)]))
-      text = text.split(form).join("[redacted]");
+  text = redactProfileOutput(text, secrets);
   return { exitCode, output: quietIfClean && cleanReport ? "[[NO_NOTIFY]]" : text,
     // Keep severity out-of-band: redaction can legitimately remove a literal WARN token.
     ...(output.some(line => line.includes("[WARN]")) ? { hasWarnings: true } : {}) };

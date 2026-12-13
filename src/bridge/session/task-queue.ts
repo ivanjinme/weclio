@@ -8,14 +8,11 @@ import {
 } from "./types.js";
 
 export interface TaskQueueHost {
+  readonly controls: import("./chat-control.js").ChatControl;
   isStopping(): boolean;
   isSwitching(): boolean;
-  isRecoveryActive(chatKey: string): boolean;
-  getRuntime(chatKey: string): Runtime | undefined;
+  readonly runtimes: ReadonlyMap<string, Runtime>;
   runtime(chatKey: string): Runtime;
-  generation(chatKey: string): number;
-  checkGeneration(chatKey: string, gen: number): void;
-  guarded<T>(chatKey: string, action: (gen: number) => Promise<T>, expired: T): Promise<T>;
   ensure(r: Runtime, chatKey: string, gen: number): Promise<void>;
   resetIdle(chatKey: string): void;
   userInput(chatKey: string): void;
@@ -28,17 +25,17 @@ export class SessionTaskQueue {
   constructor(private readonly host: TaskQueueHost) {}
 
   list(chatKey: string): { items: QueuedTask[]; paused: boolean } {
-    const r = this.host.getRuntime(chatKey);
+    const r = this.host.runtimes.get(chatKey);
     return { items: r?.taskQueue.map(item => ({ ...item })) ?? [], paused: r?.queuePaused ?? false };
   }
 
   enqueue(chatKey: string, text: string): Promise<{ position: number; item?: QueuedTask } | undefined> {
     if (!text.trim() || text.length > MAX_TASK_TEXT_CHARS) return Promise.reject(new UiError(UiErrorCode.TaskTextInvalid));
     this.host.resetIdle(chatKey);
-    return this.host.guarded(chatKey, async gen => {
+    return this.host.controls.guarded(chatKey, async gen => {
       const r = this.host.runtime(chatKey);
-      if (!r.tracker.activeTurn && !r.compactFlushPending && !this.host.isRecoveryActive(chatKey) && !r.taskQueue.length && !r.queuePaused) {
-        await this.host.ensure(r, chatKey, gen); this.host.checkGeneration(chatKey, gen);
+      if (!r.tracker.activeTurn && !r.compactFlushPending && !r.taskQueue.length && !r.queuePaused) {
+        await this.host.ensure(r, chatKey, gen); this.host.controls.checkGeneration(chatKey, gen);
         this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, text);
         return { position: 0 };
       }
@@ -50,21 +47,21 @@ export class SessionTaskQueue {
   }
 
   remove(chatKey: string, idOrIndex: string | number): boolean {
-    const r = this.host.getRuntime(chatKey); if (!r) return false;
+    const r = this.host.runtimes.get(chatKey); if (!r) return false;
     const index = typeof idOrIndex === "number" ? idOrIndex - 1 : r.taskQueue.findIndex(item => item.id === idOrIndex);
     if (!Number.isInteger(index) || index < 0 || index >= r.taskQueue.length) return false;
     r.taskQueue.splice(index, 1); if (!r.taskQueue.length) r.queuePaused = false; this.host.resetIdle(chatKey); return true;
   }
 
   clear(chatKey: string, notify = false): void {
-    const r = this.host.getRuntime(chatKey); if (!r) return;
+    const r = this.host.runtimes.get(chatKey); if (!r) return;
     const count = r.taskQueue.length;
     r.taskQueue = []; r.queuePaused = false; r.queueDrain = undefined; this.host.resetIdle(chatKey);
     if (notify && count) this.host.emit({ kind: "notice", chatKey, code: "queueCleared", values: { count } });
   }
 
   resume(chatKey: string): void {
-    const r = this.host.getRuntime(chatKey); if (!r || this.host.isStopping() || this.host.isSwitching()) return;
+    const r = this.host.runtimes.get(chatKey); if (!r || this.host.isStopping() || this.host.isSwitching()) return;
     r.queuePaused = false; this.host.resetIdle(chatKey); this.schedule(chatKey, r);
   }
 
@@ -75,14 +72,14 @@ export class SessionTaskQueue {
   }
 
   schedule(chatKey: string, r: Runtime): void {
-    const ready = () => !this.host.isStopping() && !this.host.isSwitching() && this.host.getRuntime(chatKey) === r &&
-      !r.tracker.activeTurn && !r.compactFlushPending && !this.host.isRecoveryActive(chatKey) && !r.queuePaused && !!r.taskQueue.length;
+    const ready = () => !this.host.isStopping() && !this.host.isSwitching() && this.host.runtimes.get(chatKey) === r &&
+      !r.tracker.activeTurn && !r.compactFlushPending && !r.queuePaused && !!r.taskQueue.length;
     if (r.queueDrain || !ready()) return;
-    const token = Symbol(), gen = this.host.generation(chatKey); r.queueDrain = token;
+    const token = Symbol(), gen = this.host.controls.generation(chatKey); r.queueDrain = token;
     setImmediate(() => {
-      void this.host.guarded(chatKey, async () => {
-        if (r.queueDrain !== token || this.host.generation(chatKey) !== gen || !ready()) return;
-        await this.host.ensure(r, chatKey, gen); this.host.checkGeneration(chatKey, gen);
+      void this.host.controls.guarded(chatKey, async () => {
+        if (r.queueDrain !== token || this.host.controls.generation(chatKey) !== gen || !ready()) return;
+        await this.host.ensure(r, chatKey, gen); this.host.controls.checkGeneration(chatKey, gen);
         if (r.queueDrain !== token || !ready()) return;
         const item = r.taskQueue[0]!, revision = r.inputRevision;
         this.host.emit({ kind: "queue-dispatched", chatKey, item: { ...item }, remaining: r.taskQueue.length - 1 });

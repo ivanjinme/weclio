@@ -98,5 +98,5 @@ paseo reload
 - Only provider IDs explicitly listed in `~/.wanda/paseo-providers.json` are touched; built-in `pi`, `codex`, `claude`, `better-paseo-antigravity`, and all other providers are left untouched.
 - `~/.wanda/paseo-providers.json` is read with `O_NOFOLLOW | O_NONBLOCK`, single-link regular-file verification, and a 64 KiB cap; parse failures never echo file contents into logs.
 - All bot `.env`, memory, skill, path-isolation, redaction, and history-write boundaries are enforced by Wanda's own CLI (`brain-context` and `history append`).
-- Active agent bindings are frozen at `agent.open.before`; if `~/.wanda/paseo-providers.json` is re-bound mid-session, archiving is skipped rather than cross-writing to a different bot.
+- `agent.open.before` reads the binding and archive policy once. Removing, rebinding or disabling a mapping does not revoke an open agent. Close or archive the agent to stop it immediately; reopen to pick up changes. Each append still checks `defaultCwd`.
 - Background agents and `purpose: "history"` opens are skipped automatically.

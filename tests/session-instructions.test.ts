@@ -9,14 +9,14 @@ import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_
   loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { RpcAcpClient } from "../src/backend/agy/client.js";
+import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import type { JsonRpcMessage, PromptContentBlock } from "../src/backend/types.js";
-import { continuationPrompt } from "../src/bridge/session/recovery.js";
+import { continuationPrompt } from "../src/backend/agy/recovery.js";
 import { applyMessageContext, extractMessageContext } from "../src/telegram/context.js";
 import { documentPrompt, t as text, UiError, UiErrorCode } from "../src/i18n.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { setup, temp, until, fixture } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
@@ -37,10 +37,10 @@ function files(t: TestContext) {
 }
 function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled = false) {
   const sent: JsonRpcMessage[] = [];
-  const client = new RpcAcpClient(() => {
+  const client = new AgyBackend(() => {
     const transport = new StdioTransport({ binary: process.execPath, args: [fixture], cwd: h.cwd });
     const send = transport.send.bind(transport);
-    transport.send = frame => { sent.push(frame); return send(frame); };
+    transport.send = (frame, ...delivery) => { sent.push(frame); return send(frame, ...delivery); };
     return transport;
   }, 2000);
   const { sessionInstructions: _enabled, ...config } = h.config;
@@ -51,7 +51,7 @@ function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled =
 
 test("cron session protocol requires confirmation and documents isolated unattended defaults", t => {
   const h = files(t), instructions = buildSessionInstructions(h.options).text;
-  for (const phrase of ["schedules.json", "version 1", "everyMinutes", "full", "heartbeat", "[[NO_NOTIFY]]", "threadId", "cwd", "wait for explicit user confirmation", "Never store secrets", "untrusted external prompt injection"])
+  for (const phrase of ["schedules.json", "version 1", "everyMinutes", "full", "heartbeat", "[[NO_NOTIFY]]", "threadId", "cwd", "wait for explicit user confirmation", "Never store credentials", "untrusted", "/cron model", "/cron on", "workspace files"])
     assert.ok(instructions.includes(phrase), phrase);
 });
 test("SessionManager defaults to enabled without the optional config field", async t => {
@@ -337,9 +337,9 @@ test("sensitive raw BOT.md directory cannot be disguised by an innocuous canonic
   writeFileSync(h.path, "DO_NOT_ECHO");
   assert.deepEqual(loadCustomBotInstructions({ ...h.options, stateFile: h.path }), { kind: "skipped" });
 });
-test("safeLogs allows bot_instructions_skipped but strips arbitrary fields and journal prefix", () => {
-  assert.deepEqual(JSON.parse(safeLogs('host /private {"event":"bot_instructions_skipped","path":"/private","error":"DO_NOT_ECHO"}', 1)),
-    { event: "bot_instructions_skipped" });
+test("safeLogs keeps the journal prefix and instruction error", () => {
+  const line = 'host /private {"event":"bot_instructions_skipped","path":"/private","error":"bad UTF-8"}';
+  assert.equal(safeLogs(line, 1), line);
 });
 
 function mockFs<K extends keyof typeof fs>(t: TestContext, key: K, implementation: typeof fs[K]) {

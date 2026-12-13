@@ -28,78 +28,49 @@ On the first ordinary message of a new session (`/new` or a new ACP session), Wa
 
 ### L1: Minimal Topic Index
 
-- Injected only when `workspace/memory/` contains valid `.md` topic notes; literally zero extra bytes are injected when `memory/` is absent.
-- Scans the directory directly at session start (no external index file) and renders a compact list (up to 32 entries / 2 KiB, with `[… N more topics omitted]` when truncated):
-  `- wanda: Wanda personal AI hub project [cwd-bound, until 2026-12-31]`
-- Costs only a few hundred bytes while letting the agent see every topic pocket and call `memory_read({ topic })` on demand whenever relevant.
+The first turn lists up to 32 topic files in a 2 KiB index, showing each relative path and first-line summary, e.g. `memory/wanda.md — Wanda releases`. No topics means no index. Use `wanda memory topics` to browse separately (up to 256 files scanned).
 
-### L2: On-Demand Body Preloading
+### L2: On-demand reading
 
-Without vector embeddings, Wanda deterministically preloads up to 2 matching non-expired topic bodies (capped at 8 KiB each on auto-load, separate from `MEMORY.md`'s 16 KiB budget; full 16 KiB text is always available via `memory_read({ topic })`):
+Mention `memory/wanda.md` explicitly in the first message to preload the body (up to two files, 8 KiB each). Later, call `memory_read` with `topic: "wanda"` for the latest version. A directory, forum thread or keyword alone never triggers preloading.
 
-1. Explicit mention (highest priority): first user message mentions `memory/<slug>.md` (resolved directly even beyond the 32-entry index cap).
-2. Topic binding: Telegram Threaded Mode `threadId` matches `topics` (or `threads`) in frontmatter.
-3. Working directory binding: session `cwd` equals or is inside a bound `cwd` declared in frontmatter (validated within `ALLOWED_CWD_ROOTS` and outside sensitive/protected paths).
+## 3. Topic files
 
-Expired topics (`until < today`) remain visible in the L1 index marked `expired YYYY-MM-DD`, but are skipped during L2 auto-loading so stale projects do not waste context.
-
-## 3. Topic File Format (`workspace/memory/<topic>.md`)
-
-Filenames must use lowercase ASCII slugs (`a-z`, `0-9`, `-`, `_`, max 48 characters, e.g. `wanda.md`, `client-acme.md`).
-
-An optional lightweight `---` frontmatter header is supported (up to 40 lines / 4 KiB, zero YAML library dependency; line-1 `---` is reserved as a frontmatter opener):
+Each `workspace/memory/<topic>.md` is plain Markdown with a separate 16 KiB budget. Use up to 48 lowercase letters, digits, hyphens and underscores, starting with a letter or digit.
 
 ```markdown
----
-summary: Wanda personal AI hub context
-cwd: ~/Code/Wanda
-topics: 42, 88
-until: 2026-12-31
-locked: false
----
-
-- Default backend is agy acp with pi --mode rpc available (as of 2026-12-11)
-- Sync docs/reference.md and site/ copy before releases
+# Wanda releases
+- Check the offline tests before publishing (as of 2026-06-01; source: release checklist).
 ```
 
-Fields:
+Keep a date and searchable clue for tracing the original discussion with `session_search`, rather than copying a whole document.
 
-- `summary` (optional): one-line L1 index summary; defaults to the first non-empty heading or line.
-- `cwd` (optional): comma-separated bound working directories (absolute or `~/...`).
-- `topics` / `threads` (optional): comma-separated numeric Telegram `threadId` values.
-- `until` (optional): `YYYY-MM-DD` expiry date (also recognized from an inline `· until YYYY-MM-DD` suffix on the opening heading).
-- `locked` (optional): setting `locked: true` (or making the file read-only via `chmod 400`) rejects all cooperative writes and restores with `locked` and `stopRetry: true`; unlock manually on disk. Unclosed, oversized (>40 lines / 4 KiB), empty-`locked`, or conflicting-`locked` frontmatter fails closed as locked.
+## 4. Creating and maintaining topics
 
-## 4. Topic Memory Lifecycle: Create, Update, Lock, Delete
+Read the current version with `memory_read` before making exact edits with `memory_write`. For a new note, the version is `missing`. On conflict, reread and review. Direct requests can update memory during a chat. Reviews only propose changes to existing topics and require approval.
 
-- Create & update:
-  - Interactive chat & proactive nudge: ask the bot to record a note into topic `wanda` via `memory_read({ topic })` + `memory_write({ topic, expectedVersion, ... })`; when listed unlocked topics exist and a turn yields a durable project decision or pitfall, the bot also adds one brief closing line offering to update that `memory/<topic>.md` (staying silent on routine turns, skipping `[locked]` topics, and never writing without confirmation).
-  - `/review` incremental routing & approval: `/review run` (and auto-review) inspects unlocked existing topic files alongside `MEMORY.md`, routes project/domain facts, updates, or cleanups into digest-bound `topic` proposals, and runs zero-model expiry scans on unlocked topic body lines; approving a proposal writes safely with an automatic pre-write backup (locked topics and unknown slugs are always rejected).
-  - CLI & manual editing: use `wanda memory write '<JSON>' --topic <slug>` or edit files directly in any editor.
-- Expiry: frontmatter `until: YYYY-MM-DD` stops L2 auto-loading once expired while staying visible as `expired` in L1; body lines with end-of-line `· until YYYY-MM-DD` are also picked up by `/review`'s zero-model expiry scan for approval-gated removal, while whole topic files are never silently deleted.
-- Locking: add `locked: true` or `chmod 400` to block all cooperative writes, `/review` approvals, and restores.
-- Deletion: Wanda never silently deletes whole topic files. Archive or delete finished files manually, or trim entries via `memory_write` or `/review` proposals.
+Check older files when upgrading: metadata is now ordinary text, not migrated automatically. Move the title to the first line. Old `locked` fields, read-only file modes, bindings and file-level expiry are not application-level protections. Keep notes you do not want the agent to edit outside managed memory.
 
 ## 5. Anti-Entropy Hygiene & Lightweight Pre-Write Backups
 
-### `/review` Anti-Entropy (`MEMORY.md` & Unlocked `memory/<topic>.md`)
+### `/review` Anti-Entropy (`MEMORY.md` & `memory/<topic>.md`)
 
 - Time semantics: mutable snapshots carry `(as of YYYY-MM-DD)`; time-bounded items carry an end-of-line `· until YYYY-MM-DD` suffix.
-- Zero-model deterministic expiry cleanup: `/review run` scans end-of-line `· until YYYY-MM-DD` body entries strictly before today across `MEMORY.md` and eligible unlocked `memory/<topic>.md` notes (preserving topic frontmatter and any opening-line file-level `· until`, skipping locked/malformed/>16 KiB/safety-flagged topics, up to 256 discovered topics and 8 proposals per run) and generates digest-bound pending `remove` proposals without invoking a model (preserving daily auto-review model quota; explicit rejections suppress that entry permanently by stable content identity).
+- `/review` proposes removing expired lines ending in `· until YYYY-MM-DD`, skipping fenced examples, ambiguous lines and oversized or safety-flagged topics. Scanning alone costs no model quota. Rejected lines can be proposed again.
 - Pointer over copy, coordinated `batch` cleanup for retired/migrated entities, blocking transient OTPs/receipt IDs, and non-blocking `assistantOnlyTokens` warnings for references appearing only in assistant replies.
 
 ### Atomic Pre-Write Plain-Text Backups & Safe Restore
 
-Before replacing any existing non-empty `MEMORY.md` or `memory/<topic>.md` (including approved `/review` proposals), Wanda atomically publishes a `0600` plain-text snapshot (temp file + `fsync` + `rename` + directory `fsync`, re-verifying target version and lock state before committing) inside strictly private (`0700`) protected `dirname(STATE_FILE)/memory-backups/` outside the workspace:
+Before replacing any existing non-empty `MEMORY.md` or `memory/<topic>.md` (including approved `/review` proposals), Wanda atomically publishes a `0600` plain-text snapshot (temp file + `fsync` + `rename` + directory `fsync`, checking the target file and cooperative lock before committing) inside strictly private (`0700`) protected `dirname(STATE_FILE)/memory-backups/` outside the workspace:
 
-- Retention: keeps the latest 10 snapshots per target and 100 total, pruning oldest entries after commit.
+- Retention: keeps the latest 10 snapshots per target and 100 total, pruning old entries when snapshots are created.
 - CLI commands:
 
 ```sh
-wanda memory topics                         # list topic notes with bindings, lock and expiry status
+wanda memory topics                         # list topic files and first-line summaries
 wanda memory backups [--topic <slug>]       # list pre-write snapshots (newest first)
-wanda memory restore <backup-id>            # read-only preview (checks target path, lock, scan, 16 KiB budget)
+wanda memory restore <backup-id>            # read-only preview (checks target path, scan, 16 KiB budget)
 wanda memory restore <backup-id> --yes      # apply restore (creates a pre-restore snapshot when target differs)
 ```
 
-Reads and restores reject empty or digest-mismatched snapshots (`corrupt_backup`) and fail closed if the backup directory permissions or ownership are unsafe.
+Reading or restoring a snapshot checks its SHA-256 prefix; mismatches block restore.

@@ -5,26 +5,22 @@ import { z } from "zod";
 import { canonicalPath, expandPath, isValidInboxRelativePath, SKILL_NAME_PATTERN, within } from "./path-utils.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain } from "./bridge/file-safety.js";
-import { UiError, UiErrorCode, type LocalePreference } from "./i18n.js";
+import { UiError, UiErrorCode } from "./i18n.js";
 import { log, registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
-import { AGENT_BACKENDS, DEFAULT_BACKEND, type AgentBackendKind } from "./backend/types.js";
-import type { PermissionPolicy } from "./backend/permission-policy.js";
+import { AGENT_BACKENDS, DEFAULT_BACKEND } from "./backend/types.js";
 
 export { expandPath, canonicalPath, within };
 function validateCwdStateIsolation(raw: string, stateFile: string): void {
   const cwd = canonicalPath(raw), states = protectedStatePaths(stateFile);
   if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
-  if (isProtectedStatePath(cwd, states) || isProtectedStatePath(raw, states)) throw new UiError(UiErrorCode.CwdNotAllowed);
+  if (isSensitivePath(raw) || isSensitivePath(cwd) || isProtectedStatePath(cwd, states) || isProtectedStatePath(raw, states)) throw new UiError(UiErrorCode.CwdNotAllowed);
 }
 export function validateCwd(path: string, roots: string[], stateFile: string, home = homedir()): string {
-  const cwd = canonicalPath(expandPath(path, home));
+  const raw = expandPath(path, home), cwd = canonicalPath(raw);
   if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new UiError(UiErrorCode.CwdNotDirectory);
   if (!roots.some(root => within(cwd, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
-  const states = protectedStatePaths(stateFile);
-  if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
-  if (isProtectedStatePath(cwd, states) || isProtectedStatePath(expandPath(path, home), states))
-    throw new UiError(UiErrorCode.CwdNotAllowed);
+  validateCwdStateIsolation(raw, stateFile);
   return cwd;
 }
 /** Strict workspace policy checks both the lexical alias and its target without creating either. */
@@ -98,20 +94,21 @@ function configuredKnowledgeInbox(value: string, configuredRoot: string, knowled
   }
   return cleaned;
 }
+export const DEFAULT_GEMINI_MODEL = "gemini-4-neon", DEFAULT_GEMINI_EFFORT = "medium";
 const envSchema = z.object({
   TOOL_LOOP_GUARD_ENABLED: z.enum(["true", "false"]).default("true"),
   BG_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(86400)).default(1200),
   MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
   ALBUM_DEBOUNCE_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(100).max(5000)).default(800),
   AUTO_SEED_SKILL_MANAGER: z.enum(["true", "false"]).default("true"),
+  CRON_MODEL: z.string().trim().max(120).regex(/^\S*$/).default(""),
+  CRON_EFFORT: z.string().trim().max(64).regex(/^\S*$/).default(""),
   CRON_ENABLED: z.enum(["true", "false"]).default("true"),
   CRON_MAX_CONCURRENCY: z.string().regex(/^[1-3]$/).transform(Number).default(1),
   HISTORY_ARCHIVE_ENABLED: z.enum(["true", "false"]).default("true"),
   WANDA_MCP_ENABLED: z.enum(["true", "false"]).default("true"),
   SHARED_CONTEXT_ENABLED: z.enum(["true", "false"]).default("true"),
   ROSTER_ENABLED: z.enum(["true", "false"]).default("true"),
-  SKILL_NUDGE_MIN_TOOLS: z.string().regex(/^\d+$/).transform(Number)
-    .pipe(z.number().int().refine(value => value === 0 || (value >= 3 && value <= 50))).default(6),
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
   REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("true"),
@@ -143,8 +140,8 @@ const envSchema = z.object({
   AGY_BINARY: z.string().min(1).default("agy"),
   AGY_PROCESS_PER_SESSION: z.enum(["true", "false"]).default("true"),
   GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
-  GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default("gemini-4-neon"),
-  GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default("medium"),
+  GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default(DEFAULT_GEMINI_MODEL),
+  GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default(DEFAULT_GEMINI_EFFORT),
   SESSION_IDLE_TIMEOUT_MINUTES: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 5 && value <= 10080))).default(120),
   CANCEL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
@@ -168,28 +165,19 @@ const brainEnvSchema = envSchema.pick({
 
 export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...Object.keys(envSchema.shape), ...Object.keys(brainEnvSchema.shape)]);
 
-export interface ClaudeConfig {
-  claudeBinary?: string; claudeModel?: string; claudeEffort?: string;
-  claudeApprovalMode?: z.infer<typeof envSchema>["CLAUDE_APPROVAL_MODE"];
-}
-export interface CodexConfig {
-  codexBinary?: string; codexModel?: string; codexEffort?: z.infer<typeof envSchema>["CODEX_EFFORT"];
-}
-export interface BrainConfig extends CodexConfig, ClaudeConfig {
-  agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string; piThinking?: Config["piThinking"];
-  knowledgeRoot?: string;
-  knowledgeSkills?: string[];
-  knowledgeInbox?: string;
-  wandaHome?: string;
-  sharedContextEnabled?: boolean;
-  rosterEnabled?: boolean;
-  defaultCwd: string; stateFile: string; allowedCwdRoots: string[]; agyBinary: string;
-  historyArchiveEnabled: boolean; autoSeedSkillManager: boolean; proxySource: string; mcpEnabled: boolean;
-}
+type BrainEnv = z.infer<typeof brainEnvSchema>;
+type Env = z.infer<typeof envSchema>;
+type Shared = ReturnType<typeof sharedConfig>;
+type RequiredShared = "defaultCwd" | "stateFile" | "allowedCwdRoots" | "agyBinary" | "historyArchiveEnabled" | "autoSeedSkillManager" | "mcpEnabled";
+type CommonConfig = Pick<Shared, RequiredShared> & Partial<Omit<Shared, RequiredShared>>;
+export type BrainConfig = CommonConfig & { proxySource: BrainEnv["ACP_PROXY_SOURCE"] };
 export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): BrainConfig {
   const parsed = brainEnvSchema.safeParse(env);
   if (!parsed.success) throw new Error("Invalid brain configuration (values omitted)");
-  const e = parsed.data, stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
+  return { ...sharedConfig(parsed.data, env, home, options), proxySource: parsed.data.ACP_PROXY_SOURCE };
+}
+function sharedConfig(e: Omit<BrainEnv, "ACP_PROXY_SOURCE">, env: NodeJS.ProcessEnv, home: string, options: { readOnly?: boolean }) {
+  const stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
   const wandaHome = inferWandaHome(stateFile, env.WANDA_HOME?.trim() ? expandPath(env.WANDA_HOME.trim(), home) : undefined, defaultCwd);
   const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   const roots = e.ALLOWED_CWD_ROOTS.trim()
@@ -213,7 +201,7 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
     claudeBinary: e.CLAUDE_BINARY, claudeModel: e.CLAUDE_MODEL, claudeEffort: e.CLAUDE_EFFORT, claudeApprovalMode: e.CLAUDE_APPROVAL_MODE,
     agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL, piThinking: e.PI_THINKING,
     historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", mcpEnabled: e.WANDA_MCP_ENABLED === "true",
-    autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", proxySource: e.ACP_PROXY_SOURCE,
+    autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true",
   };
 }
 export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -226,66 +214,31 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
   return clean;
 }
 
-export interface Config extends CodexConfig, ClaudeConfig {
-  cwdBookmarks?: CwdBookmark[];
-  codexServiceTier?: z.infer<typeof envSchema>["CODEX_SERVICE_TIER"];
-  codexApprovalMode?: z.infer<typeof envSchema>["CODEX_APPROVAL_MODE"];
-  replyFooterEnabled?: boolean;
-  toolLoopGuardEnabled?: boolean; bgTimeoutSeconds?: number;
-  agentBackend?: AgentBackendKind; piBinary?: string; piModel?: string;
-  piThinking?: "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-  piApprovalMode?: "default" | "accept-edits" | "auto" | "plan";
-  permissionPolicy?: PermissionPolicy;
-  geminiFallbackApiKey?: string; geminiFallbackModel?: string; geminiFallbackEffort?: string;
-  knowledgeRoot?: string;
-  knowledgeSkills?: string[];
-  knowledgeInbox?: string;
-  wandaHome?: string;
-  sharedContextEnabled?: boolean;
-  rosterEnabled?: boolean;
-  cronEnabled: boolean; cronMaxConcurrency: number;
-  locale: LocalePreference;
-  autoSeedSkillManager: boolean;
-  historyArchiveEnabled: boolean; contextWarnPercent: number; mcpEnabled: boolean; skillNudgeMinTools: number;
-  messageBatchMs: number; albumDebounceMs: number;
-  token: string; allowedIds: Set<number>; defaultCwd: string; stateFile: string;
-  allowedCwdRoots: string[]; agyBinary: string; processPerSession: boolean;
-  sessionIdleTimeoutMs: number;
-  cancelTimeoutMs: number; startupTimeoutMs: number; quietNoticeMs: number;
-  stallRecoveryEnabled: boolean; stallTimeoutMs: number; stallMaxRetries: number;
-  reviewAutoEnabled: boolean; reviewAutoIntervalMinutes: number; reviewAutoMaxRunsPerDay: number;
-}
+type BotSettings = ReturnType<typeof botConfig>;
+type OptionalSettings = "cwdBookmarks" | "replyFooterEnabled" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" |
+  "codexServiceTier" | "codexApprovalMode" | "piApprovalMode" | "permissionPolicy" |
+  "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "cronModel" | "cronEffort";
+export type Config = CommonConfig & Omit<BotSettings, OptionalSettings> & Partial<Pick<BotSettings, OptionalSettings>>;
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): Config {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
   const e = parsed.data;
-  const knowledgeSkills = configuredKnowledgeSkills(e.KNOWLEDGE_SKILLS, e.KNOWLEDGE_ROOT);
   registerSecret(e.GEMINI_FALLBACK_API_KEY);
   registerSecret(env.GEMINI_API_KEY);
   const ids = e.TELEGRAM_ALLOWED_USER_IDS.split(",").map(Number);
   if (!ids.every(Number.isSafeInteger)) throw new Error("白名单 ID 无效");
-  const stateFile = expandPath(e.STATE_FILE, home);
-  const defaultCwd = expandPath(e.DEFAULT_CWD, home);
-  const wandaHome = inferWandaHome(stateFile, env.WANDA_HOME?.trim() ? expandPath(env.WANDA_HOME.trim(), home) : undefined, defaultCwd);
-  const roots = e.ALLOWED_CWD_ROOTS.trim()
-    ? e.ALLOWED_CWD_ROOTS.split(",").map(p => canonicalPath(expandPath(p.trim(), home))) : [canonicalPath(home)];
-  // Check isolation before any mkdir, including a state-file symlink.
-  validateCwdStateIsolation(defaultCwd, stateFile);
-  if (!roots.some(r => within(canonicalPath(defaultCwd), r))) throw new Error("默认目录不在允许范围内");
-  const knowledgeRoot = configuredKnowledgeRoot(e.KNOWLEDGE_ROOT, defaultCwd, roots, stateFile, home, options.readOnly);
-  const knowledgeInbox = configuredKnowledgeInbox(e.KNOWLEDGE_INBOX, e.KNOWLEDGE_ROOT, knowledgeRoot, stateFile);
-  if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
+  const shared = sharedConfig(e, env, home, options);
+  return { ...shared, ...botConfig(e, shared, home, ids) };
+}
+function botConfig(e: Env, { allowedCwdRoots, stateFile }: Shared, home: string, ids: number[]) {
   return {
-    ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, roots, stateFile, home) } : {}),
-    ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", skillNudgeMinTools: e.SKILL_NUDGE_MIN_TOOLS, mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
-    defaultCwd: options.readOnly && !existsSync(defaultCwd)
-      ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
-    allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,
-    claudeBinary: e.CLAUDE_BINARY, claudeModel: e.CLAUDE_MODEL, claudeEffort: e.CLAUDE_EFFORT, claudeApprovalMode: e.CLAUDE_APPROVAL_MODE,
-    agentBackend: e.AGENT_BACKEND, piBinary: e.PI_BINARY, piModel: e.PI_MODEL,
-    codexBinary: e.CODEX_BINARY, codexModel: e.CODEX_MODEL, codexEffort: e.CODEX_EFFORT,
+    ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, allowedCwdRoots, stateFile, home) } : {}),
+    cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY,
+    cronModel: e.CRON_MODEL, cronEffort: e.CRON_EFFORT, contextWarnPercent: e.CONTEXT_WARN_PERCENT,
+    messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE,
+    token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     codexServiceTier: e.CODEX_SERVICE_TIER, codexApprovalMode: e.CODEX_APPROVAL_MODE,
-    piThinking: e.PI_THINKING, piApprovalMode: e.PI_APPROVAL_MODE, permissionPolicy: e.PERMISSION_POLICY,
+    piApprovalMode: e.PI_APPROVAL_MODE, permissionPolicy: e.PERMISSION_POLICY,
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,

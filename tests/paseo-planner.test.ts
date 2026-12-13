@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveProfileLayout } from "../src/profiles.js";
-import { parsePaseoArgs } from "../src/commands/paseo.js";
-import { validateAndExtractObjects } from "../src/commands/paseo/detect.js";
-import { planPaseo } from "../src/commands/paseo/planner.js";
+import { parsePaseoArgs } from "../src/commands/cli/paseo.js";
+import { validateAndExtractObjects } from "../src/commands/paseo-sync.js";
+import { planPaseo } from "../src/commands/paseo-sync.js";
 
 test("Paseo diff is repeatable and cannot mutate either input document or detection results", () => {
   const config = { agents: { providers: { pi: { models: [{ id: "small" }] } } } };
@@ -13,7 +13,7 @@ test("Paseo diff is repeatable and cannot mutate either input document or detect
     canonicalPaseoHome: "/example", wandaBinary: "wanda", bpaPluginEnabled: false, brainPluginEnabled: true,
     bots: [{ profile: resolveProfileLayout("/example", "default", "linux", "/example"), backend: "pi" as const,
       historyArchiveEnabled: false, mcpEnabled: false, piModel: "small" }],
-    agyProfiles: new Map<string, string>(), documents: { ...validateAndExtractObjects(config, brainMap), brainMap },
+    documents: { ...validateAndExtractObjects(config, brainMap), brainMap },
   };
   const original = structuredClone(input);
   const first = planPaseo(input);

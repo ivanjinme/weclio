@@ -1,19 +1,19 @@
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
-import { formatUsageResult, type UsageResult } from "../backend/usage.js";
-import { searchHistory } from "../bridge/memory/history.js";
+import { formatUsageResult, type UsageResult } from "./usage.js";
 import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
 import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js";
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
-import { formatHistoryCards } from "./history-ui.js";
+import { historyCards } from "./history-ui.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
-import { backendMessageKeys, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
+import { backendMessageKeys, t, commands, help, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
-import { formatContextUsage, renderTables, splitText, telegramError, type telegramRetry as retryFn } from "./formatter.js";
+import { formatContextUsage, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { parseProviderArgument } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
@@ -57,7 +57,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   };
 
   const buildMenuCommands = async (locale: Locale) => {
-    const base = commands(locale), seen = new Set(["footer", ...base.map(c => c.command)]);
+    const base = commands(locale), seen = new Set(base.map(c => c.command));
     const listing = await (services.listBotSkills ?? listBotSkills)(manager.memoryOptions());
     for (const skill of listing.skills) {
       if (skill.skipped || skill.name === SKILL_MANAGER_NAME || base.length >= 100) continue;
@@ -65,7 +65,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       if (!/^[a-z0-9_]{1,32}$/.test(command) || seen.has(command)) continue;
       seen.add(command);
       const prefix = skill.source === "knowledge"
-        ? (locale === "zh" ? "[知识库] " : "[knowledge] ") : (locale === "zh" ? "[技能] " : "[skill] ");
+        ? t(locale, "knowledgeLabel") : t(locale, "skillLabel");
       const summaryText = skillDescription(skill.description) || skill.name;
       base.push({ command, description: Array.from(prefix + summaryText).slice(0, 250).join("") });
     }
@@ -111,27 +111,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("history", safe(async ctx => {
-    const rawQuery = argument(ctx);
-    const result = await (services.searchHistory ?? searchHistory)(manager.memoryOptions(), rawQuery);
-    if (result.kind !== "ok") { await reply(ctx, ct(ctx, result.kind === "usage" ? "historyUsage" : "historyInvalidRegex")); return; }
-    if (!result.matches.length) {
-      const parts = [ct(ctx, "historyEmpty"), ...(result.budgetReached ? [ct(ctx, "historyBudget")] : [])];
-      await reply(ctx, parts.join("\n\n"));
-      return;
-    }
-    const chunks = formatHistoryCards(rawQuery, result, (code, params) => ct(ctx, code, params));
-    for (const chunk of chunks) {
-      try {
-        await telegramRetry(() => sendText(key(ctx), chunk.html, { parse_mode: "HTML" }));
-      } catch (error) {
-        const e = telegramError(error);
-        if (e.error_code === 400 && /parse entities|entity|unsupported start tag/i.test(e.description ?? "")) {
-          await telegramRetry(() => sendText(key(ctx), chunk.plain));
-        } else {
-          throw error;
-        }
-      }
-    }
+    for (const chunk of historyCards(manager.memoryOptions(), argument(ctx), (code, params) => ct(ctx, code, params)))
+      await sendFormatted(chunk, (body, mode) => sendText(key(ctx), body, mode ? { parse_mode: mode } : undefined));
   }));
 
   bot.command("note", safe(async ctx => {
@@ -259,7 +240,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("provider", safe(async ctx => {
-    if (!manager.backendCapabilities().providerFallback) {
+    if (!manager.supportsProviders()) {
       await reply(ctx, ct(ctx, backendMessageKeys(manager.backendKind()).providerUnsupported));
       return;
     }
@@ -277,8 +258,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
     const api = provider === "gemini_api";
     const text = ct(ctx, "providerOverview", {
       status: ct(ctx, "providerStatus", { provider: providerName(chatKey, provider) }),
-      model: s.options.find(o => o.id === "model")?.currentValue ?? (api ? s.state.apiPreferredModel ?? config.geminiFallbackModel ?? "gemini-4-neon" : s.state.preferredModel) ?? ct(ctx, "notLoaded"),
-      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? (api ? s.state.apiPreferredEffort ?? config.geminiFallbackEffort ?? "medium" : s.state.preferredEffort) ?? ct(ctx, "notLoaded"),
+      model: s.options.find(o => o.id === "model")?.currentValue ?? (api ? s.state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : s.state.preferredModel) ?? ct(ctx, "notLoaded"),
+      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? (api ? s.state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : s.state.preferredEffort) ?? ct(ctx, "notLoaded"),
       background: ct(ctx, "providerBackground"),
     });
     clearProviderCards(chatKey);
@@ -387,11 +368,11 @@ export function registerBotCommands(deps: BotCommandsDeps) {
         seconds: Math.max(0, Math.round((Date.now() - t.startedAt) / 1000)), steer: t.steerCount }) : ct(ctx, "idle"),
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
-      (!manager.backendCapabilities().providerFallback ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
+      (!manager.supportsProviders() ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
         (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
       ct(ctx, "permissionPolicyStatus", { policy: manager.permissionPolicy() }) + "\n" + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
-      (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? `${knowledgeSkills.length} ${resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))) === "zh" ? "项白名单" : "selected"}` : "NONE"}` : ""));
+      (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? ct(ctx, "selectedCount", { n: knowledgeSkills.length }) : "NONE"}` : ""));
   }));
 
   for (const [command, id, prefix] of [["model", "model", "m"], ["effort", "thought_level", "e"], ["mode", "mode", "md"]] as const) {

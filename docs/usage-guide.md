@@ -49,12 +49,12 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 ### 1. Distill Long-Term Memory with `/review run`
 
 - Periodically run `/review run` in Telegram (or `wanda review run` in the terminal, or enable opt-in `REVIEW_AUTO_ENABLED=true`).
-- Wanda spawns an isolated read-only session over only the newly added interactive history and drafts structured proposals across both `MEMORY.md` and eligible unlocked `memory/<topic>.md` notes—routing project-specific updates to the matching topic, running zero-model `· until YYYY-MM-DD` expiry scans, and proposing `patch`/`remove` cleanups for stale entries (while regular chats with listed unlocked topics can also add a brief closing-line nudge offering to save durable project decisions after confirmation).
+- `/review` reads new interactions in an isolated read-only session and proposes edits to `MEMORY.md` or existing topic notes. Expired lines ending in `· until YYYY-MM-DD` can produce removal proposals without a model call.
 - One-tap approval writes through `memoryWrite` with automatic pre-write snapshots in `state/memory-backups/`, keeping `MEMORY.md` and every topic file sharp, accurate, and cleanly inside their 16 KiB budgets (see [Memory Architecture](./memory-architecture.md)).
 
 ### 2. Refine Dedicated Skills with `/skills draft` and `/skills audit`
 
-- Whenever a live task uncovers a reusable multi-step workflow, hits a new pitfall, or corrects how a recurring task should be done, run `/skills draft` (or tap the post-turn suggestion button) while real execution context is still live in the session.
+- Whenever a live task uncovers a reusable multi-step workflow, hits a new pitfall, or corrects how a recurring task should be done, run `/skills draft` while real execution context is still live in the session.
 - The agent prioritizes patching the skill just used or a related existing skill in place—never stacking redundant patches or duplicating procedures in `MEMORY.md`—and submits a proposal for one-tap approval with automatic rollback ledger snapshots.
 - Periodically run local, read-only `/skills audit` (or `wanda skills audit`) to spot stale, unused, overlapping, or high-friction skills and keep your skill library lean.
 

@@ -82,7 +82,8 @@ for (const locale of ["en", "zh"] as const) test("Telegram compact routes native
 test("Telegram honors usage and fallback capabilities independently of backend branding", async t => {
   const h = mockTelegram(t, { queryUsage: async () => assert.fail("must not query agy") }, "phase2", { locale: "en" });
   const caps = h.manager.backendCapabilities();
-  t.mock.method(h.manager, "backendCapabilities", () => ({ ...caps, usageQuery: "none" as const, providerFallback: false }));
+  t.mock.method(h.manager, "backendCapabilities", () => ({ ...caps, usageQuery: "none" as const }));
+  t.mock.method(h.manager, "supportsProviders", () => false);
   const lastText = () => String(h.calls.findLast(c => c.method === "sendMessage")?.payload.text);
   await h.message("/usage");
   assert.equal(lastText(), text("en", "notProvided"));
@@ -96,6 +97,7 @@ test("Pi UI queries active-session usage only, allows review and refuses agy pro
   const run = t.mock.method(review, "run", async () => ({ kind: "ok" as const, noNew: true }));
   const h = mockTelegram(t, { review, queryUsage: async () => { assert.fail("must not query agy"); } });
   t.mock.method(h.manager, "backendKind", () => "pi"); t.mock.method(h.manager, "backendCapabilities", () => PI_CAPABILITIES);
+  t.mock.method(h.manager, "supportsProviders", () => false);
   const lastText = () => h.calls.findLast(c => c.method === "sendMessage")?.payload.text;
   await h.message("/usage"); assert.equal(lastText(), text("zh", "piUsageNoSession"));
   await h.message("/review run"); await until(() => lastText() === text("zh", "reviewNoNew"));

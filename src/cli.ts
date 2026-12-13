@@ -46,10 +46,10 @@ Setup & Runtime:
   history search|scroll|sessions|append|index [options]
                                Read or safely append archived history (--json, --env-file supported)
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
-  review run|list|show|approve|reject [options]
+  review [list|run|show <id>|approve <id>|reject <id>|reject-all]
                                Manual incremental review and pending proposals (--json, --env-file)
   skills propose|proposals|show|approve|reject|history|rollback|audit [options]
-                               Skill proposals, approval, history, rollback and read-only audit (--stdin, --all, --limit, --json, --env-file)
+                               Skill proposals, approval, history, rollback and read-only audit (--stdin, --limit, --json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update shared app; restart previously running profiles (rejects -p/--profile)
@@ -238,14 +238,14 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
       catch (error) { ctx.stderr(`[FAIL] ${error instanceof ProfileError ? error.message : "Initialization failed (details suppressed)."}`); return 1; }
     case "update": return (await import("./commands/cli/update.js")).runUpdate(args, ctx);
     case "paseo": return (await import("./commands/cli/paseo.js")).runPaseoCli(args, ctx, help);
-    case "brain-context": return (await import("./commands/cli/brain-context.js")).runBrainContextCommand(args, ctx, help);
-    case "history": return (await import("./commands/cli/history.js")).runHistoryCommand(args, ctx, help);
-    case "memory": return (await import("./commands/cli/memory.js")).runMemoryCommand(args, ctx, help);
-    case "review": return (await import("./commands/cli/review.js")).runReviewCommand(args, ctx, help);
-    case "skills": return (await import("./commands/cli/skills.js")).runSkillsCommand(args, ctx, help);
-    case "mcp": return (await import("./commands/cli/mcp.js")).runMcpCommand(args, ctx);
+    case "brain-context": return (await import("./commands/cli/brain.js")).runBrainContextCommand(args, ctx, help);
+    case "history": return (await import("./commands/cli/brain.js")).runHistoryCommand(args, ctx, help);
+    case "memory": return (await import("./commands/cli/brain.js")).runMemoryCommand(args, ctx, help);
+    case "review": return (await import("./commands/cli/brain.js")).runReviewCommand(args, ctx, help);
+    case "skills": return (await import("./commands/cli/brain.js")).runSkillsCommand(args, ctx, help);
+    case "mcp": return (await import("./commands/cli/run.js")).runMcpCommand(args, ctx);
     case "run": return (await import("./commands/cli/run.js")).runForegroundCommand(args, ctx);
-    case "acp-proxy": return (await import("./commands/cli/acp-proxy.js")).runAcpProxyCommand(args, ctx);
+    case "acp-proxy": return (await import("./commands/cli/run.js")).runAcpProxyCommand(args, ctx);
   }
   ctx.stderr(`[FAIL] Unknown command: ${rawCommand}. Run "wanda help" for usage.`);
   return 1;
