@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import extension, {
   APPROVAL_PREFIX, INTERNAL_MODE_COMMAND, APPROVAL_MODES, type ApprovalMode,
 } from "../src/backend/pi/extension.js";
-import { CONSECUTIVE_DENY_STOP_REASON } from "../src/backend/permission-policy.js";
+import { classify as claude } from "../src/backend/claude/approvals.js";
+import { classify as codex, commandMethod, PatchIndex } from "../src/backend/codex/approvals.js";
+import { classifyAcpPermissionToolCall, CONSECUTIVE_DENY_STOP_REASON } from "../src/backend/permission-policy.js";
 
 type API = Parameters<typeof extension>[0];
 type Handler = Parameters<API["on"]>[1];
@@ -495,5 +497,30 @@ test("auth.json and mcp-auth.json reads require one-off approval, never session 
     h.choose("deny");
     assert.deepEqual(await h.call("read", { path }), denied);
     assert.equal(h.prompts.length, 2);
+  }
+});
+
+test("four relaxed backends agree on once-only shell writes and read-only exceptions", async () => {
+  const gated = [
+    "cd .agents/skills/foo && echo x > SKILL.md", "cd shared/skills && tee foo/references/a",
+    "pushd shared/skills/foo; cp x scripts/run", "cd .agents && cd skills && bash -c 'echo x > SKILL.md'",
+    "curl -o .agents/skills/foo/SKILL.md url", "curl -o=BOT.md url", "curl --output=shared/skills/x/y url",
+    "wget -qOBOT.md url", "curl -fsSLo BOT.md url", "wget -O shared/skills/x/y url", "wget --output-document BOT.md url", "dd if=x of=BOT.md",
+    "time -o BOT.md ls", "time --output=shared/skills/out git status",
+  ];
+  const ordinary = ["cd .agents/skills && ls", "cd shared/skills && cat demo/SKILL.md", "wanda skills propose",
+    "cd .agents/skills && wanda skills propose", "curl -o report.txt url", "time -o stats git status"];
+  for (const command of [...gated, ...ordinary]) {
+    const once = gated.includes(command), cwd = process.cwd();
+    const acp = classifyAcpPermissionToolCall({ name: "run_command", kind: "execute", rawInput: { command } });
+    assert.equal(acp.sensitive, once, command); assert.equal(acp.relaxedAutoApprove, !once, command);
+    if (once) assert.equal(acp.sessionKey, undefined);
+    for (const verdict of [claude("Bash", { command }, "default", "relaxed", cwd),
+      codex(commandMethod, { command, itemId: "x" }, new PatchIndex(), cwd, "default", "relaxed")]) {
+      assert.notEqual(verdict, "deny", command); assert.equal(verdict === "allow", !once, command);
+    }
+    const pi = harness({ WANDA_PI_APPROVAL_MODE: "default" }); pi.choose("allow_session");
+    assert.deepEqual(await pi.call("bash", { command }), once ? denied : undefined, command);
+    assert.deepEqual(pi.prompts[0]?.options, once ? ["allow_once", "deny"] : undefined, command);
   }
 });

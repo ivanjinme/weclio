@@ -16,7 +16,7 @@ const wrappers = new Set(["exec", "env", "command", "builtin", "nohup", "time", 
 const assignment = /^[A-Za-z_]\w*=/;
 const ambiguous = { cmd: FAIL_CLOSED_CMD, args: [] };
 
-export function unwrapCommand(words: string[]): { cmd: string; args: string[] } | undefined {
+export function unwrapCommand(words: string[], outputs?: string[]): { cmd: string; args: string[] } | undefined {
   let i = 0;
   while (i < words.length) {
     const word = words[i++]!;
@@ -37,7 +37,11 @@ export function unwrapCommand(words: string[]): { cmd: string; args: string[] } 
       } else if (cmd === "exec") {
         if (/^-[cl]*a$/.test(flag)) i++;
         else if (!/^-[cl]+$/.test(flag)) return ambiguous;
-      } else if (cmd === "time" && /^(?:-f|-o|--format|--output)$/.test(flag)) i++;
+      } else if (cmd === "time" && /^(?:-o|--output(?:=|$))/.test(flag)) {
+        const path = flag === "-o" || flag === "--output" ? words[i++] : flag.replace(/^(?:-o=?|--output=)/, "");
+        if (!path) return ambiguous;
+        outputs?.push(path);
+      } else if (cmd === "time" && /^(?:-f|--format)$/.test(flag)) i++;
       else if (cmd === "nice" && /^(?:-n|--adjustment)$/.test(flag)) i++;
       else if (!/^(?:-[pvV]+|-(?:n)?-?\d+|--adjustment=-?\d+)$/.test(flag)) return ambiguous;
     }

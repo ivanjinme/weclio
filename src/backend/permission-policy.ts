@@ -1,4 +1,5 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
+import { posix } from "node:path";
 import { isSensitivePath } from "../sensitive-paths.js";
 import { FAIL_CLOSED_CMD, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
 
@@ -41,7 +42,8 @@ const dangerousArgs = new Map([
 const shells = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const mutators = new Set(["tee", "rm", "mv", "chmod", "chown", "chgrp", "touch"]);
 
-function protectedDestination(args: string[], destinationOnly: boolean): boolean {
+type WriteCheck = (target?: string) => boolean;
+function protectedDestination(args: string[], destinationOnly: boolean, sensitive: WriteCheck): boolean {
   let options = true, targeted = false, last: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
@@ -50,26 +52,63 @@ function protectedDestination(args: string[], destinationOnly: boolean): boolean
       const target = /^(?:-t|--target-directory=?)(.*)$/.exec(arg);
       if (target) {
         targeted = true;
-        if (isSensitiveWritePath(target[1] || args[++i])) return true;
+        if (sensitive(target[1] || args[++i])) return true;
       }
     } else {
-      if (!destinationOnly && isSensitiveWritePath(arg)) return true;
+      if (!destinationOnly && sensitive(arg)) return true;
       last = arg;
     }
   }
-  return destinationOnly && !targeted && isSensitiveWritePath(last);
+  return destinationOnly && !targeted && sensitive(last);
 }
 
-function segmentRisk(part: LexedSegment, nested = false): boolean {
+function outputRisk(cmd: string, args: string[], sensitive: WriteCheck) {
+  const short = cmd === "wget" ? "-O" : "-o", long = cmd === "wget" ? "--output-document" : "--output";
+  for (const [i, arg] of args.entries()) {
+    if (cmd === "dd" && arg.startsWith("of=") && sensitive(arg.slice(3))) return true;
+    if (cmd !== "curl" && cmd !== "wget") continue;
+    const flag = arg.replace(cmd === "wget" ? /^-[qnv]+O/ : /^-[sSfLk]+o/, short);
+    if (flag === short || flag === long) {
+      if (sensitive(args[i + 1])) return true;
+    } else if (flag.startsWith(short) || flag.startsWith(long + "=")) {
+      if (sensitive(flag.slice(flag.startsWith(short) ? short.length : long.length).replace(/^=/, ""))) return true;
+    }
+  }
+  return false;
+}
+
+function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }): boolean {
+  // A cd in a conditional may not run. Once a protected directory is possible,
+  // keep gating relative writes, without turning directory reads into writes.
+  let { cwd, guarded } = parent ?? { cwd: ".", guarded: false };
+  return parseShellSegments(command).some(part => {
+    const sensitive = (path?: string) => isSensitiveWritePath(path) || !!path &&
+      (isSensitiveWritePath(posix.resolve("/", cwd, path)) || guarded && !posix.isAbsolute(path));
+    const outputs: string[] = [];
+    const exec = unwrapCommand(part.words, outputs);
+    if (part.outputRedirects.some(sensitive) || outputs.some(sensitive) ||
+        segmentRisk(part, exec, sensitive, { cwd, guarded }, !!parent)) return true;
+    if (exec && (exec.cmd === "cd" || exec.cmd === "pushd")) {
+      const target = exec.args.at(-1);
+      if (!target || target.startsWith("-") || target.includes("$")) guarded = true;
+      else {
+        cwd = posix.resolve("/", cwd, target);
+        guarded ||= isSensitiveWritePath(cwd);
+      }
+    }
+    return false;
+  });
+}
+
+function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>, sensitive: WriteCheck, directory: { cwd: string; guarded: boolean }, nested: boolean): boolean {
   for (const word of [...part.words, ...part.inputRedirects, ...part.outputRedirects]) {
     const path = word.replace(/[,;:]+$/, "");
     const eq = path.indexOf("=");
     if (isSensitiveCredentialPath(path) || (eq >= 0 && isSensitiveCredentialPath(path.slice(eq + 1)))) return true;
   }
-  if (part.outputRedirects.some(isSensitiveWritePath)) return true;
-  const exec = unwrapCommand(part.words);
   if (!exec) return false;
   const { cmd, args } = exec;
+  if (outputRisk(cmd, args, sensitive)) return true;
   // Selectors and dotenv options can precede the operation (including review --json approve).
   if (/^wanda(?:\.cmd)?$/.test(cmd) || /^cli\.[cm]?[jt]s$/.test(cmd) ||
       /^(?:node(?:js)?|tsx|bun|deno)$/.test(cmd) && args.some(a => /(?:^|\/)cli\.[cm]?[jt]s$/.test(a))) {
@@ -87,15 +126,15 @@ function segmentRisk(part: LexedSegment, nested = false): boolean {
     const flag = args.findIndex(a => /^-[a-z]*c[a-z]*$/i.test(a));
     if (flag < 0) return false;
     const script = args[flag + 1];
-    return nested || !script?.trim() || parseShellSegments(script).some(child => segmentRisk(child, true));
+    return nested || !script?.trim() || shellRisk(script, directory);
   }
-  if (["cp", "ln", "install"].includes(cmd)) return protectedDestination(args, true);
+  if (["cp", "ln", "install"].includes(cmd)) return protectedDestination(args, true, sensitive);
   const inPlace = ["sed", "perl"].includes(cmd) && args.some(a => /^-(?:[a-z]*i|-in-place)/i.test(a));
-  return (inPlace || mutators.has(cmd)) && protectedDestination(args, false);
+  return (inPlace || mutators.has(cmd)) && protectedDestination(args, false, sensitive);
 }
 
 export function isSensitiveCommand(value?: string): boolean {
-  return !value?.trim() || parseShellSegments(value).some(segment => segmentRisk(segment));
+  return !value?.trim() || shellRisk(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
