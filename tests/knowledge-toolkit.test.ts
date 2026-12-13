@@ -655,20 +655,20 @@ test("Telegram /note saves directly to inbox, prefers selected quote.text over f
     message: {
       message_id: 9001,
       date: Math.floor(Date.now() / 1000),
-      chat: { id: 1, type: "private" },
+      chat: { id: 1, type: "private", first_name: "Owner" },
       from: { id: 1, is_bot: false, first_name: "Owner", language_code: "zh" },
       text: "/note 精选一句",
       entities: [{ type: "bot_command", offset: 0, length: 5 }],
       quote: { text: "只有这一句被选中引用。", position: 0 },
       reply_to_message: {
-        message_id: 9000,
+        message_id: 9000, reply_to_message: undefined,
         date: Math.floor(Date.now() / 1000),
-        chat: { id: 1, type: "private" },
+        chat: { id: 1, type: "private", first_name: "Owner" },
         from: { id: 1, is_bot: false, first_name: "Owner" },
         text: "整段未选中的上下文内容。只有这一句被选中引用。后面还有废话。",
       },
     },
-  } as any);
+  });
   const quoteSaved = lastMsg();
   assert.match(quoteSaved, /已保存到知识库收件箱：Inbox\/.*精选一句\.md/);
   const quoteRel = quoteSaved.replace(/^已保存到知识库收件箱：/, "").trim();
@@ -682,13 +682,13 @@ test("Telegram /note saves directly to inbox, prefers selected quote.text over f
     message: {
       message_id: 9002,
       date: Math.floor(Date.now() / 1000),
-      chat: { id: 1, type: "private" },
+      chat: { id: 1, type: "private", first_name: "Owner" },
       from: { id: 1, is_bot: false, first_name: "Owner", language_code: "zh" },
       text: "/note",
       entities: [{ type: "bot_command", offset: 0, length: 5 }],
       quote: { text: "来自外部消息的纯引用文本。", position: 0 },
     },
-  } as any);
+  });
   const extSaved = lastMsg();
   assert.match(extSaved, /已保存到知识库收件箱：Inbox\//);
   const extRel = extSaved.replace(/^已保存到知识库收件箱：/, "").trim();

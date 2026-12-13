@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, realpathSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { AcpProxy, MAX_FRAME_BYTES } from "../src/backend/agy/proxy.js";
-import { attachBrainMcp, buildBrainMcp } from "../src/backend/brain-mcp.js";
+import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "../src/backend/brain-mcp.js";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { setup as managerSetup } from "./helpers.js";
 
@@ -65,12 +65,13 @@ test("both config paths default MCP on, reject invalid switch, accept explicit o
 for (const knowledgeWorkspace of [false, true]) test(`Telegram mounts identical minimal new/load/resume descriptors (knowledge=${knowledgeWorkspace})`, async t => {
   const h = managerSetup(t, { knowledgeWorkspace });
   await h.manager.newSession("1");
-  const first = h.sent.find(f => "method" in f && f.method === "session/new")! as any;
-  assert.equal(first.params.mcpServers.length, 1); assert.equal(first.params.mcpServers[0].name, "wanda-brain");
-  const knowledge = first.params.mcpServers[0].env.filter((e: { name: string }) => e.name === "KNOWLEDGE_ROOT");
+  const servers = (params: unknown) => (params as { mcpServers: StdioMcpServer[] }).mcpServers;
+  const first = servers(h.sent.find(f => f.method === "session/new")?.params);
+  assert.equal(first.length, 1); assert.equal(first[0]!.name, "wanda-brain");
+  const knowledge = first[0]!.env.filter(e => e.name === "KNOWLEDGE_ROOT");
   assert.deepEqual(knowledge, knowledgeWorkspace ? [{ name: "KNOWLEDGE_ROOT", value: h.config.knowledgeRoot }] : []);
   await h.client.loadSession("historic", h.cwd); await h.client.resumeSession("historic", h.cwd);
-  const restores = h.sent.filter(f => "method" in f && ["session/load", "session/resume"].includes(f.method ?? "")) as any[];
-  assert.equal(restores.length, 2); for (const frame of restores) assert.deepEqual(frame.params.mcpServers, first.params.mcpServers);
+  const restores = h.sent.filter(f => "method" in f && ["session/load", "session/resume"].includes(f.method ?? ""));
+  assert.equal(restores.length, 2); for (const frame of restores) assert.deepEqual(servers(frame.params), first);
   assert.equal(h.sent.filter(f => "method" in f && f.method === "session/new").length, 1);
 });

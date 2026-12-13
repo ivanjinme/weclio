@@ -16,7 +16,7 @@ import {
 import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
-import { McpSession, type McpOptions } from "../src/mcp/server.js";
+import { mcpSession } from "./mcp-helpers.js";
 import { runCli } from "../src/cli.js";
 import { reviewFixture, ok } from "./review-helpers.js";
 
@@ -36,14 +36,7 @@ function fixture(t: TestContext) {
   return { root, cwd, stateDir, stateFile, projectA, projectB, options, env };
 }
 
-const wire = (method: string, params: object = {}, id?: number) => JSON.stringify({ jsonrpc: "2.0", method, params, ...(id === undefined ? {} : { id }) });
-function mcpSession(options: McpOptions) {
-  const s = new McpSession(options); let id = 0;
-  const rpc = (method: string, params: object = {}) => s.handle(wire(method, params, ++id)) as any;
-  rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1.0" } });
-  s.handle(wire("notifications/initialized"));
-  return { rpc, call: (name: string, args?: unknown) => JSON.parse(rpc("tools/call", { name, ...(args === undefined ? {} : { arguments: args }) }).result.content[0].text) };
-}
+
 
 test("topic slug validation and frontmatter parser handle metadata, fallback heading, inline until and locking", () => {
   for (const good of ["wanda", "project-1", "client_acme", "a", "0-9_test"]) assert.equal(validTopicSlug(good), true, good);
@@ -105,20 +98,21 @@ test("topic memory read/write lifecycle, independent 16 KiB budget, frontmatter 
   // Second edit updates topic and creates a pre-write backup outside workspace.
   const r1 = memoryRead(h.options, "alpha");
   assert.equal(r1.kind, "ok");
-  const w2 = memoryWrite(h.options, { topic: "alpha", expectedVersion: (r1 as any).version, op: "add", text: "- Fact 2\n" });
+  const w2 = memoryWrite(h.options, { topic: "alpha", expectedVersion: r1.version, op: "add", text: "- Fact 2\n" });
   assert.equal(w2.kind, "ok");
-  assert.ok((w2 as any).backupId?.startsWith("topic.alpha."));
+  assert.ok(w2.backupId?.startsWith("topic.alpha."));
 
   // Locking via frontmatter `locked: true` blocks all cooperative writes (MCP and direct).
   const r2 = memoryRead(h.options, "alpha");
-  const wLock = memoryWrite(h.options, { topic: "alpha", expectedVersion: (r2 as any).version, op: "patch", oldText: "summary: Alpha project", text: "summary: Alpha project\nlocked: true" });
+  assert.equal(r2.kind, "ok");
+  const wLock = memoryWrite(h.options, { topic: "alpha", expectedVersion: r2.version, op: "patch", oldText: "summary: Alpha project", text: "summary: Alpha project\nlocked: true" });
   assert.equal(wLock.kind, "ok");
   const rLocked = memoryRead(h.options, "alpha");
   assert.equal(rLocked.kind, "ok");
-  assert.equal((rLocked as any).locked, true);
-  const blocked = memoryWrite(h.options, { topic: "alpha", expectedVersion: (rLocked as any).version, op: "add", text: "- Sneaky\n" });
+  assert.equal(rLocked.locked, true);
+  const blocked = memoryWrite(h.options, { topic: "alpha", expectedVersion: rLocked.version, op: "add", text: "- Sneaky\n" });
   assert.equal(blocked.kind, "error");
-  assert.equal((blocked as any).error, "locked");
+  assert.equal(blocked.error, "locked");
 
   // POSIX read-only (0o400) topic file is also treated as locked.
   const roPath = resolve(h.cwd, "memory", "readonly.md");
@@ -126,10 +120,10 @@ test("topic memory read/write lifecycle, independent 16 KiB budget, frontmatter 
   t.after(() => { try { fs.chmodSync(roPath, 0o600); } catch { /* ignore */ } });
   const rRo = memoryRead(h.options, "readonly");
   assert.equal(rRo.kind, "ok");
-  assert.equal((rRo as any).locked, true);
-  const roWrite = memoryWrite(h.options, { topic: "readonly", expectedVersion: (rRo as any).version, op: "add", text: "x" });
+  assert.equal(rRo.locked, true);
+  const roWrite = memoryWrite(h.options, { topic: "readonly", expectedVersion: rRo.version, op: "add", text: "x" });
   assert.equal(roWrite.kind, "error");
-  assert.equal((roWrite as any).error, "locked");
+  assert.equal(roWrite.error, "locked");
 
   // MCP memory_read and memory_write accept optional topic slug and reject invalid slugs or arbitrary paths.
   const s = mcpSession(h.options);
@@ -229,17 +223,17 @@ test("pre-write backups are stored outside workspace in protected state dir, pru
   for (let i = 1; i <= 13; i++) {
     const cur = memoryRead(h.options);
     assert.equal(cur.kind, "ok");
-    const w = memoryWrite(h.options, { expectedVersion: (cur as any).version, op: "add", text: `- Fact ${i}\n` });
+    const w = memoryWrite(h.options, { expectedVersion: cur.version, op: "add", text: `- Fact ${i}\n` });
     assert.equal(w.kind, "ok");
-    assert.ok((w as any).backupId);
+    assert.ok(w.backupId);
   }
   const backups = listMemoryBackups(h.options);
   assert.equal(backups.kind, "ok");
-  assert.equal((backups as any).backups.length, MAX_MEMORY_BACKUPS_PER_TARGET);
+  assert.equal(backups.backups.length, MAX_MEMORY_BACKUPS_PER_TARGET);
 
   // Backups live under state/memory-backups/, protected from outbound file access.
   const backupDir = resolve(h.stateDir, MEMORY_BACKUPS_DIR);
-  const firstBackupPath = resolve(backupDir, (backups as any).backups[0].id);
+  const firstBackupPath = resolve(backupDir, backups.backups[0]!.id);
   const states = protectedStatePaths(h.stateFile);
   assert.equal(isProtectedStatePath(firstBackupPath, states), true);
   assert.throws(() => prepareOutboundFile(firstBackupPath, { ...h.options, baseCwd: h.cwd }));
@@ -247,10 +241,10 @@ test("pre-write backups are stored outside workspace in protected state dir, pru
   assert.equal(fs.statSync(firstBackupPath).mode & 0o777, 0o600);
 
   // Reading a backup returns exact pre-write text; invalid backup ID fails closed.
-  const readBack = readMemoryBackup(h.options, (backups as any).backups[0].id);
+  const readBack = readMemoryBackup(h.options, backups.backups[0]!.id);
   assert.equal(readBack.kind, "ok");
-  assert.match((readBack as any).text, /- Fact 12\n$/);
-  assert.doesNotMatch((readBack as any).text, /- Fact 13/);
+  assert.match(readBack.text, /- Fact 12\n$/);
+  assert.doesNotMatch(readBack.text, /- Fact 13/);
   assert.equal(readMemoryBackup(h.options, "../state.json").kind, "error");
 
   // Symlinked memory-backups directory causes memoryWrite to fail closed without overwriting MEMORY.md.
@@ -260,7 +254,8 @@ test("pre-write backups are stored outside workspace in protected state dir, pru
   fs.mkdirSync(decoy);
   fs.symlinkSync(decoy, resolve(hSym.stateDir, MEMORY_BACKUPS_DIR));
   const curSym = memoryRead(hSym.options);
-  const failSym = memoryWrite(hSym.options, { expectedVersion: (curSym as any).version, op: "add", text: "- Should fail\n" });
+  assert.equal(curSym.kind, "ok");
+  const failSym = memoryWrite(hSym.options, { expectedVersion: curSym.version, op: "add", text: "- Should fail\n" });
   assert.equal(failSym.kind, "error");
   assert.equal(fs.readFileSync(resolve(hSym.cwd, "MEMORY.md"), "utf8"), "- Original intact\n");
 });
@@ -335,10 +330,10 @@ test("/review proposal approval automatically creates a pre-write backup of MEMO
 
   const backups = listMemoryBackups(f.options);
   assert.equal(backups.kind, "ok");
-  assert.equal((backups as any).backups.length, 1);
-  const snap = readMemoryBackup(f.options, (backups as any).backups[0].id);
+  assert.equal(backups.backups.length, 1);
+  const snap = readMemoryBackup(f.options, backups.backups[0]!.id);
   assert.equal(snap.kind, "ok");
-  assert.equal((snap as any).text, "- Keep\n- Expiring promo · until 2026-12-01\n");
+  assert.equal(snap.text, "- Keep\n- Expiring promo · until 2026-12-01\n");
 });
 
 test("P1-1: wide-permission, wrong-owner, or mid-write-widened memory-backups dir fails closed without chmodding", t => {
@@ -349,7 +344,8 @@ test("P1-1: wide-permission, wrong-owner, or mid-write-widened memory-backups di
   fs.mkdirSync(backupDir, { mode: 0o777 });
   fs.chmodSync(backupDir, 0o777);
   const cur = memoryRead(hWide.options);
-  const wWide = memoryWrite(hWide.options, { expectedVersion: (cur as any).version, op: "add", text: "- Nope\n" });
+  assert.equal(cur.kind, "ok");
+  const wWide = memoryWrite(hWide.options, { expectedVersion: cur.version, op: "add", text: "- Nope\n" });
   assert.equal(wWide.kind, "error");
   assert.equal(fs.readFileSync(resolve(hWide.cwd, "MEMORY.md"), "utf8"), "- Intact\n");
   assert.equal(fs.statSync(backupDir).mode & 0o777, 0o777);
@@ -371,7 +367,8 @@ test("P1-1: wide-permission, wrong-owner, or mid-write-widened memory-backups di
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const curOwner = memoryRead(hOwner.options);
-  const wOwner = memoryWrite(hOwner.options, { expectedVersion: (curOwner as any).version, op: "add", text: "- Nope\n" });
+  assert.equal(curOwner.kind, "ok");
+  const wOwner = memoryWrite(hOwner.options, { expectedVersion: curOwner.version, op: "add", text: "- Nope\n" });
   assert.equal(wOwner.kind, "error");
   assert.equal(fs.readFileSync(resolve(hOwner.cwd, "MEMORY.md"), "utf8"), "- Intact owner\n");
   t.mock.restoreAll();
@@ -402,7 +399,8 @@ test("P1-1: wide-permission, wrong-owner, or mid-write-widened memory-backups di
     });
     syncBuiltinESMExports();
     const curRace = memoryRead(hRace.options);
-    const wRace = memoryWrite(hRace.options, { expectedVersion: (curRace as any).version, op: "add", text: "- Nope\n" });
+    assert.equal(curRace.kind, "ok");
+    const wRace = memoryWrite(hRace.options, { expectedVersion: curRace.version, op: "add", text: "- Nope\n" });
     t.mock.restoreAll();
     syncBuiltinESMExports();
     assert.equal(wRace.kind, "error", stage);
@@ -431,7 +429,8 @@ test("P1-2: interrupted backup leaves no enumerated snapshot; dir fsync EIO fail
   });
   syncBuiltinESMExports();
   const r0 = memoryRead(h.options);
-  const crashedWrite = memoryWrite(h.options, { expectedVersion: (r0 as any).version, op: "add", text: "- Next\n" });
+  assert.equal(r0.kind, "ok");
+  const crashedWrite = memoryWrite(h.options, { expectedVersion: r0.version, op: "add", text: "- Next\n" });
   t.mock.restoreAll();
   syncBuiltinESMExports();
   assert.equal(crashedWrite.kind, "error");
@@ -450,7 +449,7 @@ test("P1-2: interrupted backup leaves no enumerated snapshot; dir fsync EIO fail
     origFsync(fd);
   });
   syncBuiltinESMExports();
-  const eioWrite = memoryWrite(h.options, { expectedVersion: (r0 as any).version, op: "add", text: "- EIO blocked\n" });
+  const eioWrite = memoryWrite(h.options, { expectedVersion: r0.version, op: "add", text: "- EIO blocked\n" });
   t.mock.restoreAll();
   syncBuiltinESMExports();
   assert.equal(eioWrite.kind, "error");
@@ -468,11 +467,11 @@ test("P1-2: interrupted backup leaves no enumerated snapshot; dir fsync EIO fail
     origFsync(fd);
   });
   syncBuiltinESMExports();
-  const wOk = memoryWrite(h.options, { expectedVersion: (r0 as any).version, op: "add", text: "- Updated\n" });
+  const wOk = memoryWrite(h.options, { expectedVersion: r0.version, op: "add", text: "- Updated\n" });
   t.mock.restoreAll();
   syncBuiltinESMExports();
   assert.equal(wOk.kind, "ok");
-  const backupId = (wOk as any).backupId as string;
+  const backupId = wOk.backupId; assert.ok(backupId);
   const backupPath = resolve(backupDir, backupId);
 
   // Dir fsync EIO AND dir chmod-0777 during pre-restore backup also fail closed on memoryRestore.
@@ -482,9 +481,10 @@ test("P1-2: interrupted backup leaves no enumerated snapshot; dir fsync EIO fail
     const resDir = resolve(hRes.stateDir, MEMORY_BACKUPS_DIR);
     fs.writeFileSync(resMem, "- Current v2\n");
     const rInit = memoryRead(hRes.options);
-    const wInit = memoryWrite(hRes.options, { expectedVersion: (rInit as any).version, op: "patch", oldText: "v2", text: "v3" });
+    assert.equal(rInit.kind, "ok");
+    const wInit = memoryWrite(hRes.options, { expectedVersion: rInit.version, op: "patch", oldText: "v2", text: "v3" });
     assert.equal(wInit.kind, "ok");
-    const snapId = (wInit as any).backupId as string;
+    const snapId = wInit.backupId; assert.ok(snapId);
     const resFds = new Map<number, string>();
     t.mock.method(fs, "openSync", ((p: fs.PathLike, flags: any, modeArg?: any) => {
       const fd = origOpen(p, flags, modeArg);
@@ -512,20 +512,22 @@ test("P1-2: interrupted backup leaves no enumerated snapshot; dir fsync EIO fail
   fs.writeFileSync(backupPath, "- Tampered content\n");
   const tamperedRead = readMemoryBackup(h.options, backupId);
   assert.equal(tamperedRead.kind, "error");
-  assert.equal((tamperedRead as any).error, "corrupt_backup");
+  assert.equal(tamperedRead.error, "corrupt_backup");
   const tamperedRestore = memoryRestore(h.options, backupId, true);
   assert.equal(tamperedRestore.kind, "error");
-  assert.equal((tamperedRestore as any).error, "corrupt_backup");
+  assert.equal(tamperedRestore.error, "corrupt_backup");
 
   // Truncated 0-byte snapshot -> excluded from list AND rejected on read/restore.
   fs.writeFileSync(backupPath, "");
-  assert.equal((listMemoryBackups(h.options) as any).backups.some((b: any) => b.id === backupId), false);
+  const remaining = listMemoryBackups(h.options);
+  assert.equal(remaining.kind, "ok");
+  assert.equal(remaining.backups.some(b => b.id === backupId), false);
   const emptyRead = readMemoryBackup(h.options, backupId);
   assert.equal(emptyRead.kind, "error");
-  assert.equal((emptyRead as any).error, "corrupt_backup");
+  assert.equal(emptyRead.error, "corrupt_backup");
   const emptyRestore = memoryRestore(h.options, backupId, true);
   assert.equal(emptyRestore.kind, "error");
-  assert.equal((emptyRestore as any).error, "corrupt_backup");
+  assert.equal(emptyRestore.error, "corrupt_backup");
   assert.equal(fs.readFileSync(resolve(h.cwd, "MEMORY.md"), "utf8"), "- Original content\n- Updated\n");
 });
 
@@ -553,12 +555,13 @@ test("P1-3: target locked or modified during backup fsync aborts before rename a
   });
   syncBuiltinESMExports();
   const r0 = memoryRead(hLock.options, "alpha");
-  const resLock = memoryWrite(hLock.options, { topic: "alpha", expectedVersion: (r0 as any).version, op: "add", text: "- v2\n" });
+  assert.equal(r0.kind, "ok");
+  const resLock = memoryWrite(hLock.options, { topic: "alpha", expectedVersion: r0.version, op: "add", text: "- v2\n" });
   t.mock.restoreAll();
   syncBuiltinESMExports();
   assert.equal(resLock.kind, "error");
-  assert.equal((resLock as any).error, "locked");
-  assert.equal((resLock as any).stopRetry, true);
+  assert.equal(resLock.error, "locked");
+  assert.equal(resLock.stopRetry, true);
   assert.equal(fs.readFileSync(topicPath, "utf8"), "# Alpha\n- v1\n");
   assert.equal(fs.statSync(topicPath).mode & 0o777, 0o400);
 
@@ -580,11 +583,12 @@ test("P1-3: target locked or modified during backup fsync aborts before rename a
   });
   syncBuiltinESMExports();
   const rEdit = memoryRead(hEdit.options);
-  const resEdit = memoryWrite(hEdit.options, { expectedVersion: (rEdit as any).version, op: "add", text: "- v2\n" });
+  assert.equal(rEdit.kind, "ok");
+  const resEdit = memoryWrite(hEdit.options, { expectedVersion: rEdit.version, op: "add", text: "- v2\n" });
   t.mock.restoreAll();
   syncBuiltinESMExports();
   assert.equal(resEdit.kind, "error");
-  assert.equal((resEdit as any).error, "conflict");
+  assert.equal(resEdit.error, "conflict");
   assert.equal(fs.readFileSync(memPath, "utf8"), "- External edit during backup\n");
 });
 
@@ -617,11 +621,11 @@ test("P1-4: malformed, unclosed, oversized, empty-locked, or conflicting frontma
   fs.writeFileSync(topicPath, cases[0]!);
   const r = memoryRead(h.options, "guarded");
   assert.equal(r.kind, "ok");
-  assert.equal((r as any).locked, true);
-  const w = memoryWrite(h.options, { topic: "guarded", expectedVersion: (r as any).version, op: "add", text: "- overwrite\n" });
+  assert.equal(r.locked, true);
+  const w = memoryWrite(h.options, { topic: "guarded", expectedVersion: r.version, op: "add", text: "- overwrite\n" });
   assert.equal(w.kind, "error");
-  assert.equal((w as any).error, "locked");
-  assert.equal((w as any).stopRetry, true);
+  assert.equal(w.error, "locked");
+  assert.equal(w.stopRetry, true);
 });
 
 test("P2-5 & P2-6: >32 topics do not block explicit auto-load or spam skipped; absent memory/ adds 0 bytes; restore preview checks safety/budget", t => {

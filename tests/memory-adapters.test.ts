@@ -4,7 +4,8 @@ import fs from "node:fs";
 import { resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { temp } from "./helpers.js";
-import { McpSession, type McpOptions, MEMORY_WRITE_TOOL } from "../src/mcp/server.js";
+import { MEMORY_WRITE_TOOL } from "../src/mcp/server.js";
+import { mcpSession as session, wire } from "./mcp-helpers.js";
 import { memoryRead } from "../src/bridge/memory/store.js";
 import { runCli } from "../src/cli.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
@@ -21,13 +22,7 @@ function fixture(t: TestContext) {
   const env = { DEFAULT_CWD: cwd, ALLOWED_CWD_ROOTS: root, STATE_FILE: stateFile, HISTORY_ARCHIVE_ENABLED: "false" };
   return { root, cwd, stateFile, options, env, path: resolve(cwd, "MEMORY.md") };
 }
-const wire = (method: string, params: object = {}, id?: number) => JSON.stringify({ jsonrpc: "2.0", method, params, ...(id === undefined ? {} : { id }) });
-function session(options: McpOptions) {
-  const s = new McpSession(options); let id = 0;
-  const rpc = (method: string, params: object = {}) => s.handle(wire(method, params, ++id)) as any;
-  rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }); s.handle(wire("notifications/initialized"));
-  return { rpc, call: (name: string, args?: unknown) => JSON.parse(rpc("tools/call", { name, ...(args === undefined ? {} : { arguments: args }) }).result.content[0].text) };
-}
+
 test("MCP write annotations and no arbitrary paths; session-local 3-failure latch, success resets, reads do not reset", t => {
   const h = fixture(t), a = session(h.options), b = session(h.options);
   assert.deepEqual(MEMORY_WRITE_TOOL.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
@@ -44,7 +39,7 @@ test("MCP write annotations and no arbitrary paths; session-local 3-failure latc
 });
 for (const mcpEnabled of [false, true]) for (const historyArchiveEnabled of [false, true]) test(`switch matrix mcp=${mcpEnabled} history=${historyArchiveEnabled} through mounted entry`, t => {
   const h = fixture(t), options = { ...h.options, mcpEnabled, historyArchiveEnabled }, s = session(options);
-  const names = s.rpc("tools/list").result.tools.map((tool: any) => tool.name);
+  const names = s.tools().map(tool => tool.name);
   assert.deepEqual(names, mcpEnabled ? [...(historyArchiveEnabled ? ["session_search"] : []), "memory_read", "memory_write"] : []);
   const mount = buildBrainMcp({ ...options, allowedCwdRoots: options.allowedRoots }); assert.equal(!!mount, mcpEnabled);
   if (mount) assert.equal(mount.env.find(e => e.name === "HISTORY_ARCHIVE_ENABLED")!.value, String(historyArchiveEnabled));
@@ -55,7 +50,7 @@ for (const mcpEnabled of [false, true]) for (const historyArchiveEnabled of [fal
     env: { ...h.env, WANDA_MCP_ENABLED: String(mcpEnabled), HISTORY_ARCHIVE_ENABLED: String(historyArchiveEnabled) }, cwd: h.root,
     input: frames.join("\n") + "\n", encoding: "utf8", timeout: 10_000,
   }).trim().split("\n").map(line => JSON.parse(line));
-  assert.deepEqual(output[1].result.tools.map((x: any) => x.name), names);
+  assert.deepEqual(output[1].result.tools.map((x: { name: string }) => x.name), names);
   assert.equal(JSON.parse(output[2].result.content[0].text).kind, mcpEnabled ? "ok" : "error");
   assert.equal(JSON.parse(output[3].result.content[0].text).kind, mcpEnabled ? "ok" : "error");
   assert.equal(JSON.parse(output[4].result.content[0].text).kind === "error", !mcpEnabled || !historyArchiveEnabled);
@@ -69,7 +64,8 @@ test("CLI --env-file/--json shares read/write contract, batch, conflict and clos
   }); return { code, out: out.join("\n"), err: err.join("\n") }; };
   let r = await run(["read", "--json", "--env-file", file]); assert.equal(r.code, 0); assert.equal(JSON.parse(r.out).version, "missing");
   r = await run(["write", JSON.stringify({ expectedVersion: "missing", op: "batch", operations: [{ op: "add", text: "fact\r\n" }, { op: "patch", oldText: "fact", text: "updated" }] }), "--json", "--env-file", file]);
-  assert.equal(r.code, 0); assert.equal(JSON.parse(r.out).version, (memoryRead(h.options) as any).version); assert.equal(fs.readFileSync(h.path, "utf8"), "updated\r\n");
+  const stored = memoryRead(h.options); assert.equal(stored.kind, "ok");
+  assert.equal(r.code, 0); assert.equal(JSON.parse(r.out).version, stored.version); assert.equal(fs.readFileSync(h.path, "utf8"), "updated\r\n");
   r = await run(["write", '{"op":"add","text":"x","expectedVersion":"missing"}', "--json", "--env-file", file]); assert.equal(r.code, 1); assert.equal(JSON.parse(r.out).error, "conflict");
   r = await run(["read", "--env-file", file]); assert.match(r.out, /version: [a-f0-9]{64}/); assert.match(r.out, /updated/);
   r = await run(["write", "PRIVATE_SENTINEL", "--env-file", file]); assert.equal(r.code, 1); assert.doesNotMatch(r.err, /PRIVATE_SENTINEL/);

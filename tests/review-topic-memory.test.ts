@@ -116,10 +116,10 @@ test("zero-model expiry scan isolates identical lines across core and multiple t
   assert.equal(fs.readFileSync(betaPath, "utf8"), "---\r\nsummary: Beta\r\n---\r\n- Shared keep\r\n");
   const backups = listMemoryBackups(f.options, "beta");
   assert.equal(backups.kind, "ok");
-  assert.equal((backups as any).backups.length, 1);
-  const snap = readMemoryBackup(f.options, (backups as any).backups[0].id);
+  assert.equal(backups.backups.length, 1);
+  const snap = readMemoryBackup(f.options, backups.backups[0]!.id);
   assert.equal(snap.kind, "ok");
-  assert.match((snap as any).text, /Shared expired/);
+  assert.match(snap.text, /Shared expired/);
 
   // Core proposal is unaffected by alpha rejection and beta approval.
   ok(s2.approve(coreProp.proposalId, coreProp.digest));
