@@ -238,14 +238,14 @@ async function executeCli(argv: string[], ctx: CliContext): Promise<number> {
       catch (error) { ctx.stderr(`[FAIL] ${error instanceof ProfileError ? error.message : "Initialization failed (details suppressed)."}`); return 1; }
     case "update": return (await import("./commands/cli/update.js")).runUpdate(args, ctx);
     case "paseo": return (await import("./commands/cli/paseo.js")).runPaseoCli(args, ctx, help);
-    case "brain-context": return (await import("./commands/cli/brain-context.js")).runBrainContextCommand(args, ctx, help);
-    case "history": return (await import("./commands/cli/history.js")).runHistoryCommand(args, ctx, help);
-    case "memory": return (await import("./commands/cli/memory.js")).runMemoryCommand(args, ctx, help);
-    case "review": return (await import("./commands/cli/review.js")).runReviewCommand(args, ctx, help);
-    case "skills": return (await import("./commands/cli/skills.js")).runSkillsCommand(args, ctx, help);
-    case "mcp": return (await import("./commands/cli/mcp.js")).runMcpCommand(args, ctx);
+    case "brain-context": return (await import("./commands/cli/brain.js")).runBrainContextCommand(args, ctx, help);
+    case "history": return (await import("./commands/cli/brain.js")).runHistoryCommand(args, ctx, help);
+    case "memory": return (await import("./commands/cli/brain.js")).runMemoryCommand(args, ctx, help);
+    case "review": return (await import("./commands/cli/brain.js")).runReviewCommand(args, ctx, help);
+    case "skills": return (await import("./commands/cli/brain.js")).runSkillsCommand(args, ctx, help);
+    case "mcp": return (await import("./commands/cli/run.js")).runMcpCommand(args, ctx);
     case "run": return (await import("./commands/cli/run.js")).runForegroundCommand(args, ctx);
-    case "acp-proxy": return (await import("./commands/cli/acp-proxy.js")).runAcpProxyCommand(args, ctx);
+    case "acp-proxy": return (await import("./commands/cli/run.js")).runAcpProxyCommand(args, ctx);
   }
   ctx.stderr(`[FAIL] Unknown command: ${rawCommand}. Run "wanda help" for usage.`);
   return 1;

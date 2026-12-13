@@ -1,3 +1,4 @@
+import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
 import { readFdBounded } from "../file-safety.js";
 import type { Locale } from "../../i18n.js";
 import { details, summary } from "./format.js";
@@ -33,32 +34,17 @@ export type ParsedSkillsArgs =
 export function parseSkillsArgs(args: string[]): ParsedSkillsArgs {
   const action = args[0];
   if (!action || !["audit", "propose", "proposals", "show", "approve", "reject", "history", "rollback"].includes(action)) throw new Error("usage");
-  let json = false, stdin = false, envFile: string | undefined, limit: number | undefined;
-  let staleDays: number | undefined, unusedGraceDays: number | undefined, quietIfClean = false;
-  const positional: string[] = [];
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--json" && !json) json = true;
-    else if (arg === "--quiet-if-clean" && action === "audit" && !quietIfClean) quietIfClean = true;
-    else if ((arg === "--stale-days" || arg === "--unused-days") && action === "audit") {
-      if ((arg === "--stale-days" ? staleDays : unusedGraceDays) !== undefined) throw new Error("usage");
-      const raw = args[++i];
-      if (!raw || !/^(0|[1-9]\d*)$/.test(raw) || Number(raw) > 3650) throw new Error("usage");
-      if (arg === "--stale-days") staleDays = Number(raw); else unusedGraceDays = Number(raw);
-    }
-    else if (arg === "--stdin" && action === "propose" && !stdin) stdin = true;
-    else if (arg === "--limit" && action === "history" && limit === undefined) {
-      const raw = args[++i];
-      if (!raw || !/^[1-9]\d*$/.test(raw)) throw new Error("usage");
-      const n = Number(raw);
-      if (!Number.isSafeInteger(n) || n < 1 || n > 50) throw new Error("usage");
-      limit = n;
-    } else if (arg === "--env-file" && envFile === undefined) {
-      envFile = args[++i];
-      if (!envFile || envFile.startsWith("--")) throw new Error("usage");
-    } else if (!arg.startsWith("--")) positional.push(arg);
-    else throw new Error("usage");
+  const { values: v, positionals: positional } = argumentsFor(args.slice(1), { ...brainFlags, stdin: flag,
+    "quiet-if-clean": flag, "stale-days": value, "unused-days": value, limit: value }, true);
+  const json = !!v.json, stdin = !!v.stdin, envFile = v["env-file"], quietIfClean = !!v["quiet-if-clean"];
+  function number(raw: string | undefined, max: number) {
+    if (raw === undefined) return;
+    if (!/^(0|[1-9]\d*)$/.test(raw) || Number(raw) > max) throw new Error("usage");
+    return Number(raw);
   }
+  const limit = number(v.limit, 50), staleDays = number(v["stale-days"], 3650), unusedGraceDays = number(v["unused-days"], 3650);
+  if (limit === 0 || v.limit && action !== "history" || stdin && action !== "propose" ||
+      (quietIfClean || v["stale-days"] || v["unused-days"]) && action !== "audit") throw new Error("usage");
   if (action === "audit") {
     if (positional.length) throw new Error("usage");
     return { action, staleDays, unusedGraceDays, quietIfClean, json, envFile };

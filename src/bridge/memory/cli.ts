@@ -1,3 +1,4 @@
+import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
 import type { BackupEntry } from "./backups.js";
 import type { MemoryFailure, MemoryReadResult, MemoryRestoreResult, MemoryWriteResult } from "./store.js";
 import type { TopicMemorySummary } from "./topics.js";
@@ -25,19 +26,10 @@ export function parseMemoryArgs(args: string[]): ParsedMemoryArgs {
   if (action !== "read" && action !== "write" && action !== "topics" && action !== "backups" && action !== "restore") {
     throw new Error("usage");
   }
-  let json = false, yes = false, envFile: string | undefined, topic: string | undefined, positional: string | undefined;
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--json" && !json) json = true;
-    else if (arg === "--yes" && action === "restore" && !yes) yes = true;
-    else if (arg === "--env-file" && envFile === undefined) {
-      envFile = args[++i]; if (!envFile || envFile.startsWith("--")) throw new Error("usage");
-    } else if (arg === "--topic" && (action === "read" || action === "write" || action === "backups") && topic === undefined) {
-      topic = args[++i]; if (!topic || topic.startsWith("--")) throw new Error("usage");
-    } else if ((action === "write" || action === "restore") && positional === undefined && !arg.startsWith("--")) {
-      positional = arg;
-    } else throw new Error("usage");
-  }
+  const { values: v, positionals } = argumentsFor(args.slice(1), { ...brainFlags, yes: flag, topic: value }, true);
+  const { topic, "env-file": envFile } = v, json = !!v.json, yes = !!v.yes, positional = positionals[0];
+  if (yes && action !== "restore" || topic && (action === "restore" || action === "topics") ||
+      positionals.length > (action === "write" || action === "restore" ? 1 : 0)) throw new Error("usage");
   if (action === "read") return { action, ...(topic !== undefined ? { topic } : {}), json, envFile };
   if (action === "topics") return { action, json, envFile };
   if (action === "backups") return { action, ...(topic !== undefined ? { topic } : {}), json, envFile };

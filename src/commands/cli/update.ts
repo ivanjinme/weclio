@@ -1,3 +1,4 @@
+import { argumentsFor, flag, value } from "../../core/args.js";
 import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -7,21 +8,12 @@ import { type CliContext } from "./context.js";
 import { profilesFor, profileService } from "./service.js";
 
 export async function runUpdate(args: string[], ctx: CliContext): Promise<number> {
-  const passThrough: string[] = [];
-  let noRestart = false;
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!;
-    if (arg === "--no-restart") { noRestart = true; continue; }
-    if (arg === "--from-source") { passThrough.push(arg); continue; }
-    if (arg === "--version" || arg === "--local") {
-      const value = args[++i];
-      if (!value || value.startsWith("--")) { ctx.stderr(`[FAIL] Missing value for ${arg}.`); return 1; }
-      passThrough.push(arg, value);
-      continue;
-    }
-    ctx.stderr(`[FAIL] Unknown option for update: ${arg}`);
-    return 1;
-  }
+  let parsed;
+  try { parsed = argumentsFor(args, { "no-restart": flag, "from-source": flag, version: value, local: value }); }
+  catch { ctx.stderr("[FAIL] Usage: wanda update [--no-restart] [--from-source] [--version <version>] [--local <path>]"); return 1; }
+  const noRestart = parsed.values["no-restart"];
+  const passThrough = parsed.tokens.flatMap(token => token.kind === "option" && token.name !== "no-restart"
+    ? ["--" + token.name, ...(token.value ? [token.value] : [])] : []);
   const installer = resolve(ctx.appRoot, "install.sh");
   if (!fs.existsSync(installer)) {
     ctx.stderr("[FAIL] install.sh not found in app directory. Re-run the remote installer instead.");

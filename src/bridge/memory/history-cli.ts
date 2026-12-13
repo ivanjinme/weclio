@@ -1,3 +1,4 @@
+import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
 import { z } from "zod";
 import type { HistoryEntry } from "./history-db.js";
 import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
@@ -31,55 +32,31 @@ export function parseHistoryAppendPayload(raw: string): ParsedHistoryAppendInput
 }
 
 export function parseHistoryAppendArgs(args: string[]): { json: boolean; envFile?: string } {
-  let json = false, envFile: string | undefined;
-  const seen = new Set<string>();
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!;
-    if (seen.has(arg)) throw new Error("invalid_arguments");
-    seen.add(arg);
-    if (arg === "--json") { json = true; continue; }
-    if (arg === "--stdin") continue;
-    if (arg === "--env-file") {
-      const value = args[++i];
-      if (!value || value.startsWith("--")) throw new Error("invalid_arguments");
-      envFile = value;
-      continue;
-    }
-    throw new Error("invalid_arguments");
-  }
-  return { json, envFile };
+  const { values: v } = argumentsFor(args.slice(1), { ...brainFlags, stdin: flag });
+  return { json: !!v.json, envFile: v["env-file"] };
 }
 
 export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: boolean; envFile?: string } {
   const [mode, ...rest] = args;
   if (!["search", "scroll", "sessions"].includes(mode ?? "")) throw new Error("invalid_arguments");
-  const input: HistoryQuery = {}, positional: string[] = [], seen = new Set<string>();
-  let json = false, envFile: string | undefined;
-  const keys = { "--chat-key": "chatKey", "--query": "query", "--session-id": "sessionId", "--anchor": "anchor", "--window": "window",
-    "--limit": "limit", "--after": "after", "--before": "before", "--exclude-session-id": "excludeSessionId" } as const;
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i]!;
-    if (arg === "--") { positional.push(...rest.slice(i + 1)); break; }
-    if (!arg.startsWith("--")) { positional.push(arg); continue; }
-    if (seen.has(arg)) throw new Error("invalid_arguments"); seen.add(arg);
-    if (arg === "--json") { json = true; continue; }
-    if (mode === "search" && arg === "--context") { input.context = true; continue; }
-    if (arg === "--include-internal") { input.includeInternal = true; continue; }
-    if (arg === "--include-current") { input.excludeSessionId = null; continue; }
-    if (arg === "--sort") {
-      const sort = rest[++i];
-      if (sort !== "recent" && sort !== "relevance") throw new Error("invalid_arguments");
-      input.sort = sort; continue;
-    }
-    if (arg !== "--env-file" && !Object.hasOwn(keys, arg)) throw new Error("invalid_arguments");
-    const value = rest[++i]; if (!value || value.startsWith("--")) throw new Error("invalid_arguments");
-    if (arg === "--env-file") { envFile = value; continue; }
-    const key = keys[arg as keyof typeof keys];
-    if (key === "window" || key === "limit") {
-      if (!/^\d+$/.test(value)) throw new Error("invalid_arguments"); input[key] = Number(value);
-    } else input[key] = value;
+  const { values: v, positionals: positional } = argumentsFor(rest, { ...brainFlags, "chat-key": value, query: value,
+    "session-id": value, anchor: value, window: value, limit: value, after: value, before: value, sort: value,
+    "exclude-session-id": value, "include-current": flag, "include-internal": flag, context: flag }, true);
+  if (v.sort && v.sort !== "recent" && v.sort !== "relevance" || v.context && mode !== "search" ||
+      v["include-current"] && v["exclude-session-id"]) throw new Error("invalid_arguments");
+  const json = !!v.json, envFile = v["env-file"];
+  const input: HistoryQuery = {};
+  if (v.context) input.context = true;
+  if (v["include-internal"]) input.includeInternal = true;
+  if (v["include-current"]) input.excludeSessionId = null;
+  if (v.sort === "recent" || v.sort === "relevance") input.sort = v.sort;
+  for (const key of ["window", "limit"] as const) if (v[key]) {
+    if (!/^\d+$/.test(v[key])) throw new Error("invalid_arguments");
+    input[key] = Number(v[key]);
   }
-  if (seen.has("--include-current") && seen.has("--exclude-session-id")) throw new Error("invalid_arguments");
+  const fields = { "chat-key": "chatKey", query: "query", "session-id": "sessionId", anchor: "anchor",
+    after: "after", before: "before", "exclude-session-id": "excludeSessionId" } as const;
+  for (const key of Object.keys(fields) as (keyof typeof fields)[]) if (v[key]) input[fields[key]] = v[key];
   if (mode === "search") {
     if (input.query && positional.length) throw new Error("invalid_arguments");
     input.query ??= positional.join(" ");

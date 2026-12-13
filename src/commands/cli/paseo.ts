@@ -1,4 +1,4 @@
-import { parseArgs } from "node:util";
+import { argumentsFor, flag, value as str } from "../../core/args.js";
 import { BPA_PLUGIN_ID, BRAIN_PLUGIN_ID, runPaseoCommand, type ParsedPaseoArgs, type PaseoCommandResult } from "../paseo-sync.js";
 import { ProfileError } from "../../profiles.js";
 import { resolveWandaHome } from "../../env-file.js";
@@ -23,13 +23,11 @@ Options:
 
 export function parsePaseoArgs([action, ...args]: string[]): ParsedPaseoArgs {
   if (action !== "sync" && action !== "unlink" && action !== "status") throw new Error("usage");
-  const flag = { type: "boolean" } as const, str = { type: "string" } as const;
-  const { values: v, tokens } = parseArgs({ args, tokens: true, options: {
+  const { values: v } = argumentsFor(args, {
     all: flag, json: flag, "paseo-home": str, "dry-run": flag, reload: flag, "provider-id": str, mode: str, label: str, "install-plugin": flag,
-  } });
+  });
   const mode = v.mode ?? "auto";
-  if (tokens.length !== Object.keys(v).length || Object.values(v).includes("") ||
-      action === "status" && (v["dry-run"] || v.reload || v["provider-id"]) ||
+  if (action === "status" && (v["dry-run"] || v.reload || v["provider-id"]) ||
       action !== "sync" && (v.mode || v.label || v["install-plugin"]) ||
       v.all && (v.label || v["provider-id"]) || !["auto","acp","plugin"].includes(mode)) throw new Error("usage");
   return { action, mode: mode as ParsedPaseoArgs["mode"], all: !!v.all, json: !!v.json, dryRun: !!v["dry-run"],
