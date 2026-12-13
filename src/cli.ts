@@ -49,7 +49,7 @@ Setup & Runtime:
   review [list|run|show <id>|approve <id>|reject <id>|reject-all]
                                Manual incremental review and pending proposals (--json, --env-file)
   skills propose|proposals|show|approve|reject|history|rollback|audit [options]
-                               Skill proposals, approval, history, rollback and read-only audit (--stdin, --all, --limit, --json, --env-file)
+                               Skill proposals, approval, history, rollback and read-only audit (--stdin, --limit, --json, --env-file)
   mcp                          Brain stdio MCP; explicit brain environment only (no .env)
   update [--version <tag>] [--from-source] [--local <dir>] [--no-restart]
                                Update shared app; restart previously running profiles (rejects -p/--profile)

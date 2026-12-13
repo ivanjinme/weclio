@@ -347,7 +347,7 @@ for (const selector of ["short", "equals", "environment"]) test(`profile option 
   const h = fixture(t), p = h.configure("writing");
   const prefix = selector === "short" ? ["-p", "writing"] : selector === "equals" ? ["--profile=writing"] : [];
   const env = selector === "environment" ? { WANDA_PROFILE: "writing" } : {};
-  for (const args of [["skills", "proposals", "--all", "--json"], ["review", "list", "--json"],
+  for (const args of [["skills", "proposals", "--json"], ["review", "list", "--json"],
     ...["--all", "--env-file", "--env-file=literal"].map(term => ["history", "search", "--json", "--", term])]) {
     const result = await h.cli([...prefix, ...args], { env });
     assert.equal(result.code, 0, result.text); assert.doesNotThrow(() => JSON.parse(result.text));
@@ -949,7 +949,7 @@ test("runtime Stark: all Brain commands use the selected physical workspace and 
   ];
   for (const [name, prefix, suffix, extra] of cases) {
     const env = Object.freeze({ ...h.env, ...extra });
-    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals", "--all"], ["review", "list"], ["brain-context"]]) {
+    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals"], ["review", "list"], ["brain-context"]]) {
       const out = await h.cli([...prefix, ...args, "--json", ...suffix], { env });
       assert.equal(out.code, 0, out.text);
       const data = JSON.parse(out.text);
@@ -1055,7 +1055,7 @@ test("unbound/corrupt routing, missing winning selector, unsafe file and target 
     const env = { WANDA_RUNTIME_ROUTE };
     const version = await h.cli(["version"], { env });
     assert.match(version.text, /unbound/); assert.doesNotMatch(version.text, /env:|profile:|private-data/);
-    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals", "--all"], ["review", "list"],
+    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals"], ["review", "list"],
       ["run"], ["acp-proxy", "acp", "--", "--env-file", "literal"], ["service", "start"], ["paseo", "sync"], ["init"]]) {
       const result = await h.cli(args, { env });
       assert.equal(result.code, 1); assert.match(result.text, /-p <name>/); assert.doesNotMatch(result.text, /private-data/);

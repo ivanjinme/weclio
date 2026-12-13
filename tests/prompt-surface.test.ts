@@ -113,7 +113,7 @@ test("built-in skill-manager template stays concise and includes in-place correc
     "Route recurring task-procedure corrections",
     "edit the original sentence in place",
     "Nothing worth saving is a normal, valid outcome",
-    "# Skill Manager v6",
+    "# Skill Manager v7",
     "Summarize the proposal conversationally in plain language",
     "Optional files: at most 8",
     "scripts/ default 0600",
@@ -123,7 +123,7 @@ test("built-in skill-manager template stays concise and includes in-place correc
     "[[skill-proposal: <id>]]",
     "Never directly write/delete skills or supporting files",
     "Never self-approve",
-    "complete digest",
+    "8-character proposalId",
     "next ordinary message",
   ]) assert.ok(BUILTIN_SKILL_MANAGER_MD.includes(phrase), `missing skill-manager phrase: ${phrase}`);
 });

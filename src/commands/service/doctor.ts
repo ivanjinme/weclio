@@ -104,8 +104,10 @@ export async function runDoctor(context: DoctorContext): Promise<void> {
     if (!deps.fs.existsSync(c.defaultCwd)) report("WARN", "DEFAULT_CWD will be created when the bot starts");
     if (deps.fs.existsSync(c.stateFile)) report((deps.fs.statSync(c.stateFile).mode & 0o077) ? "WARN" : "OK", "state.json permissions; recommended chmod 600");
     else report("OK", "state.json not yet created");
-    const ledgerFile = resolve(dirname(c.stateFile), "skill-ledger.json");
-    if (deps.fs.existsSync(ledgerFile)) report((deps.fs.statSync(ledgerFile).mode & 0o077) ? "WARN" : "OK", "skill-ledger.json permissions; recommended chmod 600");
+    for (const name of ["skill-proposals.json", "skill-history.json", "skill-ledger.json"]) {
+      const path = resolve(dirname(c.stateFile), name);
+      if (deps.fs.existsSync(path)) report((deps.fs.statSync(path).mode & 0o077) ? "WARN" : "OK", name + " permissions; recommended chmod 600");
+    }
     const usingNativeFs = deps.fs.existsSync === fs.existsSync && deps.fs.lstatSync === fs.lstatSync &&
       deps.fs.openSync === fs.openSync && deps.fs.realpathSync === fs.realpathSync &&
       deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync &&
