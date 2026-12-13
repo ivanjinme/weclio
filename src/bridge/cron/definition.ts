@@ -38,7 +38,7 @@ export interface CronOptions {
 }
 type Parsed = z.infer<typeof jobSchema>;
 export type CronJob = Parsed & { chatId: number; name: string; prompt: string; cwd: string; mode: NonNullable<Parsed["mode"]> };
-export const jobHash = (job: CronJob) => hash(canonicalReview(job));
+export const jobHash = (job: CronJob, agentBackend: AgentBackendKind) => hash(canonicalReview({ agentBackend, job }));
 
 export function schedules(options: CronOptions) {
   const { defaultCwd, allowedRoots, stateFile, allowedIds } = options;

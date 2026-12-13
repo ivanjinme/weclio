@@ -1,5 +1,4 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { jobHash } from "../bridge/cron/definition.js";
 import type { CronScheduler, CronDelivery } from "../bridge/cron/scheduler.js";
 import { redactDiagnostics } from "../core/diagnostics.js";
 import { encodeChatKey, isThreadNotFoundError } from "./topics.js";
@@ -101,7 +100,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         if (job.preflight) lines.push(host.ct(ctx, "cronPreflightApprovalHint"));
       }
       const draft = cards.draft(key);
-      const token = job && (!job.approved || !job.enabled) ? draft.add({ id: job.id, expected: jobHash(job.definition) }) : undefined;
+      const token = job && (!job.approved || !job.enabled) ? draft.add({ id: job.id, expected: job.approvalKey }) : undefined;
       const keyboard = token ? new InlineKeyboard().text(host.ct(ctx, "cronApproveButton"), "ca:" + token) : undefined;
       const flight = new AbortController(); flights.set(flight, key);
       try {

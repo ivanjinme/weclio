@@ -274,3 +274,20 @@ test("Cron without overrides inherits the destination topic's model and effort w
   h.finish(); assert.equal((await run).status, "ok");
   assert.equal(h.store.get("1:8")?.activeSessionId, undefined);
 });
+
+for (const backend of ["claude", "codex"] as const) for (const mode of [undefined, "full"])
+  test("cron consent binds backend: agy -> " + backend + " / " + (mode ?? "implicit"), async t => {
+    const h = scheduling(t); h.put([{ ...basic, mode }]); h.approveAll();
+    const key = h.scheduler.listJobs().jobs[0]!.approvalKey;
+    h.scheduler.setModel({ model: "other" });
+    assert.equal(h.scheduler.listJobs().jobs[0]!.approved, true);
+    const next = new CronScheduler({ ...h.config, agentBackend: backend }, h.manager, async (_, r) => r.status);
+    t.after(() => next.stop());
+    assert.equal(next.listJobs().jobs[0]!.approved, false);
+    assert.equal(next.setEnabled("daily", true, key), false);
+    next.tick(); await new Promise(r => setImmediate(r)); assert.equal(h.starts.length, 0);
+    next.triggerJob("daily"); await until(() => h.starts.length === 1);
+    assert.equal(h.starts[0]!.approvedFull, false);
+    assert.equal(next.setEnabled("daily", true), true);
+    assert.equal(next.listJobs().jobs[0]!.approved, true);
+  });
