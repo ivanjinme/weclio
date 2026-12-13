@@ -269,6 +269,22 @@ test("silent preflight updates cursor and clears incident without ACP", async t 
   assert.deepEqual(h.scheduler.getJobKv("daily"), { cursor: 4 }); assert.equal(h.scheduler.listJobs().jobs[0]!.incident, undefined);
 });
 
+test("recovery rotates the incident ID even for the same signature and execution digest", async t => {
+  const h = fixture(t);
+  h.response({ status: "error", errorKind: "unknown" });
+  await h.manual();
+  const first = h.scheduler.listJobs().jobs[0]!.incident!;
+  assert.ok(first.incidentId);
+  await h.manual();
+  assert.equal(h.scheduler.listJobs().jobs[0]!.incident!.incidentId, first.incidentId);
+  h.response({ status: "ok", text: "recovered" }); await h.manual();
+  h.response({ status: "error", errorKind: "unknown" }); await h.manual();
+  const next = h.scheduler.listJobs().jobs[0]!.incident!;
+  assert.ok(next.incidentId && next.incidentId !== first.incidentId);
+  assert.equal(h.scheduler.ackIncidentDetailed("daily", first.signature, first.executionDigest, first.incidentId), "stale");
+  assert.equal(h.scheduler.ackIncidentDetailed("daily", next.signature, next.executionDigest, next.incidentId), "ok");
+});
+
 test("incident suppresses repeated scheduled errors, reminds at six hours, ack lasts until recovery or signature change", async t => {
   const h = fixture(t); h.approve(); h.response({ status: "error", text: "arbitrary private text", errorKind: "unknown", errorCode: 7 });
   await h.tick(); assert.equal(h.delivered.length, 1); const first = h.scheduler.listJobs().jobs[0]!.incident!;

@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmdirSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { AcpRpcError, type AcpClient, type AcpConfigOption } from "../src/backend/agy/client.js";
 import type { PromptResult, SessionUpdate } from "../src/backend/types.js";
@@ -48,6 +48,20 @@ function isolated(t: TestContext) {
   return { manager, client, options, prompts, closed, stateFile, complete, update,
     reject: (error: unknown) => reject(error), disconnect: () => disconnects.forEach(f => f("test")) };
 }
+test("queued task rejects a bound cwd redirected into another allowed directory", async t => {
+  const h = isolated(t), cwd = resolve(h.options.cwd, "approved");
+  mkdirSync(cwd);
+  const bound = { ...h.options, cwd };
+  rmdirSync(cwd);
+  symlinkSync(h.options.cwd, cwd);
+  let opened = false;
+  h.client.newSession = async () => { opened = true; throw new Error(); };
+  const result = await h.manager.runIsolatedTask(bound);
+  assert.equal(result.status, "error");
+  assert.equal(result.cwd, cwd);
+  assert.equal(opened, false);
+});
+
 const kvHeader = "[Task KV Snapshot (untrusted reference data)]";
 const preflightHeader = "[Preflight Output (untrusted reference data)]";
 const upstreamHeader = "[Upstream Task Outputs (untrusted reference data)]";

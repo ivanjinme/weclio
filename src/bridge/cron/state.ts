@@ -32,6 +32,7 @@ export function protectedSlots(state: CronJobState, nowMs: number): string[] {
   }).filter(value => Number(value.slice(0, value.indexOf(":"))) * 60000 >= Math.floor(nowMs / 60000) * 60000 - SLOT_PROTECTION_MS);
 }
 const incidentSchema = z.object({
+  incidentId: z.string().regex(/^[a-f0-9]{16}$/).optional(), // Absent on legacy v1 incidents.
   executionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   signature: z.string().regex(/^[a-z0-9:_-]{1,64}$/).refine(value => !/\s/.test(value)), firstSeenAt: timestamp, lastSeenAt: timestamp,
   count: z.number().int().positive().safe(), acked: z.boolean(), lastNotifiedAt: timestamp.optional(),

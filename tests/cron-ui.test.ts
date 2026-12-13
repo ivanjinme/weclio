@@ -482,6 +482,20 @@ for (const locale of ["en", "zh"] as const) test("failure and timeout incident n
   assert.equal(cronCard(h).token, ""); assert.equal(h.launches(), 0);
 });
 
+for (const source of ["show", "notice"]) test(source + ": old card cannot mute a recurring identical fault", async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en" }); config(h, [job(h)]);
+  const old = incident({ incidentId: "a".repeat(16) }), scheduler = localScheduler(t, h, old);
+  if (source === "show") await h.message("/cron show daily");
+  else await h.ui.deliverScheduledResult(job(h), result(h, { status: "error" }),
+    { source: "scheduled", signal: new AbortController().signal, incident: old });
+  const card = cronCard(h);
+  assert.ok(scheduler["state"].clearIncident("daily"));
+  assert.ok(scheduler["state"].set("daily", { incident: incident({ incidentId: "b".repeat(16) }) }));
+  await h.callback(card.token, card.id);
+  assert.equal(last(h), text("en", "cronIncidentExpired"));
+  assert.equal(scheduler.listJobs().jobs[0]!.incident?.acked, false);
+});
+
 test("ci verifies chat/message/signature, consumes once, and retires all sibling card actions", async t => {
   const h = mockTelegram(t, {}, "normal", { locale: "en", allowedIds: [1, 2] }); config(h, [job(h)]);
   const scheduler = localScheduler(t, h, incident());

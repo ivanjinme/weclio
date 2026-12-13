@@ -168,11 +168,12 @@ export class CronScheduler {
     return this.state.set(found.job.id, { lastKvError: undefined, lastKvErrorAt: undefined }) ? "ok" : "state_invalid";
   }
   ackIncident(id: string): boolean { return this.ackIncidentDetailed(id) === "ok"; }
-  ackIncidentDetailed(id: string, expectedSignature?: string, expectedDigest?: string): "ok" | "missing" | "no_incident" | "stale" | "invalid" | "state_invalid" {
+  ackIncidentDetailed(id: string, expectedSignature?: string, expectedDigest?: string, expectedIncidentId?: string): "ok" | "missing" | "no_incident" | "stale" | "invalid" | "state_invalid" {
     const found = this.getJob(id); if (found.kind !== "ok") return found.kind;
     if (!this.state.isWritable()) return "state_invalid";
     const incident = this.state.get(found.job.id).incident;
     if (!incident) return "no_incident";
+    if (expectedIncidentId !== undefined && expectedIncidentId !== (incident.incidentId ?? "")) return "stale";
     if (expectedSignature !== undefined && expectedSignature !== incident.signature) return "stale";
     if (expectedDigest !== undefined && expectedDigest !== (incident.executionDigest ?? "")) return "stale";
     return this.state.ackIncident(found.job.id) ? "ok" : "state_invalid";
@@ -361,7 +362,7 @@ export class CronScheduler {
       const same = previous?.signature === signature && previous.executionDigest === digest;
       const time = this.now().toISOString();
       const incident: CronIncident = same ? { ...previous, lastSeenAt: time, count: Math.min(Number.MAX_SAFE_INTEGER, previous.count + 1) }
-        : { signature, executionDigest: digest, firstSeenAt: time, lastSeenAt: time, count: 1, acked: false };
+        : { incidentId: randomBytes(8).toString("hex"), signature, executionDigest: digest, firstSeenAt: time, lastSeenAt: time, count: 1, acked: false };
       suppressed = run.source === "scheduled" && !!same && (incident.acked ||
         (!!incident.lastNotifiedAt && this.now().getTime() - Date.parse(incident.lastNotifiedAt) < 6 * 60 * 60_000 && incident.count > 1));
       if (!suppressed) incident.lastNotifiedAt = time;
@@ -389,7 +390,7 @@ export class CronScheduler {
   }
   private validDelivery(record: PendingCronDelivery): boolean {
     if (!this.config.allowedIds.has(record.chatId)) return false;
-    try { validateCwd(record.cwd, this.config.allowedCwdRoots, this.config.stateFile); return true; } catch { return false; }
+    try { return validateCwd(record.cwd, this.config.allowedCwdRoots, this.config.stateFile) === record.cwd; } catch { return false; }
   }
   private async attemptDelivery(job: CronJob, result: IsolatedTaskResult, record: PendingCronDelivery,
     controller: AbortController, source: CronDeliveryContext["source"], sourceChatKey?: string, preFenced = false): Promise<void> {

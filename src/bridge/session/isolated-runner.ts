@@ -330,7 +330,8 @@ export class IsolatedRunner {
     const check = () => { if (aborted || this.host.isStopping()) { if (!aborted) abort("cancelled"); throw new Error("isolated_aborted"); } };
     const work = async () => {
       try {
-        check(); cwd = this.host.cwd(options.cwd);
+        check();
+        if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         await client.ensureConnected(); check();
         if (this.host.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guardedCron ? { approvedFull } : {}),

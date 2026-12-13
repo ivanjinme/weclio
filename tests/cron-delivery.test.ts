@@ -198,6 +198,19 @@ test("silent runs retain older failed results; resend of older run never overwri
   assert.equal(scheduler.listJobs().jobs[0]!.lastDeliveryStatus, "silent");
 });
 
+test("resend rejects a saved cwd redirected to another allowed directory", async t => {
+  const h = fixture(t), cwd = resolve(h.root, "approved");
+  fs.mkdirSync(cwd);
+  assert.ok(h.store().set(h.record({ cwd })));
+  let sends = 0;
+  const scheduler = new CronScheduler(h.config, { runIsolatedTask: async () => h.result },
+    async () => { sends++; return "ok"; }, { now: h.now });
+  t.after(() => scheduler.stop());
+  fs.rmdirSync(cwd); fs.symlinkSync(h.cwd, cwd);
+  assert.equal(scheduler.resendDelivery("daily"), "invalid");
+  assert.equal(sends, 0);
+});
+
 test("resend rechecks authorization and saved cwd, works paused/unapproved, and never grants approval", async t => {
   const h = scheduling(t, uncertain); h.scheduler.triggerJob("daily"); await h.idle();
   h.config.allowedIds.clear(); assert.equal(h.scheduler.resendDelivery("daily"), "invalid"); h.config.allowedIds.add(1);

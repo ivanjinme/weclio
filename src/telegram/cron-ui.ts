@@ -35,7 +35,7 @@ export function cronReferenceBlock(title: string, data: unknown, limit: number):
 
 interface CronDeliveryAction { chatKey: string; messageId: number; jobId: string; runId: string; kind: "resend" | "discard"; expires: number }
 interface CronApproveAction { chatKey: string; messageId: number; jobId: string; digest: string; expires: number }
-interface CronIncidentAction { chatKey: string; messageId: number; jobId: string; signature: string; executionDigest: string; expires: number }
+interface CronIncidentAction { chatKey: string; messageId: number; jobId: string; signature: string; executionDigest: string; incidentId: string; expires: number }
 
 export function createCronUi(host: TelegramUiHost, getScheduler: () => CronScheduler | undefined) {
   const cronApproveActions = new CardActionStore<CronApproveAction>(128, MENU_TTL, 4);
@@ -106,7 +106,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
     try {
       const messageId = await host.sendPlainChunks(chatKey, body, keyboard, signal);
       if (token && incident && !flight.invalidated && !signal.aborted && !host.shutdownSignal.aborted && !host.isTopicDeleted(chatKey))
-        rememberCronIncident(token, { chatKey, messageId, jobId, signature: incident.signature, executionDigest: incident.executionDigest ?? "" });
+        rememberCronIncident(token, { chatKey, messageId, jobId, signature: incident.signature, executionDigest: incident.executionDigest ?? "", incidentId: incident.incidentId ?? "" });
     } finally { cronShows.delete(flight); }
   };
 
@@ -291,7 +291,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         finally { cronShows.delete(flight); }
         const live = !flight.invalidated && !host.shutdownSignal.aborted && !host.isTopicDeleted(host.key(ctx));
         if (incidentToken && job.incident && live)
-          rememberCronIncident(incidentToken, { chatKey: host.key(ctx), messageId, jobId: job.id, signature: job.incident.signature, executionDigest: job.incident.executionDigest ?? "" });
+          rememberCronIncident(incidentToken, { chatKey: host.key(ctx), messageId, jobId: job.id, signature: job.incident.signature, executionDigest: job.incident.executionDigest ?? "", incidentId: job.incident.incidentId ?? "" });
         if (pending && live) {
           for (const action of actions) {
             cronDeliveryActions.remember(action.token, { chatKey: host.key(ctx), messageId, jobId: job.id, runId: pending.runId, kind: action.kind });
@@ -366,7 +366,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       // Forged cross-chat/message callbacks never consume or edit the authentic card.
       cronApproveActions.deleteMessage(chatKey, action.messageId);
       cronDeliveryActions.deleteMessage(chatKey, action.messageId);
-      const result = action.expires <= Date.now() || !scheduler ? "stale" : scheduler.ackIncidentDetailed(action.jobId, action.signature, action.executionDigest);
+      const result = action.expires <= Date.now() || !scheduler ? "stale" : scheduler.ackIncidentDetailed(action.jobId, action.signature, action.executionDigest, action.incidentId);
       const status = host.ct(ctx, cronIncidentReplyKey(result), { id: action.jobId });
       try { await host.editText(chatKey, action.messageId, status, { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { host.deliveryError(error); }
