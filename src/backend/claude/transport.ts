@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
-import { MAX_FRAME_BYTES } from "../framing.js";
+import { MAX_FRAME_BYTES } from "../jsonl.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { JsonlDecoder } from "../jsonl.js";
 import { stopProcessGroup } from "../process-group.js";

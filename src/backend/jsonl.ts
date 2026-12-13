@@ -1,3 +1,4 @@
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 /** LF is the only delimiter. Decode UTF-8 only after a whole byte frame is present. */
 export class JsonlDecoder {
   private buffer = Buffer.alloc(0);
@@ -31,5 +32,15 @@ export class JsonlDecoder {
     if (!frame || typeof frame !== "object" || Array.isArray(frame))
       throw new Error("invalid_frame");
     this.emit(frame as Record<string, unknown>);
+  }
+}
+
+export type PiFrame = Record<string, unknown> & { type: string };
+export class PiJsonlDecoder extends JsonlDecoder {
+  constructor(emit: (frame: PiFrame) => void, limit = MAX_FRAME_BYTES) {
+    super(frame => {
+      if (typeof frame.type !== "string") throw new Error("invalid_frame");
+      emit(frame as PiFrame);
+    }, limit);
   }
 }

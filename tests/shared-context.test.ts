@@ -13,7 +13,7 @@ import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill } from "../src/bri
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { piSharedSkills, piSkillPaths } from "../src/backend/pi/resources.js";
 import { isSensitivePath } from "../src/sensitive-paths.js";
-import { parseProxyArgs } from "../src/backend/agy/proxy.js";
+import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
 
 function writeSkill(root: string, name: string, description: string, extraBody = "Steps:\n1. Run check.\n") {
   const dir = resolve(root, name);

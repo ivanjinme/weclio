@@ -6,7 +6,8 @@ import { AcpRpcError } from "../src/backend/agy/client.js";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
 import { formatPiToolTitle } from "../src/backend/pi/rpc-client.js";
-import { parseSupportedPiVersion, checkPiVersion } from "../src/backend/pi/version.js";
+import { backendCli } from "../src/backend/registry.js";
+const { parse: parseSupportedPiVersion, checkVersion: checkPiVersion } = backendCli.pi;
 import { temp, until } from "./helpers.js";
 import { piSetup } from "./pi-helpers.js";
 

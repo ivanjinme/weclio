@@ -11,7 +11,7 @@ import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./exte
 import { isPermissionPolicy, type PermissionPolicy } from "../permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
 import { redact } from "../../logger.js";
-import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "./jsonl.js";
+import { MAX_FRAME_BYTES, PiJsonlDecoder, type PiFrame } from "../jsonl.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./sessions.js";
 import { BackendRpcError, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
   type CompactResult, type SessionUsageStats, type SteerResult } from "../types.js";

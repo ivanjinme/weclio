@@ -15,7 +15,7 @@ import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron/sch
 import type { IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { AcpProxy } from "../src/backend/agy/proxy.js";
+import { AcpProxy } from "../src/acp-proxy/proxy.js";
 import { createDependencies, runService } from "../src/ops/service.js";
 import { runCli } from "../src/cli.js";
 import { setup, temp, until } from "./helpers.js";

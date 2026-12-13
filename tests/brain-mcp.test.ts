@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { AcpProxy, MAX_FRAME_BYTES } from "../src/backend/agy/proxy.js";
+import { AcpProxy, MAX_FRAME_BYTES } from "../src/acp-proxy/proxy.js";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "../src/backend/brain-mcp.js";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { setup as managerSetup } from "./helpers.js";

@@ -1,39 +1,39 @@
-import type { Config } from "../config.js";
-import { checkClaudeVersion, MIN_CLAUDE_VERSION } from "./claude/version.js";
-import { checkAgyVersion } from "./agy/version.js";
-import { checkCodexVersion, MIN_CODEX_VERSION } from "./codex/version.js";
-import { checkPiVersion } from "./pi/version.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { sanitizeChildEnv, type Config } from "../config.js";
+import { backendRequirements, parseSemverAtLeast } from "../version.js";
+import { claudeEnvironment } from "./claude/environment.js";
 import type { AgentBackendKind } from "./types.js";
 
-interface BackendCli {
-  minimum: string;
-  doctorDryRun: string;
-  // Doctor can still probe a binary when the rest of the configuration is invalid.
-  binary(config?: Config, env?: NodeJS.ProcessEnv): string;
-  checkVersion(binary: string, probe?: (binary: string) => Promise<string>): Promise<string>;
+const requirements = backendRequirements();
+const loose = /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/;
+function cli(kind: AgentBackendKind, pattern = loose) {
+  const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(requirements[kind] ?? "")?.[1];
+  if (!minimum) throw new Error("invalid_backend_requirement");
+  const parse = (output: string) => {
+    const version = pattern.exec(output.trim())?.[1];
+    if (!version || !version.split("-")[0]!.split(".").map(Number).every(Number.isSafeInteger) ||
+        !parseSemverAtLeast(version, minimum)) throw new Error(kind + "_version_unsupported");
+    return version;
+  };
+  return {
+    minimum, parse,
+    doctorDryRun: `Check: ${kind} --version (${kind === "agy" ? "" : ">= " + minimum + "; "}deferred in doctor dry-run)`,
+    binary: (config?: Config, env?: NodeJS.ProcessEnv) =>
+      config?.[`${kind}Binary`] ?? (env?.[kind.toUpperCase() + "_BINARY"]?.trim() || kind),
+    async checkVersion(binary: string, probe?: (binary: string) => Promise<string>) {
+      try {
+        if (probe) return parse(await probe(binary));
+        const env = kind === "claude" ? claudeEnvironment(process.env) : sanitizeChildEnv();
+        return parse((await promisify(execFile)(binary, ["--version"], { timeout: 10000, maxBuffer: 65536, env })).stdout);
+      } catch { throw new Error(`${kind} version check failed; ${kind} >= ${minimum} required`); }
+    },
+  };
 }
-
-export const backendCli: Readonly<Record<AgentBackendKind, BackendCli>> = {
-  agy: {
-    minimum: "1.5.15", checkVersion: checkAgyVersion,
-    doctorDryRun: "Check: agy --version (deferred in doctor dry-run)",
-    binary: (config, env) => config?.agyBinary ?? (env?.AGY_BINARY || "agy"),
-  },
-  claude: {
-    minimum: MIN_CLAUDE_VERSION, checkVersion: checkClaudeVersion,
-    doctorDryRun: `Check: claude --version (>= ${MIN_CLAUDE_VERSION}; deferred in doctor dry-run)`,
-    binary: (config, env) => config?.claudeBinary ?? (env?.CLAUDE_BINARY?.trim() || "claude"),
-  },
-  codex: {
-    minimum: MIN_CODEX_VERSION, checkVersion: checkCodexVersion,
-    doctorDryRun: `Check: codex --version (>= ${MIN_CODEX_VERSION}; deferred in doctor dry-run)`,
-    binary: (config, env) => config?.codexBinary ?? (env?.CODEX_BINARY?.trim() || "codex"),
-  },
-  pi: {
-    minimum: "1.8.0", checkVersion: checkPiVersion,
-    doctorDryRun: "Check: pi --version (>= 1.8.0; deferred in doctor dry-run)",
-    binary: (config, env) => config?.piBinary ?? (env?.PI_BINARY?.trim() || "pi"),
-  },
+export const backendCli = {
+  agy: cli("agy"), pi: cli("pi"),
+  claude: cli("claude", /^(\d+\.\d+\.\d+)(?: \(Claude Code\))?$/),
+  codex: cli("codex", /^(?:codex-cli\s+)?(\d+\.\d+\.\d+)$/),
 };
 
 // A pending probe is shared too. Failed checks are retryable after an operator fixes the CLI.

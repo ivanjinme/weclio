@@ -6,7 +6,7 @@ import { setup, until, temp } from "./helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { readSkillUsage } from "../src/bridge/skills/usage.js";
-import { AcpProxy } from "../src/backend/agy/proxy.js";
+import { AcpProxy } from "../src/acp-proxy/proxy.js";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
 import type { BridgeEvent } from "../src/bridge/session/manager.js";
 

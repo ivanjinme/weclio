@@ -20,7 +20,7 @@ import { RestartGuard, RESTART_WINDOW_MS } from "./runtime/restart-guard.js";
 import { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./runtime/instance-lock.js";
 import { readWandaVersion } from "./version.js";
 
-export { checkAgyVersion, parseSupportedVersion } from "./backend/agy/version.js";
+export const { checkVersion: checkAgyVersion, parse: parseSupportedVersion } = backendCli.agy;
 
 export interface RuntimeHooks {
   stopping(): boolean;

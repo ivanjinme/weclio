@@ -1,5 +1,5 @@
 import { localizeRedactions, type Locale } from "./i18n.js";
-import { isValidVersionString } from "./version.js";
+import { backendRequirements, isValidVersionString } from "./version.js";
 import { redactSecrets } from "./core/secrets.js";
 export { registerSecret, redactSecrets, redactStreamingSecrets } from "./core/secrets.js";
 
@@ -30,7 +30,7 @@ export function setLogStream(stream: "stdout" | "stderr"): void { logStream = st
 
 export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string } = {}): void {
   const line = JSON.stringify({ time: new Date().toISOString(), event,
-    ...(event === "startup_failed" ? { hint: "请检查 .env、Node.js >=24 与所选后端（agy >=1.5.15、claude >=2.1.346、codex >=0.177.3 或 pi >=1.8.0）；认证失败请在宿主机终端完成对应 CLI 登录。" } : {}),
+    ...(event === "startup_failed" ? { hint: `请检查 .env、Node.js >=24 与所选后端（${Object.entries(backendRequirements()).map(([k, v]) => k + " " + v).join("、")}）；认证失败请在宿主机终端完成对应 CLI 登录。` } : {}),
     ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
     ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),
     ...(typeof fields.count === "number" ? { count: fields.count } : {}),

@@ -8,7 +8,7 @@ import { loadBrainConfig } from "../src/config.js";
 import { resolveRuntimeBotRouting, encodeRuntimeRouting } from "../src/runtime-routing.js";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { runCli, type CliContext } from "../src/cli.js";
-import { parseProxyArgs } from "../src/backend/agy/proxy.js";
+import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { temp } from "./helpers.js";
 import { log, setLogStream } from "../src/logger.js";

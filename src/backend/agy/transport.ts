@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import { MAX_FRAME_BYTES } from "../framing.js";
+import { MAX_FRAME_BYTES } from "../jsonl.js";
 import { rpcSchema, type JsonRpcMessage } from "../types.js";
 import { stopProcessGroup } from "../process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";

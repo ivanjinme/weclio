@@ -1,7 +1,7 @@
 import type { ElicitationRequest, ElicitationResult, PermissionRequest } from "../types.js";
 import { redact } from "../../logger.js";
 import { APPROVAL_PREFIX } from "./extension.js";
-import type { PiFrame } from "./jsonl.js";
+import type { PiFrame } from "../jsonl.js";
 
 export type PiDialog =
   | { kind: "permission"; request: PermissionRequest; choices: string[] }

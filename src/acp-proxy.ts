@@ -1,4 +1,4 @@
-import { runProxy } from "./backend/agy/proxy.js";
+import { runProxy } from "./acp-proxy/proxy.js";
 import { log, setLogStream } from "./logger.js";
 
 setLogStream("stderr");
