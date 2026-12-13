@@ -336,7 +336,7 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
     ] : [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "reset-failed", "wanda.service"], ["systemctl", "--user", "enable", "--now", "wanda.service"]]);
     assert.equal(fs.readFileSync(h.envFile, "utf8"), h.envText);
   });
-  test(`${platform}: uninstall preserves env/state/logs; restart/status/logs have exact argv and suppress arbitrary text`, async t => {
+  test(`${platform}: uninstall preserves env/state/logs; restart/status/logs have exact argv and redact credentials`, async t => {
     const h = fixture(t, platform);
     fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "fixture");
     fs.mkdirSync(dirname(h.logFile), { recursive: true });
@@ -348,7 +348,7 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
     const status = await h.call("status"); assert.equal(status.exitCode, 0);
     assert.match(status.output, platform === "darwin" ? /PID=42 LastExitStatus=0/ : /State=active/);
     const logs = await h.call("logs", "--lines", "3"); assert.equal(logs.exitCode, 0);
-    assert.match(logs.output, /"event":"started"/); assert.match(logs.output, /suppressed/);
+    assert.match(logs.output, /"event":"started"/); assert.match(logs.output, /redacted/);
     assert.equal((await h.call("uninstall")).exitCode, 0);
     assert.equal(fs.existsSync(h.target), false);
     assert.equal(fs.readFileSync(h.envFile, "utf8"), h.envText);
@@ -463,12 +463,10 @@ test("fail-closed outputs handle injected exceptions, failed commands and unknow
   h.deps.run = () => { throw new Error(`${token} ${ids} ${otherSecret}`); };
   for (const command of ["doctor", "install", "restart", "status"]) assert.equal((await h.call(command)).exitCode, 1);
   assert.match((await h.call("logs")).output, /does not exist/);
-  const text = safeLogs(`{"event":"started","time":"${token}","extra":"${ids}"}\n{"event":"${otherSecret}"}\n${token}`, 3);
-  for (const secret of [token, ids, otherSecret]) assert.ok(!text.includes(secret));
   assert.equal(safeLogs('{"event":"started"}\n{"event":"stopped"}\n', 1), '{"event":"stopped"}');
   assert.deepEqual(childEnvironment({ PATH: "/usr/bin", TELEGRAM_BOT_TOKEN: token, TELEGRAM_ALLOWED_USER_IDS: ids, CUSTOM_SECRET: otherSecret }), { PATH: "/usr/bin" });
 });
-test("service failures return 1 with no raw text; bootout absence is tolerated; unsafe dry-run paths are rejected", async t => {
+test("service failures return 1 with redacted diagnostics; bootout absence is tolerated; unsafe dry-run paths are rejected", async t => {
   const h = fixture(t);
   const original = h.deps.run;
   h.deps.run = (binary, args, env) => args[0] === "bootout" ? { code: 113, stdout: token } : original(binary, args, env);
@@ -591,10 +589,10 @@ test("quiet-if-clean rejects every other service command and duplicate doctor fl
   for (const command of ["install", "uninstall", "start", "stop", "restart", "status", "logs"]) assert.throws(() => parseArgs([command, "--quiet-if-clean"]));
   assert.throws(() => parseArgs(["doctor", "--quiet-if-clean", "--quiet-if-clean"]));
 });
-test("restart, shutdown and PID reuse events are safe-log allowlisted without arbitrary fields", () => {
+test("restart, shutdown and PID reuse events keep errors but hide secrets", () => {
   for (const event of ["restart_circuit_open", "restart_guard_state_invalid", "pid_reuse_avoided", "shutdown_failed"]) {
     const text = safeLogs(JSON.stringify({ event, pid: 42, secret: token, error: "raw" }), 1);
-    assert.deepEqual(JSON.parse(text), { event, pid: 42 });
+    assert.deepEqual(JSON.parse(text), { event, pid: 42, secret: "[redacted]", error: "raw" });
   }
 });
 
@@ -657,14 +655,29 @@ for (const platform of ["darwin", "linux"]) {
   });
 }
 
-test("safeLogs uses the complete logger event registry and retains only its closed field schema", async () => {
-  const { LOG_EVENTS } = await import("../src/logger.js");
-  for (const event of LOG_EVENTS) {
-    const record = { event, time: "2026-01-01T00:00:00.000Z", pid: 42, count: 1, attempt: 2 };
-    assert.deepEqual(JSON.parse(safeLogs(JSON.stringify({ ...record, unknown: "hidden" }), 1)), record);
+test("safeLogs returns actual last lines including stack traces and redacts known and patterned secrets", async () => {
+  const { registerSecret } = await import("../src/logger.js");
+  registerSecret(otherSecret);
+  const stack = "    at run (/workspace/index.js:18:3)";
+  const logs = safeLogs(`omit\nError: ${otherSecret} ${token} password='hidden value'\n${stack}\n`, 2);
+  assert.equal(logs.split("\n").length, 2);
+  assert.ok(logs.startsWith("Error:") && logs.endsWith(stack));
+  assert.doesNotMatch(logs, /omit|TEST_ONLY|hidden value/);
+  const unknown = '{"event":"unknown","reason":"bad config"}';
+  assert.equal(safeLogs(unknown, 1), unknown);
+  assert.doesNotMatch(safeLogs("Authorization: Bearer test-opaque-key\nAPI_KEY=unsafe", 2), /test-opaque-key|unsafe/);
+});
+
+for (const platform of ["darwin", "linux"]) test(platform + " command failures include redacted stderr", async t => {
+  const h = fixture(t, platform);
+  h.replies.set(platform === "darwin" ? "launchctl" : "systemctl", {
+    code: 5, stdout: "", stderr: `Permission denied: ${token} ${otherSecret} password=not-for-display`,
+  });
+  for (const action of ["restart", "status"]) {
+    const result = await h.call(action);
+    assert.equal(result.exitCode, 1); assert.match(result.output, /Permission denied/);
+    assert.doesNotMatch(result.output, /not-for-display|TEST_ONLY/);
   }
-  assert.equal(safeLogs('{"event":"unknown","pid":42}', 1), "[log entry suppressed]");
-  assert.equal(safeLogs('{"event":"started","time":"bad","pid":-1,"count":"2","attempt":1.5,"unknown":"hidden"}', 1), '{"event":"started"}');
 });
 for (const command of ["stop", "uninstall"]) for (const scenario of ["running", "loaded", "unknown", "absent"]) {
   test(`macOS ${command}: failed bootout is verified (${scenario})`, async t => {

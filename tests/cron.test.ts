@@ -20,10 +20,10 @@ function files(t: TestContext) {
   return { root, cwd, stateFile, options, path, store, put };
 }
 const basic = { id: "daily", cron: "* * * * *", prompt: "Check" };
-test("ops cron log whitelist strips arbitrary fields and diagnostics", () => {
+test("local cron logs preserve diagnostics but redact tokens", () => {
   const events = ["cron_config_invalid", "cron_state_invalid", "cron_run_started", "cron_run_completed", "cron_run_silent", "cron_run_failed", "cron_run_timeout", "cron_run_cancelled", "cron_skipped_busy", "cron_skipped_unapproved"];
   const logs = events.map(event => JSON.stringify({ event, prompt: "PRIVATE", error: "/private/stack", token: "PRIVATE" })).join("\n");
-  assert.deepEqual(safeLogs(logs, 50).split("\n").map(line => JSON.parse(line)), events.map(event => ({ event })));
+  assert.deepEqual(safeLogs(logs, 50).split("\n").map(line => JSON.parse(line)), events.map(event => ({ event, prompt: "PRIVATE", error: "/private/stack", token: "[redacted]" })));
 });
 test("cron environment defaults, strict bounds and read-only loading", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: "offline", TELEGRAM_ALLOWED_USER_IDS: "1" };

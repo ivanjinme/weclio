@@ -23,7 +23,7 @@ test("usage empty read/noop creates nothing; writes private state and protects a
   for (const name of ["skill-usage.json", "skill-usage.lock"]) for (const suffix of ["", ".tmp-123", "-journal"]) {
     assert.equal(isProtectedStatePath(resolve(f.state, name + suffix), protectedStatePaths(f.options.stateFile)), true);
   }
-  assert.deepEqual(JSON.parse(safeLogs('{"event":"skill_usage_state_invalid","secret":"never"}', 1)), { event: "skill_usage_state_invalid" });
+  assert.deepEqual(JSON.parse(safeLogs('{"event":"skill_usage_state_invalid","secret":"never"}', 1)), { event: "skill_usage_state_invalid", secret: "[redacted]" });
 });
 test("per-turn dedup, explicit count, dual channels, failures and out-of-order observations", t => {
   const f = fixture(t);

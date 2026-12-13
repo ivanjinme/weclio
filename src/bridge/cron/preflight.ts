@@ -1,3 +1,4 @@
+import { redactDiagnostics } from "../../core/diagnostics.js";
 import { spawn } from "node:child_process";
 import { stopProcessGroup } from "../../backend/process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
@@ -31,10 +32,11 @@ export type CronPreflightResult =
   | { outcome: "silent"; kvPatch?: CronKvPatch }
   | { outcome: "ok"; text: string; kvPatch?: CronKvPatch }
   | { outcome: "continue"; context: string; kvPatch?: CronKvPatch }
-  | { outcome: "timeout"; errorKind: "timeout"; errorCode: undefined }
+  | { outcome: "timeout"; errorKind: "timeout"; errorCode: undefined; stderr?: string }
   | { outcome: "cancelled" }
-  | { outcome: "error"; errorKind: "preflight"; errorCode?: number };
+  | { outcome: "error"; errorKind: "preflight"; errorCode?: number; stderr?: string };
 
+const MAX_STDERR_BYTES = 4096;
 const MAX_STDOUT_BYTES = 64 * 1024;
 const MAX_UPSTREAM_BYTES = 24 * 1024;
 const TERMINATE_GRACE_MS = 500;
@@ -156,12 +158,13 @@ export async function runCronPreflight(options: CronPreflightOptions): Promise<C
     if (validateCwd(cwd, options.allowedRoots, options.stateFile) !== cwd) invalid();
     const child = spawn(nodeScript ? process.execPath : command, args, {
       cwd, env, shell: false, detached: process.platform !== "win32",
-      // stderr is discarded by the OS, not buffered or emitted into application logs.
-      stdio: ["ignore", "pipe", "ignore"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
     return await new Promise<CronPreflightResult>(done => {
       const chunks: Buffer[] = [];
+      let stderr: Buffer = Buffer.alloc(0);
+      const closePipes = () => { child.stdout.destroy(); child.stderr.destroy(); };
       let bytes = 0, exited = false, closed = false, cleaning = false, cleaned = false, settled = false;
       let drainTimer: ReturnType<typeof setTimeout> | undefined;
       let code: number | null = null, forced: CronPreflightResult | undefined;
@@ -171,9 +174,15 @@ export async function runCronPreflight(options: CronPreflightOptions): Promise<C
         settled = true;
         clearTimeout(deadline); clearTimeout(drainTimer);
         options.signal?.removeEventListener("abort", abort);
-        done(forced ?? (code === 2 ? { outcome: "silent" } : code === 0
+        const result = forced ?? (code === 2 ? { outcome: "silent" } : code === 0
           ? interpretOutput(Buffer.concat(chunks, bytes).toString("utf8"), options.config.noAgent)
-          : preflightError(code ?? undefined)));
+          : preflightError(code ?? undefined));
+        if (result.outcome === "error" || result.outcome === "timeout") {
+          const safe = Buffer.from(redactDiagnostics(stderr.toString("utf8")).trim());
+          const tail = safe.subarray(-MAX_STDERR_BYTES).toString("utf8").replace(/^\uFFFD+/, "");
+          if (tail) result.stderr = tail;
+        }
+        done(result);
       };
       const cleanup = () => {
         if (cleaning) return;
@@ -193,11 +202,11 @@ export async function runCronPreflight(options: CronPreflightOptions): Promise<C
           // A refused identity check must not leave a cancelled job waiting forever
           // for a process we deliberately will not signal. Release our pipes/handle.
           if (!exited) child.unref();
-          if (forced) child.stdout!.destroy();
+          if (forced) closePipes();
           else if (!closed) {
             // exit can precede the last stdout data. Drain normal output first, but
             // bound the wait if an unsignalled orphan keeps the inherited pipe open.
-            drainTimer = setTimeout(() => { child.stdout!.destroy(); closed = true; finish(); }, TERMINATE_GRACE_MS);
+            drainTimer = setTimeout(() => { closePipes(); closed = true; finish(); }, TERMINATE_GRACE_MS);
           }
           finish();
         });
@@ -209,12 +218,17 @@ export async function runCronPreflight(options: CronPreflightOptions): Promise<C
       };
       const abort = () => stop({ outcome: "cancelled" });
       options.signal?.addEventListener("abort", abort, { once: true });
-      child.stdout!.on("data", (chunk: Buffer) => {
+      child.stderr.on("data", (chunk: Buffer) => {
+        // Keep overlap so secrets split across pipe chunks or the displayed tail are redacted together.
+        stderr = Buffer.concat([stderr, chunk.subarray(-2 * MAX_STDERR_BYTES)]).subarray(-2 * MAX_STDERR_BYTES);
+      });
+      child.stderr.on("error", () => stop(preflightError()));
+      child.stdout.on("data", (chunk: Buffer) => {
         if (forced) return;
         if (bytes + chunk.length > MAX_STDOUT_BYTES) { stop(preflightError()); return; }
         bytes += chunk.length; chunks.push(chunk);
       });
-      child.stdout!.on("error", () => stop(preflightError()));
+      child.stdout.on("error", () => stop(preflightError()));
       child.on("error", () => { exited = true; stop(preflightError()); });
       child.on("exit", exitCode => { exited = true; code = exitCode; cleanup(); finish(); });
       child.on("close", () => { closed = true; finish(); });

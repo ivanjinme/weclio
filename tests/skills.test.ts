@@ -136,10 +136,11 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
   symlinkSync(target, path);
   assert.deepEqual(checkBuiltinSkillManager(h.options), { kind: "unsafe" });
 });
-test("seed creates an absent default directory and safeLogs strips unknown fields", t => {
+test("seed creates an absent default directory and safeLogs preserves local diagnostics", t => {
   const h = fixture(t); h.options.defaultCwd = resolve(h.root, "new-work");
   assert.deepEqual(h.seed(), { kind: "seeded" }); assert.equal(lstatSync(h.options.defaultCwd).mode & 0o777, 0o700);
-  assert.deepEqual(JSON.parse(safeLogs('prefix {"event":"skill_seed_failed","path":"private","error":"secret"}', 1)), { event: "skill_seed_failed" });
+  const line = 'prefix {"event":"skill_seed_failed","path":"private","error":"permission denied"}';
+  assert.equal(safeLogs(line, 1), line);
 });
 test("disabled seed is a no-op even with invalid paths", t => {
   const h = fixture(t);

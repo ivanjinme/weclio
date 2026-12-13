@@ -337,9 +337,9 @@ test("sensitive raw BOT.md directory cannot be disguised by an innocuous canonic
   writeFileSync(h.path, "DO_NOT_ECHO");
   assert.deepEqual(loadCustomBotInstructions({ ...h.options, stateFile: h.path }), { kind: "skipped" });
 });
-test("safeLogs allows bot_instructions_skipped but strips arbitrary fields and journal prefix", () => {
-  assert.deepEqual(JSON.parse(safeLogs('host /private {"event":"bot_instructions_skipped","path":"/private","error":"DO_NOT_ECHO"}', 1)),
-    { event: "bot_instructions_skipped" });
+test("safeLogs keeps the journal prefix and instruction error", () => {
+  const line = 'host /private {"event":"bot_instructions_skipped","path":"/private","error":"bad UTF-8"}';
+  assert.equal(safeLogs(line, 1), line);
 });
 
 function mockFs<K extends keyof typeof fs>(t: TestContext, key: K, implementation: typeof fs[K]) {

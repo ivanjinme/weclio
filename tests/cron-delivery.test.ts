@@ -229,10 +229,10 @@ test("topic_not_found removes cached output and retains successful execution sta
   assert.equal(h.view().pendingDelivery, undefined);
 });
 
-test("safeLogs allows only closed delivery events, never text, paths or native errors", () => {
+test("safeLogs keeps local delivery details", () => {
   const events = ["cron_delivery_state_invalid", "cron_delivery_failed", "cron_delivery_uncertain", "cron_delivery_resent", "cron_delivery_discarded"];
   const raw = events.map(event => JSON.stringify({ event, text: "PRIVATE", path: "/private", error: "private" })).join("\n");
-  assert.deepEqual(safeLogs(raw, 10).split("\n").map(line => JSON.parse(line)), events.map(event => ({ event })));
+  assert.equal(safeLogs(raw, 10), raw);
 });
 
 function telegramTask(t: TestContext, locale: "en" | "zh" = "en", api?: NonNullable<Parameters<typeof mockTelegram>[3]>["api"]) {

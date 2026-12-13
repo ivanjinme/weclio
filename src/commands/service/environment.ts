@@ -10,6 +10,7 @@ import {
   type SkillDependencyInventory, type SkillOptions,
 } from "../../bridge/skills/skills.js";
 import { KNOWLEDGE_RG_PATHS } from "../../bridge/knowledge/fs.js";
+import { redactDiagnostics } from "../../core/diagnostics.js";
 import { type ProfileLayout } from "../../profiles.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
@@ -65,7 +66,7 @@ export function parseArgs(args: string[]): Options {
 export function isTransient(path: string): boolean {
   return /(?:^|\/)(?:fnm_multishells|\.cache|tmp)(?:\/|$)|\/var\/folders(?:\/|$)/.test(path);
 }
-export interface CommandResult { code: number; stdout: string }
+export interface CommandResult { code: number; stdout: string; stderr?: string }
 export type Runner = (binary: string, args: string[], env: NodeJS.ProcessEnv) => CommandResult;
 export type TelegramProbeOutcome = "reachable" | "http_error" | "unreachable";
 export interface Dependencies {
@@ -160,9 +161,9 @@ export const execute: Runner = (binary, args, env) => {
       env, encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
     }) };
   } catch (error) {
-    // Never propagate Error.message, stderr or command text: they may contain credentials.
-    const result = error as { status?: number; stdout?: unknown };
-    return { code: result.status || 1, stdout: typeof result.stdout === "string" ? result.stdout : "" };
+    const result = error as { status?: number; stdout?: string; stderr?: string; message?: string };
+    return { code: result.status || 1, stdout: result.stdout ?? "",
+      stderr: redactDiagnostics(result.stderr?.trim() || result.message || "Command failed") };
   }
 };
 export function createDependencies(overrides: Partial<Dependencies> = {}): Dependencies {
@@ -172,7 +173,6 @@ export function createDependencies(overrides: Partial<Dependencies> = {}): Depen
     env: process.env, fs, run: execute, ...overrides,
   };
 }
-export const sensitiveKey = /token|secret|password|passwd|api[_-]?key|authorization|credential|private[_-]?key|telegram_allowed_user_ids/i;
 export function childEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // Allowlist instead of copying process.env: no dotenv values or NODE_OPTIONS reach probes.
   const result: NodeJS.ProcessEnv = {};
@@ -210,6 +210,7 @@ export function parseDotEnv(text: string): NodeJS.ProcessEnv {
 }
 
 export function statusSummary(platform: string, result: CommandResult): string {
+  if (result.code && result.stderr) return redactDiagnostics(result.stderr);
   if (platform === "darwin") {
     const number = (key: string) => new RegExp(`"?${key}"?\\s*=\\s*(-?\\d+)\\s*;?(?:\\s|$)`).exec(result.stdout)?.[1] ?? "unknown";
     return `PID=${number("PID")} LastExitStatus=${number("LastExitStatus")}`;

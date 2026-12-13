@@ -229,8 +229,17 @@ test("validation/spawn/signalled exits return only closed errors, never raw erro
     assert.deepEqual(await runCronPreflight({ ...h.options, config: { ...h.options.config, command: "bad.sh" } }), error);
     assert.deepEqual(await h.run("process.kill(process.pid, 'SIGKILL')"), error);
   }
-  assert.deepEqual(await h.run("console.error('private stderr'); console.log('private stdout'); process.exitCode=3"), { ...error, errorCode: 3 });
+  assert.deepEqual(await h.run("console.error('private stderr'); console.log('private stdout'); process.exitCode=3"), { ...error, errorCode: 3, stderr: "private stderr" });
   assert.deepEqual(logs, []);
+});
+
+test("failed preflight retains only a bounded redacted stderr tail", async t => {
+  const h = fixture(t);
+  const result = await h.run("console.error('start' + '界'.repeat(10000) + ' token=do-not-echo'); console.error('stack end'); process.exitCode=1");
+  assert.equal(result.outcome, "error");
+  assert.ok(result.stderr && Buffer.byteLength(result.stderr) <= 4096);
+  assert.match(result.stderr, /stack end$/);
+  assert.doesNotMatch(result.stderr, /start|do-not-echo|�/);
 });
 
 test("default timeout is 30 seconds and a pre-aborted signal does not spawn", async t => {

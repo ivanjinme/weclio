@@ -166,7 +166,7 @@ test("review button base-memory drift refuses, text reject preserves consumption
   assert.equal(ok(await review.run()).noNew, true);
   assert.equal(readFileSync(resolve(f.brain, "MEMORY.md"), "utf8"), "human edit");
   const result = safeLogs(JSON.stringify({ event: "review_run_completed", pid: 42, prompt: "private", token: "secret" }), 1);
-  assert.deepEqual(JSON.parse(result), { event: "review_run_completed", pid: 42 });
+  assert.deepEqual(JSON.parse(result), { event: "review_run_completed", pid: 42, prompt: "private", token: "[redacted]" });
 });
 for (const locale of ["en", "zh"] as const) test("single review run shows full details before approval and preserves topic index: " + locale, async t => {
   const f = reviewFixture(t); f.archive([f.row("a")]); const review = f.service();

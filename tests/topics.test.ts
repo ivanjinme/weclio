@@ -826,8 +826,8 @@ test("force deletion stops an in-flight initial renderer without a final edit or
   assert.deepEqual(logged, []);
 });
 
-test("safeLogs permits topic_not_found but strips arbitrary private fields", () => {
+test("safeLogs keeps topic diagnostics without exposing tokens", () => {
   const result = safeLogs(JSON.stringify({ time: "2026-01-01T00:00:00.000Z", event: "topic_not_found", count: 1,
     chatId: "1:10", token: "SECRET", description: "PRIVATE" }), 10);
-  assert.ok(result.includes("topic_not_found")); assert.doesNotMatch(result, /chatId|SECRET|PRIVATE|token|description/);
+  assert.ok(result.includes("topic_not_found")); assert.match(result, /description/); assert.doesNotMatch(result, /SECRET/);
 });

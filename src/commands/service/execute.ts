@@ -3,13 +3,12 @@ import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig, type Config } from "../../config.js";
 import { canonicalPath } from "../../path-utils.js";
-import { LOG_EVENT_SET } from "../../logger.js";
-import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, requireProfile } from "../../profiles.js";
+import { redactDiagnostics } from "../../core/diagnostics.js";
+import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, redactProfileOutput, rememberSensitive, requireProfile } from "../../profiles.js";
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "../../runtime/restart-guard.js";
-import { isValidVersionString } from "../../version.js";
 import {
   OpsError, fail, clean, validateLabel, parseArgs, type Dependencies, servicePathDirectories,
-  createDependencies, sensitiveKey, childEnvironment, resolvePersistentNode, parseDotEnv, statusSummary,
+  createDependencies, type CommandResult, childEnvironment, resolvePersistentNode, parseDotEnv, statusSummary,
 } from "./environment.js";
 import { renderLaunchdPlist } from "./launchd.js";
 import { renderSystemdUnit } from "./systemd.js";
@@ -70,19 +69,12 @@ function atomicServiceWrite(io: Dependencies["fs"], target: string, content: str
   }
 }
 export function safeLogs(raw: string, lines: number): string {
-  return raw.trimEnd().split("\n").slice(-lines).map(line => {
-    try {
-      // Journal's short format prefixes the JSON; never return that prefix or unknown fields.
-      const record = JSON.parse(line.slice(line.indexOf("{"))) as Record<string, unknown>;
-      if (typeof record.event !== "string" || !LOG_EVENT_SET.has(record.event)) return "[log entry suppressed]";
-      const safe: Record<string, unknown> = { event: record.event };
-      if (typeof record.time === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(record.time)) safe.time = record.time;
-      for (const key of ["pid", "count", "attempt"])
-        if (Number.isSafeInteger(record[key]) && Number(record[key]) >= 0) safe[key] = record[key];
-      if (record.event === "started" && isValidVersionString(record.version)) safe.version = record.version.trim();
-      return JSON.stringify(safe);
-    } catch { return "[log entry suppressed]"; }
-  }).join("\n");
+  if (lines <= 0) return "";
+  return redactDiagnostics(raw).replace(/\r?\n$/, "").split(/\r?\n/).slice(-lines).join("\n");
+}
+function commandFailure(binary: string, result: CommandResult): string {
+  const detail = redactDiagnostics(result.stderr?.trim() || result.stdout.trim());
+  return `${binary} failed (exit ${result.code})` + (detail ? ": " + detail : "");
 }
 function launchdHasRunningPid(stdout: string): boolean {
   const match = /"?PID"?\s*=\s*(\d+)\s*;?(?:\s|$)/.exec(stdout);
@@ -92,15 +84,7 @@ export interface ServiceResult { exitCode: number; output: string; hasWarnings?:
 export async function runService(args: string[], deps = createDependencies()): Promise<ServiceResult> {
   const output: string[] = [];
   const secrets = new Set<string>();
-  const remember = (env: NodeJS.ProcessEnv) => {
-    for (const [key, value] of Object.entries(env)) {
-      if (value && sensitiveKey.test(key)) {
-        secrets.add(value);
-        if (key === "TELEGRAM_ALLOWED_USER_IDS") for (const id of value.split(",")) if (id.trim()) secrets.add(id.trim());
-      }
-    }
-  };
-  remember(deps.env);
+  rememberSensitive(deps.env, secrets);
   let exitCode = 0, quietIfClean = false;
   try {
     const o = parseArgs(args);
@@ -125,7 +109,7 @@ export async function runService(args: string[], deps = createDependencies()): P
     let parsed: NodeJS.ProcessEnv | undefined;
     try {
       parsed = deps.profile ? readProfileEnv(deps.profile, { fs: deps.fs }) : parseDotEnv(deps.fs.readFileSync(envFile, "utf8"));
-      remember(parsed);
+      rememberSensitive(parsed, secrets);
     } catch (error) {
       if (deps.profile && (error as NodeJS.ErrnoException).code !== "ENOENT") fail("Unsafe or unreadable profile .env (details suppressed).");
       // Missing config is reported by doctor/install; stopping/removing a service remains possible.
@@ -136,16 +120,20 @@ export async function runService(args: string[], deps = createDependencies()): P
     for (const value of [envFile, logFile, target, deps.repoRoot]) clean(value);
     noSecrets([label, envFile, logFile, target, deps.repoRoot, o.node ?? deps.execPath]);
     const childEnv = childEnvironment(deps.env);
-    const call = (binary: string, argv: string[]) => deps.run(binary, argv, childEnv);
+    const call = (binary: string, argv: string[]): CommandResult => {
+      try { return deps.run(binary, argv, childEnv); }
+      catch (error) { return fail(binary + ": " + redactDiagnostics(error instanceof Error ? error.message : String(error))); }
+    };
     const plan = (binary: string, argv: string[], ignoreFailure = false) => {
       noSecrets([binary, ...argv]);
       if (o.dryRun) { output.push(`Run: ${JSON.stringify([binary, ...argv])}`); return; }
       const result = call(binary, argv);
-      if (result.code !== 0 && !ignoreFailure) fail("Service command failed; check the user service manager/session (raw output suppressed).");
+      if (result.code !== 0 && !ignoreFailure) fail(commandFailure(binary, result));
     };
     const stopLaunchd = () => {
       if (o.dryRun) { plan("launchctl", ["bootout", service]); return; }
-      if (call("launchctl", ["bootout", service]).code === 0) return;
+      const stopped = call("launchctl", ["bootout", service]);
+      if (stopped.code === 0) return;
       const probe = call("launchctl", ["list", label]);
       // A failed per-label query alone is ambiguous. Require a successful full
       // listing without the label, not just a missing PID or a particular exit code.
@@ -156,7 +144,7 @@ export async function runService(args: string[], deps = createDependencies()): P
         if (listing.code === 0 && /^PID\s+Status\s+Label$/.test(rows[0] ?? "") &&
           entries.every(match => match !== null) && !entries.some(match => match?.[1] === label)) return;
       }
-      fail("Service still loaded or stop status unknown; configuration retained.");
+      fail("Service still loaded or stop status unknown; configuration retained. " + commandFailure("launchctl", stopped));
     };
     const statusCommand: [string, string[]] = mac ? ["launchctl", ["list", label]]
       : ["systemctl", ["--user", "status", unit, "--no-pager"]];
@@ -238,20 +226,23 @@ export async function runService(args: string[], deps = createDependencies()): P
         } else {
           // bootout can finish asynchronously on macOS; retry bootstrap briefly on transient unload races.
           const wait = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
-          let bootstrapped = false;
-          for (const delay of [0, 300, 600, 1000]) {
-            if (delay > 0) await wait(delay);
-            noSecrets(["launchctl", "bootstrap", domain, target]);
-            if (call("launchctl", ["bootstrap", domain, target]).code === 0) { bootstrapped = true; break; }
+          const args = ["bootstrap", domain, target];
+          noSecrets(["launchctl", ...args]);
+          let bootstrap = call("launchctl", args);
+          for (const delay of [300, 600, 1000]) {
+            if (bootstrap.code === 0) break;
+            await wait(delay);
+            bootstrap = call("launchctl", args);
           }
-          if (!bootstrapped) fail("Service command failed; check the user service manager/session (raw output suppressed).");
+          if (bootstrap.code) fail(commandFailure("launchctl bootstrap", bootstrap));
           // RunAtLoad=true already starts the freshly bootstrapped service; use non-killing kickstart
           // only to ensure startup, and tolerate a transient race when launchd already reports a live PID.
           noSecrets(["launchctl", "kickstart", service]);
-          if (call("launchctl", ["kickstart", service]).code !== 0) {
+          const kickstart = call("launchctl", ["kickstart", service]);
+          if (kickstart.code !== 0) {
             const probe = call("launchctl", ["list", label]);
             if (probe.code !== 0 || !launchdHasRunningPid(probe.stdout)) {
-              fail("Service command failed; check the user service manager/session (raw output suppressed).");
+              fail(commandFailure("launchctl kickstart", kickstart));
             }
           }
         }
@@ -318,14 +309,14 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (mac) {
         if (o.dryRun) output.push(`Read last ${o.lines} lines: ${logFile}`);
         else if (!isFile(logFile)) output.push("[WARN] Log file does not exist yet; check service status.");
-        else output.push(safeLogs(deps.fs.readFileSync(logFile, "utf8"), o.lines));
+        else output.push(safeLogs(redactProfileOutput(deps.fs.readFileSync(logFile, "utf8"), secrets), o.lines));
       } else {
         const argv = ["--user", "-u", unit, "-n", String(o.lines), "--no-pager"];
         if (o.dryRun) plan("journalctl", argv);
         else {
           const result = call("journalctl", argv);
-          if (result.code !== 0) fail("Journal unavailable; check the user session (raw output suppressed).");
-          output.push(safeLogs(result.stdout, o.lines));
+          if (result.code !== 0) fail(commandFailure("journalctl", result));
+          output.push(safeLogs(redactProfileOutput(result.stdout, secrets), o.lines));
         }
       }
     }
@@ -336,9 +327,7 @@ export async function runService(args: string[], deps = createDependencies()): P
   let text = output.join("\n");
   const cleanReport = exitCode === 0 && !/\[(?:WARN|FAIL)\]/.test(text);
   // Defense in depth, including numerals in status/log summaries and escaped dry-run paths.
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length))
-    for (const form of new Set([secret, JSON.stringify(secret).slice(1, -1), secret.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]!)]))
-      text = text.split(form).join("[redacted]");
+  text = redactProfileOutput(text, secrets);
   return { exitCode, output: quietIfClean && cleanReport ? "[[NO_NOTIFY]]" : text,
     // Keep severity out-of-band: redaction can legitimately remove a literal WARN token.
     ...(output.some(line => line.includes("[WARN]")) ? { hasWarnings: true } : {}) };
