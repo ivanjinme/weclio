@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, isValidInboxRelativePath, within } from "../path-utils.js";
 import { isSensitivePath } from "../sensitive-paths.js";
-export { FileReadLimitError, BinaryFileError, readFdBounded } from "./safe-io.js";
+export { FileReadLimitError, BinaryFileError, readFdBounded } from "../core/safe-fs.js";
 
 export type InboxChainStatus = "exists" | "missing" | "invalid";
 export interface PrefixCheckFs {

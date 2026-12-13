@@ -1,8 +1,9 @@
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
-import { parseEnv } from "node:util";
-import { readSafeUtf8Snapshot, snapshotDirChain, verifyDirChain } from "./bridge/safe-io.js";
-import { ProfileError } from "./profiles.js";
+import { basename, dirname, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { canonicalPath } from "./core/paths.js";
+import { isMissing } from "./core/safe-fs.js";
+import { readProfileEnv } from "./profiles.js";
 
 export function launchPath(path: string, baseDir: string, home: string): string {
   return path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : resolve(baseDir, path);
@@ -13,21 +14,18 @@ export function resolveWandaHome(env: NodeJS.ProcessEnv = process.env, home = ho
   return raw ? launchPath(raw, baseDir, home) : resolve(home, ".wanda");
 }
 
-const MAX_ENV_FILE_BYTES = 128 * 1024;
+export function readEnvFileSafe(envFile: string, allowMissing = true): NodeJS.ProcessEnv {
+  // Allow system aliases above the containing directory (e.g. macOS /var), not a linked directory or file.
+  const dir = dirname(resolve(envFile)), profileDir = resolve(canonicalPath(dirname(dir)), basename(dir));
+  try { return readProfileEnv({ envFile: resolve(profileDir, basename(envFile)), profileDir }); }
+  catch (error) { if (allowMissing && isMissing(error)) return {}; throw error; }
+}
 
-export function readEnvFileSafe(envFile: string, allowMissing = true): Record<string, string> {
-  const fail = (): never => { throw new ProfileError("Unsafe .env file (symlinks, special files, or oversized files are rejected)."); };
-  const dirs = snapshotDirChain(dirname(envFile), fail);
-  const snap = readSafeUtf8Snapshot(envFile, MAX_ENV_FILE_BYTES, () => verifyDirChain(dirs, fail), fail, {
-    allowMissing,
-  });
-  if (!snap) return {};
-  const parsed = parseEnv(snap.text);
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    if (typeof value === "string") out[key] = value;
-  }
-  return out;
+export function resolveEnvFile(explicit: string | undefined, appRoot: string, env: NodeJS.ProcessEnv, home: string, cwd: string, exists = existsSync): string {
+  const selected = explicit || env.WANDA_ENV_FILE?.trim();
+  if (selected) return launchPath(selected, cwd, home);
+  const root = resolveWandaHome(env, home, cwd), repo = resolve(appRoot, ".env");
+  return canonicalPath(appRoot) !== canonicalPath(resolve(root, "app")) && exists(repo) ? repo : resolve(root, ".env");
 }
 
 /** Only configuration paths are launch-relative. KNOWLEDGE_INBOX belongs to the vault. */

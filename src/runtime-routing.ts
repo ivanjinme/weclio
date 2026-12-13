@@ -23,13 +23,8 @@ export type BoundRouting = Exclude<RuntimeBotRouting, { kind: "unresolved" }>;
 const unresolved = { kind: "unresolved" } as const;
 
 function checked(value: unknown): RuntimeBotRouting {
-  const parsed = routeSchema.safeParse(value);
-  if (!parsed.success) return unresolved;
-  const route = parsed.data;
-  if (route.kind === "profile") {
-    const layout = resolveProfileLayout(route.wandaHome, route.profile);
-    if (layout.envFile !== route.envFile) return unresolved;
-  }
+  const route = routeSchema.parse(value);
+  if (route.kind === "profile" && resolveProfileLayout(route.wandaHome, route.profile).envFile !== route.envFile) return unresolved;
   return route;
 }
 
@@ -107,8 +102,9 @@ function readSource(source: LaunchSource, root: string): NodeJS.ProcessEnv {
   if (!source.profile) return source.fileEnv ?? readEnvFileSafe(source.envFile, false);
   const layout = resolveProfileLayout(root, source.profile);
   if (source.envFile !== layout.envFile) throw new ProfileError("Conflicting runtime selectors.");
+  if (!source.fileEnv) return readProfileEnv(layout);
   requireProfile(layout);
-  return source.fileEnv ?? readProfileEnv(layout);
+  return source.fileEnv;
 }
 
 function findSource(config: BrainTarget, launch: LaunchContext, root: string): LaunchSource | undefined {
@@ -129,6 +125,9 @@ function findSource(config: BrainTarget, launch: LaunchContext, root: string): L
   if (config.stateFile === layout.stateFile && config.defaultCwd === layout.workspace) return { profile: name, envFile };
 }
 
+const fileTarget = (env: NodeJS.ProcessEnv, home: string) =>
+  runtimeTargetFingerprint(loadBrainConfig(env, home, { readOnly: true }));
+
 export function resolveRuntimeBotRouting(config: BrainTarget, launch: LaunchContext): RuntimeBotRouting {
   try {
     const { env, baseDir, home } = launch;
@@ -141,9 +140,9 @@ export function resolveRuntimeBotRouting(config: BrainTarget, launch: LaunchCont
     const profile = source.profile ?? profileAt(root, envFile);
     const fileEnv = readSource({ ...source, profile }, root);
     const wandaHome = env.WANDA_HOME?.trim() ? root : undefined;
-    const reloaded = loadBrainConfig(mergeLaunchEnv(fileEnv, { WANDA_HOME: wandaHome }, baseDir, home), home, { readOnly: true });
+    const defaults = mergeLaunchEnv(fileEnv, { WANDA_HOME: wandaHome }, baseDir, home);
     const targetFingerprint = runtimeTargetFingerprint(config);
-    if (runtimeTargetFingerprint(reloaded) !== targetFingerprint) return unresolved;
+    if (fileTarget(defaults, home) !== targetFingerprint) return unresolved;
     const binding = { envFile, baseDir, targetFingerprint };
     return checked(profile ? { kind: "profile", profile, wandaHome: root, ...binding }
       : { kind: "env-file", ...binding, ...(wandaHome ? { wandaHome } : {}) });
@@ -156,8 +155,7 @@ export function loadRuntimeLaunch(route: BoundRouting, env: NodeJS.ProcessEnv, h
     const { baseDir, envFile, wandaHome } = route;
     const profile = route.kind === "profile" ? route.profile : undefined;
     const fileEnv = readSource({ envFile, profile }, wandaHome ?? "");
-    const matches = (candidate: NodeJS.ProcessEnv) =>
-      runtimeTargetFingerprint(loadBrainConfig(candidate, home, { readOnly: true })) === route.targetFingerprint;
+    const matches = (env: NodeJS.ProcessEnv) => fileTarget(env, home) === route.targetFingerprint;
     // A profile's installation root is not necessarily the brain's shared-context root.
     // Old daemons may have had no WANDA_HOME override. In that case the same
     // file must reproduce the exact target without one. Never discard a file setting.

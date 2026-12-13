@@ -1109,14 +1109,12 @@ test("real wanda run entry: one profile snapshot drives instance lock, RestartGu
     import { inspectInstanceLock } from "./src/runtime/instance-lock.ts";
     import { runCli } from "./src/cli.ts";
     const file = ${JSON.stringify(p.envFile)}, ino = fs.statSync(file).ino;
-    const read = fs.readFileSync;
+    const close = fs.closeSync;
     let reads = 0, locked = false, binary;
-    fs.readFileSync = function(path, ...rest) {
-      const result = read(path, ...rest);
-      if (path === file || typeof path === "number" && fs.fstatSync(path).ino === ino) {
-        reads++;
-        fs.writeFileSync(file, "AGENT_BACKEND=invalid\\n");
-      }
+    fs.closeSync = function(fd) {
+      const snapshot = fs.fstatSync(fd).ino === ino;
+      const result = close(fd);
+      if (snapshot) { reads++; fs.writeFileSync(file, "AGENT_BACKEND=invalid\\n"); }
       return result;
     };
     syncBuiltinESMExports();

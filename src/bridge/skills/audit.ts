@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { Locale } from "../../i18n.js";
 import { escapeUnsafeDisplayText } from "../../core/display-safety.js";
 import { SkillProposalService, type SkillHistoryEntry } from "./store.js";
-import { optionalStat } from "../safe-io.js";
+import { optionalStat } from "../../core/safe-fs.js";
 import { isValidSkillSupportingPath, readSupportingFile } from "./skills.js";
 import { readSkillUsage, type SkillUsageRecord } from "./usage.js";
 import { checkBuiltinSkillManager, inspectSharedSkillsRoot, listBotSkills, parseSkillFrontmatter, readBotSkillSource, snapshotBotSkills,
