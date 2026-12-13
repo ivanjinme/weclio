@@ -79,7 +79,7 @@ function inspectResources(ctx: DoctorContext, c: Config | undefined, dirs: strin
 }
 
 export async function runDoctor(context: DoctorContext): Promise<void> {
-  const { o, deps, mac, parsed, envFile, distEntry, target, output, statusCommand,
+  const { o, deps, parsed, envFile, distEntry, target, output, statusCommand,
     config, isFile, call, plan, report, inspectGuard } = context;
   const versionInfo = readWandaVersionInfo(deps.repoRoot, deps.fs);
   report("OK", `Wanda version: ${versionInfo.version}`);

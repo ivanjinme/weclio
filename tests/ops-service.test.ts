@@ -875,3 +875,13 @@ test("doctor diagnoses stale and unsafe instance locks without reclaiming them",
     assert.equal(fs.readFileSync(path, "utf8"), body);
   }
 });
+
+test("doctor accepts a system alias above the dotenv directory, not a linked containing directory", async t => {
+  const h = fixture(t), alias = resolve(h.root, "alias");
+  fs.symlinkSync(h.root, alias);
+  const doctor = (file: string) => h.call("doctor", "--dry-run", "--env-file", file);
+  assert.match((await doctor(resolve(alias, "repo/.env"))).output, /\[OK\] \.env readable/);
+  const linked = resolve(h.root, "linked");
+  fs.symlinkSync(h.repo, linked);
+  assert.match((await doctor(resolve(linked, ".env"))).output, /\[FAIL\] \.env readable/);
+});

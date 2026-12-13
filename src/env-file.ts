@@ -3,7 +3,7 @@ import { basename, dirname, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import { canonicalPath } from "./core/paths.js";
 import { isMissing } from "./core/safe-fs.js";
-import { readProfileEnv } from "./profiles.js";
+import { readProfileEnv, type ProfileDependencies } from "./profiles.js";
 
 export function launchPath(path: string, baseDir: string, home: string): string {
   return path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : resolve(baseDir, path);
@@ -14,10 +14,10 @@ export function resolveWandaHome(env: NodeJS.ProcessEnv = process.env, home = ho
   return raw ? launchPath(raw, baseDir, home) : resolve(home, ".wanda");
 }
 
-export function readEnvFileSafe(envFile: string, allowMissing = true): NodeJS.ProcessEnv {
+export function readEnvFileSafe(envFile: string, allowMissing = true, deps: ProfileDependencies = {}): NodeJS.ProcessEnv {
   // Allow system aliases above the containing directory (e.g. macOS /var), not a linked directory or file.
   const dir = dirname(resolve(envFile)), profileDir = resolve(canonicalPath(dirname(dir)), basename(dir));
-  try { return readProfileEnv({ envFile: resolve(profileDir, basename(envFile)), profileDir }); }
+  try { return readProfileEnv({ envFile: resolve(profileDir, basename(envFile)), profileDir }, deps); }
   catch (error) { if (allowMissing && isMissing(error)) return {}; throw error; }
 }
 

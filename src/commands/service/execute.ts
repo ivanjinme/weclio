@@ -1,7 +1,7 @@
 import { writeFileAtomic, optionalStat, sameNode } from "../../core/safe-fs.js";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig, type Config } from "../../config.js";
-import { resolveEnvFile, launchPath, normalizeLaunchEnv } from "../../env-file.js";
+import { readEnvFileSafe, resolveEnvFile, launchPath, normalizeLaunchEnv } from "../../env-file.js";
 import { redactDiagnostics } from "../../core/diagnostics.js";
 import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, redactProfileOutput, rememberSensitive, requireProfile } from "../../profiles.js";
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "../../runtime/restart-guard.js";
@@ -61,7 +61,7 @@ export async function runService(args: string[], deps = createDependencies()): P
     if (deps.profile && deps.profile.name !== "default") requireProfile(deps.profile, deps.fs);
     let parsed: NodeJS.ProcessEnv | undefined;
     try {
-      parsed = readProfileEnv(deps.profile ?? { envFile, profileDir: dirname(envFile) }, { fs: deps.fs });
+      parsed = deps.profile ? readProfileEnv(deps.profile, deps) : readEnvFileSafe(envFile, false, deps);
       rememberSensitive(parsed, secrets);
     } catch (error) {
       if (deps.profile && (error as NodeJS.ErrnoException).code !== "ENOENT") fail("Unsafe or unreadable profile .env (details suppressed).");

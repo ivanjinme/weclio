@@ -24,21 +24,20 @@ export async function profileService(command: string, args: string[], ctx: CliCo
 }
 async function runAll(command: string, args: string[], ctx: CliContext): Promise<number> {
   // Buffer the entire report, including discovery warnings and cross-profile checks.
-  parseServiceArgs([command, ...args.filter(arg => arg !== "--all")]);
-  if (!args.includes("--quiet-if-clean")) return runAllReport(command, args, ctx);
+  const flags = args.filter(arg => arg !== "--all");
+  const options = parseServiceArgs([command, ...flags]);
+  if (flags.length !== args.length - 1 || options.envFile || options.label || options.logFile)
+    throw new ProfileError("--all cannot be combined with target overrides or duplicate --all.");
+  if (!options.quietIfClean) return runAllReport(command, flags, ctx);
   const output: string[] = []; let hasWarnings = false;
-  const code = await runAllReport(command, args.filter(arg => arg !== "--quiet-if-clean"), { ...ctx, stdout: text => output.push(text) }, () => { hasWarnings = true; });
+  const code = await runAllReport(command, flags.filter(arg => arg !== "--quiet-if-clean"), { ...ctx, stdout: text => output.push(text) }, () => { hasWarnings = true; });
   const report = output.join("\n");
   if (code === 0 && !hasWarnings && !/\[(?:WARN|FAIL)\]/.test(report)) ctx.jsonOutput!("[[NO_NOTIFY]]");
   else ctx.stdout(report);
   return code;
 }
-async function runAllReport(command: string, args: string[], ctx: CliContext, warning?: () => void): Promise<number> {
+async function runAllReport(command: string, flags: string[], ctx: CliContext, warning?: () => void): Promise<number> {
   if (!["status", "start", "stop", "restart", "doctor"].includes(command)) throw new ProfileError("--all is not supported for this command; operate on each profile individually.");
-  if (args.filter(arg => arg === "--all").length !== 1 || args.some(arg => ["--env-file", "--label", "--log-file"].includes(arg)))
-    throw new ProfileError("--all cannot be combined with target overrides or duplicate --all.");
-  const flags = args.filter(arg => arg !== "--all");
-  parseServiceArgs([command, ...flags]);
   const found = profilesFor(ctx);
   if (found.warnings.length) warning?.();
   for (const message of found.warnings) ctx.stdout(message);

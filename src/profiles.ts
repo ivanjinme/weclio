@@ -3,7 +3,7 @@ import { readBoundedFile, optionalStat as stat, isMissing } from "./core/safe-fs
 import * as fs from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { parseEnv } from "node:util";
 
 export const BOTS_DIR_NAME = "bots";

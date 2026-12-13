@@ -254,7 +254,7 @@ test("--all start/stop skip missing services; status failure does not abort; uns
   }
   const status = await h.cli(["status", "--all"]); assert.equal(status.code, 1); assert.match(status.text, /profile: beta/);
   for (const args of [["install", "--all"], ["uninstall", "--all"], ["logs", "--all"], ["doctor", "--all", "--env-file", "x"],
-    ["restart", "--all", "--label", "x"], ["restart", "--all", "--all"], ["start", "--all", "--typo"]]) assert.equal((await h.cli(args)).code, 1);
+    ["start", "--all", "--log-file=x"], ["restart", "--all", "--label", "x"], ["restart", "--all", "--all"], ["start", "--all", "--typo"]]) assert.equal((await h.cli(args)).code, 1);
 });
 test("empty --all friendly output; doctor fails; cross-profile checks include conflicts and anomalous entry warnings", async t => {
   const h = fixture(t);
