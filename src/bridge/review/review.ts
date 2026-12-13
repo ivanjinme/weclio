@@ -160,16 +160,25 @@ export class ReviewService {
         const change = { ...group[0]! };
         if (group.length > 1) {
           const ranges: [number, number][] = [];
+          const operations: z.infer<typeof single>[] = [];
           for (const { operation } of group) {
             const trial = previewMemoryWrite(target.text, { ...operation, expectedVersion });
             if (trial.kind === "error" || trial.text === target.text) return error("invalid_response");
-            if (operation.op === "patch" || operation.op === "remove") {
-              const start = target.text.indexOf(operation.oldText), end = start + operation.oldText.length;
-              if (ranges.some(([a, b]) => start < b && a < end)) return error("conflict");
-              ranges.push([start, end]);
+            // A batch may edit its own output. Compare baseline spans only
+            // with earlier proposals, then publish this proposal's spans.
+            const own: [number, number][] = [];
+            for (const step of operation.op === "batch" ? operation.operations : [operation]) {
+              operations.push(step);
+              if (step.op === "add") continue;
+              // Earlier steps can create a match or disambiguate repeated text.
+              for (let start = target.text.indexOf(step.oldText); start >= 0; start = target.text.indexOf(step.oldText, start + 1)) {
+                const end = start + step.oldText.length;
+                if (ranges.some(([a, b]) => start < b && a < end)) return error("conflict");
+                own.push([start, end]);
+              }
             }
+            for (const span of own) ranges.push(span);
           }
-          const operations = group.flatMap(({ operation: op }) => op.op === "batch" ? op.operations : [op]);
           change.operation = { op: "batch", operations };
           change.sourceAnchors = [...new Set(group.flatMap(c => c.sourceAnchors))];
           for (const key of ["rationale", "uncertainty"] as const)

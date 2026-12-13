@@ -124,3 +124,23 @@ test("overlapping edits and batches over 32 steps publish nothing and retain his
   }
   assert.equal(ok(await f.service().run()).consumed, 1);
 });
+
+test("batch edits conflict only across proposals and leave the cursor untouched on overlap", async t => {
+  const f = reviewFixture(t), file = resolve(f.brain, "MEMORY.md");
+  f.archive([f.row("a"), f.row("b")]); writeFileSync(file, "Alpha\nBeta\n");
+  const patch = { op: "patch", oldText: "Alpha", text: "Alphabet" };
+  const remove = { op: "remove", oldText: "pha" };
+  const service = (operations: unknown[], second: unknown) => f.service(async () => ({ proposals: [
+    { ...f.candidate(["a"]), operation: { op: "batch", operations } },
+    { ...f.candidate(["b"]), operation: second },
+  ] }));
+  const conflict = service([patch], remove);
+  err(await conflict.run(), "conflict");
+  assert.deepEqual(ok(conflict.list()).proposals, []);
+  assert.equal(readFileSync(file, "utf8"), "Alpha\nBeta\n");
+  const valid = service([patch, remove], { op: "remove", oldText: "Beta\n" });
+  const run = ok(await valid.run());
+  assert.equal(run.consumed, 2); assert.equal(run.proposals!.length, 1);
+  ok(valid.approve(run.proposals![0]!.proposalId));
+  assert.equal(readFileSync(file, "utf8"), "Albet\n");
+});
