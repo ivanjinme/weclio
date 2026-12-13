@@ -113,7 +113,7 @@ test("multiword AND covers paths and content; path/title rank first with stable 
   assert.deepEqual(paths(h.search({ query: "[regex]*" })), []);
 });
 
-test("frontmatter title/tags, heading fallback, credentials, reused values and absolute paths are redacted before clipping", t => {
+test("frontmatter title/tags, heading fallback, credentials and reused values are redacted before clipping", t => {
   const h = fixture(t);
   h.put("inline.md", '---\ntitle: "needle password=DO_NOT_RETAIN_TITLE"\ntags: [one, "two", token=DO_NOT_RETAIN_TAG]\n---\n# Ignored\nneedle password=DO_NOT_RETAIN_BODY\nneedle DO_NOT_RETAIN_BODY\nneedle /Users/private/secret.md\n' + "x".repeat(230) + " needle Bearer DO_NOT_RETAIN_END");
   h.put("block.md", "---\ntags:\n  - first\n  - second\n---\n# needle Heading\n-----BEGIN PRIVATE KEY-----\nneedle PRIVATE_KEY_BODY\n-----END PRIVATE KEY-----\nneedle after key");
@@ -123,7 +123,7 @@ test("frontmatter title/tags, heading fallback, credentials, reused values and a
   assert.match(inline.title!, /^needle password=\[sensitive field hidden\]/); assert.deepEqual(inline.tags, ["one", "two", "token=[sensitive field hidden]"]);
   assert.equal(block.title, "needle Heading"); assert.deepEqual(block.tags, ["first", "second"]);
   assert.ok(block.matches.some(m => m.line === 10 && m.snippet === "needle after key"));
-  assert.doesNotMatch(JSON.stringify(result), /DO_NOT_RETAIN|PRIVATE_KEY_BODY|\/Users\/private/);
+  assert.doesNotMatch(JSON.stringify(result), /DO_NOT_RETAIN|PRIVATE_KEY_BODY/);
   const secretQuery = ok(h.search({ query: "password=DO_NOT_RETAIN_BODY" })); assert.doesNotMatch(JSON.stringify(secretQuery), /DO_NOT_RETAIN/);
   const long = h.put("long.md", `---\ntitle: needle ${"长".repeat(200)}\ntags: [${Array.from({ length: 12 }, () => "标".repeat(100)).join(",")} ]\n---\nneedle ${"文".repeat(500)}`);
   assert.ok(long); const hit = ok(h.search({ query: "long" })).results[0]!;
@@ -245,7 +245,7 @@ test("early binary detection leaves Node read budget for late text results", t =
   assert.deepEqual(result.results.map(r => r.path), ["zzz/target.md"]);
 });
 
-test("path redaction preserves slash commands and API routes while hiding local filesystem paths", t => {
+test("personal notes preserve slash commands, API routes and local filesystem paths", t => {
   const h = fixture(t);
   h.put("commands.md", `---\ntitle: /new and /api/v1/chat\ntags: [/new, /api/v1/chat]\n---\nUse /new /cwd /skills and /api/v1/chat.\nneedle /Users/private/secret.md ~/secret C:\\private ${h.knowledgeRoot}/private.md\nneedle /etc/passwd /tmp/private /usr/bin/private\nKeep /new /api/v1/chat /etcetera and /rooted.`);
   for (const rgBinary of [null, ...(rgPath() ? [rgPath()!] : [])]) {
@@ -255,9 +255,10 @@ test("path redaction preserves slash commands and API routes while hiding local 
       const hit = result.results[0]!;
       assert.equal(hit.title, "/new and /api/v1/chat"); assert.deepEqual(hit.tags, ["/new", "/api/v1/chat"]);
       if (query === "/new") assert.ok(hit.matches.some(m => m.snippet.includes("/new") && m.snippet.includes("/api/v1/chat")));
-      else assert.ok(hit.matches.some(m => m.snippet.includes("[path hidden]")));
-      assert.doesNotMatch(JSON.stringify(result), /\/Users\/private|~\/secret|C:|\/etc\/passwd|\/tmp\/private|\/usr\/bin\/private/);
-      assert.ok(!JSON.stringify(result).includes(h.knowledgeRoot));
+      else {
+        assert.ok(hit.matches.some(m => m.snippet.includes("/Users/private/secret.md") && m.snippet.includes("~/secret")));
+        assert.ok(hit.matches.some(m => m.snippet.includes("/etc/passwd") && m.snippet.includes("/usr/bin/private")));
+      }
     }
     const kept = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: "/etcetera" }));
     assert.ok(kept.results[0]!.matches.some(m => m.snippet.includes("/rooted")));

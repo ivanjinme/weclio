@@ -1,15 +1,12 @@
-import { createHash, randomUUID } from "node:crypto";
-import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
-import { canonicalPath, within } from "../../path-utils.js";
-import { redactSecrets } from "../../logger.js";
-import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
-import {
-  isValidInboxRelativePath, KNOWLEDGE_TOOL_EXCLUDED, normalizeRelPosix, openKnowledgeContext,
-  probeInboxDirectory, readSafeUtf8File, type KnowledgeBaseOptions,
-} from "./fs.js";
-import { optionalStat, sameNode } from "../safe-io.js";
+import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
+import { z } from "zod";
+import { hash } from "../../core/canonical-hash.js";
+import { acquireLock, LockError, optionalStat, writeFileAtomic } from "../../core/safe-fs.js";
+import { redactSecrets } from "../../core/secrets.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import { isNamedBotStateLayout } from "../../profiles.js";
+import { openKnowledgeContext, readNote, probeInbox, type KnowledgeBaseOptions } from "./fs.js";
 
 export type KnowledgeCaptureMode = "note" | "append";
 export type KnowledgeCaptureOptions = KnowledgeBaseOptions & {
@@ -44,136 +41,32 @@ export const KNOWLEDGE_CAPTURE_LIMITS = {
   maxSourceChars: 512,
   maxSlugChars: 60,
   maxCollisions: 99,
-  lockWaitMs: 400,
 } as const;
-
-// Covers high-risk credentials across JSON/YAML/ENV/CLI/URL query parameters while avoiding
-// false positives on ordinary prose notes such as bare `key: ...` or `session: ...`.
-const HIGH_RISK_FIELD_NAME = String.raw`[\w-]*(?:token|secret|password|passwd|api[_-]?key|private[_-]?key|authorization|credential)[\w-]*`;
-const HIGH_RISK_ASSIGNMENT = new RegExp(
-  String.raw`(?:^|[^\w])(["']?)(${HIGH_RISK_FIELD_NAME})\1\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|\x60([^\x60\r\n]+)\x60|([^\s"'\x60,;{}[\]#]+))`,
-  "gim",
-);
-const HIGH_RISK_YAML_BLOCK = new RegExp(
-  String.raw`(?:^|\n)[ \t]*(["']?)(${HIGH_RISK_FIELD_NAME})\1[ \t]*:[ \t]*[|>][+-]?[ \t]*\r?\n([ \t]+\S[^\r\n]*)`,
-  "gim",
-);
-const HIGH_RISK_CLI_FLAG = new RegExp(
-  String.raw`(?:^|\s)--(${HIGH_RISK_FIELD_NAME})(?:=|\s+)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'\x60]+))`,
-  "gim",
-);
-const SENSITIVE_QUERY_NAMES = new Set(
-  "token access_token refresh_token id_token api_key apikey key secret password passwd auth authorization sig signature credential session cookie".split(" "),
-);
-const BENIGN_SECRET_PLACEHOLDERS = /^(?:true|false|null|undefined|none|empty|redacted|\*+|x+|your[_-]?[a-z0-9_-]*|<[^>]+>|\$\{?[A-Z0-9_]+\}?)$/i;
-
-const HIGH_RISK_DIRECT_PATTERNS = [
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/,
-  /\b(?:AIza[\w-]{20,}|sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16})\b/,
-  /\b\d{6,}:[A-Za-z0-9_-]{20,}\b/,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/i,
-  /(?:^|[\s"'(/])[^\s/:@<>"']+:[^\s/@<>"']{3,}@(?:[a-z0-9.-]+\.[a-z]{2,}|localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])/i,
-] as const;
 
 const failure = (error: string, message: string): KnowledgeCaptureResult => ({ kind: "error", error, message });
 
-function isSubstantiveSecretValue(raw: string | undefined): boolean {
-  if (!raw) return false;
-  const trimmed = raw.trim();
-  if (trimmed.length < 3) return false;
-  return !BENIGN_SECRET_PLACEHOLDERS.test(trimmed);
-}
-
-export function containsHighRiskSecret(text: string): boolean {
+export function containsHighRiskSecret(text: string) {
   if (redactSecrets(text) !== text) return true;
-  if (HIGH_RISK_DIRECT_PATTERNS.some(pattern => pattern.test(text))) return true;
-
-  HIGH_RISK_ASSIGNMENT.lastIndex = 0;
-  for (let m; (m = HIGH_RISK_ASSIGNMENT.exec(text));) {
-    const val = m[3] ?? m[4] ?? m[5] ?? m[6];
-    if (isSubstantiveSecretValue(val)) return true;
-  }
-
-  HIGH_RISK_YAML_BLOCK.lastIndex = 0;
-  for (let m; (m = HIGH_RISK_YAML_BLOCK.exec(text));) {
-    if (isSubstantiveSecretValue(m[3])) return true;
-  }
-
-  HIGH_RISK_CLI_FLAG.lastIndex = 0;
-  for (let m; (m = HIGH_RISK_CLI_FLAG.exec(text));) {
-    const val = m[2] ?? m[3] ?? m[4];
-    if (isSubstantiveSecretValue(val)) return true;
-  }
-
-  for (const m of text.matchAll(/([?&])([^\s=&#<>"']+)=([^\s&#<>"']*)/g)) {
-    let key = m[2]!;
-    try { key = decodeURIComponent(key); } catch { /* keep literal */ }
-    if (SENSITIVE_QUERY_NAMES.has(key.toLowerCase()) && isSubstantiveSecretValue(m[3])) return true;
-  }
-  return false;
+  // Ordinary note headings and example placeholders are not credentials.
+  const checked = text.replace(/^(?:key|session):[ \t]+/gim, "")
+    .replace(/\b(?:password|token|api[_-]?key)\s*[:=]\s*<[^>\n]+>/gi, "");
+  return redactHistory(checked) !== checked ||
+    /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16}|\d{6,}:[\w-]{20,})\b/.test(text) ||
+    /\bprivate[_-]?key["']?\s*[:=]\s*\S/i.test(text);
 }
 
-function validTag(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return;
-  const trimmed = raw.trim().replace(/^#+/, "");
-  if (!trimmed || !trimmed.isWellFormed() || trimmed.length > KNOWLEDGE_CAPTURE_LIMITS.maxTagChars) return;
-  if (/[\p{Cc}\p{Cf}\s"'\\[\]{},#]/u.test(trimmed)) return;
-  return trimmed;
-}
-
-function validSourceUrl(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > KNOWLEDGE_CAPTURE_LIMITS.maxSourceChars || /[\p{Cc}\p{Cf}\s]/u.test(trimmed)) return;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
-    return trimmed;
-  } catch { return; }
-}
-
-function parseInput(input: unknown): KnowledgeCaptureInput | undefined {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return;
-  const v = input as Record<string, unknown>;
-  if (Object.keys(v).some(k => !["content", "title", "mode", "tags", "source"].includes(k))) return;
-  if (typeof v.content !== "string" || !v.content.isWellFormed() || v.content.includes("\0")) return;
-  const content = v.content.replace(/\r\n?/g, "\n").trim();
-  if (!content || Buffer.byteLength(content) > KNOWLEDGE_CAPTURE_LIMITS.maxContentBytes) return;
-
-  let title: string | undefined;
-  if (v.title !== undefined) {
-    if (typeof v.title !== "string" || !v.title.isWellFormed() || v.title.includes("\0")) return;
-    const cleanTitle = v.title.replace(/[\r\n\p{Cc}\p{Cf}]+/gu, " ").trim();
-    if (cleanTitle.length > KNOWLEDGE_CAPTURE_LIMITS.maxTitleChars) return;
-    title = cleanTitle || undefined;
-  }
-
-  let mode: KnowledgeCaptureMode = "note";
-  if (v.mode !== undefined) {
-    if (v.mode !== "note" && v.mode !== "append") return;
-    mode = v.mode;
-  }
-
-  let tags: string[] | undefined;
-  if (v.tags !== undefined) {
-    if (!Array.isArray(v.tags) || v.tags.length > KNOWLEDGE_CAPTURE_LIMITS.maxTags) return;
-    const cleaned: string[] = [];
-    for (const item of v.tags) {
-      const tag = validTag(item);
-      if (!tag) return;
-      if (!cleaned.includes(tag)) cleaned.push(tag);
-    }
-    tags = cleaned.length ? cleaned : undefined;
-  }
-
-  let source: string | undefined;
-  if (v.source !== undefined && v.source !== "") {
-    source = validSourceUrl(v.source);
-    if (!source) return;
-  }
-
-  return { content, title, mode, tags, source };
-}
+const limits = KNOWLEDGE_CAPTURE_LIMITS;
+const field = z.string().refine(s => s.isWellFormed() && !s.includes("\0"));
+const schema = z.strictObject({
+  content: field.transform(s => s.replace(/\r\n?/g, "\n").trim()).refine(s => !!s && Buffer.byteLength(s) <= limits.maxContentBytes),
+  title: field.transform(s => s.replace(/[\p{Cc}\p{Cf}]+/gu, " ").trim()).refine(s => s.length <= limits.maxTitleChars).optional(),
+  mode: z.enum(["note", "append"]).default("note"),
+  tags: z.array(field.transform(s => s.trim().replace(/^#+/, "")).refine(s =>
+    !!s && s.length <= limits.maxTagChars && !/[\p{Cc}\p{Cf}\s"'\\[\]{},#]/u.test(s)))
+    .max(limits.maxTags).transform(tags => [...new Set(tags)]).optional(),
+  source: field.transform(s => s.trim()).refine(s => !s || s.length <= limits.maxSourceChars &&
+    /^https?:\/\//i.test(s) && !/[\p{Cc}\p{Cf}\s]/u.test(s) && URL.canParse(s)).optional(),
+});
 
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
@@ -212,93 +105,10 @@ function buildSlug(title: string | undefined, content: string, fallbackTime: str
   return clipped || `${fallbackTime}-note`;
 }
 
-function ensureInboxDirectory(ctx: ReturnType<typeof openKnowledgeContext>, relPath: string): { absPath: string; createdDir: boolean } {
-  if (!isValidInboxRelativePath(relPath)) throw new Error("unsafe_inbox");
-  const segments = relPath.split("/").filter(Boolean);
-  let current = ctx.root;
-  let createdDir = false;
-  for (const segment of segments) {
-    if (ctx.excludedDirectory(segment)) throw new Error("unsafe_inbox");
-    current = resolve(current, segment);
-    if (!within(current, ctx.root) || ctx.blocked(current)) throw new Error("unsafe_inbox");
-    try {
-      const stat = lstatSync(current);
-      if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(current) !== current) {
-        throw new Error("unsafe_inbox");
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("unsafe_inbox");
-      mkdirSync(current, { mode: 0o755 });
-      const created = lstatSync(current);
-      if (!created.isDirectory() || created.isSymbolicLink() || realpathSync(current) !== current) {
-        throw new Error("unsafe_inbox");
-      }
-      createdDir = true;
-    }
-  }
-  return { absPath: current, createdDir };
-}
-
-/**
- * Resolves a shared cooperative lock directory across multi-bot layouts:
- * - `<wandaHome>/state/state.json` and `<wandaHome>/bots/<name>/state/state.json` (plus legacy `profiles/<name>`)
- *   both converge onto `<wandaHome>/state/locks`, ensuring mutual exclusion when
- *   multiple bots write to the same shared `KNOWLEDGE_ROOT` without placing lock
- *   files inside Obsidian/Syncthing directories.
- */
 export function resolveCaptureLockDir(stateFile: string): string {
   const named = isNamedBotStateLayout(stateFile);
   if (named) return resolve(named.wandaHome, "state", "locks");
   return resolve(dirname(stateFile), "locks");
-}
-
-function acquireCaptureLock(options: KnowledgeCaptureOptions, canonicalTargetKey: string): { release(): void; verify(): void } {
-  const rawDir = resolveCaptureLockDir(options.stateFile), expectedDir = canonicalPath(rawDir);
-  if (options.knowledgeRoot && within(expectedDir, canonicalPath(options.knowledgeRoot))) throw new Error("lock_unavailable");
-  if (options.defaultCwd && within(expectedDir, canonicalPath(options.defaultCwd))) throw new Error("lock_unavailable");
-  mkdirSync(rawDir, { recursive: true, mode: 0o700 });
-  const dir = realpathSync(rawDir), parent = lstatSync(rawDir);
-  if (dir !== expectedDir || !parent.isDirectory() || parent.isSymbolicLink()) throw new Error("lock_unavailable");
-  const digest = createHash("sha256").update(canonicalTargetKey).digest("hex").slice(0, 16);
-  const path = resolve(dir, `capture-${digest}.lock`), deadline = performance.now() + KNOWLEDGE_CAPTURE_LIMITS.lockWaitMs;
-  const verifyParent = () => {
-    const stat = lstatSync(rawDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameNode(parent, stat) || realpathSync(rawDir) !== dir) throw new Error("lock_unavailable");
-  };
-  while (true) {
-    verifyParent();
-    let fd: number;
-    try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new Error("lock_unavailable");
-      if (performance.now() >= deadline) throw new Error("lock_timeout");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-      continue;
-    }
-    let own: Stats;
-    try { own = fstatSync(fd); }
-    catch (error) { closeSync(fd); throw error; }
-    const release = () => {
-      try { verifyParent(); const current = optionalStat(path); if (current?.isFile() && current.nlink === 1 && sameNode(current, own)) unlinkSync(path); }
-      catch { /* Conservative: never remove a changed lock. */ }
-    };
-    try {
-      verifyParent();
-      const current = lstatSync(path);
-      if (!own.isFile() || own.nlink !== 1 || !current.isFile() || current.nlink !== 1 || !sameNode(current, own)) throw new Error("lock_unavailable");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n");
-      fsyncSync(fd);
-    } catch (error) { release(); throw error; }
-    finally { closeSync(fd); }
-    return {
-      release,
-      verify() {
-        verifyParent();
-        const current = lstatSync(path);
-        if (!current.isFile() || current.nlink !== 1 || !sameNode(current, own)) throw new Error("lock_unavailable");
-      },
-    };
-  }
 }
 
 function renderNoteMarkdown(args: KnowledgeCaptureInput, isoLocal: string): string {
@@ -337,183 +147,53 @@ function renderDailyHeader(dateStr: string): string {
   ].join("\n");
 }
 
-/**
- * Cooperative inbox-scoped writer with pre/post parent-chain verification and cross-profile
- * locking. Note: Node.js lacks dirfd-relative openat/renameat primitives, so this is a
- * cooperative guardrail rather than a kernel-enforced OS sandbox against a concurrent
- * same-user adversary swapping parent directories in the microsecond window around open/rename.
- * External editors do not participate in the cooperative lock.
- */
 export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknown): KnowledgeCaptureResult {
   if (!options.knowledgeRoot) return failure("unavailable", "Knowledge capture unavailable or disabled.");
-  const args = parseInput(input);
-  if (!args) return failure("invalid_input", "Invalid knowledge capture arguments. Provide non-empty content (<= 16 KiB), optional title, mode (note|append), tags and http(s) source.");
-  const combined = [args.title ?? "", args.source ?? "", (args.tags ?? []).join(" "), args.content].join("\n");
-  if (containsHighRiskSecret(combined)) {
-    return failure("sensitive_content", "Capture rejected: content appears to contain sensitive credentials or secrets. Remove them before saving to the knowledge base.");
-  }
-
-  let release: (() => void) | undefined;
-  let tempFd: number | undefined;
-  let cleanupTemp: (() => void) | undefined;
+  const args = schema.safeParse(input).data;
+  if (!args) return failure("invalid_input", "Invalid knowledge capture arguments.");
+  if ([args.title, args.source, args.content, ...args.tags ?? []].some(s => s && containsHighRiskSecret(s)))
+    return failure("sensitive_content", "Capture rejected: remove credentials before saving.");
   try {
-    const ctx = openKnowledgeContext(options, KNOWLEDGE_TOOL_EXCLUDED, false);
-    const probed = probeInboxDirectory(ctx, options.stateFile, options.knowledgeInbox);
-    if (!probed) return failure("unavailable", "Configured knowledge inbox path is unsafe or invalid.");
-
-    const { absPath: inboxAbs, createdDir } = ensureInboxDirectory(ctx, probed.path);
-    const verifyInbox = ctx.directories(inboxAbs);
-    const inboxSource: "configured" | "detected" | "created_default" =
-      probed.source === "configured" ? "configured" : createdDir ? "created_default" : "detected";
-
-    const now = typeof options.now === "function" ? options.now() : (options.now ?? new Date());
+    const ctx = openKnowledgeContext(options), inbox = probeInbox(ctx, options.stateFile, options.knowledgeInbox);
+    if (!inbox) return failure("unavailable", "Unsafe inbox path.");
+    const { absPath, path, source } = inbox;
+    mkdirSync(absPath, { recursive: true, mode: 0o700 });
+    ctx.check(absPath, true);
+    const { mode } = args, inboxSource = source === "default" ? "created_default" : source;
+    const done = (file: string, bytes: number, created: boolean): KnowledgeCaptureResult =>
+      ({ kind: "ok", path: relative(ctx.root, file), mode, created, inbox: path, inboxSource, bytes });
+    const now = typeof options.now === "function" ? options.now() : options.now ?? new Date();
     const { dateStr, timeStr, compactTime, isoLocal } = localTimestamp(now);
-
-    if (args.mode !== "append") {
-      const lock = acquireCaptureLock(options, `inbox:${inboxAbs}`);
-      release = lock.release;
-      const slug = buildSlug(args.title, args.content, compactTime);
-      const body = renderNoteMarkdown(args, isoLocal);
-      const data = Buffer.from(body, "utf8");
-      for (let attempt = 1; attempt <= KNOWLEDGE_CAPTURE_LIMITS.maxCollisions; attempt++) {
-        verifyInbox();
-        lock.verify();
-        const filename = attempt === 1 ? `${dateStr}-${slug}.md` : `${dateStr}-${slug}-${attempt}.md`;
-        const targetAbs = resolve(inboxAbs, filename);
-        if (!within(targetAbs, inboxAbs) || ctx.blocked(targetAbs)) return failure("unavailable", "Unsafe capture target path.");
-        let fd: number | undefined;
-        try {
-          fd = openSync(targetAbs, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-          // Re-verify parent chain and target identity BEFORE writing any payload bytes.
-          verifyInbox();
-          lock.verify();
-          const own = fstatSync(fd);
-          const beforeWrite = lstatSync(targetAbs);
-          if (!own.isFile() || own.nlink !== 1 || !beforeWrite.isFile() || beforeWrite.nlink !== 1 ||
-            !sameNode(beforeWrite, own) || realpathSync(targetAbs) !== targetAbs) {
-            throw new Error("capture_unsafe");
-          }
-          writeFileSync(fd, data);
-          fsyncSync(fd);
-          verifyInbox();
-          lock.verify();
-          const afterWrite = lstatSync(targetAbs);
-          if (!afterWrite.isFile() || afterWrite.nlink !== 1 || !sameNode(afterWrite, own) || realpathSync(targetAbs) !== targetAbs) {
-            throw new Error("capture_unsafe");
-          }
-          const rel = normalizeRelPosix(relative(ctx.root, targetAbs));
-          return { kind: "ok", path: rel, mode: "note", created: true, inbox: probed.path, inboxSource, bytes: data.length };
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
-          throw error;
-        } finally {
-          if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+    // A note called "captures" and the daily append may target the same path across profiles.
+    const key = hash("inbox:" + absPath).slice(0, 16);
+    const lock = acquireLock(resolve(resolveCaptureLockDir(options.stateFile), "capture-" + key + ".lock"));
+    try {
+      if (mode === "note") {
+        const slug = buildSlug(args.title, args.content, compactTime), data = Buffer.from(renderNoteMarkdown(args, isoLocal));
+        for (let n = 1; n <= limits.maxCollisions; n++) {
+          const file = resolve(absPath, dateStr + "-" + slug + (n > 1 ? "-" + n : "") + ".md");
+          if (ctx.blocked(file)) break;
+          let fd;
+          try { fd = openSync(file, "wx", 0o600); }
+          catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") continue; throw e; }
+          try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+          return done(file, data.length, true);
         }
+        return failure("conflict", "Use a distinct note title.");
       }
-      return failure("conflict", "Too many capture filename collisions for today; specify a distinct title.");
-    }
-
-    // Append mode: share the same inbox-scoped lock as note mode so a note titled
-    // "captures" cannot race with append on the same YYYY-MM-DD-captures.md file.
-    const targetAbs = resolve(inboxAbs, `${dateStr}-captures.md`);
-    if (!within(targetAbs, inboxAbs) || ctx.blocked(targetAbs)) return failure("unavailable", "Unsafe capture target path.");
-    const lock = acquireCaptureLock(options, `inbox:${inboxAbs}`);
-    release = lock.release;
-    verifyInbox();
-    const section = renderAppendSection(args, timeStr);
-
-    let existingStat: Stats | undefined;
-    try { existingStat = lstatSync(targetAbs); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-
-    if (!existingStat) {
-      const body = renderDailyHeader(dateStr) + section;
-      const data = Buffer.from(body, "utf8");
-      let fd: number | undefined;
-      try {
-        fd = openSync(targetAbs, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-        verifyInbox();
-        lock.verify();
-        const own = fstatSync(fd);
-        const beforeWrite = lstatSync(targetAbs);
-        if (!own.isFile() || own.nlink !== 1 || !beforeWrite.isFile() || beforeWrite.nlink !== 1 ||
-          !sameNode(beforeWrite, own) || realpathSync(targetAbs) !== targetAbs) {
-          throw new Error("capture_unsafe");
-        }
-        writeFileSync(fd, data);
-        fsyncSync(fd);
-        verifyInbox();
-        lock.verify();
-        const afterWrite = lstatSync(targetAbs);
-        if (!afterWrite.isFile() || afterWrite.nlink !== 1 || !sameNode(afterWrite, own) || realpathSync(targetAbs) !== targetAbs) {
-          throw new Error("capture_unsafe");
-        }
-        return { kind: "ok", path: normalizeRelPosix(relative(ctx.root, targetAbs)), mode: "append", created: true, inbox: probed.path, inboxSource, bytes: data.length };
-      } finally {
-        if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
-      }
-    }
-
-    if (!existingStat.isFile() || existingStat.isSymbolicLink() || existingStat.nlink !== 1 || realpathSync(targetAbs) !== targetAbs) {
-      return failure("unavailable", "Daily capture file is unsafe or not a regular file.");
-    }
-    const loaded = readSafeUtf8File(ctx, targetAbs, KNOWLEDGE_CAPTURE_LIMITS.maxAppendFileBytes);
-    if (loaded.kind === "budget") return failure("budget", "Daily capture file exceeded size limit; use note mode instead.");
-    if (loaded.kind !== "ok") return failure("unavailable", "Daily capture file could not be read safely.");
-
-    const existing = loaded.value.raw;
-    const separator = existing.endsWith("\n\n") ? "" : existing.endsWith("\n") ? "\n" : "\n\n";
-    const nextText = existing + separator + section;
-    const data = Buffer.from(nextText, "utf8");
-    if (data.length > KNOWLEDGE_CAPTURE_LIMITS.maxAppendFileBytes) {
-      return failure("budget", "Daily capture file would exceed size limit; use note mode instead.");
-    }
-
-    verifyInbox();
-    lock.verify();
-    const tempPath = resolve(inboxAbs, `.capture-${randomUUID()}.tmp`);
-    tempFd = openSync(tempPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-    const own = fstatSync(tempFd);
-    const verifyTemp = () => {
-      verifyInbox();
-      const cur = lstatSync(tempPath);
-      if (!own.isFile() || own.nlink !== 1 || !cur.isFile() || cur.nlink !== 1 || !sameNode(cur, own) || realpathSync(tempPath) !== tempPath) {
-        throw new Error("capture_unsafe");
-      }
-    };
-    cleanupTemp = () => { try { verifyTemp(); unlinkSync(tempPath); } catch { /* ignore */ } };
-    verifyTemp();
-    lock.verify();
-    writeFileSync(tempFd, data);
-    fsyncSync(tempFd);
-    verifyTemp();
-
-    const latestStat = lstatSync(targetAbs);
-    if (!latestStat.isFile() || latestStat.isSymbolicLink() || latestStat.nlink !== 1 ||
-      !sameNode(loaded.value.stat, latestStat) || latestStat.size !== loaded.value.stat.size || latestStat.mtimeMs !== loaded.value.stat.mtimeMs) {
-      return failure("conflict", "Daily capture file changed concurrently; please retry.");
-    }
-    verifyInbox();
-    verifyTemp();
-    lock.verify();
-    renameSync(tempPath, targetAbs);
-    cleanupTemp = undefined;
-    return {
-      kind: "ok",
-      path: normalizeRelPosix(relative(ctx.root, targetAbs)),
-      mode: "append",
-      created: false,
-      inbox: probed.path,
-      inboxSource,
-      bytes: data.length,
-    };
-  } catch (error) {
-    const code = (error as Error).message;
-    if (code === "lock_timeout") return failure("lock_timeout", "Knowledge capture lock busy; retry shortly.");
-    return failure("unavailable", "Knowledge capture could not safely write to the inbox.");
-  } finally {
-    if (tempFd !== undefined) { try { closeSync(tempFd); } catch { /* ignore */ } }
-    cleanupTemp?.();
-    release?.();
+      const file = resolve(absPath, dateStr + "-captures.md");
+      if (ctx.blocked(file)) return failure("unavailable", "Unsafe daily capture path.");
+      const stat = optionalStat(file);
+      const loaded = stat && readNote(ctx, file, limits.maxAppendFileBytes);
+      if (loaded && loaded.kind !== "ok") return failure("unavailable", "Daily capture file could not be read safely.");
+      const old = loaded?.value.raw ?? renderDailyHeader(dateStr);
+      const data = Buffer.from(old + (old.endsWith("\n\n") ? "" : old.endsWith("\n") ? "\n" : "\n\n") + renderAppendSection(args, timeStr));
+      if (data.length > limits.maxAppendFileBytes) return failure("budget", "Daily capture file is full; use note mode.");
+      writeFileAtomic(file, data, { expectedStat: stat ?? null, maxBytes: limits.maxAppendFileBytes });
+      return done(file, data.length, !stat);
+    } finally { lock.release(); }
+  } catch (e) {
+    return e instanceof LockError ? failure("lock_timeout", "Knowledge capture lock unavailable; retry later.") :
+      failure("unavailable", "Knowledge capture could not safely write to the inbox.");
   }
 }
