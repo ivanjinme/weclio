@@ -34,24 +34,27 @@ const path = nonempty.refine(v => v.length <= 4096 && v === v.trim() && !/[\p{Cc
 const count = z.int().nonnegative().optional();
 const strings = z.array(nonempty).optional();
 const builtin = new Map<string, z.ZodType>(Object.entries({
-  Read: z.strictObject({ file_path: path, limit: count, offset: count, pages: nonempty.optional() }),
-  Glob: z.strictObject({ pattern: path, path: path.optional() }),
-  Grep: z.strictObject({ pattern: nonempty, path: path.optional(), glob: path.optional(), type: nonempty.optional(),
+  Read: z.object({ file_path: path, limit: count, offset: count, pages: nonempty.optional() }),
+  Glob: z.object({ pattern: path, path: path.optional() }),
+  Grep: z.object({ pattern: nonempty, path: path.optional(), glob: path.optional(), type: nonempty.optional(),
     output_mode: z.enum(["content", "files_with_matches", "count"]).optional(), "-A": count, "-B": count, "-C": count,
     context: count, "-n": z.boolean().optional(), "-i": z.boolean().optional(), head_limit: count, offset: count, multiline: z.boolean().optional() }),
-  Write: z.strictObject({ file_path: path, content: z.string() }),
-  Edit: z.strictObject({ file_path: path, old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() }),
-  NotebookEdit: z.strictObject({ notebook_path: path, cell_id: nonempty.optional(), new_source: z.string(),
+  Write: z.object({ file_path: path, content: z.string() }),
+  Edit: z.object({ file_path: path, old_string: z.string(), new_string: z.string(), replace_all: z.boolean().optional() }),
+  NotebookEdit: z.object({ notebook_path: path, cell_id: nonempty.optional(), new_source: z.string(),
     cell_type: z.enum(["code", "markdown"]).optional(), edit_mode: z.enum(["replace", "insert", "delete"]).optional() }),
-  Bash: z.strictObject({ command: nonempty.refine(v => v.length <= 32768), timeout: count, description: z.string().optional(),
+  Bash: z.object({ command: nonempty.refine(v => v.length <= 32768), timeout: count, description: z.string().optional(),
     run_in_background: z.literal(false).optional(), dangerouslyDisableSandbox: z.literal(false).optional() }),
-  WebFetch: z.strictObject({ url: z.httpUrl(), prompt: nonempty }),
-  WebSearch: z.strictObject({ query: nonempty, allowed_domains: strings, blocked_domains: strings }),
+  WebFetch: z.object({ url: z.httpUrl(), prompt: nonempty }),
+  WebSearch: z.object({ query: nonempty, allowed_domains: strings, blocked_domains: strings }),
 }));
 export type Input = Record<string, unknown>;
 type Verdict = "allow" | "deny" | { title: string; rawInput: Input };
 export function classify(name: string, input: Input, mode: Mode, policy: PermissionPolicy, cwd: string, brain?: BrainMcpOptions, configDir?: string): Verdict {
-  if (!availableTools(mode, brain).has(name) || !(builtin.get(name) ?? schemas.get(name))?.safeParse(input).success) return "deny";
+  const checked = (builtin.get(name) ?? schemas.get(name))?.safeParse(input);
+  if (!availableTools(mode, brain).has(name) || !checked?.success) return "deny";
+  // Use only fields validated for this tool. An extra file_path must not shadow Grep.path.
+  input = checked.data as Input;
   if (mode === "auto") return "allow";
   const relaxed = policy === "relaxed", title = `Claude: ${name}`;
   if (schemas.has(name)) return !deniedInPlan.includes(name) || relaxed ? "allow" : { title, rawInput: {} };

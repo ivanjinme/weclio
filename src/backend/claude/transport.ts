@@ -4,12 +4,11 @@ import { JsonlProcess } from "../stdio-process.js";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { MAX_FRAME_BYTES } from "../jsonl.js";
+import { JsonlDecoder, MAX_FRAME_BYTES } from "../jsonl.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
-import { JsonlDecoder } from "../jsonl.js";
 import { BackendRpcError, type AcpCallOptions } from "../types.js";
 import { deniedInPlan, nativeMode, readTools, tools, type Mode } from "./approvals.js";
-import { frameSchema, invalid, type Frame } from "./protocol.js";
+import { decodeFrame, invalid, type Frame } from "./protocol.js";
 
 interface Options {
   binary: string; env: NodeJS.ProcessEnv; cwd: string; spawn?: typeof spawn; brain?: BrainMcpOptions;
@@ -19,9 +18,8 @@ interface Options {
 export class ClaudeDecoder extends JsonlDecoder {
   constructor(emit: (frame: Frame) => void, limit = MAX_FRAME_BYTES) {
     super(raw => {
-      const parsed = frameSchema.safeParse(raw);
-      if (!parsed.success || "response" in raw && raw.type !== "control_response" || "request" in raw && raw.type !== "control_request") throw invalid();
-      emit(parsed.data);
+      const frame = decodeFrame(raw);
+      if (frame) emit(frame);
     }, limit);
   }
 }

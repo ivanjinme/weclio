@@ -1,10 +1,10 @@
-import { constants, closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { transcript } from "../transcript.js";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import type { SessionInfo } from "../types.js";
 import { redact } from "../../logger.js";
-import { directories, verifyDirectories } from "../../bridge/secure-json-file.js";
-import { optionalStat, sameNode } from "../../bridge/safe-io.js";
+import { optionalStat } from "../../core/safe-fs.js";
 
 export const MAX_SESSION_HEADER_BYTES = 64 * 1024;
 export const MAX_SESSION_SCAN_BYTES = 256 * 1024;
@@ -15,50 +15,29 @@ const headerSchema = z.object({ type: z.literal("session"), version: z.number().
 export const piSessionDirectory = (stateFile: string): string => resolve(dirname(stateFile), "pi-sessions");
 function fail(): never { throw new Error("unsafe_pi_sessions"); }
 export function ensurePiSessionDirectory(stateFile: string): string {
-  const path = piSessionDirectory(stateFile), missing: string[] = [];
-  for (let p = path; !optionalStat(p); p = dirname(p)) missing.unshift(p);
-  for (const p of missing) {
-    const parents = directories(p); verifyDirectories(parents);
-    try { mkdirSync(p, { mode: 0o700 }); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") fail(); }
-    verifyDirectories(parents);
-    if (!lstatSync(p).isDirectory() || lstatSync(p).isSymbolicLink()) fail();
-  }
-  const dirs = directories(resolve(path, ".probe"));
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!sameNode(fstatSync(fd), dirs[0]!.stat)) fail();
-    verifyDirectories(dirs); fchmodSync(fd, 0o700);
-  } finally { if (fd !== undefined) closeSync(fd); }
+  const path = piSessionDirectory(stateFile);
+  let existing = path;
+  while (!optionalStat(existing)) existing = dirname(existing);
+  if (realpathSync(existing) !== existing) fail();
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (realpathSync(path) !== path) fail();
+  chmodSync(path, 0o700);
   return path;
 }
 interface Scanned { file: string; info: SessionInfo }
 function inspect(file: string): Scanned | undefined {
-  let fd: number | undefined;
   try {
-    const dirs = directories(file), before = lstatSync(file);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) return;
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || !sameNode(stat, before)) return;
-    const data = Buffer.alloc(MAX_SESSION_SCAN_BYTES);
-    let length = 0;
-    while (length < data.length) {
-      const n = readSync(fd, data, length, data.length - length, null);
-      if (!n) break;
-      length += n;
-    }
-    const firstLf = data.subarray(0, length).indexOf(10);
+    const { head: data, stat } = transcript(file, MAX_SESSION_SCAN_BYTES);
+    const length = data.length, firstLf = data.indexOf(10);
     if (firstLf < 0 || firstLf > MAX_SESSION_HEADER_BYTES) return;
     const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const header = headerSchema.parse(JSON.parse(decode(data.subarray(0, firstLf))));
     let name: string | undefined, excerpt: string | undefined, start = firstLf + 1;
     // Do not parse a cut-off last line. Real session transcripts may be arbitrarily large.
     for (let lines = 0; lines < 128 && start < length; lines++) {
-      const lf = data.subarray(0, length).indexOf(10, start);
+      const lf = data.indexOf(10, start);
       if (lf < 0) {
-        if (length < data.length) return; // Incomplete trailing JSONL in the inspected prefix is corrupt.
+        if (length === stat.size) return; // Incomplete trailing JSONL in the inspected prefix is corrupt.
         break;
       }
       const entry: unknown = JSON.parse(decode(data.subarray(start, lf))); start = lf + 1;
@@ -73,25 +52,19 @@ function inspect(file: string): Scanned | undefined {
         }
       }
     }
-    verifyDirectories(dirs);
-    const end = fstatSync(fd), current = lstatSync(file);
-    if (!sameNode(current, stat) || !current.isFile() || current.nlink !== 1 || end.nlink !== 1 ||
-      end.size !== stat.size || end.mtimeMs !== stat.mtimeMs || end.ctimeMs !== stat.ctimeMs) return;
     const title = redact(name || excerpt || "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim().slice(0, 120);
     return { file, info: { sessionId: header.id, cwd: header.cwd, ...(title ? { title } : {}), updatedAt: stat.mtime.toISOString() } };
   } catch { return undefined; }
-  finally { if (fd !== undefined) closeSync(fd); }
 }
 function scan(sessionDir: string): Scanned[] {
   try {
-    const dirs = directories(resolve(sessionDir, ".probe"));
+    if (realpathSync(sessionDir) !== sessionDir) return [];
     const results: Scanned[] = [];
     // Flat directory: never descend into symlinks or another engine's sessions.
     for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
       const item = inspect(resolve(sessionDir, entry.name)); if (item) results.push(item);
     }
-    verifyDirectories(dirs);
     return results.sort((a, b) => b.info.updatedAt!.localeCompare(a.info.updatedAt!));
   } catch { return []; }
 }

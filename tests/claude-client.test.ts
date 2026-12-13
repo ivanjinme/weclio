@@ -96,7 +96,8 @@ test("Claude decoder handles UTF-8, multi-frame chunks, truncation, size and amb
   const frames: unknown[] = [], d = new ClaudeDecoder(f => frames.push(f));
   for (const b of Buffer.from('{"type":"system","subtype":"status","value":"你好"}\r\n')) d.push(Buffer.from([b]));
   d.push(Buffer.from('{"type":"keep_alive"}\n{"type":"keep_alive"}\n')); d.end(); assert.equal(frames.length, 3);
-  for (const f of ["[]", "{", '{"type":"result"}', '{"type":"control_response","response":{}}', '{"type":"keep_alive","request":{}}'])
+  d.push(Buffer.from('{"type":"future_event","extra":123}\n')); assert.equal(frames.length, 3);
+  for (const f of ['{"type":"control_future"}', '{"type":"future_event","request":{}}', "[]", "{", '{"type":"result"}', '{"type":"control_response","response":{}}', '{"type":"keep_alive","request":{}}'])
     assert.throws(() => d.push(Buffer.from(f + "\n")));
   assert.throws(() => new ClaudeDecoder(() => {}, 3).push(Buffer.from("1234")));
   d.push(Buffer.from("{}")); assert.throws(() => d.end());
@@ -187,7 +188,9 @@ for (const policy of ["strict", "relaxed"] as const) for (const mode of modes) t
     const verdict = classify(name, input, mode, policy, h.cwd, h.brain);
     assert.equal(typeof verdict === "string" ? verdict : "card", plan ? "deny" : auto ? "allow" : "card");
   }
-  for (const [name, input] of [["Bash", { command: "pwd", extra: "unsafe" }], ["mcp__wanda_brain__memory_read", {}],
+  const bash = (args: Record<string, unknown>) => classify("Bash", args, mode, policy, h.cwd, h.brain);
+  assert.deepEqual(bash({ command: "pwd", extra: "future" }), bash({ command: "pwd" }));
+  for (const [name, input] of [["Bash", { command: "pwd", dangerouslyDisableSandbox: true }], ["Bash", { command: 7 }], ["mcp__wanda_brain__memory_read", {}],
     ["mcp__wanda-brain__memory_write", {}], ["Write", { file_path: "file" }]] as const)
     assert.equal(classify(name, input, mode, policy, h.cwd, h.brain), "deny");
 });
@@ -197,6 +200,7 @@ test("Claude Grep accepts file-plus-glob without weakening path checks", t => {
   const grep = (path: string, glob: string, mode: "plan" | "default" = "plan") =>
     classify("Grep", { pattern: "foo", path, glob }, mode, "strict", h.cwd, h.brain);
   assert.equal(grep("src/index.ts", "*.ts"), "allow");
+  assert.equal(classify("Grep", { pattern: "x", path: h.brain.stateFile, file_path: "src" }, "plan", "strict", h.cwd, h.brain), "deny");
   assert.equal(grep("src/index.ts", "*.ts", "default"), "allow");
   assert.equal(grep("src", "*.ts"), "allow");
   for (const glob of ["../*.ts", ".env", ".claude/*"]) assert.equal(grep("src/index.ts", glob), "deny");
@@ -266,6 +270,27 @@ test("Claude lists only owned matching cwd; no first message; rejects changed in
   renameSync(file, file + ".old"); writeFileSync(file, original); await assert.rejects(h.client.resumeSession(id, h.cwd));
   renameSync(file, file + ".new"); symlinkSync(file + ".new", file); await assert.rejects(h.client.resumeSession(id, h.cwd));
   assert.deepEqual(await h.client.listSessions(), []);
+});
+test("Claude uses one private index across clients; rejects corrupt, linked and mismatched receipts", async t => {
+  const h = setup(t), index = h.brain.stateFile + ".claude-sessions.json";
+  const { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.prompt(sessionId, "do not index this prompt").promise;
+  await h.client.closeSession(sessionId);
+  const other = new ClaudeCodeClient({ env: { HOME: h.root } });
+  other.configureBrain(h.brain); t.after(() => other.dispose());
+  assert.deepEqual((await other.listSessions()).map(s => s.sessionId), [sessionId]);
+  const data = readFileSync(index, "utf8");
+  assert.doesNotMatch(data, /do not index this prompt/);
+  assert.equal(statSync(index).mode & 0o777, 0o600);
+  for (const invalid of ["{", JSON.stringify({ [randomUUID()]: JSON.parse(data)[sessionId] })]) {
+    writeFileSync(index, invalid);
+    assert.deepEqual(await other.listSessions(), []);
+    await assert.rejects(h.client.resumeSession(sessionId, h.cwd));
+  }
+  writeFileSync(index, data); renameSync(index, index + ".saved"); symlinkSync(index + ".saved", index);
+  assert.deepEqual(await other.listSessions(), []);
+  await assert.rejects(h.client.newSession(h.cwd));
+  assert.equal(readFileSync(index + ".saved", "utf8"), data);
 });
 test("Claude lists and resumes large transcripts with UTF-8 split across both sample boundaries", async t => {
   const h = setup(t), { sessionId: id } = await h.client.newSession(h.cwd);

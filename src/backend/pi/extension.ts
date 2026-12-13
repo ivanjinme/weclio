@@ -88,27 +88,17 @@ function brainConfig(raw: string | undefined): BrainConfig | undefined {
 }
 
 function summarizeField(value: string, field: string): string {
-  // Fail closed for encoded/control-character material. This is a display-only
-  // summary, not a shell parser or a promise that arbitrary secrets are detectable.
+  // Display-only: mask the entire field for ambiguous secrets, literals or payloads.
   let inspected = value;
   try { inspected = decodeURIComponent(value); } catch { return REDACTED; }
   if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(inspected)) return REDACTED;
-  // Redact the whole field on credential markers, including unknown values after
-  // sensitive flags/assignments. Prefer losing context to leaking a partial key.
   if (/(?:api[-_ ]?key|token|secret|passw(?:or)?d|authorization|bearer|cookie|credential|private[-_ ]?key|\bsk[-_]|\bgh[pousr]_|github_pat_|\bAIza|\bAKIA|\bASIA|\beyJ)/i.test(inspected)
     || /[a-z\d_+/=-]{24,}/i.test(inspected)
     || /\b\d{6,}:[a-z\d_-]+/i.test(inspected)) return REDACTED;
-  // Shell literals, assignments, inline scripts and request bodies can contain
-  // arbitrary private content without recognizable credential names. Treat any
-  // short-option token containing a credential/payload flag as sensitive, even
-  // combined/attached forms (-suuser:pass, -sHvalue). This deliberately over-redacts
-  // ambiguous options rather than trying to parse shell syntax or flag arity.
   if (field === "command" && (/["'`$<>\\]/.test(inspected)
     || /(?:^|\s)[\w-]+\s*=/.test(inspected)
     || /(?:^|\s)(?:echo|printf|eval)(?:\s|$)/i.test(inspected)
     || /(?:^|\s)(?:--(?:data(?:-\w+)?|body|header|password|user)(?:[=\s]|$)|-(?!-)[^\s]*[dHuce])/i.test(inspected))) return REDACTED;
-  // URLs may contain credentials or arbitrary private query/fragment values.
-  // Drop those even when no recognizable credential marker was present.
   const safe = value.replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi, raw => {
     try {
       const url = new URL(raw);
@@ -124,11 +114,8 @@ function summary(input: unknown, toolName?: string): Record<string, string> {
   const fields: Record<string, string> = {};
   if (!isRecord(input)) return fields;
   for (const field of SUMMARY_FIELDS) {
-    // Do not invoke getters, stringify objects, or include inherited fields.
-    const descriptor = Object.getOwnPropertyDescriptor(input, field);
-    if (descriptor && "value" in descriptor && typeof descriptor.value === "string") {
-      fields[field] = summarizeField(descriptor.value, field);
-    }
+    const value = ownString(input, field);
+    if (value !== undefined) fields[field] = summarizeField(value, field);
   }
   if (toolName === KNOWLEDGE_CAPTURE) {
     const modeVal = ownString(input, "mode");
