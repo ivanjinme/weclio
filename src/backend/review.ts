@@ -1,0 +1,115 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { resolve } from "node:path";
+import type { BrainConfig } from "../config.js";
+import { readBoundedFile } from "../core/safe-fs.js";
+import type { AgentBackend } from "./types.js";
+import { AgyBackend } from "./agy/client.js";
+import { StdioTransport } from "./agy/transport.js";
+import { ClaudeCodeClient } from "./claude/client.js";
+import { claudeAuthEnvironment } from "./claude/environment.js";
+import { CodexAppServerClient } from "./codex/client.js";
+import { PiRpcClient } from "./pi/rpc-client.js";
+
+export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {};
+  for (const key of ["HOME", "PATH", "LANG", "LC_ALL"]) if (env[key] !== undefined) result[key] = env[key];
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]) {
+    const value = env[key]; if (!value) continue;
+    if (/no_proxy/i.test(key)) { if (/^[\w.*,:\-\[\] ]+$/.test(value)) result[key] = value; continue; }
+    try { const u = new URL(value); if (["http:", "https:", "socks5:", "socks5h:"].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash) result[key] = value; } catch { /* No credential-bearing proxy forwarding. */ }
+  }
+  return { ...result, TMPDIR: root, XDG_CONFIG_HOME: resolve(root, "config"), XDG_CACHE_HOME: resolve(root, "cache"), XDG_DATA_HOME: resolve(root, "data") };
+}
+
+// No brain, runtime route, project directory or fallback API. Plan is not an OS sandbox.
+function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: string, cwd: string): AgentBackend {
+  const env = reviewChildEnvironment(source, root);
+  switch (config.agentBackend) {
+    case "pi": return new PiRpcClient({ env, binary: config.piBinary, stateFile: resolve(root, "state.json"),
+      model: config.piModel, thinking: config.piThinking, noTools: true });
+    case "claude": return new ClaudeCodeClient({ env: { ...env, ...claudeAuthEnvironment(source) },
+      binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort, noTools: true });
+    case "codex": {
+      // Don't load user plugins, hooks or MCP servers. A refresh only modifies this private copy.
+      const home = resolve(root, "codex");
+      mkdirSync(home, { mode: 0o700 });
+      const auth = readBoundedFile(resolve(source.CODEX_HOME || resolve(source.HOME || homedir(), ".codex"), "auth.json"),
+        256 * 1024, { noFollow: true, singleLink: true });
+      try {
+        if (auth.stat.mode & 0o077 || auth.stat.uid !== process.getuid?.()) throw new Error("unsafe_auth");
+        writeFileSync(resolve(home, "auth.json"), auth.data, { flag: "wx", mode: 0o600 });
+      } finally { auth.data.fill(0); }
+      writeFileSync(resolve(home, "config.toml"), `cli_auth_credentials_store = "file"
+web_search = "disabled"
+sandbox_mode = "read-only"
+[skills]
+config = []
+include_instructions = false
+[skills.bundled]
+enabled = false
+[features]
+hooks = false
+plugins = false
+shell_tool = false
+shell_snapshot = false
+image_generation = false
+view_image = false
+multi_agent = false
+skill_mcp_dependency_install = false
+apps = false
+`, { mode: 0o600 });
+      return new CodexAppServerClient({ binary: config.codexBinary, env: { ...env, HOME: root, CODEX_HOME: home },
+        model: config.codexModel, effort: config.codexEffort, toolsDisabledCwd: cwd });
+    }
+    default: return new AgyBackend(() => new StdioTransport({ cwd, env, binary: config.agyBinary ?? "agy",
+      args: ["acp", "--process-per-session", "--gemini-dir", resolve(root, "gemini"), "--app-data-dir", "wanda-review",
+        "--include-default-customizations=false", "--disable-telemetry", "--sandbox", "--log-file", resolve(root, "agy.log")] }));
+  }
+}
+
+export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, create = client) {
+  return async (prompt: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (Buffer.byteLength(prompt) > 128 * 1024) throw new Error("review_input_too_large");
+    const root = realpathSync(mkdtempSync(resolve(tmpdir(), "wanda-review-"))), cwd = resolve(root, "work");
+    try {
+      mkdirSync(cwd, { mode: 0o700 });
+      const backend = create(config, env, root, cwd);
+      const blocked = new AbortController(), stop = AbortSignal.any([signal, blocked.signal]);
+      const deny = () => blocked.abort(new Error("review_tool_denied"));
+      let id: string | undefined, output = "";
+      let disposing: Promise<void> | undefined;
+      const dispose = () => { disposing ??= backend.dispose(); void disposing.catch(() => {}); };
+      stop.addEventListener("abort", dispose, { once: true });
+      try {
+        backend.onPermissionRequest(deny);
+        backend.onElicitationRequest(deny);
+        backend.onSessionUpdate((session, update) => {
+          if (session !== id) return;
+          if (update.sessionUpdate.startsWith("tool_call")) return deny();
+          const content = update.content as { text?: string } | undefined;
+          if (update.sessionUpdate === "agent_message_chunk" && typeof content?.text === "string") {
+            output += content.text;
+            if (output.length > 128 * 1024) deny();
+          }
+        });
+        await backend.ensureConnected();
+        const session = await backend.newSession(cwd, { ephemeral: true, approvalMode: "plan", signal: stop });
+        id = session.sessionId;
+        const mode = session.configOptions.find(o => o.id === "mode");
+        if (mode?.currentValue !== "plan" && (!mode?.options.some(o => o.value === "plan") ||
+          !(await backend.setConfigOption(id, "mode", "plan", { signal: stop })).some(o => o.id === "mode" && o.currentValue === "plan")))
+          throw new Error("plan_required");
+        stop.throwIfAborted();
+        const result = await backend.prompt(id, prompt, { signal: stop }).promise;
+        stop.throwIfAborted();
+        if (result.stopReason !== "end_turn" || result.interrupted) throw new Error("review_interrupted");
+        return output;
+      } finally {
+        stop.removeEventListener("abort", dispose);
+        await (disposing ?? backend.dispose());
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  };
+}

@@ -11,6 +11,7 @@ import { deniedInPlan, nativeMode, readTools, tools, type Mode } from "./approva
 import { decodeFrame, invalid, type Frame } from "./protocol.js";
 
 interface Options {
+  noTools?: boolean;
   binary: string; env: NodeJS.ProcessEnv; cwd: string; spawn?: typeof spawn; brain?: BrainMcpOptions;
   mode: Mode; id: string; flag: "--session-id" | "--resume"; ephemeral: boolean; model?: string;
   frame(f: Frame): void; disconnect(): void;
@@ -37,7 +38,8 @@ export class ClaudeProcess {
     const args = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
       "--permission-prompt-tool", "stdio", "--permission-mode", nativeMode(options.mode), "--setting-sources", "user", "--strict-mcp-config",
       "--settings", JSON.stringify({ permissions: { ask: [...tools, "mcp__*"] }, useAutoModeDuringPlan: false }),
-      "--tools", (plan ? readTools : tools).join(","), options.flag, options.id];
+      "--tools", options.noTools ? "" : (plan ? readTools : tools).join(","), options.flag, options.id];
+    if (options.noTools) args.push("--safe-mode");
     if (plan) args.push("--disallowedTools", deniedInPlan.join(","));
     if (options.ephemeral) args.push("--no-session-persistence");
     if (options.model) args.push("--model", options.model);

@@ -84,7 +84,7 @@ interface ProcessSession {
   turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
-  binary?: string; stateFile: string; model?: string; thinking?: string;
+  binary?: string; stateFile: string; noTools?: boolean; model?: string; thinking?: string;
   /** Explicit approval mode and permission policy. If omitted, only `options.env` is consulted
    * (never ambient `process.env`), falling back to `"default"` and `"relaxed"`. */
   approvalMode?: string; permissionPolicy?: PermissionPolicy; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting;
@@ -312,7 +312,9 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     const mode = options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default";
     if (!(APPROVAL_MODES as readonly string[]).includes(mode)) throw new BackendRpcError(-32602);
     const skillPaths = !options.ephemeral && this.brain ? piSkillPaths(this.brain) : [];
-    const args = ["--mode", "rpc", "-e", piExtensionPath(),
+    const args = ["--mode", "rpc", ...(this.options.noTools
+      ? ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"]
+      : ["-e", piExtensionPath()]),
       ...skillPaths.flatMap(path => ["--skill", path]),
       ...(options.ephemeral ? ["--no-session"] : ["--session-dir", this.sessionDir]),
       ...(file ? ["--session", file] : []), ...(!file && this.options.model ? ["--model", this.options.model] : []),
@@ -331,7 +333,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       p.levels = levelsSchema.parse(levels).levels;
       const commands = z.object({ commands: z.array(z.object({ name: z.string(), description: z.string().optional() })).max(4096) })
         .parse(menu).commands;
-      if (!commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
+      if (!this.options.noTools && !commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
       if (!p.alive || this.disposed || options.signal?.aborted) throw new Error("backend_unavailable");
       this.sessions.set(p.sessionId, p);
       this.emit(p, { sessionUpdate: "available_commands_update", availableCommands: commands

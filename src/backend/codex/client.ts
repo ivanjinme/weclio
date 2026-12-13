@@ -14,6 +14,7 @@ import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, ski
 import { CodexServer, object, startServer, validId, type EventFrame, type Fields } from "./transport.js";
 
 interface Options {
+  toolsDisabledCwd?: string;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number;
   model?: string; effort?: string; serviceTier?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
 }
@@ -58,7 +59,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     await this.reclaiming;
     signal.throwIfAborted();
     const server = await startServer({ binary: this.options.binary ?? "codex", env: buildBackendChildEnv(this.options.env, this.options.runtimeRouting),
-      cwd: this.brain?.defaultCwd, spawn: this.options.spawn, signal, timeoutMs: this.options.startupTimeoutMs ?? 90_000,
+      cwd: this.options.toolsDisabledCwd ?? this.brain?.defaultCwd, spawn: this.options.spawn, signal, timeoutMs: this.options.startupTimeoutMs ?? 90_000,
       onFrame: (s, f) => this.frame(s, f), onDisconnect: s => this.detach(s, "disconnected"),
     }, async (s, ready) => {
       const extraRoots = skillRoots(this.brain);
@@ -101,7 +102,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     const mode = unattended ? options.approvedFull ? "auto" : "plan" : options.approvalMode ?? this.options.approvalMode ?? "default";
     if (!modes.includes(mode as Mode)) throw invalid();
     const serviceTier = this.options.serviceTier || undefined;
-    const params = { cwd, ...policy(mode as Mode), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
+    const params = { cwd, ...(this.options.toolsDisabledCwd ? { environments: [], dynamicTools: [] } : {}), ...policy(mode as Mode), sandbox: mode === "plan" ? "read-only" : "danger-full-access", config,
       model: this.options.model || undefined, ...(serviceTier ? { serviceTier } : {}), ...(id ? { threadId: id, excludeTurns: true } : { ephemeral: !!options.ephemeral }) };
     const data = await server.call(id ? "thread/resume" : "thread/start", params, {
       ...options, onLateResult: result => {
@@ -185,7 +186,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
       void turn.done.promise.then(clear, clear);
     }
     const serviceTier = this.options.serviceTier || undefined;
-    const params = { threadId: id, input, model: s.model, effort: s.effort, ...(serviceTier ? { serviceTier } : {}), ...policy(s.mode), sandboxPolicy: sandboxPolicy(s.mode) };
+    const params = { threadId: id, ...(this.options.toolsDisabledCwd ? { environments: [] } : {}), input, model: s.model, effort: s.effort, ...(serviceTier ? { serviceTier } : {}), ...policy(s.mode), sandboxPolicy: sandboxPolicy(s.mode) };
     void server.call("turn/start", params, { ...options, signal: undefined }, result => {
       if (!object(result) || !object(result.turn) || !validId(result.turn.id)) throw invalid();
       turn.id = result.turn.id;
@@ -292,6 +293,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     if ([...this.callbacks.values()].some(cb => cb.server === server && cb.id === id)) throw invalid();
     if (!s || !turn?.id || turn.cancelled || turn.compact || p.turnId !== turn.id || this.callbacks.size >= 64 ||
         Buffer.byteLength(JSON.stringify(p)) > 64 * 1024) return reply(false);
+    if (this.options.toolsDisabledCwd) return reply(false);
     // Unattended plan can use the same proven reads as /btw, never an approval card.
     if (s.unattended && s.mode !== "plan") return reply(false);
     const form = method === mcpMethod && (p._meta == null || object(p._meta) && !("codex_approval_kind" in p._meta));

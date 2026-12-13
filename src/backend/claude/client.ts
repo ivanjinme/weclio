@@ -16,6 +16,7 @@ import { ClaudeSessions } from "./sessions.js";
 import { ClaudeProcess } from "./transport.js";
 
 interface Options {
+  noTools?: boolean;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
   model?: string; effort?: string; approvalMode?: Mode; permissionPolicy?: PermissionPolicy;
 }
@@ -83,7 +84,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (options.requireExisting && flag !== "--resume") throw unavailable();
     s.advertised = undefined; s.requests.clear(); s.state = "starting";
     const proc: ClaudeProcess = new ClaudeProcess({ binary: this.options.binary ?? "claude", spawn: this.options.spawn, env: this.env,
-      id: s.id, mode: s.mode, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
+      id: s.id, mode: s.mode, noTools: this.options.noTools, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
       frame: f => { if (s.proc === proc && !s.closing) this.frame(s, proc, f); },
       disconnect: () => { if (s.proc === proc) this.detach(s); },
     });
@@ -226,7 +227,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (f.type === "system" && f.subtype === "init") {
       const init = initSchema.parse(f), allowed = availableTools(s.mode, s.brain);
       const brain = s.brain && s.brain.mcpEnabled !== false;
-      if (!t || init.cwd !== s.cwd || init.permissionMode !== nativeMode(s.mode) || init.tools.some(name => !allowed.has(name)) ||
+      if (!t || init.cwd !== s.cwd || init.permissionMode !== nativeMode(s.mode) || init.tools.some(name => this.options.noTools || !allowed.has(name)) ||
           init.mcp_servers.length !== (brain ? 1 : 0) || init.mcp_servers.some(m => m.name !== "wanda-brain" || m.status !== "connected")) throw invalid();
       s.advertised = new Set(init.tools); return;
     }
