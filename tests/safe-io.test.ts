@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs, { existsSync, linkSync, lstatSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { acquireExclusiveLock, readSafeUtf8Snapshot } from "../src/bridge/safe-io.js";
-import { syncBuiltinESMExports } from "node:module";
+
 import { temp } from "./helpers.js";
 
 const fail = (tag = "safe_io_failed"): never => { throw new Error(tag); };

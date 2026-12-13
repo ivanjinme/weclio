@@ -2,8 +2,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { syncBuiltinESMExports } from "node:module";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { memoryRead, memoryRestore, memoryWrite } from "../src/bridge/memory/store.js";
 import {
@@ -16,7 +15,6 @@ import {
 import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
-import { mcpSession } from "./mcp-helpers.js";
 import { runCli } from "../src/cli.js";
 import { reviewFixture, ok } from "./review-helpers.js";
 

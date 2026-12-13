@@ -1,5 +1,5 @@
 import fs, { type Stats } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import {
   acquireLock, BinaryFileError, FilePolicyError, FileReadLimitError, isMissing, LockError,
   optionalStat, readBoundedFile, sameNode,

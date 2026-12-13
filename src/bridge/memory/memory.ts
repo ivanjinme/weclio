@@ -55,13 +55,15 @@ export function truncateMemory(text: string): string {
   return truncateUtf8Lines(text, MAX_MEMORY_BYTES);
 }
 
+export const TOPIC_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 export function memoryLocation(options: MemoryOptions, topic?: string) {
+  if (topic !== undefined && !TOPIC_NAME_RE.test(topic)) throw new Error("invalid_topic");
   const raw = resolve(options.defaultCwd), cwd = realpathSync(raw);
   const dir = topic ? resolve(cwd, "memory") : cwd;
   const path = resolve(dir, topic ? topic + ".md" : MEMORY_FILENAME);
   const states = protectedStatePaths(options.stateFile);
   if (!lstatSync(raw).isDirectory() || !options.allowedRoots.some(root => within(cwd, canonicalPath(root))) ||
-      (topic && (canonicalPath(dir) !== dir || !within(path, dir) || optionalStat(dir)?.isDirectory() === false)) ||
+      (topic && (canonicalPath(dir) !== dir || optionalStat(dir)?.isDirectory() === false)) ||
       [raw, cwd, dir, path].some(p => isSensitivePath(p) || isProtectedStatePath(p, states))) throw new Error("memory_unavailable");
   return path;
 }

@@ -4,10 +4,10 @@ import { canonicalPath, within } from "../../core/paths.js";
 import { hash } from "../../core/canonical-hash.js";
 import { acquireLock, LockError, writeFileAtomic } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
-import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, scanMemory, truncateMemory,
+import { TOPIC_NAME_RE, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, scanMemory, truncateMemory,
   type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";
 import { createMemoryBackup, readMemoryBackup, type BackupEntry } from "./backups.js";
-import { TOPIC_NAME_RE, validTopicSlug } from "./topics.js";
+import { validTopicSlug } from "./topics.js";
 
 const text = z.string().refine(v => v.isWellFormed() && !v.includes("\0") && Buffer.byteLength(v) <= MAX_MEMORY_FILE_BYTES);
 const required = text.min(1);
@@ -22,9 +22,7 @@ const inputSchema = z.discriminatedUnion("op", [
   operation[0].extend(target), operation[1].extend(target), operation[2].extend(target),
   z.strictObject({ ...target, op: z.literal("batch"), operations: z.array(op).min(1).max(32) }),
 ]);
-export type MemoryOperation = z.infer<typeof op>;
 export type MemoryWriteInput = z.infer<typeof inputSchema>;
-export function validMemoryWrite(value: unknown): value is MemoryWriteInput { return inputSchema.safeParse(value).success; }
 export interface MemoryFailure {
   kind: "error"; error: string; message: string; version?: string; candidates?: string[]; warnings?: MemoryWarning[]; stopRetry?: boolean;
 }
@@ -91,7 +89,7 @@ function replace(options: MemoryOptions, topic: string | undefined, prepare: (ra
     const raw = readMemoryFile(path), preview = prepare(raw);
     if (preview.kind === "error") return { ...preview, version: raw.version };
     const data = Buffer.from(preview.text);
-    const backupId = raw.exists && raw.data.length && !raw.data.equals(data) ? createMemoryBackup(options, topic, raw) : undefined;
+    const backupId = raw.data.length > 0 && !raw.data.equals(data) ? createMemoryBackup(options, topic, raw) : undefined;
     const written = writeFileAtomic(path, data, { expectedStat: raw.stat ?? null, maxBytes: MAX_MEMORY_FILE_BYTES,
       beforePublish: () => { lock!.verify(); if (memoryLocation(options, topic) !== path) throw new Error("file_changed"); } });
     if (written.uncertain) return failure("uncertain", "Memory was replaced but durability is uncertain. Read again before retrying.", { stopRetry: true });

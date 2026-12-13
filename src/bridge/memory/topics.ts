@@ -1,10 +1,9 @@
 import { readdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { optionalStat } from "../../core/safe-fs.js";
-import { cleanMemoryText, MAX_MEMORY_BYTES, memoryLocation, readMemoryFile, scanMemory, truncateUtf8Lines,
+import { TOPIC_NAME_RE, cleanMemoryText, MAX_MEMORY_BYTES, memoryLocation, readMemoryFile, scanMemory, truncateUtf8Lines,
   type MemoryOptions, type MemoryWarning } from "./memory.js";
 
-export const TOPIC_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 export const MAX_TOPIC_INDEX_BYTES = 2048, MAX_AUTO_LOADED_TOPIC_BYTES = 8192;
 export function validTopicSlug(value: unknown): value is string {
   return typeof value === "string" && TOPIC_NAME_RE.test(value);

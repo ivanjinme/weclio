@@ -61,7 +61,7 @@ export function readMemoryBackup(options: MemoryOptions, id: string) {
     const raw = readMemoryFile(resolve(directory(options), id));
     if (!raw.exists) return failure("missing");
     if (raw.stat!.mode & 0o077) return failure("unavailable");
-    if (!raw.version.startsWith(entry.versionPrefix)) return failure("corrupt_backup");
+    if (!raw.data.length || !raw.version.startsWith(entry.versionPrefix)) return failure("corrupt_backup");
     return { kind: "ok" as const, ...raw, entry: { ...entry, bytes: raw.data.length } };
   } catch { return failure("unavailable"); }
 }
@@ -74,7 +74,10 @@ export function createMemoryBackup(options: MemoryOptions, topic: string | undef
   if (written.uncertain) throw new Error("backup_unavailable");
   let total = 1, matching = 1;
   for (const entry of previous) {
-    if ((entry.topic !== topic || ++matching <= MAX_MEMORY_BACKUPS_PER_TARGET) && ++total <= MAX_MEMORY_BACKUPS_TOTAL) continue;
+    if (entry.topic === topic) matching++;
+    if (entry.topic !== topic || matching <= MAX_MEMORY_BACKUPS_PER_TARGET) {
+      if (++total <= MAX_MEMORY_BACKUPS_TOTAL) continue;
+    }
     try { unlinkSync(resolve(dir, entry.id)); } catch { /* Retry retention on the next change. */ }
   }
   return id;
