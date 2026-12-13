@@ -19,7 +19,7 @@ export { resolveWandaHome };
 export { resolveEnvFile, type CliContext };
 
 function helpText(version: string): string {
-  return `Wanda ${version} — local shared-brain Telegram bridge and ACP proxy for agy
+  return `Wanda ${version} — local shared-brain Telegram bridge (agy, claude, codex, pi) and Paseo integration
 
 Usage:
   wanda [-p|--profile|-b|--bot <name>] <command> [options]
@@ -55,7 +55,7 @@ Setup & Runtime:
                                Update shared app; restart previously running profiles (rejects -p/--profile)
 
 Service Management (also available as: wanda gateway <cmd> / wanda service <cmd>):
-  doctor [--quiet-if-clean]     Check Node >= 24, .env, isolation, agy and service status
+  doctor [--quiet-if-clean]     Check Node >= 24, .env, isolation, selected backend and service status
   install                      Install and start launchd (macOS) / systemd --user (Linux)
   uninstall                    Remove user service (keeps .env, state, workspace and logs)
   start                        Start an installed user service

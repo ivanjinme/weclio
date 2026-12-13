@@ -1,3 +1,4 @@
+import { readWandaVersion } from "../version.js";
 import { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
   KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "./tools.js";
 export { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
@@ -46,7 +47,7 @@ export class McpSession {
         return error(id as string | number, -32602, "Invalid initialize parameters");
       this.initialized = true;
       return result({ protocolVersion: MCP_VERSIONS.find(v => v === params.protocolVersion) ?? MCP_VERSIONS[0],
-        capabilities: { tools: {} }, serverInfo: { name: "wanda-brain", version: "2.2.0" } });
+        capabilities: { tools: {} }, serverInfo: { name: "wanda-brain", version: readWandaVersion() } });
     }
     if (!this.ready) return error(id as string | number, -32000, "Initialization required");
     if (method === "tools/list") {

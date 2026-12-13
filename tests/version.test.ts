@@ -11,7 +11,8 @@ import {
   extractSafeSemver, isValidVersionString, MIN_PASEO_VERSION, parseSemverAtLeast,
   parseVersionsManifest, readWandaVersion, readWandaVersionInfo,
 } from "../src/version.js";
-import { temp } from "./helpers.js";
+import { McpSession } from "../src/mcp/server.js";
+import { setup, temp } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
 test("repository versions.json is valid and matches package.json and runtime requirements", () => {
@@ -33,6 +34,17 @@ test("repository versions.json is valid and matches package.json and runtime req
   assert.equal(manifest.requirements.backends.pi, `>=${backendCli.pi.minimum}`);
   assert.equal(manifest.requirements.paseo, paseoPlugin.requirements?.paseo);
   assert.equal(manifest.requirements.paseo, `>=${MIN_PASEO_VERSION}`);
+});
+
+test("ACP client and MCP server advertise the current Wanda version", async t => {
+  const version = readWandaVersion();
+  const h = setup(t);
+  await h.client.ensureConnected();
+  assert.partialDeepStrictEqual(h.sent.find(f => f.method === "initialize")?.params,
+    { protocolVersion: 1, clientInfo: { name: "wanda", version } });
+  const response = new McpSession().handle(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } }));
+  assert.partialDeepStrictEqual(response, { result: { serverInfo: { name: "wanda-brain", version } } });
 });
 
 test("isValidVersionString accepts strict semver and rejects arbitrary/secret-shaped strings", () => {

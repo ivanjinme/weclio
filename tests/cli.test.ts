@@ -19,6 +19,8 @@ test("cli help and version report wanda metadata and resolved paths", async t =>
   out.length = 0;
   assert.equal(await runCli(["help"], { appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: s => out.push(s), stderr: s => out.push(s) }), 0);
   assert.match(out.join("\n"), /wanda gateway <cmd>/);
+  assert.match(out.join("\n"), /Telegram bridge \(agy, claude, codex, pi\)/);
+  assert.match(out.join("\n"), /doctor .*selected backend/);
 });
 
 test("cli init creates isolated workspace/state (0700) and .env (0600), preserves existing .env, and rejects symlinks", async t => {
