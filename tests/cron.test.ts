@@ -140,7 +140,7 @@ test("full prefers allow_once, falls back allow_always, never guesses; non-full 
   const h = isolated(t);
   for (const mode of ["full", "auto"] as const) {
     const run = h.manager.runIsolatedTask({ ...h.options, mode, cronModel: "test", cronEffort: "high" });
-    await until(() => h.manager["isolated"].size === 1 && h.calls.filter(c => c.kind === "prompt").length === (mode === "full" ? 1 : 2));
+    await until(() => h.manager["isolatedRunner"].isolated.size === 1 && h.calls.filter(c => c.kind === "prompt").length === (mode === "full" ? 1 : 2));
     h.permission(["reject_once", "allow_always", "allow_once"]); h.permission(["allow_always"]); h.permission(["reject_once"]); h.question();
     const outcomes = h.calls.filter(c => c.kind === "permission").slice(-3).map(c => c.value);
     assert.deepEqual(outcomes, mode === "full" ? [{ outcome: "selected", optionId: "o2" }, { outcome: "selected", optionId: "o0" }, { outcome: "cancelled" }] : Array(3).fill({ outcome: "cancelled" }));
@@ -162,11 +162,11 @@ test("heartbeat silence is exact, heartbeat-only, and requires no outbound reque
 test("hard deadline and abort do not wait forever for prompt/cancel/close or reset main client", async t => {
   const h = isolated(t);
   h.client.cancel = async () => new Promise(() => {}); h.client.closeSession = async () => new Promise(() => {});
-  const result = await h.manager.runIsolatedTask({ ...h.options, timeoutSeconds: 0.02 }); assert.equal(result.status, "timeout"); assert.equal(h.manager["isolated"].size, 0);
+  const result = await h.manager.runIsolatedTask({ ...h.options, timeoutSeconds: 0.02 }); assert.equal(result.status, "timeout"); assert.equal(h.manager["isolatedRunner"].isolated.size, 0);
   const controller = new AbortController(); const run = h.manager.runIsolatedTask({ ...h.options, signal: controller.signal });
-  await until(() => h.manager["isolated"].size === 1); controller.abort(); assert.equal((await run).status, "cancelled");
-  const disconnected = h.manager.runIsolatedTask(h.options); await until(() => h.manager["isolated"].size === 1); h.disconnect(); assert.equal((await disconnected).status, "error");
-  const disposed = h.manager.runIsolatedTask(h.options); await until(() => h.manager["isolated"].size === 1); await h.manager.dispose(); assert.equal((await disposed).status, "cancelled");
+  await until(() => h.manager["isolatedRunner"].isolated.size === 1); controller.abort(); assert.equal((await run).status, "cancelled");
+  const disconnected = h.manager.runIsolatedTask(h.options); await until(() => h.manager["isolatedRunner"].isolated.size === 1); h.disconnect(); assert.equal((await disconnected).status, "error");
+  const disposed = h.manager.runIsolatedTask(h.options); await until(() => h.manager["isolatedRunner"].isolated.size === 1); await h.manager.dispose(); assert.equal((await disposed).status, "cancelled");
 });
 test("timeout during connection/new-session setup closes late sessions without prompting", async t => {
   const h = isolated(t), rejections: unknown[] = [];
@@ -176,7 +176,7 @@ test("timeout during connection/new-session setup closes late sessions without p
   h.client.newSession = () => new Promise(resolve => { opened = resolve; });
   const result = await h.manager.runIsolatedTask({ ...h.options, timeoutSeconds: 0.02 }); assert.equal(result.status, "timeout");
   opened({ sessionId: "late", configOptions: [] }); await until(() => h.calls.some(c => c.kind === "close" && c.value === "late"));
-  assert.equal(h.manager["isolated"].size, 0); assert.equal(h.calls.some(c => c.kind === "prompt"), false);
+  assert.equal(h.manager["isolatedRunner"].isolated.size, 0); assert.equal(h.calls.some(c => c.kind === "prompt"), false);
   await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(rejections, []);
   const controller = new AbortController(); controller.abort();
@@ -195,7 +195,7 @@ for (const reason of ["timeout", "cancelled"] as const) test("late prompt reject
   rejectPrompt!(new Error("late offline prompt failure"));
   await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(rejections, []); assert.equal(outcome.status, reason);
-  assert.equal(h.manager["isolated"].size, 0); assert.equal(h.manager["isolatedPending"].size, 0);
+  assert.equal(h.manager["isolatedRunner"].isolated.size, 0); assert.equal(h.manager["isolatedRunner"].isolatedPending.size, 0);
   assert.ok(h.calls.some(c => c.kind === "cancel")); assert.ok(h.calls.some(c => c.kind === "close"));
 });
 for (const stage of ["ensureConnected", "newSession"] as const) test("disconnect during isolated " + stage + " returns error", async t => {
@@ -204,8 +204,8 @@ for (const stage of ["ensureConnected", "newSession"] as const) test("disconnect
   if (stage === "ensureConnected") h.client.ensureConnected = () => new Promise(resolve => { release = resolve; });
   else h.client.newSession = () => new Promise(resolve => { release = () => resolve({ sessionId: "late", configOptions: [] }); });
   const run = h.manager.runIsolatedTask(h.options); await until(() => release);
-  assert.equal(h.manager["isolated"].size, 0); h.disconnect();
-  assert.equal((await run).status, "error"); assert.equal(h.manager["isolatedPending"].size, 0);
+  assert.equal(h.manager["isolatedRunner"].isolated.size, 0); h.disconnect();
+  assert.equal((await run).status, "error"); assert.equal(h.manager["isolatedRunner"].isolatedPending.size, 0);
   release!();
   if (stage === "newSession") await until(() => h.calls.some(c => c.kind === "close" && c.value === "late"));
   await new Promise(resolve => setImmediate(resolve)); assert.equal(h.calls.some(c => c.kind === "prompt"), false);

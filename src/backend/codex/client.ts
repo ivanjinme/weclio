@@ -7,7 +7,7 @@ import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { type PermissionPolicy } from "../permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
-  type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
+  type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionOpenOptions, type SessionUpdate, type SteerResult } from "../types.js";
 import { classify, commandMethod, decision, mcpMethod, modes, patchMethod, PatchIndex, policy, sandboxPolicy, validMcpServer, type Mode } from "./approvals.js";
 import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, skillRoots, threadConfig, type Model, type Settings } from "./protocol.js";

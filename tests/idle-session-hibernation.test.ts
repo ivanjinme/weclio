@@ -188,8 +188,8 @@ for (const action of ["prompt", "document", "batch", "native", "compact", "confi
 type H = ReturnType<typeof harness>;
 const gates: Record<string, (h: H) => () => void> = {
   turn: h => { const r = h.runtime(); r.tracker.register(r.state.activeSessionId!, 99); return () => r.tracker.abort(); },
-  approval: h => { h.manager["approvals"].set("a", { token: "a", chatId: "1", sessionId: "s-1", text: "", request: { rpcId: 1, sessionId: "s-1", toolCall: { toolCallId: "t", rawInput: {} }, options: [] } }); return () => { h.manager["approvals"].clear(); }; },
-  question: h => { h.manager["questions"].set("q", { token: "q", chatId: "1", sessionId: "s-1", text: "", selected: new Set(), seenCallbacks: new Set(), request: { rpcId: 1, sessionId: "s-1", mode: "form", message: "", requestedSchema: {} }, form: { kind: "text", field: "answer", minLength: 0, maxLength: 100 } }); return () => { h.manager["questions"].clear(); }; },
+  approval: h => { h.manager["interactions"].approvals.set("a", { token: "a", chatId: "1", sessionId: "s-1", text: "", request: { rpcId: 1, sessionId: "s-1", toolCall: { toolCallId: "t", rawInput: {} }, options: [] } }); return () => { h.manager["interactions"].approvals.clear(); }; },
+  question: h => { h.manager["interactions"].questions.set("q", { token: "q", chatId: "1", sessionId: "s-1", text: "", selected: new Set(), seenCallbacks: new Set(), request: { rpcId: 1, sessionId: "s-1", mode: "form", message: "", requestedSchema: {} }, form: { kind: "text", field: "answer", minLength: 0, maxLength: 100 } }); return () => { h.manager["interactions"].questions.clear(); }; },
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },
   instructions: h => { h.runtime().session!.instructionsInFlight = Symbol(); return () => { h.runtime().session!.instructionsInFlight = undefined; }; },
@@ -216,7 +216,7 @@ test("background output and approval/question callbacks reset idle synchronously
   const h = harness(t); await h.manager.ensureSession("1"); await h.advance(2);
   h.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "background" } });
   assert.equal(h.runtime().idleMs, 0); h.manager["asyncOutput"].flush("1");
-  gates.approval!(h); const a = h.manager["approvals"].get("a")!; a.request.options.push({ optionId: "allow", name: "Allow", kind: "allow_once" });
+  gates.approval!(h); const a = h.manager["interactions"].approvals.get("a")!; a.request.options.push({ optionId: "allow", name: "Allow", kind: "allow_once" });
   h.runtime().idleMs = 2000; await h.manager.approve("1", "a", 0); assert.equal(h.runtime().idleMs, 0);
   gates.question!(h); h.runtime().idleMs = 2000; await h.manager.answerQuestion("1", "q", "cancel"); assert.equal(h.runtime().idleMs, 0);
 });

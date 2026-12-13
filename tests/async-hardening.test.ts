@@ -92,7 +92,7 @@ for (const stage of ["session/new", "session/set_config_option", "session/prompt
   for (let i = 0; i < 3; i++) {
     const result = await h.manager.runIsolatedTask(h.options);
     assert.equal(result.status, "timeout"); assert.equal(h.client["rpc"]["pending"].size, 0);
-    assert.equal(h.manager["isolated"].size, 0); assert.equal(h.manager["isolatedPending"].size, 0);
+    assert.equal(h.manager["isolatedRunner"].isolated.size, 0); assert.equal(h.manager["isolatedRunner"].isolatedPending.size, 0);
   }
   await sleep(120); assert.equal(reset.mock.callCount(), 0); assert.equal(h.client.connected, true);
 });

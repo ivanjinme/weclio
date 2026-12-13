@@ -2,7 +2,7 @@ import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { z } from "zod";
-import type { AcpConfigOption, ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest,
+import type { AcpConfigOption, ElicitationResult, PermissionOutcome,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
 import { type GroupStopOptions } from "../process-group.js";
 import { type ProcessFingerprint } from "../../core/process-fingerprint.js";

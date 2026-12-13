@@ -711,7 +711,7 @@ test("force delete confirms Telegram first, then silently cancels, invalidates c
   assert.deepEqual(order, ["telegram", "cancel", "close"]);
   assert.deepEqual(h.calls.map(c => c.method), ["deleteForumTopic"]);
   assert.equal(h.manager["runtimes"].has("1:10"), false); assert.equal(h.store.get("1:10"), undefined);
-  assert.equal(h.manager["approvals"].size, 0); assert.equal(h.manager["questions"].size, 0);
+  assert.equal(h.manager["interactions"].approvals.size, 0); assert.equal(h.manager["interactions"].questions.size, 0);
   assert.equal(h.manager.snapshot("1:20").turn, other); assert.equal(other?.canceling, false);
 });
 for (const locale of ["en", "zh"] as const) test("ordinary Telegram deletion failure preserves running task, ACP, menus, and exact state bytes: " + locale, async t => {

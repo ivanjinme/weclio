@@ -12,8 +12,8 @@ import {
   AGY_CAPABILITIES, BackendRpcError,
   configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
   type AcpCallOptions, type AcpConfigOption, type AgentBackend,
-  type ElicitationRequest, type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
-  type PermissionRequest, type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionUpdate,
+  type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
+  type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo,
 } from "../types.js";
 export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly capabilities = AGY_CAPABILITIES;

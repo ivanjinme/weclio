@@ -6,8 +6,8 @@ import { z } from "zod";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { type PermissionPolicy } from "../permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
-  type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
-  type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions, type SessionUpdate } from "../types.js";
+  type CompactResult, type ElicitationResult, type PermissionOutcome,
+  type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions } from "../types.js";
 import { availableTools, classify, modes, nativeMode, Questions, type Input, type Mode } from "./approvals.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { boundarySchema, configOptions, identifier, initialize, initSchema, invalid, Output, parseStats, userMessage,

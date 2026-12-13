@@ -7,7 +7,7 @@ import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { UiError, UiErrorCode, t as text } from "../src/i18n.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
-  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
+  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
 import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skills/usage.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";

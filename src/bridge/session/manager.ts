@@ -76,10 +76,6 @@ export class SessionManager {
   private isolatedRunner: IsolatedRunner;
   private taskQueue: SessionTaskQueue;
   private lifecycle: SessionLifecycle;
-  private get approvals() { return this.interactions.approvals; }
-  private get questions() { return this.interactions.questions; }
-  private get isolated() { return this.isolatedRunner.isolated; }
-  private get isolatedPending() { return this.isolatedRunner.isolatedPending; }
   private openingSessions = 0;
   private earlyMetadata = new Map<string, Map<string, SessionUpdate>>();
   private listeners = new Map<(event: BridgeEvent) => void, () => void>();
@@ -842,9 +838,9 @@ export class SessionManager {
         backendKind: this.backendKind(), provider: this.provider, content: inputContent, archiveText, explicitSkill: options?.explicitSkill });
     }
     if (archive) this.archive(chatKey, "user", "message", archiveText, undefined, origin);
-    return this.trackPrompt(chatKey, r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
+    return this.trackPrompt(r, request, options?.explicitSkill, () => { releaseInstructions(); clearPendingSkills(); });
   }
-  private trackPrompt(chatKey: string, r: Runtime, request: { rpcId: RpcId; promise: Promise<PromptResult> },
+  private trackPrompt(r: Runtime, request: { rpcId: RpcId; promise: Promise<PromptResult> },
     explicitSkill?: string, onFailure?: () => void): ActiveTurn {
     const { rpcId, promise } = request;
     const turn = r.tracker.register(r.state.activeSessionId!, rpcId);
@@ -887,7 +883,7 @@ export class SessionManager {
     if (result.disposition === "started") {
       if (!r.session || r.sessionEpoch !== epoch) throw new UiError(UiErrorCode.SteerUncertain);
       if (result.rpcId === undefined || !result.promise) throw new UiError(UiErrorCode.SteerUncertain);
-      this.trackPrompt(chatKey, r, { rpcId: result.rpcId, promise: result.promise }, options?.explicitSkill);
+      this.trackPrompt(r, { rpcId: result.rpcId, promise: result.promise }, options?.explicitSkill);
     } else if (r.tracker.activeTurn === previous) {
       previous.steerCount++;
       if (options?.explicitSkill) r.tracker.recordSkills([options.explicitSkill], true);

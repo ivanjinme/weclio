@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { normalizeLaunchEnv } from "./env-file.js";
 import { resolveRuntimeBotRouting, type LaunchContext } from "./runtime-routing.js";
 import { pathToFileURL } from "node:url";
-import { loadConfig, type Config } from "./config.js";
+import { loadConfig } from "./config.js";
 import { expandPath } from "./path-utils.js";
 import { log, registerSecret } from "./logger.js";
 import { createSessionClient } from "./backend/factory.js";

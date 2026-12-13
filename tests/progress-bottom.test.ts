@@ -535,7 +535,7 @@ test("bot race #2: in-flight ordered notice ahead of finish() triggers bottom re
   let progressId = 0;
 
   const h = mockTelegram(t, {}, "phase2", {
-    api: async (method, payload) => {
+    api: async method => {
       if (method === "sendMessage" && progressId > 0 && !noticeInFlight) {
         noticeInFlight = true;
         await noticeGate.promise;

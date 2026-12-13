@@ -14,7 +14,7 @@ import { temp } from "./helpers.js";
 
 const secret = "TEST_ONLY_boundary_credential_123456789";
 
-test("version probe strips both Gemini keys and Telegram credentials without executing a child", async t => {
+test("version probe strips both Gemini keys and Telegram credentials without executing a child", async () => {
   const names = ["GEMINI_FALLBACK_API_KEY", "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS"];
   const previous = names.map(name => process.env[name]);
   let observed = false;

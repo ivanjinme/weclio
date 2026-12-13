@@ -51,7 +51,7 @@ for (const kind of ["agy", "pi"] as const) for (const source of ["cron", "bg", "
     if (source === "bg") h.manager.startBackgroundTask("1", "task");
     await until(() => h.prompts.length > 0);
     const id = h.prompts[0]!.id;
-    for (const run of h.manager["isolated"].values()) assert.equal(Object.hasOwn(run, "background"), false);
+    for (const run of h.manager["isolatedRunner"].isolated.values()) assert.equal(Object.hasOwn(run, "background"), false);
     if (kind === "agy") for (let i = 0; i < 6; i++) h.update(id, tool(relay + i, "run_command", { rawInput: { command: "same", IsDaemon: true } }));
     assert.equal(h.cancelled.length, 0); assert.equal(h.prompts.length, 1);
     const fault = source === "btw" ? "⚠ quota exceeded" : "⚠ agent executor error: unexpected EOF";
