@@ -8,7 +8,7 @@ import { registerSecret } from "../../logger.js";
 export interface OwnedTransport {
   readonly pid: number | undefined;
   readonly usable: boolean;
-  send(frame: JsonRpcMessage): Promise<void>;
+  send(frame: JsonRpcMessage, before?: () => boolean, sent?: () => void): Promise<void>;
   onMessage(handler: (frame: JsonRpcMessage) => void): () => void;
   onError(handler: (reason: string) => void): () => void;
   close(): Promise<void>;
@@ -79,6 +79,6 @@ export class StdioTransport implements OwnedTransport {
   }
   onMessage(handler: (frame: JsonRpcMessage) => void): () => void { this.messages.add(handler); return () => this.messages.delete(handler); }
   onError(handler: (reason: string) => void): () => void { this.errors.add(handler); return () => this.errors.delete(handler); }
-  send(frame: JsonRpcMessage) { return this.proc.send(frame); }
+  send(frame: JsonRpcMessage, before?: () => boolean, sent?: () => void) { return this.proc.send(frame, before, sent); }
   close() { this.alive = false; return this.proc.reclaim(); }
 }

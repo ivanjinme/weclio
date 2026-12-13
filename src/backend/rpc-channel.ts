@@ -26,11 +26,11 @@ export class BackendEvents {
 
 export const MAX_LATE_HANDLERS = 256;
 interface Pending {
-  sent: boolean; finish(value?: unknown, error?: Error, raw?: string): void;
+  queuedFor?: string; sent: boolean; finish(value?: unknown, error?: Error, raw?: string): void;
 }
 type CallOptions = AcpCallOptions & {
   id?: number; accept?: (value: unknown) => void; mapError?: (error: string) => unknown;
-  resetOnAbort?: boolean; sleepAware?: boolean; unref?: boolean;
+  queuedFor?: string; resetOnAbort?: boolean; sleepAware?: boolean; unref?: boolean;
 };
 
 /** The wire adapter owns frame shapes. Accept synchronously so the next frame can observe the result. */
@@ -48,7 +48,7 @@ export class RpcChannel {
         return reject(new DeliveryError(false, "late_cleanup_capacity_exceeded"));
       if (this.pending.size >= this.limit || this.pending.has(rpcId)) return reject(new DeliveryError(false, "backend_unavailable"));
       let timer: NodeJS.Timeout | undefined;
-      const entry: Pending = { sent: false, finish: (value, error, raw) => {
+      const entry: Pending = { queuedFor: options.queuedFor, sent: false, finish: (value, error, raw) => {
         if (!this.pending.delete(rpcId)) return;
         clearTimeout(timer); signal?.removeEventListener("abort", abort);
         if (onLateResult) this.reservedLateSlots--;
@@ -88,7 +88,7 @@ export class RpcChannel {
         entry.finish(undefined, error);
         if (entry.sent) this.reset("backend_pipe_failed");
       };
-      try { send(rpcId, () => this.pending.has(rpcId) && (entry.sent = true))?.catch(fail); }
+      try { send(rpcId, () => this.pending.get(rpcId) === entry && (entry.sent = true))?.catch(fail); }
       catch (error) { fail(error as Error); }
     });
     return { rpcId, promise };
@@ -101,6 +101,10 @@ export class RpcChannel {
     this.lateHandlers.delete(id);
     if (!error) try { late(value); } catch { /* already abandoned */ }
     return true;
+  }
+  withdrawQueued(session: string) {
+    for (const p of this.pending.values()) if (!p.sent && p.queuedFor === session)
+      p.finish(undefined, new DeliveryError(false, "rpc_aborted"));
   }
   rejectAll(reason: string) {
     this.lateHandlers.clear();

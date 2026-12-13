@@ -71,15 +71,12 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     void connecting.finally(() => { if (this.connecting === connecting) this.connecting = undefined; }).catch(() => {});
     return connecting;
   }
-  private request(method: string, params: unknown, options: AcpCallOptions & { timeout?: number } = {}): { rpcId: number; promise: Promise<unknown> } {
+  private request(method: string, params: unknown, options: AcpCallOptions & { timeout?: number; queuedFor?: string } = {}): { rpcId: number; promise: Promise<unknown> } {
     const transport = this.transport;
     return this.rpc.request(async (id, mark) => {
       await Promise.resolve(); // Register the prompt before sending.
       if (!transport?.usable || this.transport !== transport) throw new Error("backend_unavailable");
-      if (!mark()) return;
-      try { await transport.send({ jsonrpc: "2.0", id, method, params }); }
-      catch { throw new Error("backend_pipe_failed"); }
-      try { options.onSent?.(); } catch { /* advisory */ }
+      await transport.send({ jsonrpc: "2.0", id, method, params }, mark, options.onSent);
     }, { ...options, timeoutMs: options.timeout ?? this.startupTimeoutMs, sleepAware: true, unref: true });
   }
   private receive(frame: JsonRpcMessage): void {
@@ -121,7 +118,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
       throw new Error("session_mismatch");
     return sessionSchema.parse({ ...(typeof result === "object" && result ? result : {}), sessionId });
   }
-  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { this.sessions.clear(sessionId); await this.call("session/close", { sessionId }, options); }
+  async closeSession(sessionId: string, options?: AcpCallOptions): Promise<void> { this.rpc.withdrawQueued(sessionId); this.sessions.clear(sessionId); await this.call("session/close", { sessionId }, options); }
   async listSessions(cwd?: string): Promise<SessionInfo[]> {
     return normalizeSessionCwds(z.object({ sessions: z.array(sessionInfoSchema) }).parse(await this.call("session/list", { cwd })).sessions);
   }
@@ -135,10 +132,11 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   }
   private sendPrompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> } {
     const prompt = typeof content === "string" ? [{ type: "text", text: content }] : content;
-    const request = this.request("session/prompt", { sessionId, prompt }, { ...options, timeout: options?.timeoutMs ?? 0 });
+    const request = this.request("session/prompt", { sessionId, prompt }, { ...options, queuedFor: sessionId, timeout: options?.timeoutMs ?? 0 });
     return { rpcId: request.rpcId, promise: request.promise.then(result => z.object({ stopReason: z.string(), usage: z.unknown().optional() }).parse(result)) };
   }
   cancel(sessionId: string, user?: boolean) {
+    this.rpc.withdrawQueued(sessionId);
     this.sessions.cancel(sessionId, user);
     return this.cancelWire(sessionId);
   }

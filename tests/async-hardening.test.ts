@@ -30,7 +30,9 @@ class Wire implements OwnedTransport {
   reply(frame: JsonRpcMessage, result: unknown): void { this.emit({ jsonrpc: "2.0", id: frame.id, result }); }
   emit(frame: JsonRpcMessage): void { for (const listener of this.listeners) listener(frame); }
   update(sessionId: string, update: SessionUpdate): void { this.emit({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } }); }
-  async send(frame: JsonRpcMessage): Promise<void> {
+  async send(frame: JsonRpcMessage, before?: () => boolean, sent?: () => void): Promise<void> {
+    if (before && !before()) return;
+    sent?.();
     this.sent.push(frame);
     if (this.hang.has(frame.method!)) return;
     if (frame.method === "initialize") this.reply(frame, { protocolVersion: 1 });
