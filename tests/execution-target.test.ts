@@ -1,3 +1,4 @@
+import { AgyProviders } from "../src/backend/agy/providers.js";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -66,8 +67,9 @@ function fixture(t: TestContext, checkVersion?: (kind: AgentBackendKind) => Prom
   const root = temp(t), cwd = join(root, "work"), stateFile = join(root, "state/state.json"); mkdirSync(cwd);
   const main = backend("agy"), api = backend("agy"), fresh: ReturnType<typeof backend>[] = [], events: BridgeEvent[] = [];
   const store = new StateStore(stateFile);
+  Object.assign(main.client, { providerControl: new AgyProviders(main.client, () => api.client) });
   const manager = new SessionManager(main.client, store, { defaultCwd: cwd, allowedCwdRoots: [root], stateFile,
-    cancelTimeoutMs: 100, quietNoticeMs: 0, historyArchiveEnabled: false, geminiFallbackApiKey: "offline" }, () => api.client,
+    cancelTimeoutMs: 100, quietNoticeMs: 0, historyArchiveEnabled: false, geminiFallbackApiKey: "offline" },
     target => { const instance = backend(target.backend); fresh.push(instance); return instance.client; }, checkVersion);
   manager.onEvent(e => events.push(e));
   const options: IsolatedTaskOptions = { id: "daily", name: "daily", cwd, mode: "full", prompt: "job", timeoutSeconds: 20, source: "scheduled" };

@@ -49,3 +49,5 @@ export function checkTaskBackendVersion(kind: AgentBackendKind, binary: string):
   taskVersions.set(key, probe);
   return probe;
 }
+
+export { quotaUsage, parseUsage, type QuotaProbe, type QuotaQuery, type UsageResult, type UsageFailureCode } from "./agy/usage.js";

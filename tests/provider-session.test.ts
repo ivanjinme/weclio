@@ -1,3 +1,4 @@
+import { AgyProviders } from "../src/backend/agy/providers.js";
 import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -34,6 +35,7 @@ function configOptions(api: boolean, model = api ? "gemini-3.1-pro" : "sub-defau
     select("mode", mode, ["default", "auto", "plan"])];
 }
 class FakeClient implements AgentBackend {
+  providerControl?: AgyProviders;
   readonly capabilities = AGY_CAPABILITIES;
   readonly updates = new Set<(id: string, update: SessionUpdate) => void>();
   readonly permissions = new Set<(request: PermissionRequest) => void>();
@@ -106,7 +108,8 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   t.mock.method(Watch.prototype, "start", () => {});
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
   const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };
-  const manager = new SessionManager(subscription, store, config, factory);
+  subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined);
+  const manager = new SessionManager(subscription, store, config, () => factory());
   manager.onEvent(event => events.push(event));
   t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });
   const api = () => { assert.ok(apis.length); return apis.at(-1)!; };
@@ -159,7 +162,7 @@ test("side sessions follow API while Cron stays subscription, with colliding IDs
   h.manager.startBackgroundTask("1", "API background");
   const cron = h.manager.runIsolatedTask({ id: "cron", name: "cron", prompt: "subscription cron", cwd: h.cwd, mode: "default", source: "manual", timeoutSeconds: 10 });
   await until(() => h.api().requests.length === 1 && h.subscription.requests.length === 1);
-  await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
+  assert.equal(h.manager.activeProvider(), "gemini_api");
   h.api().chunk("same-id", "API result"); h.subscription.chunk("same-id", "Cron result");
   const request: PermissionRequest = { sessionId: "same-id", rpcId: 70, toolCall: { title: "bash", kind: "execute", rawInput: { command: "rm -rf /tmp/test" } },
     options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }] };
@@ -326,7 +329,9 @@ test("switch lock rejects concurrent switches and acquisition; failed prewarm pr
   await h.manager.switchProvider("subscription");
   // Separate manager lets a factory provide a connection failure without private-state access.
   const failedClient = new FakeClient("failed", true); failedClient.ensureGate = gate.promise;
-  const other = new SessionManager(new FakeClient("other-sub"), new StateStore(resolve(h.root, "other-state.json")), h.config, () => failedClient);
+  const otherSub = new FakeClient("other-sub");
+  otherSub.providerControl = new AgyProviders(otherSub, () => failedClient);
+  const other = new SessionManager(otherSub, new StateStore(resolve(h.root, "other-state.json")), h.config, () => failedClient);
   t.after(() => other.dispose());
   const attempt = other.switchProvider("gemini_api"); await flush();
   await assert.rejects(other.ensureSession("1"), ui(UiErrorCode.ProviderSwitching));

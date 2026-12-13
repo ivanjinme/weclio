@@ -1,3 +1,4 @@
+import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
 import { readWandaVersion } from "../../version.js";
 import { z } from "zod";
@@ -9,7 +10,7 @@ import { log } from "../../logger.js";
 import {
   AGY_CAPABILITIES, BackendRpcError,
   configOptionSchema, elicitationSchema, permissionSchema, sessionInfoSchema, sessionSchema, updateSchema,
-  type AcpCallOptions, type AcpConfigOption, type AgentBackend, 
+  type AcpCallOptions, type AcpConfigOption, type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type JsonRpcMessage, type PermissionOutcome,
   type PermissionRequest, type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionUpdate,
 } from "../types.js";
@@ -26,7 +27,11 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   private unsubscribes: Array<() => void> = [];
   get pid(): number | undefined { return this.transport?.pid; }
   get connected(): boolean { return this.transport?.usable === true; }
-  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000) { super(); }
+  readonly providerControl: AgyProviders;
+  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend) {
+    super();
+    this.providerControl = new AgyProviders(this, createApi);
+  }
   ensureConnected(): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("client_disposed"));
     if (this.connecting) return this.connecting;
@@ -139,5 +144,5 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     for (const handler of this.disconnects) handler(reason);
     return this.resetting;
   }
-  async dispose(): Promise<void> { this.disposed = true; await this.forceReset("shutdown"); }
+  async dispose(): Promise<void> { this.disposed = true; await Promise.all([this.providerControl.dispose(), this.forceReset("shutdown")]); }
 }

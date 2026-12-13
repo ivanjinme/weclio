@@ -11,7 +11,7 @@ import type { ProgressRenderer } from "./progress-renderer.js";
 import { estimateOutboundMediaGroupItemBytes, MAX_OUTBOUND_MEDIA_GROUP_BYTES, MAX_OUTBOUND_MEDIA_GROUP_ITEMS, OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES, OutboundFileError, safeOutboundFilename, type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
 import { sendOutboundFile, sendOutboundMediaGroup } from "./outbound.js";
 import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
-import { quotaUsage } from "../backend/usage.js";
+import { quotaUsage } from "../backend/registry.js";
 import { redactTelegramText } from "./provider-actions.js";
 import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";

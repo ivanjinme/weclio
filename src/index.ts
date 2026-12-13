@@ -152,8 +152,7 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   const store = new StateStore(config.stateFile);
   const client = createSessionClient(kind, config, routing, launch.env);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
-  const manager = new SessionManager(client, store, config, client.capabilities.providerFallback && config.geminiFallbackApiKey
-    ? () => createSessionClient(kind, config, routing, launch.env, "gemini_api") : undefined,
+  const manager = new SessionManager(client, store, config,
     target => createSessionClient(target.backend, config, routing, launch.env,
       target.backend === "agy" && target.provider === "gemini_api" ? "gemini_api" : "subscription"),
     backend => checkTaskBackendVersion(backend, backendCli[backend].binary(config)));

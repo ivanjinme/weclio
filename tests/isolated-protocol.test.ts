@@ -46,7 +46,7 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
   const main = adapter(foreground, "main"), events: BridgeEvent[] = [];
   const config = { ...defaults, defaultCwd: cwd, stateFile, allowedCwdRoots: [root], cancelTimeoutMs: 2000,
     quietNoticeMs: 0, historyArchiveEnabled: false, sessionInstructions: false };
-  const manager = new SessionManager(main.client, new StateStore(stateFile), config, undefined, target => {
+  const manager = new SessionManager(main.client, new StateStore(stateFile), config, target => {
     const child = adapter(target.backend, target.backend);
     clients.set(target.backend, child);
     return child.client;

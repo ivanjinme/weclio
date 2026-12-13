@@ -1,3 +1,4 @@
+import type { Config } from "../../config.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import { z } from "zod";
@@ -5,16 +6,12 @@ import { stopProcessGroup } from "../process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { sanitizeChildEnv } from "../../config.js";
 import { redact } from "../../logger.js";
-import { t, type Locale, type MessageKey } from "../../i18n.js";
 
 export const USAGE_TIMEOUT_MS = 18000;
 export const USAGE_MAX_BYTES = 1024 * 1024;
 export type UsageFailureCode = "auth" | "region" | "timeout" | "large" | "failed";
 type Failure = UsageFailureCode;
 class UsageFailure extends Error { constructor(readonly kind: Failure) { super(kind); } }
-const failureKeys: Record<Failure, MessageKey> = {
-  auth: "usageAuth", region: "usageRegion", timeout: "usageTimeout", large: "usageLarge", failed: "usageFailed",
-};
 function classify(text: string): Failure {
   if (/region|location|country|not.?eligible|eligibility|地区|资格/i.test(text)) return "region";
   if (/unauthenticated|unauthorized|authentication|not.?logged|log.?in|sign.?in|oauth|accounts\.google|登录/i.test(text)) return "auth";
@@ -97,19 +94,6 @@ export class GeminiWeeklyQuotaProbe {
   }
 }
 
-export function formatUsageResult(result: UsageResult, locale: Locale = "en"): string {
-  if (result.kind === "error") return t(locale, failureKeys[result.code] ?? "usageFailed");
-  if (!result.groups.length) return t(locale, "usageEmpty");
-  return t(locale, "usageTitle") + "\n\n" + result.groups.map(group =>
-    (group.name === undefined ? t(locale, "usageGroup") : redact(group.name, locale)) + "\n" + (group.buckets.length ? group.buckets.map(bucket =>
-      bucket.disabled ? t(locale, "usageDisabled", { window: redact(bucket.window, locale) }) :
-        t(locale, "usageBucket", { window: redact(bucket.window, locale),
-          remaining: bucket.remaining === undefined ? t(locale, "notMeasured") : (bucket.remaining * 100).toFixed(1) + "%",
-          reset: bucket.reset ?? t(locale, "notProvided") })).join("\n") : t(locale, "usageNoWindows"))).join("\n\n");
-}
-export function formatUsage(output: string, locale: Locale = "en"): string {
-  return formatUsageResult(parseUsage(output), locale);
-}
 interface UsageSpawnOptions { detached: true; stdio: ["ignore", "pipe", "pipe"]; env: NodeJS.ProcessEnv }
 export interface UsageDependencies {
   spawn?: (binary: string, args: string[], options: UsageSpawnOptions) => ChildProcessByStdio<null, Readable, Readable>;
@@ -168,4 +152,21 @@ export async function queryUsage(binary: string, dependencies: UsageDependencies
     }
   }
   return answer!;
+}
+
+export type QuotaQuery = typeof queryUsage;
+export type QuotaProbe = Pick<GeminiWeeklyQuotaProbe, "probe">;
+
+// Only usageQuery=quota needs a separate CLI. Session stats and account rate
+// limits stay on the live backend; recovery and /usage share one quota query.
+export function quotaUsage(config: Partial<Pick<Config, "agyBinary">>, signal: AbortSignal, query: QuotaQuery = queryUsage) {
+  let pending: Promise<UsageResult> | undefined;
+  const sharedUsage = (): Promise<UsageResult> => {
+    if (pending) return pending;
+    const job = Promise.resolve().then(() => query(config.agyBinary ?? "agy", { signal }));
+    pending = job;
+    void job.finally(() => { if (pending === job) pending = undefined; }).catch(() => {});
+    return job;
+  };
+  return { sharedUsage, pendingUsage: () => pending, quotaProbe: new GeminiWeeklyQuotaProbe(sharedUsage) };
 }

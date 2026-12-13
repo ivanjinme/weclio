@@ -331,6 +331,7 @@ test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; on
 test("Claude /usage reads existing session only, contextualizes estimated cost and subscription windows", async t => {
   const h = setup(t), telegram = mockTelegram(t, {}, "phase2", { locale: "en" });
   t.mock.method(telegram.manager, "backendCapabilities", () => CLAUDE_CAPABILITIES);
+  t.mock.method(telegram.manager, "supportsProviders", () => false);
   const last = () => String(telegram.calls.findLast(c => c.method === "sendMessage")?.payload.text);
   await telegram.message("/usage"); assert.match(last(), /No active/); assert.equal(h.launches.length, 0);
   const { sessionId } = await h.client.newSession(h.cwd);

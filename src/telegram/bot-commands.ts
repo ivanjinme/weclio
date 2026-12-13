@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
-import { formatUsageResult, type UsageResult } from "../backend/usage.js";
+import { formatUsageResult, type UsageResult } from "./usage.js";
 import { searchHistory } from "../bridge/memory/history.js";
 import { knowledgeCapture, type KnowledgeCaptureInput } from "../bridge/knowledge/capture.js";
 import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js";
@@ -259,7 +259,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
   }));
 
   bot.command("provider", safe(async ctx => {
-    if (!manager.backendCapabilities().providerFallback) {
+    if (!manager.supportsProviders()) {
       await reply(ctx, ct(ctx, backendMessageKeys(manager.backendKind()).providerUnsupported));
       return;
     }
@@ -387,7 +387,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
         seconds: Math.max(0, Math.round((Date.now() - t.startedAt) / 1000)), steer: t.steerCount }) : ct(ctx, "idle"),
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
-      (!manager.backendCapabilities().providerFallback ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
+      (!manager.supportsProviders() ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
         (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
       ct(ctx, "permissionPolicyStatus", { policy: manager.permissionPolicy() }) + "\n" + topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +

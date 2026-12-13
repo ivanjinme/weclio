@@ -8,7 +8,7 @@ import type { knowledgeCapture } from "../bridge/knowledge/capture.js";
 import type { auditBotSkills } from "../bridge/skills/audit.js";
 import type { readSkillUsage } from "../bridge/skills/usage.js";
 import type { listBotSkills, readBotSkill } from "../bridge/skills/skills.js";
-import type { QuotaQuery } from "../backend/usage.js";
+import type { QuotaQuery } from "../backend/registry.js";
 import type { Config } from "../config.js";
 import type { SessionManager } from "../bridge/session/manager.js";
 import type { OutboundFileRequest } from "../bridge/outbound-files.js";

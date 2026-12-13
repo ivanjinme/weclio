@@ -5,7 +5,7 @@ import { checkBuiltinSkillManager, collectSkillDependencies, inspectSharedSkills
 import { loadSharedUserProfile } from "../../bridge/shared-context.js";
 import { KNOWLEDGE_RG_PATHS, validateInboxPrefixChain } from "../../bridge/knowledge/fs.js";
 import { backendCli } from "../../backend/registry.js";
-import { capabilitiesFor, DEFAULT_BACKEND, isAgentBackendKind } from "../../backend/types.js";
+import { DEFAULT_BACKEND, isAgentBackendKind } from "../../backend/types.js";
 import { validateGeminiApiProfile } from "../../backend/agy/gemini-profile.js";
 import { extractSafeSemver, isSemverStrictlyLess, MIN_PASEO_VERSION, parseSemverAtLeast, readWandaVersionInfo } from "../../version.js";
 import {
@@ -64,7 +64,7 @@ export async function runDoctor(context: DoctorContext): Promise<void> {
   catch { report("FAIL", "Configuration or STATE_FILE / DEFAULT_CWD isolation invalid (values suppressed)"); }
   const rawBackend = c ? c.agentBackend : parsed?.AGENT_BACKEND;
   const engine = isAgentBackendKind(rawBackend) ? rawBackend : DEFAULT_BACKEND;
-  if (!capabilitiesFor(engine).providerFallback) {
+  if (engine !== "agy") {
     report("OK", parsed?.GEMINI_FALLBACK_API_KEY?.trim()
       ? `Gemini API fallback: ignored on ${engine} backend`
       : `Gemini API fallback: not applicable on ${engine} backend`);

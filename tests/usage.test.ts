@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { queryUsage, formatUsage, USAGE_TIMEOUT_MS, USAGE_MAX_BYTES, parseUsage, formatUsageResult, type UsageDependencies } from "../src/backend/agy/usage.js";
+import { queryUsage, USAGE_TIMEOUT_MS, USAGE_MAX_BYTES, parseUsage, type UsageDependencies } from "../src/backend/agy/usage.js";
+import { formatUsage, formatUsageResult } from "../src/telegram/usage.js";
 import { stopProcessGroup } from "../src/backend/process-group.js";
 import { fixture } from "./helpers.js";
 

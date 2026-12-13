@@ -347,6 +347,7 @@ for (const locale of ["zh", "en"] as const) test(`Codex /usage, /provider and /s
   const h = mockTelegram(t, { queryUsage: async () => assert.fail("agy quota must not run") }, "phase2", { locale });
   const codex = setup(t);
   t.mock.method(h.manager, "backendCapabilities", () => CODEX_CAPABILITIES);
+  t.mock.method(h.manager, "supportsProviders", () => false);
   t.mock.method(h.manager, "getRateLimits", () => codex.client.getRateLimits());
   const last = () => String(h.calls.findLast(c => c.method === "sendMessage")?.payload.text);
   await h.message("/usage"); assert.match(last(), /25%/); assert.match(last(), /45\.5/); assert.match(last(), /Weekly|每周/); assert.doesNotMatch(last(), /private/);

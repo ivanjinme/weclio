@@ -38,7 +38,6 @@ import { TargetError, type ExecutionIdentity, type ExecutionSelection } from "./
 import { IsolatedRunner, type BackgroundTaskInfo, type IsolatedRun, type IsolatedTaskOptions, type IsolatedTaskResult } from "./isolated-runner.js";
 import { ChatControl } from "./chat-control.js";
 import { reapIdleSessions } from "./idle-reaper.js";
-import { switchForegroundProvider } from "./provider-switch.js";
 import { SessionLifecycle } from "./lifecycle.js";
 import { SessionTaskQueue } from "./task-queue.js";
 import {
@@ -80,7 +79,7 @@ export class SessionManager {
   private readonly checkGeneration = this.controls.checkGeneration.bind(this.controls);
   private readonly guarded = this.controls.guarded.bind(this.controls);
   private readonly control = this.controls.control.bind(this.controls);
-  private isFrontendClient(client: AgentBackend): boolean { return client === (this.provider === "subscription" ? this.subscriptionClient : this.apiClient); }
+  private isFrontendClient(client: AgentBackend): boolean { return client === this.client; }
   private isolatedRun(client: AgentBackend, id: string): IsolatedRun | undefined { return this.isolatedRunner.getRun(client, id); }
   private runtimes = new Map<string, Runtime>();
   private backgroundTasks = new Map<string, BackgroundTaskTracker>();
@@ -113,7 +112,8 @@ export class SessionManager {
   private asyncOutput: AsyncOutputBuffer;
   private stopping = false;
   private sessionInstructionsEnabled: boolean;
-  private provider: FrontendProvider;
+  private get provider() { return this.subscriptionClient.providerControl?.active ?? "subscription"; }
+  supportsProviders() { return !!this.subscriptionClient.providerControl; }
   private switching?: Promise<boolean>;
   private failedInputs = new FailedInputs();
   private failedInputTimer?: ReturnType<typeof setInterval>;
@@ -121,27 +121,10 @@ export class SessionManager {
   private lastIdleTick: number;
   private now: () => number;
   private nextInputRevision = 0;
-  private apiClient?: AgentBackend;
-  get client(): AgentBackend { return this.provider === "gemini_api" ? this.getApiClient() : this.subscriptionClient; }
-  private getApiClient(): AgentBackend {
-    if (!this.apiClient) {
-      if (!this.apiClientFactory || !this.config.geminiFallbackApiKey) throw new UiError(UiErrorCode.ProviderUnavailable);
-      this.apiClient = this.attachClient(this.apiClientFactory()).client;
-    }
-    return this.apiClient;
-  }
-  private async disposeApiClient(): Promise<void> {
-    const client = this.apiClient;
-    if (!client) return;
-    this.apiClient = undefined;
-    await this.leases.get(client)!.release();
-  }
+  get client(): AgentBackend { return this.subscriptionClient.providerControl?.current ?? this.subscriptionClient; }
   private acquireTaskClient(identity: ExecutionIdentity, dedicated: boolean, side: boolean): ClientLease {
     if (!dedicated) return this.leases.get(side ? this.client : this.subscriptionClient)!.retain();
-    const api = identity.backend === "agy" && identity.provider === "gemini_api";
-    if (api && !this.config.geminiFallbackApiKey) throw new TargetError("provider_unavailable");
     if (this.isolatedClientFactory) return this.attachClient(this.isolatedClientFactory(identity));
-    if (api && this.apiClientFactory) return this.attachClient(this.apiClientFactory());
     throw new TargetError("backend_unavailable");
   }
   activeProvider(): FrontendProvider { return this.provider; }
@@ -150,14 +133,13 @@ export class SessionManager {
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
     private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "skillNudgeMinTools" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & RecoveryOptions & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
-    private apiClientFactory?: () => AgentBackend,
     private isolatedClientFactory?: IsolatedClientFactory,
     checkTaskVersion?: (kind: AgentBackendKind) => Promise<string>) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
-    this.provider = store.activeProvider();
-    if (this.provider === "gemini_api" && (!this.backendCapabilities().providerFallback || !config.geminiFallbackApiKey || !apiClientFactory)) {
-      this.provider = "subscription"; store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
+    subscriptionClient.providerControl?.bind(store.activeProvider(), client => this.attachClient(client));
+    if (store.activeProvider() !== this.provider) {
+      store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
     }
     this.sessionInstructionsEnabled = config.sessionInstructions ?? true;
     this.asyncOutput = new AsyncOutputBuffer({
@@ -453,51 +435,41 @@ export class SessionManager {
     }
   }
   switchProvider(provider: FrontendProvider): Promise<boolean> {
-    if (!this.backendCapabilities().providerFallback) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
+    const control = this.subscriptionClient.providerControl;
+    if (!control) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
     if (this.stopping) return Promise.reject(new UiError(UiErrorCode.Stopping));
     if (this.switching) return Promise.reject(new UiError(UiErrorCode.ProviderSwitching));
     if (provider === this.provider) return Promise.resolve(false);
-    if (provider === "gemini_api" && (!this.config.geminiFallbackApiKey || !this.apiClientFactory))
-      return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
-    // Legacy API adapters without a capabilities contract may require exclusive
-    // foreground ownership. Never retire one while a side session still borrows it.
-    const retiring = provider === "subscription" ? this.apiClient : undefined;
-    if (retiring && !retiring.capabilities && [...this.isolatedPending].some(run => run.client === retiring))
-      return Promise.reject(new UiError(UiErrorCode.TaskRunning));
+    if (provider === "gemini_api" && !control.available) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
     // Acquisition/configuration controls are also protected: never change clients across an await.
     if (this.queues.size || this.readOnlyInFlight > 0 || [...this.runtimes.values()].some(r => r.tracker.activeTurn))
       return Promise.reject(new UiError(UiErrorCode.TaskRunning));
     const previous = this.provider, oldClient = this.client;
-    const job = switchForegroundProvider(provider, {
-      target: () => provider === "gemini_api" ? this.getApiClient() : this.subscriptionClient,
-      stopping: () => this.stopping,
-      persist: () => this.store.setActiveProvider(provider),
-      disposeApi: () => this.disposeApiClient(),
-      retireForeground: () => {
-        const closing: Promise<void>[] = [];
-        for (const [chatKey, r] of this.runtimes) {
-          this.clearQueue(chatKey, true);
-          r.retryOffered = false; r.rateLimitRevision = undefined;
-          this.recovery.invalidate(chatKey, r.state.activeSessionId, true);
-          this.invalidateApprovals(chatKey, { code: "closed" });
-          this.invalidateQuestions(chatKey, { code: "closed" });
-          this.asyncOutput.flush(chatKey); this.asyncOutput.resetSession(chatKey);
-          const id = r.state.activeSessionId;
-          if ((r.state.activeSessionProvider ?? "subscription") !== provider)
-            r.handoffPending ??= { fromProvider: r.state.activeSessionProvider ?? previous, previousSessionId: id };
-          else r.handoffPending = undefined;
-          if (r.loaded && id) closing.push(this.closeProviderSession(oldClient, id));
-          r.loaded = false; r.options = []; r.version++; this.clearMetadata(r);
-        }
-        this.failedInputs.clear(); this.earlyMetadata.clear(); this.backgroundTasks.clear();
-        return closing;
-      },
-      activate: () => { this.provider = provider; },
-      completed: () => {
-        log("provider_switched");
-        this.emit({ kind: "provider-switched", provider });
-      },
-    });
+    const job = control.switchTo(provider, () => {
+      if (this.stopping) throw new UiError(UiErrorCode.Stopping);
+      this.store.setActiveProvider(provider);
+      const closing: Promise<void>[] = [];
+      for (const [chatKey, r] of this.runtimes) {
+        this.clearQueue(chatKey, true);
+        r.retryOffered = false; r.rateLimitRevision = undefined;
+        this.recovery.invalidate(chatKey, r.state.activeSessionId, true);
+        this.invalidateApprovals(chatKey, { code: "closed" });
+        this.invalidateQuestions(chatKey, { code: "closed" });
+        this.asyncOutput.flush(chatKey); this.asyncOutput.resetSession(chatKey);
+        const id = r.state.activeSessionId;
+        if ((r.state.activeSessionProvider ?? "subscription") !== provider)
+          r.handoffPending ??= { fromProvider: r.state.activeSessionProvider ?? previous, previousSessionId: id };
+        else r.handoffPending = undefined;
+        if (r.loaded && id) closing.push(this.closeProviderSession(oldClient, id));
+        r.loaded = false; r.options = []; r.version++; this.clearMetadata(r);
+      }
+      this.failedInputs.clear(); this.earlyMetadata.clear(); this.backgroundTasks.clear();
+      return closing;
+    }).then(() => {
+      log("provider_switched");
+      this.emit({ kind: "provider-switched", provider });
+      return true;
+    }, () => { throw new UiError(UiErrorCode.ProviderUnavailable); });
     this.switching = job;
     void job.finally(() => { if (this.switching === job) this.switching = undefined; }).catch(() => {});
     return job;
@@ -558,7 +530,7 @@ export class SessionManager {
   }
   isRateLimitCurrent(chatKey: string, revision: number): boolean {
     const r = this.runtimes.get(chatKey);
-    return this.backendCapabilities().providerFallback && !this.stopping && !this.switching && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
+    return this.supportsProviders() && !this.stopping && !this.switching && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
       !!r && r.inputRevision === revision && r.rateLimitRevision === revision && !r.tracker.activeTurn;
   }
   canRetryLastFailed(chatKey: string): boolean {
@@ -629,7 +601,7 @@ export class SessionManager {
         const eligible = origin === "interactive" && r!.interactiveInputRevision === revision && outcome !== "completed" &&
           !turn.cancelSource && !turn.loopAborted && turn.terminationReason !== "authentication_required" && !this.stopping &&
           !this.recovery.isActive(chatKey) && !this.controls.isDeleting(chatKey);
-        const fallback = eligible && this.backendCapabilities().providerFallback && this.provider === "subscription" &&
+        const fallback = eligible && this.supportsProviders() && this.provider === "subscription" &&
           !!this.config.geminiFallbackApiKey && turn.failureKind === "rate_limited";
         const expiresAt = Date.now() + RETRY_TTL;
         const retryOffer = eligible && turn.steerCount === 0 ? this.failedInputs.fail(chatKey, revision, {
@@ -1286,6 +1258,6 @@ export class SessionManager {
     await this.isolatedRunner.dispose();
     await this.switching?.catch(() => {});
     this.backgroundTasks.clear();
-    await Promise.allSettled([this.leases.get(this.subscriptionClient)!.release(), this.disposeApiClient()]);
+    await Promise.allSettled([this.leases.get(this.subscriptionClient)!.release(), this.subscriptionClient.providerControl?.dispose()]);
   }
 }

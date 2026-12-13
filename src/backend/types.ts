@@ -71,7 +71,7 @@ export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
 export interface BackendCapabilities {
   kind: AgentBackendKind;
   steer: boolean;
-  usageQuery: "quota" | "session_stats" | "rate_limits" | "none"; providerFallback: boolean;
+  usageQuery: "quota" | "session_stats" | "rate_limits" | "none";
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
   listSessionsScope: "cwd" | "all";
@@ -82,27 +82,27 @@ export interface BackendCapabilities {
   guardedApproval: boolean;
 }
 export const AGY_CAPABILITIES = Object.freeze({
-  kind: "agy", steer: true, usageQuery: "quota", providerFallback: true,
+  kind: "agy", steer: true, usageQuery: "quota",
   cancelResetScope: "transport", listSessionsScope: "cwd", backgroundTaskTransport: true,
   acpPermissionPolicy: true, autoApproveIsolatedAutoMode: false, agyQuirks: true,
   guardedApproval: false,
 } satisfies BackendCapabilities);
 export const PI_CAPABILITIES = Object.freeze({
-  kind: "pi", steer: true, usageQuery: "session_stats", providerFallback: false,
+  kind: "pi", steer: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "all", backgroundTaskTransport: false,
   acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
   guardedApproval: false,
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
-  kind: "codex", steer: true, usageQuery: "rate_limits", providerFallback: false,
+  kind: "codex", steer: true, usageQuery: "rate_limits",
   cancelResetScope: "transport", listSessionsScope: "all", backgroundTaskTransport: false,
   acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
   guardedApproval: true,
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
-  kind: "claude", steer: false, usageQuery: "session_stats", providerFallback: false,
+  kind: "claude", steer: false, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "cwd", backgroundTaskTransport: false,
   acpPermissionPolicy: false, autoApproveIsolatedAutoMode: true, agyQuirks: false,
   guardedApproval: true,
@@ -173,7 +173,16 @@ export interface SessionOpenOptions extends AcpCallOptions {
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export type NativeModel = Readonly<{ provider: string; id: string }>;
+export type BackendProvider = "subscription" | "gemini_api";
+export interface ProviderLease { client: AgentBackend; release(): Promise<void> }
+export interface ProviderControl {
+  readonly current: AgentBackend; readonly active: BackendProvider; readonly available: boolean;
+  bind(saved: BackendProvider, attach: (backend: AgentBackend) => ProviderLease): void;
+  switchTo(provider: BackendProvider, commit: () => Promise<void>[]): Promise<void>;
+  dispose(): Promise<void>;
+}
 export interface AgentBackend {
+  readonly providerControl?: ProviderControl;
   readonly capabilities: BackendCapabilities;
   readonly pid?: number; readonly connected?: boolean;
   ensureConnected(): Promise<void>;

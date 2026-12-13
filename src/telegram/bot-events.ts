@@ -4,7 +4,7 @@ import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import type { RetryOffer } from "../bridge/session/failed-inputs.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
 import { extractSkillProposalDirectives } from "../bridge/skills/proposals.js";
-import type { QuotaProbe } from "../backend/usage.js";
+import type { QuotaProbe } from "../backend/registry.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";

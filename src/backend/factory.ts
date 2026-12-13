@@ -15,7 +15,8 @@ const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: Ru
     binary: config.agyBinary,
     args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
     cwd: config.defaultCwd,
-  }), config.startupTimeoutMs),
+  }), config.startupTimeoutMs, config.geminiFallbackApiKey
+    ? () => new AgyBackend(() => createGeminiApiTransport(config, runtimeRouting, env), config.startupTimeoutMs) : undefined),
   claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
     runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
