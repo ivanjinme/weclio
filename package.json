@@ -5,6 +5,12 @@
   "license": "MIT",
   "private": true,
   "type": "module",
+  "exports": {
+    "./core": {
+      "types": "./dist/core-runtime.d.ts",
+      "default": "./dist/core-runtime.js"
+    }
+  },
   "bin": {
     "wanda": "./dist/cli.js"
   },

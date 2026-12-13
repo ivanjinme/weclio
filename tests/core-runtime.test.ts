@@ -1,0 +1,363 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import * as core from "../src/core-runtime.js";
+import { loadConfig } from "../src/config.js";
+import { isValidInboxRelativePath } from "../src/path-utils.js";
+import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
+import { knowledgeSearch } from "../src/bridge/knowledge/search.js";
+import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
+import { readSkillUsage, recordSkillUsage } from "../src/bridge/skills/usage.js";
+import { temp } from "./helpers.js";
+import type { AgentBackend, UploadDirName } from "../src/core-runtime.js";
+import { AGY_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js";
+
+test("loadCoreRuntimeConfig validates without Telegram credentials, enforces isolation, and works with backendCli", t => {
+  const home = temp(t);
+  const workspace = resolve(home, "workspace");
+  const stateFile = resolve(home, "state/state.json");
+  const baseEnv = {
+    DEFAULT_CWD: workspace,
+    ALLOWED_CWD_ROOTS: home,
+    STATE_FILE: stateFile,
+    AGENT_BACKEND: "pi",
+    PI_MODEL: "provider/model-a",
+    PI_BINARY: "/custom/bin/pi",
+  };
+
+  const ro = core.loadCoreRuntimeConfig(baseEnv, home, { readOnly: true });
+  assert.equal(existsSync(workspace), false);
+  assert.equal(ro.agentBackend, "pi");
+  assert.equal(ro.piModel, "provider/model-a");
+  assert.equal(ro.stateFile, stateFile);
+  assert.equal("token" in ro, false);
+  assert.equal("allowedIds" in ro, false);
+
+  const rw = core.loadCoreRuntimeConfig(baseEnv, home);
+  assert.equal(existsSync(workspace), true);
+  assert.equal(rw.defaultCwd, workspace);
+
+  // Full loadConfig still requires Telegram credentials.
+  assert.throws(() => loadConfig(baseEnv, home));
+
+  // State/workspace isolation and schema validation remain enforced.
+  assert.throws(() => core.loadCoreRuntimeConfig({ ...baseEnv, STATE_FILE: resolve(workspace, "state.json") }, home));
+  assert.throws(() => core.loadCoreRuntimeConfig({ ...baseEnv, ALLOWED_CWD_ROOTS: resolve(home, "other") }, home));
+  assert.throws(() => core.loadCoreRuntimeConfig({ ...baseEnv, AGENT_BACKEND: "unknown" }, home));
+
+  // CoreRuntimeConfig is directly accepted by backendCli.binary() and createSessionClient().
+  assert.equal(core.backendCli.pi.binary(rw), "/custom/bin/pi");
+  for (const kind of core.AGENT_BACKENDS) {
+    assert.equal(typeof core.backendCli[kind].binary(rw), "string");
+  }
+  const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {});
+  assert.equal(client.capabilities.kind, "pi");
+});
+
+test("buildSessionInstructions supports neutral default for custom channels, custom intro, label sanitization, and cron toggle", t => {
+  const root = temp(t);
+  const cwd = resolve(root, "workspace");
+  const stateFile = resolve(root, "state/state.json");
+  mkdirSync(cwd, { recursive: true });
+  const base = { defaultCwd: cwd, allowedRoots: [root], stateFile };
+
+  const telegram = buildSessionInstructions(base);
+  assert.match(telegram.text, /^\[Telegram Bridge Session Instructions\]/);
+  assert.match(telegram.text, /sessions, cwd changes and topics/);
+  assert.match(telegram.text, /Scheduled tasks:/);
+
+  const acp = buildSessionInstructions({ ...base, channel: "acp" });
+  assert.match(acp.text, /^\[Shared Brain Session Instructions\]/);
+  assert.match(acp.text, /sessions and cwd changes\./);
+  assert.doesNotMatch(acp.text, /Scheduled tasks:/);
+
+  // Non-telegram, non-acp channel without custom instructions uses neutral bridge defaults (no Telegram/cron promises).
+  const neutralCustom = buildSessionInstructions({ ...base, channel: "custom_bridge" });
+  assert.match(neutralCustom.text, /^\[Bridge Session Instructions\]/);
+  assert.match(neutralCustom.text, /\[End Bridge Session Instructions\]$/);
+  assert.match(neutralCustom.text, /You are talking to the user through a Wanda chat bridge\./);
+  assert.match(neutralCustom.text, /sessions and cwd changes\./);
+  assert.doesNotMatch(neutralCustom.text, /Telegram/);
+  assert.doesNotMatch(neutralCustom.text, /Scheduled tasks:/);
+
+  const customNoCron = buildSessionInstructions({
+    ...base,
+    channel: "custom_bridge",
+    channelInstructions: { label: "Headless Channel", intro: "You are connected via a custom bridge.", includeCron: false },
+  });
+  assert.match(customNoCron.text, /^\[Headless Channel Session Instructions\]/);
+  assert.match(customNoCron.text, /\[End Headless Channel Session Instructions\]$/);
+  assert.match(customNoCron.text, /You are connected via a custom bridge\./);
+  assert.match(customNoCron.text, /sessions and cwd changes\./);
+  assert.doesNotMatch(customNoCron.text, /Telegram private-chat bridge/);
+  assert.doesNotMatch(customNoCron.text, /Scheduled tasks:/);
+
+  const customWithCron = buildSessionInstructions({
+    ...base,
+    channel: "custom_bridge",
+    channelInstructions: { intro: "Custom intro with cron.", includeCron: true },
+  });
+  assert.match(customWithCron.text, /^\[Bridge Session Instructions\]/);
+  assert.match(customWithCron.text, /Custom intro with cron\./);
+  assert.match(customWithCron.text, /Scheduled tasks:/);
+
+  // Unsafe label characters (newlines, brackets, control chars) are stripped and length is bounded.
+  const hostileLabel = buildSessionInstructions({
+    ...base,
+    channel: "custom_bridge",
+    channelInstructions: { label: "Bad]\n[End\u0000\u202e " + "x".repeat(100), intro: "Safe." },
+  });
+  const firstLine = hostileLabel.text.split("\n", 1)[0]!;
+  assert.match(firstLine, /^\[Bad End x+ Session Instructions\]$/);
+  assert.ok(firstLine.length <= "[".length + 64 + " Session Instructions]".length);
+
+  const emptyAfterSanitize = buildSessionInstructions({
+    ...base,
+    channel: "custom_bridge",
+    channelInstructions: { label: "[\n\r\t]", intro: "Safe." },
+  });
+  assert.match(emptyAfterSanitize.text, /^\[Bridge Session Instructions\]/);
+});
+
+test("skill usage supports extended channels, rejects reserved prototype keys, and enforces 16-channel cap", t => {
+  const root = temp(t);
+  const cwd = resolve(root, "workspace");
+  const stateDir = resolve(root, "state");
+  const stateFile = resolve(stateDir, "state.json");
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const options = { defaultCwd: cwd, allowedRoots: [root], stateFile };
+  const at1 = new Date("2026-06-01T10:00:00.000Z");
+  const at2 = new Date("2026-06-02T10:00:00.000Z");
+
+  // Pre-existing legacy { telegram, acp } store remains readable and updatable.
+  const usagePath = resolve(stateDir, "skill-usage.json");
+  writeFileSync(usagePath, JSON.stringify({
+    version: 1,
+    updatedAt: at1.toISOString(),
+    skills: {
+      demo: {
+        uses: 2, explicitUses: 1, turnFailures: 0,
+        firstUsedAt: at1.toISOString(), lastUsedAt: at1.toISOString(),
+        channels: { telegram: 1, acp: 1 },
+        recentDays: ["2026-06-01"],
+      },
+    },
+  }) + "\n", { mode: 0o600 });
+
+  const legacy = readSkillUsage(options);
+  assert.equal(legacy.kind, "ok");
+  assert.deepEqual(legacy.store.skills.demo?.channels, { telegram: 1, acp: 1 });
+
+  assert.deepEqual(recordSkillUsage(options, {
+    skills: ["demo", "fresh"], channel: "custom_bridge", hadFailure: false, at: at2,
+  }), { kind: "ok" });
+
+  const updated = readSkillUsage(options);
+  assert.equal(updated.kind, "ok");
+  assert.equal(updated.store.skills.demo?.uses, 3);
+  assert.deepEqual(updated.store.skills.demo?.channels, { telegram: 1, acp: 1, custom_bridge: 1 });
+  assert.equal(updated.store.skills.fresh?.uses, 1);
+  assert.deepEqual(updated.store.skills.fresh?.channels, { telegram: 0, acp: 0, custom_bridge: 1 });
+
+  // Invalid and prototype-reserved channel names fail closed without corrupting the store.
+  t.mock.method(console, "log", () => {});
+  for (const bad of ["", "UPPER", "../bad", "1digit", "has space", "a".repeat(33), "__proto__", "constructor", "prototype"]) {
+    assert.deepEqual(recordSkillUsage(options, { skills: ["demo"], channel: bad, hadFailure: false, at: at2 }), { kind: "degraded" });
+  }
+  assert.equal(readSkillUsage(options).store.skills.demo?.uses, 3);
+
+  // 16 total channels (telegram + acp + 14 custom) succeed; 17th fails closed.
+  for (let i = 1; i <= 13; i++) {
+    assert.deepEqual(recordSkillUsage(options, { skills: ["demo"], channel: `chan-${i}`, hadFailure: false, at: at2 }), { kind: "ok" });
+  }
+  assert.equal(Object.keys(readSkillUsage(options).store.skills.demo!.channels).length, 16);
+  assert.deepEqual(recordSkillUsage(options, { skills: ["demo"], channel: "chan-14", hadFailure: false, at: at2 }), { kind: "degraded" });
+  assert.equal(Object.keys(readSkillUsage(options).store.skills.demo!.channels).length, 16);
+
+  // Valid skill names matching SKILL_NAME_PATTERN (including "constructor" and "prototype") remain readable and updatable.
+  assert.deepEqual(recordSkillUsage(options, {
+    skills: ["constructor", "prototype"], channel: "custom_bridge", hadFailure: false, at: at2,
+  }), { kind: "ok" });
+  const reservedSkills = readSkillUsage(options);
+  assert.equal(reservedSkills.kind, "ok");
+  assert.equal(reservedSkills.store.skills["constructor"]?.channels.custom_bridge, 1);
+  assert.equal(reservedSkills.store.skills["prototype"]?.channels.custom_bridge, 1);
+  assert.deepEqual(recordSkillUsage(options, {
+    skills: ["another"], channel: "telegram", hadFailure: false, at: at2,
+  }), { kind: "ok" });
+  assert.equal(readSkillUsage(options).store.skills.another?.uses, 1);
+
+  // Raw JSON files containing __proto__, constructor, or prototype keys in channels degrade safely.
+  for (const reserved of ["__proto__", "constructor", "prototype"]) {
+    const rawJson = `{"version":1,"updatedAt":"${at1.toISOString()}","skills":{"demo":{"uses":2,"explicitUses":0,"turnFailures":0,"firstUsedAt":"${at1.toISOString()}","lastUsedAt":"${at1.toISOString()}","channels":{"telegram":1,"acp":0,"${reserved}":1},"recentDays":["2026-06-01"]}}}\n`;
+    writeFileSync(usagePath, rawJson, { mode: 0o600 });
+    assert.equal(readSkillUsage(options).kind, "degraded", `expected degraded for reserved key ${reserved}`);
+  }
+
+  // Tampered totals with extended channels still degrade safely.
+  writeFileSync(usagePath, JSON.stringify({
+    version: 1,
+    updatedAt: at1.toISOString(),
+    skills: {
+      demo: {
+        uses: 2, explicitUses: 0, turnFailures: 0,
+        firstUsedAt: at1.toISOString(), lastUsedAt: at1.toISOString(),
+        channels: { telegram: 1, acp: 0, custom_bridge: 5 },
+        recentDays: ["2026-06-01"],
+      },
+    },
+  }) + "\n", { mode: 0o600 });
+  assert.equal(readSkillUsage(options).kind, "degraded");
+});
+
+test("saveUpload strictly allows only dedicated upload directories and knowledge tools exclude .wanda-uploads", t => {
+  const root = temp(t);
+  const cwd = resolve(root, "workspace");
+  const stateFile = resolve(root, "state/state.json");
+  mkdirSync(cwd, { recursive: true });
+
+  const defPath = core.saveUpload(cwd, "note.txt", Buffer.from("hello"));
+  assert.ok(defPath.startsWith(resolve(cwd, core.DEFAULT_UPLOAD_DIR_NAME) + "/"));
+
+  const corePath = core.saveUpload(cwd, "secret-upload.md", Buffer.from("needle-token"), core.CORE_UPLOAD_DIR_NAME);
+  assert.ok(corePath.startsWith(resolve(cwd, core.CORE_UPLOAD_DIR_NAME) + "/"));
+  assert.equal(readFileSync(corePath, "utf8"), "needle-token");
+
+  for (const bad of [
+    "", ".", "..", "../escape", "a/b", ".a..b", "bad dir",
+    "memory", "history", ".ssh", ".agents", ".git", ".custom-uploads",
+    ".WANDA-UPLOADS", ".Telegram-Uploads",
+  ]) {
+    assert.throws(
+      () => core.saveUpload(cwd, "note.txt", Buffer.from("x"), bad as UploadDirName),
+      err => err instanceof core.UiError && err.code === core.UPLOAD_FAILED,
+      `expected rejection for upload dir ${bad}`,
+    );
+  }
+
+  // Knowledge search (both rg and Node fallback), overview, and inbox validation exclude .wanda-uploads.
+  writeFileSync(resolve(cwd, "visible.md"), "# Visible\nneedle-token\n");
+  const kbOpts = { knowledgeRoot: cwd, allowedRoots: [root], stateFile };
+  const rgRes = knowledgeSearch(kbOpts, { query: "needle-token" });
+  assert.equal(rgRes.kind, "ok");
+  assert.deepEqual(rgRes.results.map(r => r.path), ["visible.md"]);
+
+  const nodeRes = knowledgeSearch({ ...kbOpts, rgBinary: null }, { query: "needle-token" });
+  assert.equal(nodeRes.kind, "ok");
+  assert.equal(nodeRes.engine, "node");
+  assert.deepEqual(nodeRes.results.map(r => r.path), ["visible.md"]);
+
+  const overview = knowledgeOverview({ ...kbOpts, rgBinary: null }, {});
+  assert.equal(overview.kind, "ok");
+  assert.equal(overview.summary.markdownFiles, 1);
+
+  assert.equal(isValidInboxRelativePath(".wanda-uploads"), false);
+  assert.equal(isValidInboxRelativePath(".wanda-uploads/sub"), false);
+  assert.equal(isValidInboxRelativePath(".WANDA-UPLOADS"), false);
+});
+
+test("SessionManager forwards custom channel, channelInstructions, and CORE_UPLOAD_DIR_NAME", async t => {
+  const root = temp(t);
+  const cwd = resolve(root, "workspace");
+  const stateDir = resolve(root, "state");
+  const stateFile = resolve(stateDir, "state.json");
+  mkdirSync(resolve(cwd, ".agents/skills/demo"), { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(resolve(cwd, ".agents/skills/demo/SKILL.md"), "---\nname: demo\ndescription: demo\n---\nbody\n");
+
+  const prompts: Array<{ sessionId: string; content: unknown }> = [];
+  const updateListeners = new Set<(id: string, update: SessionUpdate) => void>();
+  let resolvePrompt: ((result: { stopReason: string }) => void) | undefined;
+  const client: AgentBackend = {
+    capabilities: AGY_CAPABILITIES,
+    connected: true,
+    ensureConnected: async () => {},
+    newSession: async () => ({ sessionId: "sess-1", configOptions: [] }),
+    resumeSession: async () => ({ sessionId: "sess-1", configOptions: [] }),
+    setConfigOption: async () => [],
+    listSessions: async () => [],
+    prompt: (sessionId, content, options) => {
+      prompts.push({ sessionId, content });
+      options?.onSent?.();
+      const promise = new Promise<{ stopReason: string }>(res => { resolvePrompt = res; });
+      return { rpcId: 1, promise };
+    },
+    cancel: async () => {},
+    respondPermission: async () => {},
+    respondElicitation: async () => {},
+    onSessionUpdate: fn => { updateListeners.add(fn); return () => updateListeners.delete(fn); },
+    onPermissionRequest: () => () => {},
+    onElicitationRequest: () => () => {},
+    onDisconnect: () => () => {},
+    closeSession: async () => {},
+    forceReset: async () => {},
+    dispose: async () => {},
+  };
+  const store = new core.StateStore(stateFile);
+  const manager = new core.SessionManager(client, store, {
+    defaultCwd: cwd,
+    allowedCwdRoots: [root],
+    stateFile,
+    cancelTimeoutMs: 5000,
+    quietNoticeMs: 0,
+    channel: "custom_bridge",
+    channelInstructions: { label: "Custom Host", intro: "Headless intro.", includeCron: false },
+    uploadDirName: core.CORE_UPLOAD_DIR_NAME,
+  });
+  let onTurnEnd: (() => void) | undefined;
+  const turnEnded = new Promise<void>(res => { onTurnEnd = res; });
+  const unsub = manager.onEvent(event => {
+    if (event.kind === "turn-end") onTurnEnd?.();
+  });
+  try {
+    await manager.document("peer-1", Buffer.from("payload"), "doc.txt", "text/plain", "read this");
+    assert.equal(prompts.length, 1);
+    const promptText = JSON.stringify(prompts[0]!.content);
+    assert.match(promptText, /\[Custom Host Session Instructions\]/);
+    assert.match(promptText, /Headless intro\./);
+    assert.doesNotMatch(promptText, /Scheduled tasks:/);
+    assert.equal(readdirSync(resolve(cwd, core.CORE_UPLOAD_DIR_NAME)).length, 1);
+
+    // Emit tool usage for demo skill and finish the turn.
+    const sessionId = store.get("peer-1")!.activeSessionId!;
+    for (const listener of updateListeners) {
+      listener(sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId: "t1",
+        title: "read",
+        status: "completed",
+        rawInput: { path: resolve(cwd, ".agents/skills/demo/SKILL.md") },
+      });
+    }
+    resolvePrompt!({ stopReason: "end_turn" });
+    await turnEnded;
+    // Usage recording runs synchronously right after turn-end emit in the same microtask.
+    const usage = readSkillUsage({ defaultCwd: cwd, allowedRoots: [root], stateFile });
+    assert.equal(usage.kind, "ok");
+    assert.equal(usage.store.skills.demo?.channels.custom_bridge, 1);
+  } finally {
+    unsub();
+    await manager.dispose();
+  }
+});
+
+test("core-runtime exports expected headless runtime surface", () => {
+  for (const name of [
+    "loadCoreRuntimeConfig", "normalizeLaunchEnv", "resolveRuntimeBotRouting",
+    "expandPath", "canonicalPath", "within", "isSensitivePath",
+    "runGuardedRuntime", "RestartGuard", "RESTART_WINDOW_MS",
+    "acquireInstanceLock", "instanceLockPath", "InstanceLockError",
+    "log", "registerSecret", "redact", "redactSecrets", "readWandaVersion",
+    "DEFAULT_BACKEND", "AGENT_BACKENDS", "backendCli", "createSessionClient",
+    "StateStore", "SessionManager", "MEMORY_FLUSH_PROMPT", "turnText", "rawTurnText", "encodeChatKey", "parseChatKey",
+    "seedSkillManager", "loadLongTermMemory", "MAX_MEMORY_BYTES", "queryHistory", "knowledgeCapture",
+    "extractOutboundFiles", "prepareOutboundFile", "OutboundFileError",
+    "extractSkillProposalDirectives", "saveUpload", "UPLOAD_FAILED", "DEFAULT_UPLOAD_DIR_NAME",
+    "CORE_UPLOAD_DIR_NAME", "ALLOWED_UPLOAD_DIR_NAMES",
+    "UiError", "UiErrorCode", "t", "resolveLocale", "documentPrompt", "formatUiError",
+  ] as const) {
+    assert.notEqual(core[name], undefined, `missing core-runtime export: ${name}`);
+  }
+});

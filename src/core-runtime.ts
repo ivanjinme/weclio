@@ -1,0 +1,52 @@
+// Generic headless runtime surface for external frontends built on Wanda.
+export { loadCoreRuntimeConfig, type CoreRuntimeConfig } from "./config.js";
+export { normalizeLaunchEnv } from "./env-file.js";
+export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
+export { expandPath, canonicalPath, within } from "./path-utils.js";
+export { isSensitivePath } from "./sensitive-paths.js";
+
+export { runGuardedRuntime, type RuntimeHooks, type GuardedRuntimeOptions } from "./runtime/guarded-runtime.js";
+export { RestartGuard, RESTART_WINDOW_MS } from "./runtime/restart-guard.js";
+export { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./runtime/instance-lock.js";
+export { log, registerSecret, redact, redactSecrets } from "./logger.js";
+export { readWandaVersion } from "./version.js";
+
+export {
+  DEFAULT_BACKEND, AGENT_BACKENDS,
+  type AgentBackend, type AgentBackendKind,
+  type PromptContentBlock, type SessionUsageStats, type AcpConfigOption,
+  type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits,
+} from "./backend/types.js";
+export { backendCli } from "./backend/registry.js";
+export { createSessionClient } from "./backend/factory.js";
+
+export { StateStore, type ChatState, type FrontendProvider } from "./bridge/state-store.js";
+export {
+  SessionManager, MEMORY_FLUSH_PROMPT,
+  type BridgeEvent, type PendingApproval, type PendingQuestion, type InboundBatch, type QueuedTask,
+} from "./bridge/session/manager.js";
+export { turnText, rawTurnText, type ActiveTurn, type TurnOutcome } from "./bridge/session/turn-tracker.js";
+export { encodeChatKey, parseChatKey } from "./bridge/chat-key.js";
+export { type InstructionsOptions, type ChannelInstructions } from "./bridge/session/instructions.js";
+
+export { seedSkillManager } from "./bridge/skills/skills.js";
+export { loadLongTermMemory, MAX_MEMORY_BYTES, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
+export { queryHistory, type HistoryOptions } from "./bridge/memory/history.js";
+export type { HistoryQuery, HistoryQueryResult, QueryMessage, QuerySession, QueryError } from "./bridge/memory/history-query.js";
+export {
+  knowledgeCapture,
+  type KnowledgeCaptureMode, type KnowledgeCaptureOptions, type KnowledgeCaptureInput, type KnowledgeCaptureResult,
+} from "./bridge/knowledge/capture.js";
+export {
+  extractOutboundFiles, prepareOutboundFile, OutboundFileError,
+  type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode,
+} from "./bridge/outbound-files.js";
+export { extractSkillProposalDirectives } from "./bridge/skills/store.js";
+export {
+  saveUpload, UPLOAD_FAILED, DEFAULT_UPLOAD_DIR_NAME, CORE_UPLOAD_DIR_NAME, ALLOWED_UPLOAD_DIR_NAMES,
+  type UploadDirName,
+} from "./bridge/uploads.js";
+export {
+  UiError, UiErrorCode, t, resolveLocale, documentPrompt, formatUiError,
+  type Locale, type LocalePreference, type MessageKey,
+} from "./i18n.js";

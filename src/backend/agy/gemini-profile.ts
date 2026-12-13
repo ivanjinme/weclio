@@ -1,12 +1,12 @@
 import * as fs from "node:fs";
 import { writeFileAtomic } from "../../core/safe-fs.js";
 import { basename, dirname, resolve } from "node:path";
-import { type Config } from "../../config.js";
+import { type CoreRuntimeConfig } from "../../config.js";
 import { within } from "../../path-utils.js";
 import type { RuntimeBotRouting } from "../child-environment.js";
 import { StdioTransport } from "./transport.js";
 
-export type GeminiProfileConfig = Pick<Config, "stateFile" | "defaultCwd" | "knowledgeRoot">;
+export type GeminiProfileConfig = Pick<CoreRuntimeConfig, "stateFile" | "defaultCwd" | "knowledgeRoot">;
 type ProfileIo = Pick<typeof fs, "lstatSync" | "realpathSync" | "readdirSync">;
 const APP_DATA_DIR = "antigravity-api";
 const SETTINGS = '{"modelProvider": "gemini"}\n';
@@ -24,7 +24,7 @@ function canonical(path: string, io: ProfileIo): string {
   return resolve(canonical(dirname(path), io), basename(path));
 }
 function owned(s: fs.Stats): boolean { return !process.getuid || s.uid === process.getuid(); }
-export function getGeminiApiProfileDir(config: Pick<Config, "stateFile">): string {
+export function getGeminiApiProfileDir(config: Pick<CoreRuntimeConfig, "stateFile">): string {
   return resolve(dirname(config.stateFile), "gemini-api-profile");
 }
 /** Read-only, including missing profiles. Never follows a profile/ancestor symlink. */
@@ -73,7 +73,7 @@ export function prepareGeminiApiProfile(config: GeminiProfileConfig): string {
   } catch { return unsafe(); }
 }
 
-export function createGeminiApiTransport(config: Config, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
+export function createGeminiApiTransport(config: CoreRuntimeConfig, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
   if (!config.geminiFallbackApiKey?.trim()) throw new Error("gemini_fallback_key_missing");
   const profile = prepareGeminiApiProfile(config);
   return new StdioTransport({

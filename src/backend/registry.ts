@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { sanitizeChildEnv, type Config } from "../config.js";
+import { sanitizeChildEnv, type CoreRuntimeConfig } from "../config.js";
 import { backendRequirements, parseSemverAtLeast } from "../version.js";
 import { claudeEnvironment } from "./claude/environment.js";
 import type { AgentBackendKind } from "./types.js";
@@ -19,7 +19,7 @@ function cli(kind: AgentBackendKind, pattern = loose) {
   return {
     minimum, parse,
     doctorDryRun: `Check: ${kind} --version (${kind === "agy" ? "" : ">= " + minimum + "; "}deferred in doctor dry-run)`,
-    binary: (config?: Config, env?: NodeJS.ProcessEnv) =>
+    binary: (config?: Pick<CoreRuntimeConfig, "agyBinary" | "claudeBinary" | "codexBinary" | "piBinary">, env?: NodeJS.ProcessEnv) =>
       config?.[`${kind}Binary`] ?? (env?.[kind.toUpperCase() + "_BINARY"]?.trim() || kind),
     async checkVersion(binary: string, probe?: (binary: string) => Promise<string>) {
       try {

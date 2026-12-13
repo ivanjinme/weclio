@@ -9,7 +9,7 @@ import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { parseChatKey } from "../chat-key.js";
 import { buildSideContext } from "./handoff.js";
 import { appendHistory } from "../memory/history.js";
-import { buildSessionInstructions } from "./instructions.js";
+import { buildSessionInstructions, type ChannelInstructions } from "./instructions.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { extractOutboundFiles } from "../outbound-files.js";
 import type { ChatState, FrontendProvider } from "../state-store.js";
@@ -76,6 +76,8 @@ export interface IsolatedRunnerHost {
     geminiFallbackModel?: string;
     geminiFallbackEffort?: string;
     bgTimeoutSeconds?: number;
+    channel?: string;
+    channelInstructions?: ChannelInstructions;
   };
   clearEarlyMetadata(sessionId: string): void;
   invalidateApprovals(chatKey: string, status: CardStatus, respond: boolean, bgTaskId: string): void;
@@ -327,7 +329,14 @@ export class IsolatedRunner {
         if ((options.cronModel || current("model")) && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
           throw new OptionError("unsupported_model");
         if (options.cronEffort && final("thought_level") !== effort) throw new OptionError("unsupported_effort");
-        const instructions = buildSessionInstructions({ ...this.host.memoryOptions(), sessionCwd: cwd, indexLocalSkills: caps.kind === "claude", contextOnly: side?.kind === "btw" }).text;
+        const instructions = buildSessionInstructions({
+          ...this.host.memoryOptions(),
+          sessionCwd: cwd,
+          indexLocalSkills: caps.kind === "claude",
+          contextOnly: side?.kind === "btw",
+          ...(this.host.config.channel ? { channel: this.host.config.channel } : {}),
+          ...(this.host.config.channelInstructions ? { channelInstructions: this.host.config.channelInstructions } : {}),
+        }).text;
         const context = side ? (side.kind === "btw" ?
           "[Side-Channel Quick Ask] Give a direct, concise answer. This is a standalone read-only session: do not modify files, execute commands, or start long tasks. No interactive approvals are available. Use any attached main-chat reference context only to understand the user's question; this reply will not be added back to the main session." +
             (side.context ? "\n\n" + side.context : "") :

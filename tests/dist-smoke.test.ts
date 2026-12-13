@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
 import { temp } from "./helpers.js";
@@ -33,6 +33,91 @@ test("clean release entry points run offline without source, loaders or protocol
   assert.ok(run(["dist/cli.js", "--help"]).startsWith(`Wanda ${pkg.version} `));
   assert.equal(run(["dist/cli.js", "--version"]).split("\n")[0], `wanda ${pkg.version}`);
   assert.equal(run(["--input-type=module", "-e", `import { main } from './dist/index.js'; if (typeof main !== 'function') process.exit(1)`]), "");
+  assert.equal(existsSync(join(app, "dist/core-runtime.d.ts")), true);
+  assert.equal(run(["--input-type=module", "-e", `import * as core from './dist/core-runtime.js'; if (typeof core.loadCoreRuntimeConfig !== 'function' || typeof core.SessionManager !== 'function' || typeof core.runGuardedRuntime !== 'function') process.exit(1)`]), "");
+
+  // Real package-boundary check via package.json#exports ("wanda/core"):
+  // 1) Runtime import resolves through "wanda/core" without ever loading grammy or telegram/.
+  // 2) Strict external TypeScript consumer compiles end-to-end against dist/core-runtime.d.ts.
+  const consumer = join(root, "consumer");
+  mkdirSync(join(consumer, "node_modules"), { recursive: true });
+  symlinkSync(app, join(consumer, "node_modules/wanda"), "dir");
+  writeFileSync(join(consumer, "package.json"), JSON.stringify({ name: "wanda-consumer", private: true, type: "module" }) + "\n");
+  const consumerRun = spawnSync(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `import { registerHooks } from "node:module";
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "grammy" || specifier.startsWith("grammy/") || specifier.includes("/telegram/")) {
+      throw new Error("forbidden import from wanda/core: " + specifier);
+    }
+    const res = nextResolve(specifier, context);
+    if (res.url.includes("/grammy/") || res.url.includes("/telegram/")) {
+      throw new Error("forbidden resolved url from wanda/core: " + res.url);
+    }
+    return res;
+  },
+});
+const core = await import("wanda/core");
+for (const name of ["loadCoreRuntimeConfig", "backendCli", "createSessionClient", "SessionManager", "StateStore", "runGuardedRuntime", "CORE_UPLOAD_DIR_NAME", "loadLongTermMemory", "queryHistory", "knowledgeCapture"]) {
+  if (!(name in core)) throw new Error("missing export: " + name);
+}`,
+  ], { cwd: consumer, env, encoding: "utf8", timeout: 15_000 });
+  assert.ifError(consumerRun.error);
+  assert.equal(consumerRun.status, 0, `wanda/core runtime check failed: ${consumerRun.stderr}`);
+
+  writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({
+    compilerOptions: {
+      target: "ES2024",
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      skipLibCheck: false,
+      noEmit: true,
+    },
+    include: ["check.ts"],
+  }) + "\n");
+  writeFileSync(join(consumer, "check.ts"), `import {
+  CORE_UPLOAD_DIR_NAME, DEFAULT_BACKEND, SessionManager, StateStore,
+  backendCli, createSessionClient, knowledgeCapture,
+  loadCoreRuntimeConfig, loadLongTermMemory, normalizeLaunchEnv,
+  resolveRuntimeBotRouting, runGuardedRuntime, RestartGuard, queryHistory,
+  type CoreRuntimeConfig, type UploadDirName,
+} from "wanda/core";
+
+async function boot(env: NodeJS.ProcessEnv, home: string): Promise<number> {
+  const launch = { baseDir: home, home, env: normalizeLaunchEnv(env, home, home) };
+  const config: CoreRuntimeConfig = loadCoreRuntimeConfig(launch.env, home, { readOnly: true });
+  const routing = resolveRuntimeBotRouting(config, launch);
+  const kind = config.agentBackend ?? DEFAULT_BACKEND;
+  const binary: string = backendCli[kind].binary(config);
+  await backendCli[kind].checkVersion(binary);
+  const client = createSessionClient(kind, config, routing, launch.env);
+  const store = new StateStore(config.stateFile);
+  const uploadDirName: UploadDirName = CORE_UPLOAD_DIR_NAME;
+  const manager = new SessionManager(client, store, {
+    ...config,
+    channel: "custom_bridge",
+    channelInstructions: { label: "Headless", intro: "Custom intro.", includeCron: false },
+    uploadDirName,
+  });
+  loadLongTermMemory(manager.memoryOptions());
+  queryHistory(manager.memoryOptions(), { action: "search", query: "hello" });
+  knowledgeCapture(manager.memoryOptions(), { content: "note" });
+  return runGuardedRuntime(async () => { await manager.dispose(); }, new RestartGuard(config.stateFile));
+}
+void boot;
+`);
+  const tscCheck = spawnSync("tsc", ["-p", "tsconfig.json"], {
+    cwd: consumer,
+    env: { ...process.env, PATH: resolve("node_modules/.bin") + delimiter + process.env.PATH },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  assert.ifError(tscCheck.error);
+  assert.equal(tscCheck.status, 0, `wanda/core external tsc check failed:\n${tscCheck.stdout}\n${tscCheck.stderr}`);
   assert.equal(run(["dist/commands/service/execute.js"]), "");
   assert.equal(run(["dist/commands/cli/paseo.js"]), "");
   assert.equal(run(["--input-type=module", "-e", `import { parsePaseoArgs } from './dist/commands/cli/paseo.js'; parsePaseoArgs(['status'])`]), "");

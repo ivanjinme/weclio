@@ -11,18 +11,18 @@ import {
 } from "../../backend/types.js";
 import type { PermissionPolicy } from "../../backend/permission-policy.js";
 import { Watch } from "./watch.js";
-import { validateBookmarkCwd, validateCwd, type Config } from "../../config.js";
+import { validateBookmarkCwd, validateCwd, type CoreRuntimeConfig } from "../../config.js";
 import { redact, log } from "../../logger.js";
 import { sessionBackend, StateStore, type FrontendProvider } from "../state-store.js";
 import { buildHandoff } from "./handoff.js";
 import { FailedInputs, RETRY_TTL, type FailedInput } from "./failed-inputs.js";
 import { TurnTracker, turnText, type ActiveTurn, type CancelSource } from "./turn-tracker.js";
 import { reservedCommands, t, UiError, UiErrorCode, documentPrompt, resolveLocale, type Locale, type CardStatus } from "../../i18n.js";
-import { saveUpload, UPLOAD_FAILED } from "../uploads.js";
+import { saveUpload, UPLOAD_FAILED, type UploadDirName } from "../uploads.js";
 import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../skills/usage.js";
 import { extractSkillProposalDirectives } from "../skills/store.js";
 import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "../outbound-files.js";
-import { applySessionInstructions, buildSessionInstructions } from "./instructions.js";
+import { applySessionInstructions, buildSessionInstructions, type ChannelInstructions } from "./instructions.js";
 import { appendHistory, type HistoryOrigin } from "../memory/history.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills, formatSkillDeltaNotice } from "../skills/skills.js";
@@ -99,7 +99,7 @@ export class SessionManager {
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number }) {
+    private config: Pick<CoreRuntimeConfig, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<CoreRuntimeConfig, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number; channel?: string; channelInstructions?: ChannelInstructions; uploadDirName?: UploadDirName }) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
     subscriptionClient.providerControl?.bind(store.activeProvider(), client => this.attachClient(client));
@@ -553,7 +553,7 @@ export class SessionManager {
         if (fallback) this.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
         if (origin === "interactive") {
           try { recordSkillUsage(this.memoryOptions(), { skills: [...turn.usedSkills], explicitSkills: [...turn.explicitSkills],
-            channel: "telegram", hadFailure: outcome !== "completed" || turn.failedTools > 0 }); } catch { /* Best-effort observation. */ }
+            channel: this.config.channel ?? "telegram", hadFailure: outcome !== "completed" || turn.failedTools > 0 }); } catch { /* Best-effort observation. */ }
         }
         if (outcome === "completed") this.warnContext(chatKey, turn.sessionId);
         if (outcome !== "completed" || turn.loopAborted) this.pauseQueue(chatKey, r!);
@@ -783,8 +783,9 @@ export class SessionManager {
         ...this.memoryOptions(),
         indexLocalSkills: this.backendCapabilities().kind === "claude",
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
-
         firstUserText: originalText,
+        ...(this.config.channel ? { channel: this.config.channel } : {}),
+        ...(this.config.channelInstructions ? { channelInstructions: this.config.channelInstructions } : {}),
       });
       if (customSkipped) log("bot_instructions_skipped");
       if (sharedUserSkipped) log("shared_user_skipped");
@@ -979,7 +980,7 @@ export class SessionManager {
       const locale = this.locale(chatKey), singleDoc = batch.documents.length === 1 && !batch.images.length;
       const parts = batch.text && !singleDoc ? [batch.text] : [];
       for (const doc of batch.documents) {
-        const path = saveUpload(this.cwd(r.state.activeSessionCwd!), doc.name, doc.data);
+        const path = saveUpload(this.cwd(r.state.activeSessionCwd!), doc.name, doc.data, this.config.uploadDirName);
         const mime = cleanMime(doc.mimeType);
         parts.push(documentPrompt(locale, path, mime, doc.data.byteLength, singleDoc ? batch.text : undefined));
       }

@@ -1,4 +1,4 @@
-import type { Config } from "../config.js";
+import type { CoreRuntimeConfig } from "../config.js";
 import type { RuntimeBotRouting } from "../runtime-routing.js";
 import type { AgentBackend, AgentBackendKind } from "./types.js";
 import { createGeminiApiTransport } from "./agy/gemini-profile.js";
@@ -9,7 +9,7 @@ import { CodexAppServerClient } from "./codex/client.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
 
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
-const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
+const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
   agy: (config, runtimeRouting, env) => new AgyBackend(() => new StdioTransport({
     runtimeRouting, env,
     binary: config.agyBinary,
@@ -34,7 +34,7 @@ const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: Ru
   }),
 };
 
-export function createSessionClient(kind: AgentBackendKind, config: Config, routing: RuntimeBotRouting,
+export function createSessionClient(kind: AgentBackendKind, config: CoreRuntimeConfig, routing: RuntimeBotRouting,
   env: NodeJS.ProcessEnv): AgentBackend {
   return createClient[kind](config, routing, env);
 }

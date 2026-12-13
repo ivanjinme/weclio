@@ -118,6 +118,8 @@ function stageRuntime(stageDir, tag) {
   const required = [
     "versions.json",
     "dist/index.js",
+    "dist/core-runtime.js",
+    "dist/core-runtime.d.ts",
     "dist/cli.js",
     "dist/acp-proxy.js",
     "dist/acp-proxy/proxy.js", "dist/acp-proxy/framing.js",
@@ -152,6 +154,7 @@ function stageRuntime(stageDir, tag) {
     license: pkg.license,
     private: true,
     type: pkg.type,
+    exports: pkg.exports,
     bin: pkg.bin,
     engines: pkg.engines,
     dependencies: pkg.dependencies,

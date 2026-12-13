@@ -70,7 +70,7 @@ function violations(graph: Graph) {
   for (const [from, imports] of graph) for (const to of imports) {
     // The shared command implementations and runtime guards are also entry-only:
     // moving them out of ops must not create a back door for business modules.
-    const entry = from === "cli.ts" || from === "index.ts" || from.startsWith("ops/");
+    const entry = from === "cli.ts" || from === "index.ts" || from === "core-runtime.ts" || from.startsWith("ops/");
     if ((!from.startsWith("ops/") && to.startsWith("ops/")) ||
         (!entry && !from.startsWith("commands/") && to.startsWith("commands/")) ||
         (!entry && !from.startsWith("commands/") && !from.startsWith("runtime/") && to.startsWith("runtime/")) ||
@@ -130,5 +130,5 @@ test("src dependency boundaries and runtime file cycles", t => {
   const startup = new Set(["cli.ts"]);
   for (const file of startup) for (const dependency of eager.get(file)!) startup.add(dependency);
   assert.deepEqual([...startup].filter(path => path.startsWith("commands/") && path !== "commands/cli/context.ts"), []);
-  assert.ok(!startup.has("index.ts") && !startup.has("mcp/entry.ts"));
+  assert.ok(!startup.has("index.ts") && !startup.has("core-runtime.ts") && !startup.has("mcp/entry.ts"));
 });

@@ -95,7 +95,7 @@ function configuredKnowledgeInbox(value: string, configuredRoot: string, knowled
   return cleaned;
 }
 export const DEFAULT_GEMINI_MODEL = "gemini-4-neon", DEFAULT_GEMINI_EFFORT = "medium";
-const envSchema = z.object({
+const coreRuntimeEnvSchema = z.object({
   TOOL_LOOP_GUARD_ENABLED: z.enum(["true", "false"]).default("true"),
   BG_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(86400)).default(1200),
   MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
@@ -113,8 +113,6 @@ const envSchema = z.object({
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
   REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("true"),
   BOT_LOCALE: z.enum(["auto", "en", "zh"]).default("auto"),
-  TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
-  TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
   CWD_BOOKMARKS: z.string().trim().default(""),
   DEFAULT_CWD: z.string().default("~/.wanda/workspace"),
   KNOWLEDGE_ROOT: z.string().trim().default(""),
@@ -154,6 +152,10 @@ const envSchema = z.object({
   REVIEW_AUTO_INTERVAL_MINUTES: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(15).max(10080)).default(360),
   REVIEW_AUTO_MAX_RUNS_PER_DAY: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(24)).default(4),
 });
+const envSchema = coreRuntimeEnvSchema.extend({
+  TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
+  TELEGRAM_ALLOWED_USER_IDS: z.string().trim().regex(/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/),
+});
 const brainEnvSchema = envSchema.pick({
   DEFAULT_CWD: true, KNOWLEDGE_ROOT: true, KNOWLEDGE_SKILLS: true, KNOWLEDGE_INBOX: true, STATE_FILE: true, ALLOWED_CWD_ROOTS: true, AGY_BINARY: true,
   HISTORY_ARCHIVE_ENABLED: true, AUTO_SEED_SKILL_MANAGER: true, WANDA_MCP_ENABLED: true,
@@ -166,7 +168,7 @@ const brainEnvSchema = envSchema.pick({
 export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...Object.keys(envSchema.shape), ...Object.keys(brainEnvSchema.shape)]);
 
 type BrainEnv = z.infer<typeof brainEnvSchema>;
-type Env = z.infer<typeof envSchema>;
+type CoreRuntimeEnv = z.infer<typeof coreRuntimeEnvSchema>;
 type Shared = ReturnType<typeof sharedConfig>;
 type RequiredShared = "defaultCwd" | "stateFile" | "allowedCwdRoots" | "agyBinary" | "historyArchiveEnabled" | "autoSeedSkillManager" | "mcpEnabled";
 type CommonConfig = Pick<Shared, RequiredShared> & Partial<Omit<Shared, RequiredShared>>;
@@ -214,11 +216,21 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
   return clean;
 }
 
-type BotSettings = ReturnType<typeof botConfig>;
+type CoreBotSettings = ReturnType<typeof coreBotConfig>;
 type OptionalSettings = "cwdBookmarks" | "replyFooterEnabled" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" |
   "codexServiceTier" | "codexApprovalMode" | "piApprovalMode" | "permissionPolicy" |
   "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "cronModel" | "cronEffort";
-export type Config = CommonConfig & Omit<BotSettings, OptionalSettings> & Partial<Pick<BotSettings, OptionalSettings>>;
+export type CoreRuntimeConfig = CommonConfig & Omit<CoreBotSettings, OptionalSettings> & Partial<Pick<CoreBotSettings, OptionalSettings>>;
+export type Config = CoreRuntimeConfig & { token: string; allowedIds: Set<number> };
+export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): CoreRuntimeConfig {
+  const parsed = coreRuntimeEnvSchema.safeParse(env);
+  if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+  const e = parsed.data;
+  registerSecret(e.GEMINI_FALLBACK_API_KEY);
+  registerSecret(env.GEMINI_API_KEY);
+  const shared = sharedConfig(e, env, home, options);
+  return { ...shared, ...coreBotConfig(e, shared, home) };
+}
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): Config {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
@@ -228,15 +240,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   const ids = e.TELEGRAM_ALLOWED_USER_IDS.split(",").map(Number);
   if (!ids.every(Number.isSafeInteger)) throw new Error("白名单 ID 无效");
   const shared = sharedConfig(e, env, home, options);
-  return { ...shared, ...botConfig(e, shared, home, ids) };
+  return { ...shared, ...coreBotConfig(e, shared, home), token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids) };
 }
-function botConfig(e: Env, { allowedCwdRoots, stateFile }: Shared, home: string, ids: number[]) {
+function coreBotConfig(e: CoreRuntimeEnv, { allowedCwdRoots, stateFile }: Shared, home: string) {
   return {
     ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, allowedCwdRoots, stateFile, home) } : {}),
     cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY,
     cronModel: e.CRON_MODEL, cronEffort: e.CRON_EFFORT, contextWarnPercent: e.CONTEXT_WARN_PERCENT,
     messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE,
-    token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     codexServiceTier: e.CODEX_SERVICE_TIER, codexApprovalMode: e.CODEX_APPROVAL_MODE,
     piApprovalMode: e.PI_APPROVAL_MODE, permissionPolicy: e.PERMISSION_POLICY,
     geminiFallbackApiKey: e.GEMINI_FALLBACK_API_KEY || undefined,
