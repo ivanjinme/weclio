@@ -1,7 +1,7 @@
 import type { ElicitationRequest, ElicitationResult, PermissionRequest } from "../types.js";
 import { redact } from "../../logger.js";
 import { APPROVAL_PREFIX } from "./extension.js";
-import type { PiFrame } from "../jsonl.js";
+import type { TypedFrame } from "../jsonl.js";
 
 export type PiDialog =
   | { kind: "permission"; request: PermissionRequest; choices: string[] }
@@ -13,7 +13,7 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
   value.every(v => typeof v === "string" && v.length <= 1000) && new Set(value).size === value.length;
 
 /** Untrusted extension messages are bounded and converted to the bridge's small form dialect. */
-export function decodePiDialog(frame: PiFrame, sessionId: string): PiDialog | undefined {
+export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog | undefined {
   if (typeof frame.id !== "string" || !frame.id || frame.id.length > 200 ||
     typeof frame.title !== "string" || frame.title.length > 4096) return;
   if (frame.title.startsWith(APPROVAL_PREFIX)) {

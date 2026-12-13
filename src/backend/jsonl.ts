@@ -3,7 +3,8 @@ export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 export class JsonlDecoder {
   private buffer = Buffer.alloc(0);
   private length = 0;
-  constructor(private emit: (frame: Record<string, unknown>) => void, private limit: number) {
+  constructor(private emit: (frame: Record<string, unknown>) => void, private limit = MAX_FRAME_BYTES,
+    private options: { eofTail?: boolean; inspectLine?: (text: string) => void } = {}) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("invalid_frame_limit");
   }
   push(chunk: Buffer): void {
@@ -21,13 +22,22 @@ export class JsonlDecoder {
       this.flush(); offset = lf + 1;
     }
   }
-  end(): void { if (this.length) throw new Error("incomplete_frame"); }
+  end(): void {
+    if (!this.length) return;
+    if (!this.options.eofTail) throw new Error("incomplete_frame");
+    this.flush();
+  }
   private flush(): void {
     const length = this.length; this.length = 0;
     const bytes = this.buffer.subarray(0, length && this.buffer[length - 1] === 13 ? length - 1 : length);
     if (!bytes.length) return;
+    let text: string;
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim(); }
+    catch { throw new Error("invalid_frame"); }
+    if (!text) return;
+    this.options.inspectLine?.(text);
     let frame: unknown;
-    try { frame = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+    try { frame = JSON.parse(text); }
     catch { throw new Error("invalid_frame"); }
     if (!frame || typeof frame !== "object" || Array.isArray(frame))
       throw new Error("invalid_frame");
@@ -35,12 +45,10 @@ export class JsonlDecoder {
   }
 }
 
-export type PiFrame = Record<string, unknown> & { type: string };
-export class PiJsonlDecoder extends JsonlDecoder {
-  constructor(emit: (frame: PiFrame) => void, limit = MAX_FRAME_BYTES) {
-    super(frame => {
-      if (typeof frame.type !== "string") throw new Error("invalid_frame");
-      emit(frame as PiFrame);
-    }, limit);
-  }
+export type TypedFrame = Record<string, unknown> & { type: string };
+export function typedJsonl(emit: (frame: TypedFrame) => void, limit = MAX_FRAME_BYTES) {
+  return new JsonlDecoder(frame => {
+    if (typeof frame.type !== "string") throw new Error("invalid_frame");
+    emit(frame as TypedFrame);
+  }, limit);
 }

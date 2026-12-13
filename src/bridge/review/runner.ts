@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, existsSync } from "node:f
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { NdjsonDecoder } from "../../backend/agy/transport.js";
-import { PiJsonlDecoder, type PiFrame } from "../../backend/jsonl.js";
+import { typedJsonl, type TypedFrame } from "../../backend/jsonl.js";
 import { stopProcessGroup } from "../../backend/process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import type { JsonRpcMessage } from "../../backend/types.js";
@@ -186,7 +186,7 @@ export async function runPiReviewModel(binary: string, prompt: string, signal: A
     if (message.role === "toolResult" || message.stopReason === "toolUse" ||
       Array.isArray(message.content) && message.content.some(block => object(block).type === "toolCall")) tool();
   };
-  const frame = (f: PiFrame) => {
+  const frame = (f: TypedFrame) => {
     if (failure) return;
     if (f.type.startsWith("tool_execution_")) { tool(); return; }
     if (f.type === "extension_ui_request") {
@@ -250,7 +250,7 @@ export async function runPiReviewModel(binary: string, prompt: string, signal: A
     child = (options.spawn ?? spawn)(binary, args, { cwd, env: reviewChildEnvironment(options.env ?? process.env, root),
       detached: true, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
     const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
-    const decoder = new PiJsonlDecoder(frame, 256 * 1024);
+    const decoder = typedJsonl(frame, 256 * 1024);
     const done = new Promise<void>(resolve => child!.once("close", (code, sig) => {
       closed = true; evidence.exitCode = code; evidence.exitSignal = sig;
       if (!settled || !accepted || code !== 0 || sig) fail();
