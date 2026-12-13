@@ -83,7 +83,7 @@ wanda paseo status --all --json
    - `codex` Bot 不复制 `codex.models`，也不把 `CODEX_MODEL` 固定到 Paseo。后续同步保留手写 `models`。切换后端前先检查 `status`；`extends` 或 profile 不符时不会接管旧绑定。
    - `claude` 同样不复制模型，也不固定 `CLAUDE_MODEL`。Paseo 使用自己的审批设置；其会话不会列入 Telegram `/sessions`。
 4. 写盘前先完成全部门禁检查（`--install-plugin`、`--reload`、`pluginsEnabled` 与默认 daemon 保护），任何门禁未通过绝不改动磁盘。
-5. 加协作锁（`~/.wanda/paseo-sync.lock`）按收敛顺序原子写盘（`sync` 先写 `~/.wanda/paseo-providers.json` 再写 `~/.paseo/config.json`；`unlink` 顺序相反），并在 `managedProviders` 中按规范化 `paseoHome` 记录 Wanda 创建的所有权。
+5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。手工配置不自动接管。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
 6. 按需执行 `paseo plugin install` 安装插件，以及 `paseo plugin reload better-paseo-antigravity` + `paseo reload` 使新槽位立即生效。
 
 ## 独立安装 `paseo-wanda-brain` 插件
@@ -189,7 +189,7 @@ paseo reload
 - 保留内置 Provider（`pi`、`codex`、`claude`、`better-paseo-antigravity` 等）、后台 Agent 与 `purpose: "history"` 打开操作一律由 `paseo-wanda-brain` 自动跳过。
 - `~/.wanda/paseo-providers.json` 若出现损坏、符号链接、权限过宽或超过 64 KiB 等全局错误，插件仅记录安全日志并跳过注入，绝不阻断其他原生 Provider 正常对话。
 - 插件自身不读取任何 Bot `.env`，启动 `wanda` 子进程时采用最小 OS/运行时环境变量白名单，不透传宿主凭据。
-- 会话打开时同时冻结绑定关系与规范化大脑目录（`defaultCwd`），每条归档消息写入前均复验实时授权与目标目录；运行中撤销 `archiveHistory`、删除映射、修改 `DEFAULT_CWD` 或把原目录替换成符号链接时立即停止归档，杜绝跨 Bot 错写。
+- `agent.open.before` 读取一次绑定和归档开关。运行中删除、改绑或关闭映射归档不会撤销已有会话；要立即停止，请关闭或归档该会话。重新打开才读取新映射。每次写入仍核验 `defaultCwd`。
 - Bot 自身 `.env` 中的 `HISTORY_ARCHIVE_ENABLED=false` 与 `WANDA_MCP_ENABLED=false` 始终优先于映射文件配置。
 - `wanda paseo unlink` 只会删除由 Wanda 创建并记录在当前 `paseoHome` 下的 Provider；用户手工创建的 Provider 只会解除映射，绝不误删。
 

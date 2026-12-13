@@ -83,7 +83,7 @@ wanda paseo status --all --json
    - `codex` bots never copy `codex.models` or pin `CODEX_MODEL` in Paseo. Later syncs preserve manually configured `models`. Check `status` before switching backends; mismatched `extends` or profile bindings are not taken over.
    - `claude` likewise does not copy models or pin `CLAUDE_MODEL`. Paseo keeps its own permissions and its sessions are not listed by Telegram `/sessions`.
 4. Preflights all external gates (`--install-plugin`, `--reload`, `pluginsEnabled`, default daemon guard) before writing any file.
-5. Writes files atomically under a cooperative lock (`~/.wanda/paseo-sync.lock`) in convergence order (`sync`: `~/.wanda/paseo-providers.json` then `~/.paseo/config.json`; `unlink`: reversed), recording Wanda-created entries in `managedProviders` scoped to the canonical `paseoHome`.
+5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. Manual entries are not adopted. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
 6. Installs `paseo-wanda-brain` (when `--install-plugin` is passed and needed) and reloads `better-paseo-antigravity` + Paseo config (when `--reload` is passed).
 
 ## Installing `paseo-wanda-brain` Independently
@@ -189,7 +189,7 @@ Notes:
 - Reserved built-in providers (`pi`, `codex`, `claude`, `better-paseo-antigravity`, etc.), background agents, and `purpose: "history"` opens are always skipped by `paseo-wanda-brain`.
 - Global config errors in `~/.wanda/paseo-providers.json` (corrupt JSON, symlinks, wrong permissions, oversize > 64 KiB) are logged and skipped without blocking unrelated native providers.
 - `paseo-wanda-brain` never reads bot `.env` files and spawns `wanda` with a minimal OS/runtime environment allowlist (zero host credential leakage).
-- Session bindings and canonical brain directories (`defaultCwd`) are frozen at `agent.open.before` and re-verified before every archived message; revoking `archiveHistory`, removing a mapping, changing `DEFAULT_CWD`, or swapping the directory with a symlink stops archiving immediately.
+- `agent.open.before` reads the binding and archive policy once. Removing, rebinding or disabling a mapping does not revoke an open agent. Close or archive the agent to stop it immediately; reopen to pick up changes. Each append still checks `defaultCwd`.
 - Bot-level `HISTORY_ARCHIVE_ENABLED=false` and `WANDA_MCP_ENABLED=false` always take precedence over mapping flags.
 - Manual Paseo providers not created by Wanda are never deleted by `wanda paseo unlink` (for manual Pi, Claude Code or Codex providers, only the `~/.wanda/paseo-providers.json` mapping is removed).
 

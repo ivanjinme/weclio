@@ -34,7 +34,7 @@
 - 影响范围：仅作用于 `~/.wanda/paseo-providers.json` 中显式列出的 Provider ID；内置 `pi`、`codex`、`claude`、`better-paseo-antigravity`、后台 Agent 以及 `purpose: "history"` 打开操作一律跳过；遇到全局配置文件损坏或超限时只记安全日志并跳过，不阻断无关 Provider 打开。
 - 凭据与 `.env` 边界：插件自身不读取任何 Bot `.env` 文件，并在启动 `wanda` 子进程前清理宿主环境中的 Wanda／大脑配置变量；路径隔离、符号链接防护、`KNOWLEDGE_SKILLS` 过滤、`SHARED_CONTEXT_ENABLED` 开关与全量密钥脱敏均由本机 `wanda` CLI 统一执行。
 - 配置文件安全：读取 `~/.wanda/paseo-providers.json` 时启用父目录链校验、`O_NOFOLLOW | O_NONBLOCK`、常规单链文件校验、POSIX 属主与不可同组／全局可写校验与 64 KiB 上限，解析失败绝不向日志回显文件内容。
-- 运行中改绑防护：在 `agent.open.before` 时冻结会话绑定并在关闭或归档时释放；若无有效冻结快照（如插件重载后），或实时映射被删除、损坏、撤销（`archiveHistory: false`）或改绑到其他 Bot，自动停止归档而不靠实时配置猜测。
+- `agent.open.before` 读取一次绑定和归档开关。运行中删除、改绑或关闭映射归档不会撤销已有会话；要立即停止，请关闭或归档该会话。重新打开才读取新映射。每次写入仍核验 `defaultCwd`。
 - 关闭优先级：映射中的 `archiveHistory: false` 或 `mcpEnabled: false` 只能收紧能力；Bot 自身的 `HISTORY_ARCHIVE_ENABLED=false` 或 `WANDA_MCP_ENABLED=false` 始终优先。
 - MCP 命名限制：请勿在同一已绑定 Provider 上重复挂载同名 `wanda-brain` MCP 服务，否则 Paseo 会在打开会话时拒绝同名冲突。
 - 网络与数据流向：插件自身不发起任何外部网络请求；但注入会话的共享大脑指令会随对话发送至该会话所选用的远程或本机模型服务。

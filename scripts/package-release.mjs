@@ -123,7 +123,7 @@ function stageRuntime(stageDir, tag) {
     "dist/acp-proxy/proxy.js", "dist/acp-proxy/framing.js",
     "dist/mcp/entry.js",
     "dist/ops/service.js",
-    "dist/ops/paseo.js",
+    "dist/commands/paseo-sync.js",
     "templates/paseo/paseo-providers.json.example",
     "templates/paseo/paseo.config.providers.example.json",
     "plugins/paseo-wanda-brain/paseo-plugin.json",

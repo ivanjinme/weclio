@@ -59,5 +59,5 @@ paseo reload
 
 - 仅作用于 `~/.wanda/paseo-providers.json` 中显式列出的自定义 Provider ID；内置 `pi`、`codex`、`claude`、`better-paseo-antigravity`、后台 Agent 及 `purpose: "history"` 打开操作一律跳过。
 - 读取 `~/.wanda/paseo-providers.json` 启用父目录链校验、`O_NOFOLLOW | O_NONBLOCK`、常规单链文件、POSIX 属主与非同组/全局可写校验及 64 KiB 上限；解析失败绝不向日志回显文件内容，也不会阻断其他原生 Provider。
-- 会话绑定与规范化大脑目录（`defaultCwd`）在 `agent.open.before` 时冻结，并在每条消息归档前复验实时授权与目标目录，杜绝运行期改绑或符号链接替换导致跨 Bot 错写。
+- `agent.open.before` 读取一次绑定和归档开关。运行中删除、改绑或关闭映射归档不会撤销已有会话；要立即停止，请关闭或归档该会话。重新打开才读取新映射。每次写入仍核验 `defaultCwd`。
 - Bot 自身的 `HISTORY_ARCHIVE_ENABLED=false` 与 `WANDA_MCP_ENABLED=false` 始终优先于映射文件配置。
