@@ -7,7 +7,7 @@ import { SkillProposalService, skillProposalDigest, MAX_SKILL_PROPOSAL_FILES, MA
   isValidSkillSupportingPath, scanSkillScriptWarnings, type SkillProposalFileInput } from "../src/bridge/skills/proposals.js";
 import { appendLedgerEntry, checkedLedgerStore, makeSkillLedgerEntry, ledgerEntryHasUnsafeControl, type SkillLedgerStore } from "../src/bridge/skills/ledger.js";
 import { buildSkillDiff, formatSkillProposalDetails, formatSkillProposalSummary, formatSkillLedgerDetails, formatSkillLedgerSummary } from "../src/bridge/skills/proposal-format.js";
-import { canonicalReview } from "../src/bridge/review/review.js";
+import { canonicalReview } from "../src/core/canonical-hash.js";
 import { snapshotBotSkills, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES, BUILTIN_SKILL_MANAGER_MD, LEGACY_BUILTIN_SKILL_MANAGER_HASHES } from "../src/bridge/skills/skills.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { fixture, body, ok, error, sha, epoch } from "./skill-lifecycle-helpers.js";

@@ -4,7 +4,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { capabilitiesFor } from "../src/backend/types.js";
 import { CronScheduler, jobDigest, legacyJobDigest } from "../src/bridge/cron/scheduler.js";
-import { proposalDigest } from "../src/bridge/review/review.js";
 import { skillProposalDigest } from "../src/bridge/skills/proposals.js";
 import { StateStore, sessionBackend } from "../src/bridge/state-store.js";
 import { temp } from "./helpers.js";
@@ -62,7 +61,5 @@ test("legacy skill and memory proposal consent bytes (nested data, Unicode and o
     content: "---\nname: demo\ndescription: Test\n---\n",
     files: [{ path: "scripts/demo.sh", action: "create", baseHash: "missing", content: "echo ok\n", executable: true }],
   }), "5d76342139fb387d1c6b05f88511ff8c04a4cd72b9ad93e42b4c59053b5d8cd2");
-  assert.equal(proposalDigest({ ...shared, operation: { op: "add", text: "Hello 世界" },
-    inputAnchors: ["row-2", "row-1"], sourceAnchors: ["row-1"], contextSummary: "preferences", uncertainty: "low",
-    baseMemoryHash: "missing" }), "ffbcb1abb9571c65fb2eb3887cdbd75ccd825c605a6303644f1509bc47005e9e");
+
 });

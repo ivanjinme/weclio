@@ -3,13 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { redactHistory } from "../src/bridge/memory/history.js";
-import { canonicalReview, proposalDigest, ReviewService, reviewWarnings } from "../src/bridge/review/review.js";
-import { formatProposalDetails, formatProposalSummary } from "../src/bridge/review/format.js";
+import { canonicalReview } from "../src/core/canonical-hash.js";
 import { scanSkillScriptWarnings } from "../src/bridge/skills/supporting-files.js";
 import { scanSkillRegressionWarnings, SkillProposalService, skillProposalDigest } from "../src/bridge/skills/proposals.js";
 import { formatSkillProposalDetails, formatSkillProposalSummary } from "../src/bridge/skills/proposal-format.js";
 import { fixture, body, ok as skillOk, sha, epoch } from "./skill-lifecycle-helpers.js";
-import { reviewFixture, ok } from "./review-helpers.js";
 
 for (const [marked, value] of [
   ["api_key=sk_live_abcdefgh99", "sk_live_abcdefgh99"],
@@ -83,48 +81,4 @@ test("legacy skill proposals keep pre-extension IDs/digests and approve with old
   assert.equal(loaded.digest, legacy.digest); assert.notEqual(p.digest, loaded.digest);
   assert.match(formatSkillProposalDetails(loaded, "en"), /Sensitive credential path/);
   skillOk(service.approve(loaded.proposalId, loaded.digest));
-});
-
-test("review reference check covers URLs, paths, dates, versions, numbers, batch, and evidence", () => {
-  const text = "https://example.org/new /opt/app ~/brain ./docs src/foo.ts v1.2.3 2026-12-08 42 10MB";
-  assert.deepEqual(reviewWarnings({ op: "add", text }, "", [text]), {});
-  assert.deepEqual(reviewWarnings({ op: "patch", oldText: "old", text }, "old\n" + text, []), {});
-  assert.deepEqual(reviewWarnings({ op: "add", text: "1. Read notes\n2. Then rest" }, "", []), {});
-  for (const token of text.split(" ")) assert.deepEqual(reviewWarnings({ op: "add", text: token }, "", []).ungroundedTokens, [token]);
-  assert.deepEqual(reviewWarnings({ op: "batch", operations: [{ op: "remove", oldText: "42" }, { op: "add", text: "v9.8.7 v9.8.7" }] }, "42", []).ungroundedTokens, ["v9.8.7"]);
-  assert.equal(reviewWarnings({ op: "add", text }, "", []).ungroundedTokens!.length, 6);
-  assert.deepEqual(reviewWarnings({ op: "add", text: "42" }, "", ["142"] ).ungroundedTokens, ["42"]);
-  const warning = (reviewWarnings({ op: "add", text: "https://example.org/?token=SuperSecret99!\u202e" }, "", []).ungroundedTokens ?? []).join("");
-  assert.doesNotMatch(warning, /SuperSecret99|\u202e/);
-});
-test("review net deletion is byte-based, >20%, only for >=200 bytes, and includes batch additions", () => {
-  const memory = "中".repeat(100), oldText = "中".repeat(21);
-  assert.equal(reviewWarnings({ op: "patch", oldText: memory, text: "中".repeat(79) }, memory, []).largeDeletion, 21);
-  assert.deepEqual(reviewWarnings({ op: "patch", oldText: memory, text: "中".repeat(80) }, memory, []), {});
-  assert.deepEqual(reviewWarnings({ op: "remove", oldText: "a".repeat(199) }, "a".repeat(199), []), {});
-  assert.deepEqual(reviewWarnings({ op: "batch", operations: [{ op: "remove", oldText }, { op: "add", text: oldText }] }, oldText + "a".repeat(200), []), {});
-});
-test("review stores warnings, uses prior background and memory, and supports old pending digests", async t => {
-  const f = reviewFixture(t); f.archive([f.row("background", { text: "Known v1.2.3" })]);
-  ok(await f.service(async () => ({ proposals: [] })).run());
-  const memory = "Original durable note. ".repeat(20);
-  writeFileSync(resolve(f.brain, "MEMORY.md"), memory);
-  f.archive([f.row("new", { text: "Keep https://example.org/known" })], "2026-01", true);
-  const review = f.service(async input => ({ proposals: [{ ...f.candidate(input.events.map(e => e.anchor)),
-    operation: { op: "patch", oldText: memory, text: "v1.2.3 https://example.org/known src/new.ts" } }] }));
-  const p = ok(await review.run()).proposals![0]!;
-  assert.deepEqual(p.ungroundedTokens, ["src/new.ts"]); assert.ok(p.largeDeletion! > 20);
-  for (const locale of ["zh", "en"] as const) for (const text of [formatProposalSummary(p, 0, locale), formatProposalDetails(p, locale)]) {
-    assert.match(text, /src\/new.ts/); assert.match(text, /非阻断|non-blocking/); assert.match(text, /%/);
-  }
-  assert.equal(ok(new ReviewService(f.options).show(p.proposalId)).proposal!.digest, p.digest);
-  const path = resolve(f.state, "review-proposals.json"), store = JSON.parse(readFileSync(path, "utf8"));
-  const legacy = store.proposals[0]; delete legacy.ungroundedTokens; delete legacy.largeDeletion;
-  const { status: _status, digest: _digest, ...material } = legacy;
-  legacy.digest = sha(canonicalReview(material));
-  assert.equal(proposalDigest(legacy), legacy.digest);
-  writeFileSync(path, JSON.stringify(store));
-  const service = new ReviewService(f.options);
-  assert.equal(ok(service.show(legacy.proposalId)).proposal!.digest, legacy.digest);
-  ok(service.approve(legacy.proposalId, legacy.digest));
 });

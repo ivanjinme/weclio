@@ -124,7 +124,11 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
       if (review) {
         const rows = db.prepare(`SELECT body FROM messages WHERE origin='interactive' AND kind!='scheduled'
           AND ts>? ORDER BY ${oldest} LIMIT 81`).all(review.since ?? "").map(decode);
-        return { ...base, mode: "search" as const, messages: rows.slice(0, 80).map(r => message(r, 0, 16000)), hasMore: rows.length > 80 };
+        // Never advance a timestamp-only cursor halfway through a group of simultaneous messages.
+        const next = rows[80]?.ts;
+        if (next) while (rows.at(-1)?.ts === next) rows.pop();
+        return { ...base, mode: "search" as const, messages: rows.map(r => message(r, 0, 16000)), hasMore: !!next,
+          unavailable: unavailable || !!next && !rows.length };
       }
       if (q.anchor) {
         const found = db.prepare("SELECT body FROM messages WHERE anchor=? LIMIT 2").all(q.anchor);

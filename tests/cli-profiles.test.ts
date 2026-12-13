@@ -347,7 +347,7 @@ for (const selector of ["short", "equals", "environment"]) test(`profile option 
   const h = fixture(t), p = h.configure("writing");
   const prefix = selector === "short" ? ["-p", "writing"] : selector === "equals" ? ["--profile=writing"] : [];
   const env = selector === "environment" ? { WANDA_PROFILE: "writing" } : {};
-  for (const args of [["skills", "proposals", "--all", "--json"], ["review", "list", "--all", "--json"],
+  for (const args of [["skills", "proposals", "--all", "--json"], ["review", "list", "--json"],
     ...["--all", "--env-file", "--env-file=literal"].map(term => ["history", "search", "--json", "--", term])]) {
     const result = await h.cli([...prefix, ...args], { env });
     assert.equal(result.code, 0, result.text); assert.doesNotThrow(() => JSON.parse(result.text));
@@ -938,8 +938,8 @@ test("runtime Stark: all Brain commands use the selected physical workspace and 
     assert.ok(fs.readFileSync(resolve(p.workspace, "MEMORY.md"), "utf8").includes(marker));
     assert.ok(fs.readFileSync(resolve(dirname(p.stateFile), "skill-proposals.json"), "utf8").includes(marker));
     const service = new ReviewService({ defaultCwd: p.workspace, stateFile: p.stateFile, allowedRoots: [h.home], historyArchiveEnabled: true },
-      { model: async input => ({ proposals: [{ operation: { op: "add", text: "Review " + marker },
-        sourceAnchors: input.events.map(e => e.anchor), rationale: marker, uncertainty: "Check." }] }) });
+      async prompt => JSON.stringify({ proposals: [{ operation: { op: "add", text: "Review " + marker },
+        sourceAnchors: [JSON.parse(prompt.split("\n").at(-1)!).newEvents[0].anchor], rationale: marker, uncertainty: "Check." }] }));
     assert.equal((await service.run()).kind, "ok");
   }
   const cases: [string, string[], string[], NodeJS.ProcessEnv][] = [
@@ -949,7 +949,7 @@ test("runtime Stark: all Brain commands use the selected physical workspace and 
   ];
   for (const [name, prefix, suffix, extra] of cases) {
     const env = Object.freeze({ ...h.env, ...extra });
-    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals", "--all"], ["review", "list", "--all"], ["brain-context"]]) {
+    for (const args of [["memory", "read"], ["history", "search", "fixture"], ["skills", "proposals", "--all"], ["review", "list"], ["brain-context"]]) {
       const out = await h.cli([...prefix, ...args, "--json", ...suffix], { env });
       assert.equal(out.code, 0, out.text);
       const data = JSON.parse(out.text);
@@ -1055,7 +1055,7 @@ test("unbound/corrupt routing, missing winning selector, unsafe file and target 
     const env = { WANDA_RUNTIME_ROUTE };
     const version = await h.cli(["version"], { env });
     assert.match(version.text, /unbound/); assert.doesNotMatch(version.text, /env:|profile:|private-data/);
-    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals", "--all"], ["review", "list", "--all"],
+    for (const args of [...brainCommands.map(c => c.args), ["brain-context"], ["skills", "proposals", "--all"], ["review", "list"],
       ["run"], ["acp-proxy", "acp", "--", "--env-file", "literal"], ["service", "start"], ["paseo", "sync"], ["init"]]) {
       const result = await h.cli(args, { env });
       assert.equal(result.code, 1); assert.match(result.text, /-p <name>/); assert.doesNotMatch(result.text, /private-data/);

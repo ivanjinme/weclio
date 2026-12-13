@@ -325,7 +325,7 @@ test("/review proposal approval automatically creates a pre-write backup of MEMO
   const service = f.service(async () => ({ proposals: [] }), { now: () => new Date("2026-12-11T08:00:00Z") });
   const run = ok(await service.run());
   const prop = run.proposals![0]!;
-  ok(service.approve(prop.proposalId, prop.digest));
+  ok(service.approve(prop.proposalId));
   assert.equal(fs.readFileSync(memPath, "utf8"), "- Keep\n");
 
   const backups = listMemoryBackups(f.options);

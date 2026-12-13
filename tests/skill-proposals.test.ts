@@ -21,7 +21,7 @@ import {
 import { executeSkillsArgs, formatSkillsCliResult, parseSkillsArgs } from "../src/bridge/skills/cli.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
 import { MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES } from "../src/bridge/skills/skills.js";
-import { canonicalReview } from "../src/bridge/review/review.js";
+import { canonicalReview } from "../src/core/canonical-hash.js";
 
 // Deliberately do not use tests/helpers.ts: every fixture (including link targets and
 // subprocess working directories) must stay inside this checkout, never ~/.wanda or /tmp.

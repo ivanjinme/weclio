@@ -46,7 +46,7 @@ Setup & Runtime:
   history search|scroll|sessions|append|index [options]
                                Read or safely append archived history (--json, --env-file supported)
   memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
-  review run|list|show|approve|reject [options]
+  review [list|run|show <id>|approve <id>|reject <id>|reject-all]
                                Manual incremental review and pending proposals (--json, --env-file)
   skills propose|proposals|show|approve|reject|history|rollback|audit [options]
                                Skill proposals, approval, history, rollback and read-only audit (--stdin, --all, --limit, --json, --env-file)

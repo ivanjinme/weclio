@@ -29,7 +29,7 @@ const archiveName = /^\d{4}-(?:0[1-9]|1[0-2])\.jsonl$/;
 
 function fail(): never { throw new Error("unsafe history path"); }
 
-function location(options: HistoryOptions, create: boolean) {
+function location(options: HistoryOptions, create: boolean, missingOk = false) {
   const raw = resolve(options.defaultCwd), cwd = realpathSync(raw), directory = resolve(cwd, "history");
   const states = protectedStatePaths(options.stateFile);
   if (!options.allowedRoots.some(root => within(cwd, canonicalPath(root)) &&
@@ -41,6 +41,7 @@ function location(options: HistoryOptions, create: boolean) {
     }
   }
   if (create) mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (missingOk && !optionalStat(directory)) return directory;
   if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) fail();
   if (create) chmodSync(directory, 0o700);
   return directory;
@@ -149,7 +150,7 @@ function sync(db: DatabaseSync, dir: string) {
   const files = new Map(db.prepare("SELECT * FROM indexed_files").all().map(r => [String(r.filename), r]));
   const write = writer(db), drop = db.prepare("DELETE FROM messages WHERE filename=?");
   let unavailable = false;
-  for (const name of readdirSync(dir).filter(n => archiveName.test(n))) {
+  for (const name of (optionalStat(dir) ? readdirSync(dir) : []).filter(n => archiveName.test(n))) {
     const path = resolve(dir, name), stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1 || !(stat.mode & 0o444)) { unavailable = true; continue; }
     const old = files.get(name); files.delete(name);
@@ -161,7 +162,12 @@ function sync(db: DatabaseSync, dir: string) {
 }
 
 export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild = false): T {
-  const dir = location(options, false), parent = resolve(dirname(options.stateFile), "cache", "history");
+  const dir = location(options, false, true), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  if (!optionalStat(dir)) {
+    const db = new DatabaseSync(":memory:");
+    try { db.exec(schema); return work(db, false); } finally { db.close(); }
+  }
   const path = resolve(parent, createHash("sha256").update(dir).digest("hex").slice(0, 24) + ".sqlite");
   if (within(parent, dir) || resolve(options.stateFile) === path) fail();
   if (canonicalPath(parent) !== parent) fail();
@@ -177,7 +183,6 @@ export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync,
     try { fchmodSync(fd, 0o600); } finally { closeQuietly(fd); }
     let db: DatabaseSync | undefined;
     try {
-      const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
       db = new DatabaseSync(path);
       db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;");
       if (rebuild) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");

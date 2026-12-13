@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { ReviewService, type ReviewModel, type ReviewResult } from "../src/bridge/review/review.js";
+import { ReviewService, type ReviewResult } from "../src/bridge/review/review.js";
 
+type ReviewModel = (input: { events: { anchor: string }[]; prompt: string }, signal: AbortSignal) => Promise<unknown>;
 export function reviewFixture(t: TestContext) {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-review-test-")), brain = resolve(root, "brain"), state = resolve(root, "private");
   mkdirSync(resolve(brain, "history"), { recursive: true }); mkdirSync(state);
@@ -14,7 +15,10 @@ export function reviewFixture(t: TestContext) {
   const row = (id: string, overrides = {}) => ({ v: 2, id, origin: "interactive", kind: "message", role: "user", chatKey: "paseo", sessionId: "s", ts: "2026-01-01T00:00:00.000Z", text: "The user prefers plain text.", ...overrides });
   const candidate = (anchors: string[], text = "The user prefers plain text.\n") => ({ operation: { op: "add" as const, text }, sourceAnchors: anchors, rationale: "Explicit durable preference.", uncertainty: "Confirm scope." });
   const model: ReviewModel = async input => ({ proposals: [candidate(input.events.map(e => e.anchor))] });
-  const service = (m: ReviewModel = model, extra = {}) => new ReviewService(options, { model: m, ...extra });
+  const service = (m: ReviewModel = model, extra?: { now: () => Date }) => new ReviewService(options, async (prompt, signal) => {
+    const events = JSON.parse(prompt.split("\n").at(-1)!).newEvents;
+    return JSON.stringify(await m({ prompt, events }, signal));
+  }, extra?.now);
   return { root, brain, state, options, archive, row, candidate, model, service };
 }
 export function ok(result: ReviewResult): Extract<ReviewResult, { kind: "ok" }> { assert.equal(result.kind, "ok", JSON.stringify(result)); return result as Extract<ReviewResult, { kind: "ok" }>; }
