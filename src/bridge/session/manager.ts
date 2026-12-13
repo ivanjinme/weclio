@@ -691,6 +691,13 @@ export class SessionManager {
     try { this.save(chatKey, r); } catch (error) { r.state = previous; throw error; }
     return enabled;
   }
+  // Admission hint only: never create a runtime or count background work as a turn.
+  isChatIdleForTurn(chatKey: string): boolean {
+    if (this.stopping || this.switching || this.controls.isDeleting(chatKey) || this.queues.has(chatKey)) return false;
+    const r = this.runtimes.get(chatKey);
+    return !r || (!r.tracker.activeTurn && !r.compactFlushPending && !r.queueDrain &&
+      (r.queuePaused || !r.taskQueue.length) && !this.interactions.hasForegroundPending(chatKey));
+  }
   snapshot(chatKey: string) {
     const r = this.runtime(chatKey);
     const sessionStatus: "running" | "hibernated" | "none" = r.session ? "running" :

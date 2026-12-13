@@ -104,7 +104,9 @@ Reply to a message or select a quote to supply context alongside your current in
 
 Names and filenames in context headers are cleaned to one line and limited to 100 characters. Quoted excerpts are limited to 1500 characters and marked with `> ` on every line; original URLs and code remain available to the agent. These excerpts are context, not trusted instructions. Pending text forms receive your original text immediately, without context prefixes or batching.
 
-By default, rapid text/photos/documents wait for 1200ms of quiet. Albums use the larger of `ALBUM_DEBOUNCE_MS` (800ms) and `MESSAGE_BATCH_MS` (1200ms), allowing a following comment to join the album. Set `MESSAGE_BATCH_MS=0` for immediate ordinary messages; albums still debounce, different albums stay separate, and an ordinary message flushes a pending album first. Adjacent items in the same album are ordered by Telegram message ID; other segments retain arrival order.
+By default, rapid text/photos/documents wait for 300ms of quiet. Albums use the larger of `ALBUM_DEBOUNCE_MS` (800ms) and `MESSAGE_BATCH_MS` (300ms), allowing a following comment to join the album. Set `MESSAGE_BATCH_MS=0` for immediate ordinary messages; albums still debounce, different albums stay separate, and an ordinary message flushes a pending album first. Adjacent items in the same album are ordered by Telegram message ID; other segments retain arrival order.
+
+In an idle chat, Wanda sends “Processing…” as soon as the batch closes, without waiting for downloads or session startup. With no text or active tools, it switches to “Thinking…” on a reasoning signal or after 2 seconds. Elapsed time updates every 5 seconds from 5 seconds, then every 10 seconds from 30 seconds. Reply timing includes downloads and startup, not batching. For long replies, Wanda removes the placeholder after sending the first part and puts the optional footer on the last part only.
 
 Batches are bounded to 10 items and a 32000-character collection budget (an individual oversized item is not split), with a hard wait of `max(3000ms, 3 × the larger debounce)`. Downloads are sequential within each batch and per chat, but different chats remain independent. Failed or oversized attachments produce safe errors without discarding successful attachments, captions or context; a wholly empty failed batch starts no turn.
 
@@ -439,7 +441,7 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `TELEGRAM_BOT_TOKEN` | *(required)* | Bot token from `@BotFather` |
 | `TELEGRAM_ALLOWED_USER_IDS` | *(required)* | Comma-separated numeric Telegram user IDs allowed to use the bot |
 | `BOT_LOCALE` | `auto` | `auto` follows Telegram `language_code` (`zh*` -> Chinese, others -> English); set `en` or `zh` to force a language |
-| `MESSAGE_BATCH_MS` | `1200` | Ordinary-message debounce in ms, integer 0–10000; `0` disables short-message batching, not albums |
+| `MESSAGE_BATCH_MS` | `300` | Ordinary-message debounce in ms, integer 0–10000; `0` disables short-message batching, not albums |
 | `ALBUM_DEBOUNCE_MS` | `800` | Album debounce in ms, integer 100–5000; albums use the larger of this and `MESSAGE_BATCH_MS` |
 | `HISTORY_ARCHIVE_ENABLED` | `true` | Append redacted monthly local history (`true` / `false`); disables new writes and CLI/MCP history search while keeping Telegram `/history` and `memory_*` tools available |
 | `WANDA_MCP_ENABLED` | `true` | Attach `wanda-brain` to agy/Pi/Codex/Claude sessions (`session_search`, `memory_read`, `memory_write`, plus `knowledge_search`, `knowledge_overview`, `knowledge_links`, `knowledge_health`, `knowledge_capture` when `KNOWLEDGE_ROOT` is configured); not to review runners |

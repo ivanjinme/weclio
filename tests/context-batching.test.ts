@@ -374,7 +374,9 @@ for (const shutdown of ["dispose", "abortPendingOperations"] as const) test(shut
   if (shutdown === "abortPendingOperations") await h.ui.dispose();
   assert.ok(aborted); assert.equal(downloads, 1);
   assert.deepEqual(h.calls.filter(c => c.method === "getFile").map(c => c.payload.file_id), ["first"]);
-  assert.ok(!h.calls.some(c => c.method === "sendMessage"));
+  const sends = h.calls.filter(c => c.method === "sendMessage");
+  assert.ok(sends.length <= 1 && sends.every(c => c.payload.text === text("zh", "processing")));
+  assert.ok(!h.calls.some(c => c.method === "editMessageText"));
   assert.ok(!logs.some(line => line.includes('"event":"telegram_error"')));
   assert.equal(prompt.mock.callCount(), 0); assert.equal(submitBatch.mock.callCount(), 0);
   assert.equal(prompts(h).length, 0); assert.equal(h.launches(), 0);
@@ -469,14 +471,15 @@ test("ordinary messages with batching disabled preserve prompt bytes, without wa
   const original = "  original\nhttps://example.org/code\t😀  ";
   await h.message(original);
   assert.deepEqual(prompts(h)[0], [{ type: "text", text: original }]);
-  // Only the progress renderer may type after turn-start; there is no pre-registration wait action.
+  // No debounce typing: the ack and renderer share a single post-send typing indication.
+  assert.equal(h.calls.find(c => c.method.startsWith("send"))?.method, "sendMessage");
   const typing = h.calls.filter(c => c.method === "sendChatAction"); assert.ok(typing.length <= 1);
 });
 test("config defaults, boundaries and strict integer-string validation", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: TEST_TOKEN, TELEGRAM_ALLOWED_USER_IDS: "1" };
-  assert.equal(loadConfig(env, root).messageBatchMs, 1200); assert.equal(loadConfig(env, root).albumDebounceMs, 800);
+  assert.equal(loadConfig(env, root).messageBatchMs, 300); assert.equal(loadConfig(env, root).albumDebounceMs, 800);
   for (const [key, field, good, bad] of [
-    ["MESSAGE_BATCH_MS", "messageBatchMs", ["0", "1", "10000"], ["-1", "10001"]],
+    ["MESSAGE_BATCH_MS", "messageBatchMs", ["0", "1", "1200", "10000"], ["-1", "10001"]],
     ["ALBUM_DEBOUNCE_MS", "albumDebounceMs", ["100", "800", "5000"], ["0", "99", "5001"]],
   ] as const) {
     for (const value of good) assert.equal(loadConfig({ ...env, [key]: value }, root)[field], Number(value));

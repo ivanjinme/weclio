@@ -22,7 +22,7 @@ function progress(t: TestContext, locale: Locale = "zh") {
   const renderer = new ProgressRenderer({
     send: async body => { sends.push(body); return 42; },
     edit: async (id, body) => { ids.push(id); edits.push(body); },
-  }, turn, 60_000, locale, 0, () => now);
+  }, turn, 60_000, locale, 0, () => now, undefined, { autoSchedule: false });
   t.after(() => renderer.dispose());
   return { tracker, turn, renderer, sends, edits, ids,
     at: (seconds: number) => { now = turn.startedAt + seconds * 1000; },
@@ -220,14 +220,14 @@ test("compact progress stays within 3 lines and truncates wide/long titles clean
   assert.deepEqual(h.latest().trim().split("\n"), [
     "⏳ gh run view 48553230710 -R…",
     "✓ gh run list -R robbin/wanda…",
-    "已完成 2 · 已运行 45s",
+    "已完成 2 · 已运行 40s",
   ]);
   h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "3", status: "failed" });
   await h.flush();
   assert.deepEqual(h.latest().trim().split("\n"), [
-    "处理中…",
+    "思考中…",
     "✗ gh run view 48553230710 -R…",
-    "已完成 2 · 失败 1 · 已运行 45s",
+    "已完成 2 · 失败 1 · 已运行 40s",
   ]);
 });
 
@@ -260,18 +260,18 @@ for (const locale of ["en", "zh"] as const) test("silent gaps show sanitized las
   assert.ok(h.latest().endsWith("Fresh answer")); assert.doesNotMatch(h.latest(), /[✓✗⊘]/);
 });
 
-for (const locale of ["en", "zh"] as const) test("elapsed heartbeat uses 15-second buckets without repeated Telegram edits: " + locale, async t => {
+for (const locale of ["en", "zh"] as const) test("elapsed heartbeat accelerates early and deduplicates quiet seconds: " + locale, async t => {
   const h = progress(t, locale);
-  await h.flush(); const initial = h.edits.length;
-  for (let second = 0; second < 15; second++) { h.at(second); await h.flush(); }
-  assert.equal(h.edits.length, initial); assert.doesNotMatch(h.latest(), /Elapsed|已运行/);
-  h.at(15); await h.flush(); assert.equal(h.edits.length, initial + 1);
-  assert.ok(h.latest().includes(text(locale, "elapsedProgress", { seconds: 15 })));
-  for (let second = 16; second < 30; second++) { h.at(second); await h.flush(); }
-  assert.equal(h.edits.length, initial + 1);
-  h.at(30); await h.flush(); assert.equal(h.edits.length, initial + 2);
-  assert.ok(h.latest().includes(text(locale, "elapsedProgress", { seconds: 30 })));
-  h.at(60); await h.flush(); assert.ok(h.latest().includes(text(locale, "elapsedProgress", { seconds: 60 })));
+  await h.flush();
+  for (let second = 1; second <= 60; second++) {
+    const before = h.edits.length;
+    h.at(second); await h.flush();
+    const changed = second === 2 || second % (second < 30 ? 5 : 10) === 0;
+    assert.equal(h.edits.length, before + Number(changed), String(second));
+    assert.ok(h.latest().startsWith(text(locale, second < 2 ? "processing" : "thinking")));
+    if (second < 5) assert.doesNotMatch(h.latest(), /Elapsed|已运行/);
+    else if (changed) assert.ok(h.latest().includes(text(locale, "elapsedProgress", { seconds: second })));
+  }
   assert.equal(h.sends.length, 1); assert.ok(h.ids.every(id => id === 42));
 });
 

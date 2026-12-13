@@ -13,7 +13,7 @@ import type { createBusyUi } from "./busy-ui.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import { checkAbort, formatReplyFooter, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
-import { ProgressRenderer } from "./progress-renderer.js";
+import { ProgressRenderer, type InitialAckHandle } from "./progress-renderer.js";
 import type { createRetryUi } from "./retry-ui.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { OutputQueue } from "./output-queue.js";
@@ -29,7 +29,9 @@ export interface BotEventsDeps {
   retryUi: ReturnType<typeof createRetryUi>;
   quotaProbe: QuotaProbe;
   inboundFlights: Set<{ chatKey: string; invalidated: boolean }>;
-  renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>;
+  renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight; startedAt: number }>;
+  claimPendingAck(chatKey: string): InitialAckHandle | undefined;
+  clearRenderers(chatKey: string): void;
   batcher: { clearChat(chatKey: string): void };
   getScheduler: () => CronScheduler | undefined;
   busyUi: ReturnType<typeof createBusyUi>;
@@ -179,6 +181,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       deps.retryUi.clear(e.chatKey);
       registry.clearChat(e.chatKey);
       batcher.clearChat(e.chatKey);
+      deps.clearRenderers(e.chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       getScheduler()?.clearChat(e.chatKey);
       cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
@@ -233,6 +236,11 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       }); return;
     }
     if (e.kind === "notice") { deliver(() => ordered(e.chatKey, () => send(e.chatKey, tr(e.chatKey, noticeKey(e.code), e.values)))); return; }
+    // Interaction events mutate the active turn's sets without a backend turn-update.
+    if (((e.kind === "approval" || e.kind === "approval-end") && !e.approval.bgTaskId) ||
+      e.kind === "question" || e.kind === "question-end") {
+      for (const entry of renderers.values()) if (entry.chatKey === e.chatKey) entry.renderer.syncInteractionState();
+    }
     if (e.kind === "approval") {
       deliver(() => ordered(e.chatKey, async () => {
         const a = e.approval;
@@ -253,12 +261,15 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "turn-start") {
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
       const skillFlight = skillsUi.createFlight(e.chatKey), queueNotice = busyUi.beforeTurnOutput(e.chatKey);
+      const initialAck = deps.claimPendingAck(e.chatKey);
+      const startedAt = Math.min(initialAck?.startedAt ?? e.turn.startedAt, e.turn.startedAt);
       let anchorSeq = 0;
       let inOutputLock = false;
       const runOrdered = <T>(action: () => Promise<T>, options: { signal?: AbortSignal; priority?: "best-effort" | "normal" } = {}): Promise<T> =>
         inOutputLock ? withShutdownSignal(options.signal, async signal => { checkAbort(signal); assertTopicOpen(e.chatKey); return action(); })
           : ordered(e.chatKey, action, options);
-      renderers.set(id, { chatKey: e.chatKey, skillFlight, renderer: new ProgressRenderer({
+      renderers.set(id, { chatKey: e.chatKey, skillFlight, startedAt, renderer: new ProgressRenderer({
+        adoptAnchor: seq => { if (!anchorSeq) anchorSeq = seq; },
         send: (text, mode, signal) => (inOutputLock ? Promise.resolve() : queueNotice).then(() => runOrdered(async () => {
           const beforeSeq = output.activity(e.chatKey);
           const message = await sendText(e.chatKey, text, { parse_mode: mode }, signal);
@@ -282,14 +293,14 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         typing: signal => typing(e.chatKey, signal),
         sendSkillProposals: (ids, signal, truncated = 0) => ordered(e.chatKey, () => skillsUi.sendSkillProposals(e.chatKey, ids, truncated, signal, skillFlight), { signal }),
         sendFiles: (requests, truncated, signal) => ordered(e.chatKey, () => sendFiles(e.chatKey, requests, truncated, baseCwd, false, signal), { signal }),
-      }, e.turn, 1500, () => manager.locale(e.chatKey), 4000, Date.now, shutdownSignal) });
+      }, e.turn, 1500, () => manager.locale(e.chatKey), 4000, Date.now, shutdownSignal, { initialAck }) });
     } else if (e.kind === "turn-update") renderers.get(id)?.renderer.update(e.turn);
     else {
       const entry = renderers.get(id);
       if (entry) {
         // Freeze both the preference and metadata before any queued Telegram work.
         const footer = e.outcome === "completed" && (e.origin ?? "interactive") === "interactive" && manager.footerEnabled(e.chatKey)
-          ? replyFooter(e.chatKey, e.turn.startedAt) : undefined;
+          ? replyFooter(e.chatKey, entry.startedAt) : undefined;
         const final = entry.renderer.finish(e.turn, e.outcome, footer).finally(() => { renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight); });
         output.trackFinal(e.chatKey, final);
       }

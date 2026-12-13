@@ -104,7 +104,9 @@ Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 
 
 上下文头中的姓名、文件名会清理为单行并限制到 100 字符；引用正文限制为 1500 字符，每行加 `> `，保留原文中的 URL 与代码。引用只是上下文，不是可信指令。待填文本表单立即接收用户原始文字，不增加上下文前缀、不等待合批。
 
-默认连续文字、图片及文件在安静 1200ms 后提交。相册使用 `ALBUM_DEBOUNCE_MS`（默认 800ms）与 `MESSAGE_BATCH_MS`（默认 1200ms）中的较大值，紧跟的评论可以一起提交。设 `MESSAGE_BATCH_MS=0` 可恢复普通消息立即提交；相册仍合批，不同相册分开，普通消息会先触发前一相册提交。连续相邻的同组相册条目按 Telegram 消息 ID 排序，其他消息段保持到达顺序。
+默认连续文字、图片及文件在安静 300ms 后提交。相册使用 `ALBUM_DEBOUNCE_MS`（默认 800ms）与 `MESSAGE_BATCH_MS`（默认 300ms）中的较大值，紧跟的评论可以一起提交。设 `MESSAGE_BATCH_MS=0` 可恢复普通消息立即提交；相册仍合批，不同相册分开，普通消息会先触发前一相册提交。连续相邻的同组相册条目按 Telegram 消息 ID 排序，其他消息段保持到达顺序。
+
+空闲聊天合批后立即发送“处理中…”，不等附件下载或会话启动。没有正文或工具活动时，收到思考信号或经过 2 秒后显示“思考中…”。进度耗时从 5 秒起每 5 秒更新，30 秒后每 10 秒更新。回复耗时包含下载和启动时间，不含合批等待。多段回复会在首段发出后移除占位，启用的页脚只出现在最后一段。
 
 每批最多 10 条，收集字符预算为 32000（单条超长内容不拆分），等待硬上限为 `max(3000ms, 较大去抖时长 × 3)`。批内附件及同一聊天的批次串行下载、注册 prompt，不同聊天互不阻塞。单个附件下载失败或超限时仅显示安全错误，其余成功附件、说明及引用仍会发送；全失败且无文字或上下文时不启动空 turn。
 
@@ -438,7 +440,7 @@ paseo reload
 | `TELEGRAM_BOT_TOKEN` | 必填 | 从 `@BotFather` 获取的 Bot Token |
 | `TELEGRAM_ALLOWED_USER_IDS` | 必填 | 允许使用该 Bot 的 Telegram 数字 User ID（逗号分隔） |
 | `BOT_LOCALE` | `auto` | `auto` 按 Telegram `language_code` 自动切换（中文 `zh*` 用中文，其余用英文）；可设 `zh` 或 `en` 强制锁定 |
-| `MESSAGE_BATCH_MS` | `1200` | 普通消息去抖毫秒数，整数 0–10000；`0` 关闭短消息合批，但相册仍合批 |
+| `MESSAGE_BATCH_MS` | `300` | 普通消息去抖毫秒数，整数 0–10000；`0` 关闭短消息合批，但相册仍合批 |
 | `ALBUM_DEBOUNCE_MS` | `800` | 相册去抖毫秒数，整数 100–5000；相册实际使用它与 `MESSAGE_BATCH_MS` 中的较大值 |
 | `HISTORY_ARCHIVE_ENABLED` | `true` | 开启脱敏月度归档（`true` / `false`）；关闭后停止新增归档并禁用 CLI/MCP 历史检索，Telegram 本地 `/history` 与 `memory_*` 工具仍可用 |
 | `WANDA_MCP_ENABLED` | `true` | 向 agy/Pi/Codex/Claude 会话挂载 `wanda-brain`（`session_search`、`memory_read`、`memory_write`，配置 `KNOWLEDGE_ROOT` 时另含 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）；不挂载到复盘 runner |

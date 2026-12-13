@@ -411,7 +411,7 @@ for (const length of [3800, 3801] as const) {
     const sends: string[] = [];
     const edits: string[] = [];
     const deletes: number[] = [];
-    let nextId = 70;
+    let sendsAtDelete = 0, nextId = 70;
     let seq = 0, anchorSeq = 0;
 
     const renderer = new ProgressRenderer({
@@ -423,7 +423,7 @@ for (const length of [3800, 3801] as const) {
         return id;
       },
       edit: async (_id, text) => { edits.push(text); },
-      delete: async id => { deletes.push(id); return true; },
+      delete: async id => { sendsAtDelete = sends.length; deletes.push(id); return true; },
       isDisplaced: () => seq > anchorSeq,
     }, turn, 60000, "zh");
 
@@ -432,16 +432,10 @@ for (const length of [3800, 3801] as const) {
     turn.currentSegmentText = "a".repeat(length);
     await renderer.finish(turn, "completed");
 
-    if (length === 3800) {
-      assert.deepEqual(deletes, [70]);
-      assert.deepEqual(edits, []);
-      assert.equal(sends.length, 2);
-    } else {
-      assert.deepEqual(deletes, []);
-      assert.equal(edits.length, 1);
-      assert.match(edits[0]!, /已完成.*共 1 段输出/);
-      assert.equal(sends.length, 2);
-    }
+    assert.equal(sendsAtDelete, length === 3800 ? 1 : 2);
+    assert.deepEqual(deletes, [70]);
+    assert.deepEqual(edits, []);
+    assert.equal(sends.length, 2);
   });
 }
 
@@ -579,7 +573,7 @@ test("bot integration: approval card stays at bottom across refresh, then final 
   const buttons = (approvalSend.payload.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> }).inline_keyboard;
   const approveData = buttons[0]![0]!.callback_data;
 
-  // Wait past one 1.5s flush tick while approval is pending to prove progress bar does NOT re-anchor below the card.
+  // The waiting-state edit must leave the approval card at the bottom.
   await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === progressMsgId), 2500);
   assert.equal(h.calls.filter(c => c.method === "deleteMessage").length, 0);
   assert.equal(h.calls.filter(c => c.method === "sendMessage").length, 2);
@@ -788,7 +782,7 @@ test("bot integration: flush() 429 retry does not hold chat output queue or bloc
   await h.message("hold");
   await until(() => h.calls.some(c => c.method === "sendMessage") && Boolean(h.manager.snapshot("1").turn?.currentSegmentText));
 
-  // Wait for the first periodic flush edit to hit 429 (sleeping 5s outside ordered queue).
+  // Wait for the first periodic flush edit to hit 429 (cooldown without a retry sleep).
   await until(() => edit429Triggered, 2500);
 
   // A queued notice must be delivered promptly without waiting for the 5s 429 sleep.
@@ -803,7 +797,7 @@ for (const kind of ["approval", "question"] as const) {
     const { turn } = makeTurn();
     const sends: number[] = [];
     const deletes: number[] = [];
-    let nextId = 90;
+    let now = turn.startedAt, nextId = 90;
     let seq = 0, anchorSeq = 0;
     let trigger429 = true;
     let hit429 = false;
@@ -824,14 +818,14 @@ for (const kind of ["approval", "question"] as const) {
       edit: async () => {},
       delete: async id => { deletes.push(id); return true; },
       isDisplaced: () => seq > anchorSeq,
-    }, turn, 60000, "zh");
+    }, turn, 60000, "zh", 0, () => now, undefined, { autoSchedule: false });
 
     await until(() => sends.length === 1);
     seq++;
     renderer.flush();
     await until(() => hit429);
 
-    // Card arrives during the 50ms 429 retry backoff.
+    // The 50ms retry_after is clamped to a 500ms cooldown.
     seq++;
     if (kind === "approval") turn.pendingApprovals.add("a1");
     else turn.pendingQuestions.add("q1");
@@ -844,6 +838,7 @@ for (const kind of ["approval", "question"] as const) {
     turn.pendingApprovals.clear();
     turn.pendingQuestions.clear();
     turn.currentSegmentText = "resumed after card";
+    now += 500;
     renderer.flush();
     await renderer["work"];
     assert.deepEqual(sends, [90, 91]);
@@ -883,11 +878,149 @@ test("race: finish() called during re-anchor 429 backoff skips stale streaming s
   renderer.flush();
   await until(() => hit429);
 
-  // Turn finishes while re-anchor send is sleeping on 429 retry.
+  // Turn finishes during the re-anchor cooldown.
   turn.currentSegmentText = "final after 429";
   await renderer.finish(turn, "completed");
 
   assert.deepEqual(deletes, [95]);
   assert.equal(sends.length, 2, "must not send an obsolete streaming replacement bar before final reply");
   assert.deepEqual(sends[1], { id: 96, text: "final after 429", mode: "HTML" });
+});
+
+test("one dynamic deadline: silence, structural transitions, text, paused interactions and cancellation", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1000 });
+  const { turn } = makeTurn(), edits: string[] = [];
+  let typings = 0;
+  const renderer = new ProgressRenderer({
+    send: async () => 1, edit: async (_, body) => { edits.push(body); }, typing: async () => { typings++; },
+  }, turn);
+  t.after(() => renderer.dispose());
+  const advance = async (ms: number) => { t.mock.timers.tick(ms); await renderer["work"]; };
+  await renderer["work"];
+  await advance(1999); assert.deepEqual(edits, []);
+  await advance(1); assert.match(edits.at(-1)!, /^Thinking…/);
+  await advance(3000); assert.match(edits.at(-1)!, /Elapsed 5s/);
+  turn.thoughtChars = 1; turn.currentSegmentText = "body"; renderer.update(turn);
+  const deadline = renderer["timer"];
+  for (let i = 0; i < 50; i++) { turn.currentSegmentText += "."; renderer.update(turn); }
+  assert.equal(renderer["timer"], deadline);
+  await advance(899); assert.equal(edits.length, 2);
+  await advance(1); assert.match(edits.at(-1)!, /^Processing…[\s\S]+body/);
+  turn.currentSegmentText += "more"; renderer.update(turn);
+  await advance(1499); assert.equal(edits.length, 3);
+  await advance(1); assert.match(edits.at(-1)!, /more$/);
+  turn.pendingApprovals.add("p"); renderer.syncInteractionState();
+  await advance(900); assert.match(edits.at(-1)!, /approval/i);
+  assert.equal(renderer["timer"], undefined); assert.equal(renderer["typingTimer"], undefined);
+  const pausedAt = typings; await advance(30000); assert.equal(typings, pausedAt);
+  turn.pendingApprovals.clear(); renderer.syncInteractionState(); await advance(1);
+  assert.match(edits.at(-1)!, /Elapsed 30s/); assert.ok(renderer["typingTimer"]);
+  turn.canceling = true; renderer.update(turn); await advance(900);
+  assert.match(edits.at(-1)!, /cancel/i); assert.equal(renderer["timer"], undefined);
+  assert.equal(renderer["typingTimer"], undefined);
+});
+
+test("thought signal advances thinking, but completed text and live tools take precedence", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const { turn } = makeTurn(), edits: string[] = [];
+  const renderer = new ProgressRenderer({ send: async () => 1, edit: async (_, body) => { edits.push(body); } }, turn);
+  t.after(() => renderer.dispose()); await renderer["work"];
+  turn.thoughtChars++; turn.currentSegmentText = "  "; renderer.update(turn);
+  t.mock.timers.tick(900); await renderer["work"]; assert.match(edits.at(-1)!, /^Thinking…/);
+  turn.activeTools.set("tool", { title: "running", status: "pending" }); renderer.update(turn);
+  t.mock.timers.tick(900); await renderer["work"]; assert.match(edits.at(-1)!, /running/);
+  turn.activeTools.clear(); turn.completedSegments.push("answer"); renderer.update(turn);
+  t.mock.timers.tick(900); await renderer["work"]; assert.match(edits.at(-1)!, /^Processing…[\s\S]+answer/);
+});
+
+test("updates received while an edit is in flight remain dirty and get their own deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const { turn } = makeTurn(), edits: string[] = [], gate = deferred();
+  const renderer = new ProgressRenderer({
+    send: async () => 1, edit: async (_, body) => { edits.push(body); await gate.promise; },
+  }, turn);
+  t.after(() => renderer.dispose()); await renderer["work"];
+  turn.currentSegmentText = "first"; renderer.update(turn); t.mock.timers.tick(900); await Promise.resolve();
+  assert.match(edits[0]!, /first$/);
+  turn.currentSegmentText += " second"; renderer.update(turn);
+  gate.resolve(); await renderer["work"];
+  t.mock.timers.tick(1500); await renderer["work"]; assert.match(edits[1]!, /second$/);
+});
+
+for (const [retry, delay] of [[0, 500], [undefined, 1000], [3600, 60000]] as const)
+  test("streaming 429 releases work immediately and never delays a cancelled final: " + retry, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+    const { turn } = makeTurn(), edits: string[] = [];
+    const renderer = new ProgressRenderer({
+      send: async () => 1, edit: async (_, body) => {
+        edits.push(body);
+        if (edits.length === 1) throw { error_code: 429, parameters: { retry_after: retry } };
+      },
+    }, turn);
+    t.after(() => renderer.dispose()); await renderer["work"];
+    turn.currentSegmentText = "partial"; renderer.flush(); await renderer["work"];
+    assert.equal(renderer["rateLimitUntil"], 1000 + delay);
+    turn.canceling = true; renderer.update(turn);
+    t.mock.timers.tick(delay - 1); renderer.flush(); await renderer["work"]; assert.equal(edits.length, 1);
+    await renderer.finish(turn, "cancelled");
+    assert.equal(edits.length, 2); assert.match(edits[1]!, /canceled/);
+    t.mock.timers.tick(60000); assert.equal(edits.length, 2);
+  });
+
+for (const mode of ["success", "first-failure", "middle-failure", "fallback", "fallback-429", "terminal"] as const)
+  test("multi-part delivery retires the preview after part one, outside a group lock: " + mode, async () => {
+    const { turn } = makeTurn(), events: string[] = [], bodies: string[] = [];
+    let summary = "";
+    const renderer = new ProgressRenderer({
+      withOutputLock: async action => { events.push("locked"); return action(); },
+      send: async body => {
+        if (!events.length) { events.push("ack"); return 100; }
+        bodies.push(body); events.push("part" + bodies.length);
+        if ((mode === "first-failure" && bodies.length === 1) || (mode === "middle-failure" && bodies.length === 2))
+          throw new Error("permanent failure");
+        return 100 + bodies.length;
+      },
+      delete: async id => { events.push("delete" + id); return !mode.startsWith("fallback") && mode !== "terminal"; },
+      edit: async (id, body) => {
+        events.push("fallback" + id); summary = body;
+        if (mode === "terminal") throw new DeletedTopicError();
+        if (mode === "fallback-429") throw { error_code: 429, parameters: { retry_after: 60 } };
+      },
+    }, turn);
+    turn.currentSegmentText = "x".repeat(9000);
+    await renderer.finish(turn, "completed", "⏱ 9s");
+    const expected = ["ack", "part1"];
+    if (mode !== "first-failure") expected.push("delete100");
+    const fallback = mode.startsWith("fallback") || mode === "terminal";
+    if (fallback) { expected.push("fallback100"); assert.match(summary, /3 output segment/); }
+    if (mode !== "first-failure" && mode !== "terminal") {
+      expected.push("part2");
+      if (mode !== "middle-failure") {
+        expected.push("part3");
+        assert.match(bodies.at(-1)!, /⏱ 9s/);
+        assert.equal(bodies.filter(body => body.includes("⏱")).length, 1);
+      }
+    }
+    assert.deepEqual(events, expected);
+  });
+
+test("a card can pass a multi-part final while its first send waits for Telegram retry", async t => {
+  let retry = false;
+  const h = mockTelegram(t, {}, "normal", { api: (method, payload) => {
+    if (method === "sendMessage" && String(payload.text).startsWith("xxxxx") && !retry) {
+      retry = true; throw { error_code: 429, parameters: { retry_after: 0.3 } };
+    }
+  } });
+  const { turn } = makeTurn(); h.manager["emit"]({ kind: "turn-start", chatKey: "1", turn });
+  turn.currentSegmentText = "x".repeat(9000);
+  h.manager["emit"]({ kind: "turn-end", outcome: "completed", chatKey: "1", turn });
+  await until(() => retry);
+  h.manager["emit"]({ kind: "approval", chatKey: "1", approval: {
+    chatId: "1", sessionId: "bg", token: "deadbeef", bgTaskId: "1", text: "Review",
+    request: { sessionId: "bg", rpcId: 5, toolCall: { rawInput: {} }, options: [{ name: "Allow", optionId: "allow" }] },
+  } });
+  await until(() => h.calls.some(c => String(c.payload.text).includes("⏱")));
+  const messages = h.calls.filter(c => c.method === "sendMessage");
+  assert.match(String(messages[2]!.payload.text), /Review/);
+  assert.equal(h.calls.filter(c => c.method === "deleteMessage").length, 1);
 });

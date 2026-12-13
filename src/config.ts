@@ -100,7 +100,7 @@ const approvalMode = z.enum([...APPROVAL_MODES, "accept-edits"]).default("defaul
 const coreRuntimeEnvSchema = z.object({
   TOOL_LOOP_GUARD_ENABLED: z.enum(["true", "false"]).default("true"),
   BG_TIMEOUT_SECONDS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(1).max(86400)).default(1200),
-  MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
+  MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(300),
   ALBUM_DEBOUNCE_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(100).max(5000)).default(800),
   AUTO_SEED_SKILL_MANAGER: z.enum(["true", "false"]).default("true"),
   CRON_MODEL: z.string().trim().max(120).regex(/^\S*$/).default(""),

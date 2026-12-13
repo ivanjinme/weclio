@@ -465,7 +465,9 @@ test("inboundOrdered and async deliver suppress generic error replies for delete
   const h = mockTelegram(t, {}, "normal", { hasTopicsEnabled: true, asyncOutput: { textSettleMs: 20 },
     api: method => { if (method === "sendMessage") throw deleted; } });
   const mocked = t.mock.method(h.manager, "prompt", async () => { throw deleted; });
-  await h.message("hello", 1, "private", 10); assert.equal(sends(h).length, 0);
+  await h.message("hello", 1, "private", 10);
+  assert.ok(sends(h).every(c => c.payload.text === text("zh", "processing")) && sends(h).length <= 1);
+  h.calls.length = 0;
   mocked.mock.restore(); await h.manager.ensureSession("1:10");
   await emitUpdate(h, chunk("background " + "x".repeat(9000)), "1:10");
   await until(() => sends(h).length === 1); await sleep(50);

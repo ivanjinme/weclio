@@ -1,5 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { getSecretRegistryRevision } from "../src/core/secrets.js";
 import { redactSecrets, redactStreamingSecrets, registerSecret } from "../src/logger.js";
 import { ProgressRenderer, type ProgressPort } from "../src/telegram/progress-renderer.js";
 import { TurnTracker, type TurnOutcome } from "../src/bridge/session/turn-tracker.js";
@@ -53,6 +54,55 @@ test("streaming supports overlapping and JSON-escaped registered keys", () => {
   const wire = JSON.stringify(escaped).slice(1, -1);
   for (let length = 1; length < wire.length; length++)
     assert.equal(redactStreamingSecrets("Answer: " + wire.slice(0, length)), "Answer: [credential hidden]");
+});
+
+test("streaming matches overlapping registered prefixes before any ordinary redaction", async t => {
+  const h = fixture(t), short = "test-only-prefix", long = short + "-longer-value";
+  registerSecret(short); registerSecret(long);
+  h.turn.currentSegmentText = "Answer: " + long.slice(0, -1);
+  h.renderer.flush(); await tick();
+  assert.ok(h.calls.at(-1)!.text.endsWith("Answer: [credential hidden]"));
+  h.turn.currentSegmentText = "AIza" + "x".repeat(8000) + " end";
+  h.renderer.flush(); await tick();
+  assert.ok(h.calls.at(-1)!.text.endsWith("[credential hidden] end"));
+});
+
+test("preview reuses only unchanged text, segments, truncation and exact secret registry revision", async t => {
+  const h = fixture(t), secret = 'test-only-live"key', escaped = JSON.stringify(secret).slice(1, -1);
+  const flush = async () => { h.renderer.flush(); await h.renderer["work"]; return h.calls.at(-1)!.text; };
+  h.turn.currentSegmentText = secret + " " + escaped;
+  assert.ok((await flush()).includes(escaped));
+  const previous = h.renderer["preview"]!;
+  h.turn.completedTools++; await flush(); assert.equal(h.renderer["preview"], previous);
+  const revision = getSecretRegistryRevision(); registerSecret(secret);
+  assert.equal(getSecretRegistryRevision(), revision + 1); registerSecret(secret);
+  assert.equal(getSecretRegistryRevision(), revision + 1);
+  assert.ok((await flush()).endsWith("[credential hidden] [credential hidden]"));
+  assert.notEqual(h.renderer["preview"], previous);
+  h.turn.textTruncated = true; assert.match(await flush(), /\[output truncated\]$/);
+  h.turn.textTruncated = false; h.turn.currentSegmentText = "body";
+  assert.ok((await flush()).endsWith("body"));
+  h.turn.currentSegmentText = "more"; assert.ok((await flush()).endsWith("more"));
+  h.turn.completedSegments.push("previous"); assert.match(await flush(), /previous\n\nmore$/);
+  h.turn.completedSegments[0] = "changed"; assert.match(await flush(), /changed\n\nmore$/);
+});
+
+test("unfinished file control lines never flash, fenced examples remain, and final executes once", async t => {
+  const requests: OutboundFileRequest[] = [];
+  const h = fixture(t, { sendFiles: async files => { requests.push(...files); } });
+  const directive = "[[send-file: report.txt | a caption]]";
+  for (let i = 2; i <= directive.length; i++) {
+    h.turn.currentSegmentText = "Ready\n" + directive.slice(0, i);
+    h.renderer.flush(); await tick();
+    assert.ok(!h.calls.at(-1)!.text.includes("[["));
+  }
+  h.turn.currentSegmentText = "~~~~md\n[[send-file: example";
+  h.renderer.flush(); await tick(); assert.match(h.calls.at(-1)!.text, /send-file: example/);
+  assert.equal(requests.length, 0);
+  h.turn.currentSegmentText = "Ready\n" + directive;
+  await h.renderer.finish(h.turn, "completed");
+  assert.deepEqual(requests, [{ rawPath: "report.txt", caption: "a caption" }]);
+  assert.equal(h.calls.at(-1)!.text, "Ready\n");
 });
 
 test("flush redacts complete turn before tail slicing, preserving ordinary URLs", async t => {

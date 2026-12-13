@@ -7,24 +7,24 @@ import { createUiRegistry } from "./ui-registry.js";
 import { chatKeyFromContext, isThreadNotFoundError, isServiceMessage, parseChatKey, threadOption } from "./topics.js";
 import type { SessionManager, InboundBatch } from "../bridge/session/manager.js";
 import { log, redactSecrets } from "../logger.js";
-import type { ProgressRenderer } from "./progress-renderer.js";
+import type { AckResult, InitialAckHandle } from "./progress-renderer.js";
 import { estimateOutboundMediaGroupItemBytes, MAX_OUTBOUND_MEDIA_GROUP_BYTES, MAX_OUTBOUND_MEDIA_GROUP_ITEMS, OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES, OutboundFileError, safeOutboundFilename, type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode } from "../bridge/outbound-files.js";
 import { sendOutboundFile, sendOutboundMediaGroup } from "./outbound.js";
 import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
 import { quotaUsage } from "../backend/registry.js";
 import { redactTelegramText } from "./provider-actions.js";
-import { AttachmentError, downloadAttachment, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
+import { AttachmentError, downloadAttachment, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
 import { skillUsePrompt } from "../bridge/session/prompts.js";
 import { backendMessageKeys, commands, commandRegistry, t, resolveLocale, UiError, formatUiError, type MessageKey } from "../i18n.js";
-import { DeletedTopicError, type BotServices, type SkillFlight, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
+import { DeletedTopicError, type BotServices, type TelegramBotConfig, type TelegramUiHost } from "./ui-host.js";
 import { createCwdUi } from "./cwd-ui.js";
 import { createBusyUi } from "./busy-ui.js";
 import { createReviewUi } from "./review-ui.js";
 import { createSkillsUi } from "./skills-ui.js";
 import { createCronUi, cronReferenceBlock, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
-import { createBotEventHandler } from "./bot-events.js";
+import { createBotEventHandler, type BotEventsDeps } from "./bot-events.js";
 import { SLASH_COMMAND } from "../bridge/slash-command.js";
 import { registerBotCommands } from "./bot-commands.js";
 import { createRetryUi } from "./retry-ui.js";
@@ -48,7 +48,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     historyArchiveEnabled: config.historyArchiveEnabled }, services.runReviewPrompt);
   const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions());
   const inboundFlights = new Set<{ chatKey: string; invalidated: boolean }>();
-  const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>();
+  const renderers: BotEventsDeps["renderers"] = new Map();
   const output = createOutputQueue();
   const { ordered, deliver, deliveryError, withShutdownSignal, shutdownSignal, isTopicDeleted, assertTopicOpen, bumpActivity } = output;
   const telegramRetry: typeof retry = (action, delay, signal) => withShutdownSignal(signal, combined => retry(action, delay, combined));
@@ -252,59 +252,150 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   interface InboundItem extends InboundEntry { text: string; source?: AttachmentSource }
   const inboundJobs = new Map<string, Promise<void>>();
   let stopping = false;
+  const terminal = (error: unknown) => shutdownSignal.aborted || error instanceof DeletedTopicError ||
+    isThreadNotFoundError(error) || (error instanceof Error && error.name === "AbortError");
+  const inboundError = (chatKey: string, error: unknown) => error instanceof UiError || error instanceof AttachmentError
+    ? formatUiError(error.code, manager.locale(chatKey), manager.backendKind()) : tr(chatKey, genericErrorKey());
   const inboundOrdered = (chatKey: string, action: () => Promise<void>): Promise<void> => {
     const job = (inboundJobs.get(chatKey) ?? Promise.resolve()).catch(() => {}).then(async () => {
       if (!isTopicDeleted(chatKey)) await action();
     }).catch(async error => {
-      if (shutdownSignal.aborted || isTopicDeleted(chatKey)) return;
-      if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
+      if (isTopicDeleted(chatKey)) return;
+      if (terminal(error)) { deliveryError(error); return; }
       log("telegram_error");
-      try { await send(chatKey, error instanceof UiError || error instanceof AttachmentError
-        ? formatUiError(error.code, manager.locale(chatKey), manager.backendKind()) : tr(chatKey, genericErrorKey())); }
+      try { await ordered(chatKey, () => send(chatKey, inboundError(chatKey, error))); }
       catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
     });
     inboundJobs.set(chatKey, job);
     void job.finally(() => { if (inboundJobs.get(chatKey) === job) inboundJobs.delete(chatKey); });
     return job;
   };
+  interface PendingAck extends InitialAckHandle {
+    chatKey: string;
+    startedSend: boolean;
+    readyForTurn: boolean;
+  }
+  const pendingAcks = new Map<string, PendingAck>();
+  const claimPendingAck = (chatKey: string) => {
+    const ack = pendingAcks.get(chatKey);
+    if (!ack?.readyForTurn) return;
+    pendingAcks.delete(chatKey);
+    return ack;
+  };
+  const clearPendingAck = (chatKey: string) => {
+    const ack = pendingAcks.get(chatKey);
+    pendingAcks.delete(chatKey);
+    ack?.abort();
+  };
+  const startAck = (chatKey: string, flight: { invalidated: boolean }): PendingAck | undefined => {
+    if (pendingAcks.has(chatKey) || !manager.isChatIdleForTurn(chatKey)) return;
+    for (const entry of renderers.values()) if (entry.chatKey === chatKey) return;
+    const controller = new AbortController(), { signal } = controller;
+    const initialText = tr(chatKey, "processing");
+    const ack: PendingAck = {
+      chatKey, startedAt: Date.now(), initialText, startedSend: false, readyForTurn: false,
+      abort: () => controller.abort(),
+      ready: ordered<AckResult>(chatKey, async () => {
+        ack.startedSend = true;
+        const before = output.activity(chatKey);
+        const message = await sendText(chatKey, initialText, {}, signal);
+        return { status: "ok", messageId: message.message_id, anchorSeq: before + 1 };
+      }, { signal }).catch((error): AckResult => {
+        if (!terminal(error)) return { status: "failed" };
+        // Keep a terminal handle claimable if registration is already in progress.
+        if (pendingAcks.get(chatKey) === ack) flight.invalidated = true;
+        return { status: "terminal", error };
+      }),
+    };
+    pendingAcks.set(chatKey, ack);
+    void ack.ready.then(result => {
+      if (result.status === "ok" && pendingAcks.get(chatKey) === ack && !flight.invalidated && !stopping && !isTopicDeleted(chatKey)) {
+        if (deliver(() => typing(chatKey, signal), "best-effort")) ack.typingAt = Date.now();
+      }
+    });
+    return ack;
+  };
+  const releasePendingAck = async (ack: PendingAck, errorText?: string) => {
+    const { chatKey } = ack;
+    if (pendingAcks.get(chatKey) !== ack) return;
+    pendingAcks.delete(chatKey);
+    // Don't abandon an in-flight HTTP send: its eventual ID is needed for cleanup.
+    if (!ack.startedSend && !errorText) { ack.abort(); return; }
+    const result = await ack.ready;
+    if (result.status === "terminal") { deliveryError(result.error); return; }
+    if (shutdownSignal.aborted || isTopicDeleted(chatKey) || (result.status === "failed" && !errorText)) return;
+    await ordered(chatKey, async () => {
+      if (result.status === "ok") {
+        if (!errorText) return deleteMessage(chatKey, result.messageId);
+        try { return await editText(chatKey, result.messageId, errorText); }
+        catch (error) {
+          const e = telegramError(error);
+          if (terminal(error) || e.error_code !== 400 || !/message to edit not found|message can't be edited/i.test(e.description ?? "")) throw error;
+        }
+      }
+      if (errorText) await send(chatKey, errorText);
+    }).catch(deliveryError);
+  };
   const submitInbound = async (chatKey: string, items: InboundItem[], flight: { invalidated: boolean }) => {
     const cancelled = () => flight.invalidated || stopping || shutdownSignal.aborted || isTopicDeleted(chatKey);
     if (cancelled()) return;
-    const batch: InboundBatch = { images: [], documents: [] };
-    const texts = items.map(item => item.text).filter(Boolean);
-    batch.text = texts.join("\n\n");
-    let inlineImageBytes = 0;
-    for (const item of items) {
-      if (cancelled()) return;
-      const source = item.source;
-      if (!source) continue;
-      let data: Buffer;
-      try {
-        data = await downloadAttachment(config.token, source, {
-          // grammy exposes legacy AbortSignal typings; Node implements the same listener contract.
-          getFile: fileId => bot.api.getFile(fileId, shutdownSignal as unknown as Parameters<typeof bot.api.getFile>[1]),
-          fetch: services.fetch, signal: shutdownSignal,
-        });
-      } catch (error) {
+    const batch: InboundBatch = { images: [], documents: [], text: items.map(item => item.text).filter(Boolean).join("\n\n") };
+    const ack = batch.text || items.some(({ source }) => source && (source.size ?? 0) <= MAX_ATTACHMENT_BYTES)
+      ? startAck(chatKey, flight) : undefined;
+    try {
+      let inlineImageBytes = 0;
+      for (const item of items) {
         if (cancelled()) return;
-        log("telegram_error");
-        try { await send(chatKey, error instanceof AttachmentError ? formatUiError(error.code, manager.locale(chatKey), manager.backendKind()) : tr(chatKey, genericErrorKey())); }
-        catch (error) {
-          if (isThreadNotFoundError(error)) throw error; // Let inboundOrdered stop this batch without another notice.
+        const source = item.source;
+        if (!source) continue;
+        let data: Buffer;
+        try {
+          data = await downloadAttachment(config.token, source, {
+            // grammy exposes legacy AbortSignal typings; Node implements the same listener contract.
+            getFile: fileId => bot.api.getFile(fileId, shutdownSignal as unknown as Parameters<typeof bot.api.getFile>[1]),
+            fetch: services.fetch, signal: shutdownSignal,
+          });
+        } catch (error) {
+          if (cancelled()) return;
+          if (ack && items.length === 1 && !batch.text) throw error;
+          // A notice must queue behind the ack anyway. Check its result outside the lock.
+          if ((ack && (await ack.ready).status === "terminal") || cancelled()) return;
           log("telegram_error");
+          try { await ordered(chatKey, () => send(chatKey, inboundError(chatKey, error))); }
+          catch (error) {
+            if (terminal(error)) throw error;
+            log("telegram_error");
+          }
+          continue;
         }
-        continue;
+        if (source.image && inlineImageBytes + data.byteLength <= MAX_INLINE_IMAGE_BYTES) {
+          inlineImageBytes += data.byteLength; batch.images.push({ data, mimeType: source.mimeType });
+        } else {
+          const extension = ({ "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif" } as Record<string, string>)[source.mimeType] ?? ".bin";
+          batch.documents.push({ data, mimeType: source.mimeType, name: source.image ? "image-" + item.messageId + extension : source.name ?? "document" });
+        }
       }
-      if (source.image && inlineImageBytes + data.byteLength <= MAX_INLINE_IMAGE_BYTES) {
-        inlineImageBytes += data.byteLength; batch.images.push({ data, mimeType: source.mimeType });
-      } else {
-        const extension = ({ "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif" } as Record<string, string>)[source.mimeType] ?? ".bin";
-        batch.documents.push({ data, mimeType: source.mimeType, name: source.image ? "image-" + item.messageId + extension : source.name ?? "document" });
+      if (cancelled() || (!batch.images.length && !batch.documents.length && !batch.text)) return;
+      // No await between the second admission check and synchronous control-queue registration.
+      if (ack) {
+        if (manager.isChatIdleForTurn(chatKey)) ack.readyForTurn = true;
+        else void releasePendingAck(ack);
       }
+      await manager.submitBatch(chatKey, batch);
+    } catch (error) {
+      if (cancelled()) return;
+      if (!ack) throw error;
+      if (pendingAcks.get(chatKey) !== ack) {
+        // A busy submission can fail after we've handed its ack to background cleanup.
+        if (ack.startedSend && (await ack.ready).status === "terminal") return;
+        throw error;
+      }
+      if (terminal(error)) { clearPendingAck(chatKey); deliveryError(error); return; }
+      log("telegram_error");
+      await releasePendingAck(ack, inboundError(chatKey, error));
+    } finally {
+      if (ack) void releasePendingAck(ack);
     }
-    if (cancelled()) return;
-    if (!batch.images.length && !batch.documents.length && !batch.text) return;
-    await manager.submitBatch(chatKey, batch);
   };
   const batcher = new InboundBatcher<InboundItem>({
     messageBatchMs: config.messageBatchMs ?? 0, albumDebounceMs: config.albumDebounceMs ?? 800,
@@ -350,9 +441,16 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   }, 60000);
   uiPruneTimer.unref();
 
+  const clearRenderers = (chatKey: string) => {
+    clearPendingAck(chatKey);
+    for (const [id, entry] of renderers) {
+      if (entry.chatKey !== chatKey) continue;
+      void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight);
+    }
+  };
   const unsubscribe = manager.onEvent(createBotEventHandler({
     host: uiHost, registry, output, quotaProbe, retryUi,
-    inboundFlights, renderers, batcher, getScheduler: () => scheduler,
+    inboundFlights, renderers, claimPendingAck, clearRenderers, batcher, getScheduler: () => scheduler,
     busyUi, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry, typing, deleteMessage, noticeKey,
     editMessage: editText,
   }), () => log("telegram_error"));
@@ -394,12 +492,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
 
   const { summary, buildMenuCommands, resolveSkillCommand } = registerBotCommands({
     host: uiHost, registry, backend, services, sharedUsage, batcher, cwdUi, cronUi, reviewUi, skillsUi, telegramRetry,
-    clearRenderers: chatKey => {
-      for (const [id, entry] of renderers) {
-        if (entry.chatKey !== chatKey) continue;
-        void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight);
-      }
-    },
+    clearRenderers,
   });
 
   const receiveText = async (ctx: Context) => {
@@ -445,6 +538,10 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   bot.on("message", safe(ctx => reply(ctx, ct(ctx, "unsupportedMessage"))));
   bot.catch(() => { log("telegram_error"); });
 
+  const stopInbound = () => {
+    retryUi.clear(); stopping = true; batcher.dispose(); output.abort();
+    for (const chatKey of pendingAcks.keys()) clearPendingAck(chatKey);
+  };
   return {
     bot,
     setCronScheduler: (value: CronScheduler) => { scheduler = value; },
@@ -462,10 +559,13 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         await telegramRetry(() => bot.api.setMyCommands(zhCommands, { language_code: "zh" }));
       }
     },
-    abortPendingOperations: () => { retryUi.clear(); stopping = true; batcher.dispose(); output.abort(); registry.abortPending(); cwdUi.clear(); cronUi.abortPending(); },
+    abortPendingOperations: () => {
+      stopInbound(); registry.abortPending(); cwdUi.clear(); cronUi.abortPending();
+      for (const { renderer } of renderers.values()) void renderer.dispose().catch(deliveryError);
+    },
     outputQueueStats: output.stats,
     dispose: async (timeoutMs = 5000) => {
-      retryUi.clear(); stopping = true; batcher.dispose(); output.abort(); registry.dispose(); output.clearActivity();
+      stopInbound(); registry.dispose(); output.clearActivity();
       cwdUi.clear(); cronUi.dispose(); reviewUi.dispose(); skillsUi.dispose();
       clearInterval(uiPruneTimer); unsubscribe();
       const activeReview = reviewUi.activeJob();

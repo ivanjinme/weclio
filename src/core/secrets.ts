@@ -2,16 +2,26 @@
 // state writers reject changed identifiers rather than persisting substitutions.
 // Exact matching also protects nonstandard keys. Longest first avoids leaking suffixes.
 const registeredSecrets = new Set<string>();
+let secretRegistryRevision = 0;
+let cachedPattern: RegExp | undefined;
+export function getSecretRegistryRevision(): number { return secretRegistryRevision; }
 export function registerSecret(secret?: string): void {
   if (!secret) return;
+  const size = registeredSecrets.size;
   registeredSecrets.add(secret);
   registeredSecrets.add(JSON.stringify(secret).slice(1, -1));
+  if (registeredSecrets.size !== size) {
+    secretRegistryRevision++;
+    cachedPattern = undefined;
+  }
 }
 function secretPattern(): RegExp {
+  if (cachedPattern) { cachedPattern.lastIndex = 0; return cachedPattern; }
   const exact = [...registeredSecrets].sort((a, b) => b.length - a.length)
     .map(secret => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   // Match the credential itself, not its enclosing URL: normal links remain useful.
-  return new RegExp([...exact, String.raw`\bAIza[A-Za-z0-9_-]{20,}\b`].join("|"), "g");
+  cachedPattern = new RegExp([...exact, String.raw`\bAIza[A-Za-z0-9_-]{20,}\b`].join("|"), "g");
+  return cachedPattern;
 }
 /** Preserve ordinary URLs/content; suitable for history and handoff text. */
 export function redactSecrets(text: string): string {

@@ -1,0 +1,253 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setImmediate as tick } from "node:timers/promises";
+import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
+import { t as text, UiError, UiErrorCode } from "../src/i18n.js";
+import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
+import { DeletedTopicError } from "../src/telegram/ui-host.js";
+import { until } from "./helpers.js";
+import { elicit, mockTelegram } from "./telegram-helpers.js";
+
+type Harness = ReturnType<typeof mockTelegram>;
+const calls = (h: Harness, method: string) => h.calls.filter(c => c.method === method);
+const sends = (h: Harness) => calls(h, "sendMessage").map(c => c.payload.text);
+const processing = text("zh", "processing");
+const doc = { document: { file_id: "doc", file_unique_id: "doc", file_name: "input.txt" } };
+const missing = { error_code: 400, description: "message thread not found" };
+function start(h: Harness) {
+  const turn = new TurnTracker(() => {}, () => {}).register("fixture", 1);
+  h.manager["emit"]({ kind: "turn-start", chatKey: "1", turn });
+  return turn;
+}
+function end(h: Harness, turn: ReturnType<typeof start>) {
+  turn.currentSegmentText = "done";
+  h.manager["emit"]({ kind: "turn-end", chatKey: "1", turn, outcome: "completed" });
+}
+
+test("idle probe creates nothing and respects foreground work, queues and pauses", async t => {
+  const { manager, store } = mockTelegram(t);
+  const idle = () => manager.isChatIdleForTurn("1");
+  assert.ok(idle()); assert.equal(manager["runtimes"].size, 0); assert.equal(store.get("1"), undefined);
+  const opening = manager.ensureSession("1"); assert.ok(!idle()); await opening;
+  const r = manager["runtimes"].get("1")!;
+  r.taskQueue.push({ id: "a", text: "a", preview: "a", createdAt: 0 }); assert.ok(!idle());
+  r.queuePaused = true; assert.ok(idle());
+  r.queueDrain = Symbol(); assert.ok(!idle()); r.queueDrain = undefined;
+  const pending = t.mock.method(manager["interactions"], "hasForegroundPending", () => true);
+  assert.ok(!idle()); pending.mock.restore();
+  await manager.prompt("1", "hold"); assert.ok(!idle());
+});
+
+test("cold start shows the ack before registration and counts that time without changing the turn", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t), gate = Promise.withResolvers<void>();
+  let turn: ReturnType<typeof start> | undefined;
+  t.mock.method(h.manager, "submitBatch", async () => { await gate.promise; turn = start(h); });
+  const inbound = h.message("cold"); await tick();
+  assert.deepEqual(sends(h), [processing]); assert.equal(turn, undefined);
+  t.mock.timers.tick(6200); gate.resolve(); await inbound;
+  assert.equal(turn!.startedAt, 16200);
+  await tick(); t.mock.timers.tick(1); await tick();
+  assert.match(String(calls(h, "editMessageText")[0]?.payload.text), /思考中…\n已运行 5s/);
+  t.mock.timers.tick(99); end(h, turn!); await tick();
+  assert.match(String(calls(h, "editMessageText").at(-1)?.payload.text), /done\n\n<i>⏱ 6\.3s/);
+  assert.deepEqual(sends(h), [processing]); assert.equal(turn!.startedAt, 16200);
+});
+
+for (const result of ["ok", "failed", "thread", "abort", "deleted"] as const)
+  test(`hot turn finishes before ack HTTP: ${result}`, { timeout: 3000 }, async t => {
+    const gate = Promise.withResolvers<void>();
+    const h = mockTelegram(t, {}, "normal", { api: async (method, payload) => {
+      if (method !== "sendMessage" || payload.text !== processing) return;
+      await gate.promise;
+      if (result === "failed") throw { error_code: 429, parameters: { retry_after: 60 } };
+      if (result === "thread") throw missing;
+      if (result === "abort") throw new DOMException("cancelled", "AbortError");
+      if (result === "deleted") throw new DeletedTopicError();
+    } });
+    t.mock.method(h.manager, "submitBatch", async () => end(h, start(h)));
+    await h.message("hot"); assert.deepEqual(sends(h), [processing]);
+    gate.resolve(); await tick();
+    assert.equal(calls(h, "sendChatAction").length, 0);
+    if (result === "ok") {
+      assert.equal(calls(h, "editMessageText")[0]?.payload.message_id, 100);
+      assert.match(String(h.calls.at(-1)?.payload.text), /^done/);
+    } else assert.equal(calls(h, "editMessageText").length, 0);
+    if (result === "failed") { assert.equal(sends(h).length, 2); assert.match(String(sends(h)[1]), /^done/); }
+    else assert.deepEqual(sends(h), [processing]);
+  });
+
+test("an unclaimed ack still queued behind another output never sends", async t => {
+  const gate = Promise.withResolvers<void>();
+  const h = mockTelegram(t, {}, "normal", { api: async method => { if (method === "sendMessage") await gate.promise; } });
+  h.manager["emit"]({ kind: "notice", chatKey: "1", code: "authNotice" }); await tick();
+  t.mock.method(h.manager, "submitBatch", async () => {});
+  await h.message("steer"); gate.resolve(); await tick();
+  assert.equal(sends(h).length, 1); assert.ok(!sends(h).includes(processing));
+  assert.equal(h.ui.outputQueueStats().pending, 0);
+});
+
+test("a turn starting during download cannot claim the ack; busy submission never waits for cleanup", { timeout: 4000 }, async t => {
+  const ack = Promise.withResolvers<void>(), download = Promise.withResolvers<Response>();
+  let signal: AbortSignal | undefined;
+  const h = mockTelegram(t, { fetch: () => download.promise }, "phase2", { api: async (method, _, input) => {
+    if (method === "sendMessage" && !signal) { signal = input; await ack.promise; }
+  } });
+  h.files.set("doc", { file_path: "input.txt" });
+  const inbound = h.media(doc); await until(() => signal);
+  await h.manager.prompt("1", "hold");
+  const submit = t.mock.method(h.manager, "submitBatch", async () => {});
+  download.resolve(new Response("file")); await inbound;
+  assert.equal(submit.mock.callCount(), 1); assert.equal(signal!.aborted, false);
+  ack.resolve(); await tick();
+  assert.deepEqual(sends(h), [processing, processing]);
+  assert.deepEqual(calls(h, "deleteMessage").map(c => c.payload.message_id), [100]);
+});
+
+test("a previous turn finishing during download leaves the original ack for its own batch", async t => {
+  const download = Promise.withResolvers<Response>();
+  const h = mockTelegram(t, { fetch: () => download.promise }); h.files.set("doc", { file_path: "input.txt" });
+  const inbound = h.media(doc); await tick();
+  end(h, start(h)); await tick();
+  assert.equal(calls(h, "editMessageText")[0]?.payload.message_id, 101);
+  t.mock.method(h.manager, "submitBatch", async () => end(h, start(h)));
+  download.resolve(new Response("file")); await inbound; await tick();
+  assert.equal(calls(h, "deleteMessage")[0]?.payload.message_id, 100);
+  assert.equal(sends(h).filter(v => v === processing).length, 2);
+  assert.match(String(sends(h).at(-1)), /^done/);
+});
+
+for (const mode of ["attachment", "registration", "edit-missing", "ack-failed", "terminal"] as const)
+  test(`before turn-start: ${mode} reports at most one localized error`, async t => {
+    const h = mockTelegram(t, {}, "normal", { api: method => {
+      if (method === "sendMessage" && mode === "terminal") throw missing;
+      if (method === "sendMessage" && mode === "ack-failed" && sends(h).length === 1) throw new Error("network");
+      if (method === "editMessageText" && mode === "edit-missing") throw { error_code: 400, description: "message to edit not found" };
+    } });
+    const submit = t.mock.method(h.manager, "submitBatch", async () => { throw new UiError(UiErrorCode.UploadFailed); });
+    if (mode === "attachment") await h.media(doc); else await h.message("cold");
+    assert.equal(submit.mock.callCount(), Number(mode !== "attachment"));
+    const error = text("zh", mode === "attachment" ? "attachmentDownloadFailed" : "uploadFailed");
+    assert.deepEqual(sends(h), mode === "ack-failed" || mode === "edit-missing" ? [processing, error] : [processing]);
+    const edits = calls(h, "editMessageText");
+    assert.deepEqual(edits.map(c => c.payload.text), mode === "terminal" || mode === "ack-failed" ? [] : [error]);
+    if (edits.length) assert.equal(edits[0]!.payload.message_id, 100);
+  });
+
+test("topic deletion during download aborts an unclaimed HTTP send and drops late bytes", async t => {
+  const download = Promise.withResolvers<Response>();
+  let signal: AbortSignal | undefined, downloading = false;
+  const h = mockTelegram(t, { fetch: async () => { downloading = true; return download.promise; } }, "normal", {
+    hasTopicsEnabled: true, api: async (method, _, input) => {
+      if (method === "sendMessage") { signal = input; return new Promise(() => {}); }
+    },
+  });
+  h.files.set("doc", { file_path: "input.txt" });
+  const inbound = h.media(doc, 1, "private", 10); await until(() => downloading && signal);
+  await h.message("/topic delete force", 1, "private", 10); assert.ok(signal!.aborted);
+  const before = h.calls.length;
+  download.resolve(new Response("late")); await inbound; await tick();
+  assert.equal(h.calls.length, before); assert.equal(h.manager["runtimes"].has("1:10"), false);
+  assert.equal(h.launches(), 0);
+});
+
+test("a transient ack failure falls back only while the turn is still live", async t => {
+  const h = mockTelegram(t, {}, "normal", { api: method => {
+    if (method === "sendMessage" && sends(h).length === 1) throw new Error("offline");
+  } });
+  let turn!: ReturnType<typeof start>;
+  t.mock.method(h.manager, "submitBatch", async () => { turn = start(h); });
+  await h.message("retry"); await tick();
+  assert.deepEqual(sends(h), [processing, processing]);
+  end(h, turn); await tick();
+  assert.equal(calls(h, "editMessageText")[0]?.payload.message_id, 100);
+  assert.equal(calls(h, "deleteMessage").length, 0);
+});
+
+test("dispose aborts the claimed ack even when its ready promise is not cooperative", async () => {
+  let aborted = false;
+  const turn = new TurnTracker(() => {}, () => {}).register("s", 1);
+  const renderer = new ProgressRenderer({ send: async () => assert.fail(), edit: async () => assert.fail() },
+    turn, 1500, "en", 0, Date.now, undefined, { initialAck: { startedAt: turn.startedAt, initialText: "Processing…",
+      ready: new Promise(() => {}), abort: () => { aborted = true; } } });
+  await renderer.dispose(); assert.ok(aborted); await renderer["work"];
+});
+
+async function requestApproval(h: Harness, rpcId: string) {
+  const turn = h.manager.snapshot("1").turn!;
+  await h.transports.at(-1)!.send({ jsonrpc: "2.0", id: "request-" + rpcId, method: "test/permission", params: {
+    sessionId: turn.sessionId, rpcId, toolCall: { title: "Delete file", kind: "delete", rawInput: { path: "fixture" } },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }],
+  } });
+  await until(() => turn.pendingApprovals.size);
+  return h.manager["interactions"].approvals.get([...turn.pendingApprovals][0]!)!;
+}
+
+test("three foreground denials cancel the actual turn and deliver the final during a preview cooldown", async t => {
+  let throttled = false;
+  const h = mockTelegram(t, {}, "phase2", { api: (method, payload) => {
+    if (method === "editMessageText" && !throttled && String(payload.text).includes("partial")) {
+      throttled = true;
+      throw { error_code: 429, parameters: { retry_after: 60 } };
+    }
+  } });
+  await h.message("hold"); await until(() => throttled);
+  for (let i = 0; i < 3; i++) {
+    const approval = await requestApproval(h, "deny-" + i);
+    assert.ok(await h.manager.approve("1", approval.token, 1));
+  }
+  await until(() => h.events.some(e => e.kind === "turn-end" && e.outcome === "cancelled"));
+  await until(() => h.calls.some(c => String(c.payload.text).includes(text("zh", "cancelled"))));
+  assert.equal(h.manager.snapshot("1").turn, undefined);
+  assert.ok(h.events.some(e => e.kind === "notice" && e.code === "permissionCircuitBreak"));
+});
+
+test("invalidating an approval wakes an otherwise paused renderer even without a backend chunk", async t => {
+  const h = mockTelegram(t);
+  await h.message("silent-hold"); const approval = await requestApproval(h, "stale");
+  await until(() => calls(h, "editMessageText").some(c => String(c.payload.text).includes(text("zh", "waitingApproval"))));
+  h.manager["interactions"].invalidateApprovals("1", { code: "cancelled" });
+  await until(() => calls(h, "deleteMessage").length);
+  assert.equal(approval.status?.code, "cancelled");
+  assert.ok(h.manager.snapshot("1").turn);
+  await until(() => sends(h).length === 3);
+  assert.doesNotMatch(String(sends(h)[2]), /审批/);
+});
+
+test("a foreground approval during ack keeps the card last and resumes without a backend update", async t => {
+  const gate = Promise.withResolvers<void>();
+  const h = mockTelegram(t, {}, "phase2", { api: async (method, payload) => {
+    if (method === "sendMessage" && payload.text === processing) await gate.promise;
+  } });
+  await h.message("hold"); const turn = h.manager.snapshot("1").turn!;
+  const approval = await requestApproval(h, "approval-1"); gate.resolve();
+  await until(() => calls(h, "editMessageText").some(c => String(c.payload.text).includes(text("zh", "waitingApproval"))));
+  assert.equal(sends(h).length, 2); assert.equal(calls(h, "sendChatAction").length, 0);
+  await h.callback(`p:${approval.token}:0`, approval.messageId!);
+  await until(() => sends(h).length === 3); assert.equal(calls(h, "deleteMessage")[0]?.payload.message_id, 100);
+  assert.ok(!String(sends(h)[2]).includes(text("zh", "waitingApproval")));
+  const sync = t.mock.method(ProgressRenderer.prototype, "syncInteractionState");
+  const bg = { ...approval, bgTaskId: "bg", messageId: undefined, status: undefined };
+  h.manager["emit"]({ kind: "approval", chatKey: "1", approval: bg });
+  h.manager["emit"]({ kind: "approval-end", chatKey: "1", approval: bg });
+  assert.equal(sync.mock.callCount(), 0); assert.equal(turn.pendingApprovals.size, 0);
+});
+
+test("text response during ack consumes the question, never submits another batch or stale card", async t => {
+  const gate = Promise.withResolvers<void>();
+  const h = mockTelegram(t, {}, "phase2", { api: async method => { if (method === "sendMessage") await gate.promise; } });
+  const sync = t.mock.method(ProgressRenderer.prototype, "syncInteractionState");
+  await h.message("hold"); await elicit(h, { kind: "text" });
+  const before = sync.mock.callCount(); assert.ok(before > 0);
+  await h.message("answer"); assert.ok(sync.mock.callCount() > before);
+  gate.resolve(); await tick();
+  assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
+  assert.deepEqual(sends(h), [processing]); assert.equal(h.manager.hasPendingTextQuestion("1"), false);
+});
+
+test("an expired session permission button cannot flush debounced input", async t => {
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 5000 });
+  await h.message("pending"); await h.callback("p:12345678:s", 99);
+  assert.equal(calls(h, "answerCallbackQuery")[0]?.payload.text, text("zh", "approvalExpired"));
+  assert.deepEqual(sends(h), []); assert.equal(h.launches(), 0);
+});
