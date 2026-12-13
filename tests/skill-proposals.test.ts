@@ -296,9 +296,10 @@ for (const kind of ["live", "symlink", "hardlink"])
     if (kind === "symlink") { renameSync(f.lock, f.lock + ".owner"); symlinkSync(f.lock + ".owner", f.lock); }
     if (kind === "hardlink") linkSync(f.lock, f.lock + ".owner");
     const ino = lstatSync(f.lock).ino;
-    err(s.propose(input("other")), "busy");
-    err(s.approve(p.proposalId, p.digest), "busy");
-    err(s.reject(p.proposalId), "busy");
+    const expected = kind === "live" ? "busy" : "state_invalid";
+    err(s.propose(input("other")), expected);
+    err(s.approve(p.proposalId, p.digest), expected);
+    err(s.reject(p.proposalId), expected);
     ok(s.list()); ok(s.show(p.proposalId));
     assert.equal(readFileSync(f.lock, "utf8"), marker);
     assert.equal(lstatSync(f.lock).ino, ino);
@@ -561,7 +562,7 @@ for (const action of ["create", "update", "delete"] as const)
     if (action !== "create") f.put();
     const p = proposal(f.service().propose({ name: "demo", action, rationale: "change",
       ...(action !== "delete" ? { content: body("demo", "new\n") } : {}) }));
-    const replacementLock = "other owner\n";
+    const replacementLock = JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() });
     const s = f.service({ afterDiskApply: () => {
       if (failure === "hook-throws") throw new Error("simulated receipt failure");
       if (failure === "store-replaced") {

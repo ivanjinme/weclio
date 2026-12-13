@@ -92,7 +92,7 @@ test("approve requires complete digest, checks integrity/expiration/base hash an
   const f = reviewFixture(t); f.archive([f.row("a")]); const s = f.service(); const p = first(await s.run());
   for (const digest of ["", p.digest.slice(0, 8), p.digest.slice(0, 63), p.digest + "0", "z".repeat(64), "0".repeat(64)]) err(s.approve(p.proposalId, digest), "digest_mismatch");
   const path = resolve(f.brain, "MEMORY.md"); writeFileSync(path, "external\n"); err(s.approve(p.proposalId, p.digest), "conflict"); assert.equal(readFileSync(path, "utf8"), "external\n");
-  rmSync(path); writeFileSync(resolve(f.state, "memory.lock"), "owned elsewhere"); err(s.approve(p.proposalId, p.digest), "busy"); rmSync(resolve(f.state, "memory.lock"));
+  rmSync(path); writeFileSync(resolve(f.state, "memory.lock"), JSON.stringify({ pid: process.pid, createdAt: "2026-01-01" })); err(s.approve(p.proposalId, p.digest), "busy"); rmSync(resolve(f.state, "memory.lock"));
   const result = ok(s.approve(p.proposalId, p.digest.toUpperCase())); assert.equal(result.proposal!.status, "approved"); assert.equal(readFileSync(path, "utf8"), "The user prefers plain text.\n");
   assert.equal(statSync(path).mode & 0o777, 0o600); assert.equal(memoryRead(f.options).kind, "ok"); err(s.approve(p.proposalId, p.digest), "not_pending");
 });
@@ -266,9 +266,9 @@ for (const count of [1, 20]) test(`batch rejection accepts boundary ${count} pro
 
 test("batch rejection respects the review lock without partial decisions", async t => {
   const f = await batchFixture(t), before = readFileSync(f.storePath), memory = readFileSync(f.path);
-  writeFileSync(resolve(f.state, "review.lock"), "owned elsewhere");
+  writeFileSync(resolve(f.state, "review.lock"), JSON.stringify({ pid: process.pid, createdAt: "2026-01-01" }));
   err(f.s.rejectBatch(f.items, f.digest), "busy");
-  assert.equal(readFileSync(resolve(f.state, "review.lock"), "utf8"), "owned elsewhere");
+  assert.equal(readFileSync(resolve(f.state, "review.lock"), "utf8"), JSON.stringify({ pid: process.pid, createdAt: "2026-01-01" }));
   assert.deepEqual(readFileSync(f.storePath), before); assert.deepEqual(readFileSync(f.path), memory);
 });
 test("review prompt includes stale/completed memory cleanup discipline within input budget", async t => {

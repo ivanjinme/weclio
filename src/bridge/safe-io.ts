@@ -140,6 +140,7 @@ export function acquireExclusiveLock(
       };
     } catch (error) {
       if (!(error instanceof LockError)) throw error;
+      if (error.reason === "unsafe") options.fail();
       if (performance.now() >= deadline) options.busy();
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }

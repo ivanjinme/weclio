@@ -109,7 +109,7 @@ test("locks are exclusive 0600 metadata, live/malformed locks never TTL-stolen; 
   for (const metadata of [JSON.stringify({ pid: process.pid, createdAt: "2000-01-01" }), "partial"]) {
     fs.writeFileSync(h.lock, metadata); const start = performance.now();
     const r = h.write({ expectedVersion: "missing", op: "add", text: "fact" });
-    assert.ok(r.kind === "error" && r.error === "lock_timeout"); assert.ok(performance.now() - start < 1500);
+    assert.ok(r.kind === "error" && r.error === (metadata === "partial" ? "unavailable" : "lock_timeout")); assert.ok(performance.now() - start < 1500);
     assert.equal(fs.readFileSync(h.lock, "utf8"), metadata); assert.equal(fs.existsSync(h.path), false); fs.unlinkSync(h.lock);
   }
   const original = fs.fsyncSync; let observed = false;

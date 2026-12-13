@@ -96,6 +96,16 @@ test("readSafeUtf8Snapshot: rejects symlinks, hardlinks, and NUL bytes", t => {
   assert.throws(() => readSafeUtf8Snapshot(bin, 1024, () => {}, () => fail("nul_rejected")), /nul_rejected/);
 });
 
+test("unsafe lock fails immediately instead of waiting for a live owner", t => {
+  const file = resolve(temp(t), "bad.lock");
+  writeFileSync(file, "{");
+  const wait = t.mock.method(Atomics, "wait");
+  assert.throws(() => acquireExclusiveLock(file, () => {}, {
+    fail: () => fail("unsafe"), busy: () => fail("busy"), waitMs: 100,
+  }), /unsafe/);
+  assert.equal(wait.mock.callCount(), 0);
+});
+
 test("acquireExclusiveLock: lazy payload skipped on busy lock, cleaned up on payload throw, and never unlinks replacement", t => {
   const dir = temp(t);
   const lockPath = resolve(dir, "state.lock");
@@ -104,10 +114,10 @@ test("acquireExclusiveLock: lazy payload skipped on busy lock, cleaned up on pay
   const first = acquireExclusiveLock(lockPath, () => {}, {
     busy: () => fail("busy"),
     fail: () => fail("lock_fail"),
-    payload: () => { payloadCalls++; return '{"owner":"first"}\n'; },
+    payload: () => { payloadCalls++; return JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }); },
   });
   assert.equal(payloadCalls, 1);
-  assert.equal(readFileSync(lockPath, "utf8"), '{"owner":"first"}\n');
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).pid, process.pid);
 
   let busyPayloadCalls = 0;
   assert.throws(

@@ -238,14 +238,14 @@ export function acquireLock(path: string, options: LockOptions = {}) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     try {
       const stale = checkLock(path, options);
-      if (typeof stale === "string") throw new LockError(stale === "unknown" ? "unsafe" : "occupied");
-      // Probing can be slow. Recheck this generation, not just the PID, before removal.
-      const current = lockRead(path, io);
-      if (!sameNode(current.stat, stale.stat) || !current.data.equals(stale.data) ||
-          !sameNode(current.stat, io.lstatSync(path))) throw new LockError("occupied");
-      io.unlinkSync(path);
+      if (typeof stale !== "string") {
+        const current = lockRead(path, io);
+        if (!sameNode(current.stat, stale.stat) || !current.data.equals(stale.data) ||
+            !sameNode(current.stat, io.lstatSync(path))) throw new LockError("occupied");
+        io.unlinkSync(path);
+        recovered = true;
+      } else if (stale !== "missing") throw new LockError(stale === "unknown" ? "unsafe" : "occupied");
       fd = io.openSync(path, exclusive, 0o600);
-      recovered = true;
     } catch (e) {
       if (e instanceof LockError) throw e;
       throw new LockError((e as NodeJS.ErrnoException).code === "EEXIST" ? "occupied" : "unsafe");
