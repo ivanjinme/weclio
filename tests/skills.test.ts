@@ -12,7 +12,7 @@ import { loadConfig } from "../src/config.js";
 import { safeLogs } from "../src/ops/service.js";
 import { seedSkillManager, checkBuiltinSkillManager, parseSkillFrontmatter, listBotSkills, readBotSkill, buildCrossCwdSkillIndex,
   BUILTIN_SKILL_MANAGER_MD, SKILL_FILENAME, SKILL_MANAGER_NAME, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
-  MAX_SKILLS_LIST, MAX_SKILL_INDEX_SKILLS, MAX_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";
+  MAX_SKILLS_LIST, MAX_SKILL_INDEX_SKILLS, MAX_SKILL_INDEX_BYTES, MAX_KNOWLEDGE_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";
 import { temp } from "./helpers.js";
 
 function fixture(t: TestContext) {
@@ -313,9 +313,11 @@ test("cross-cwd index is canonical, sorted, description-only and handles missing
 test("cross-cwd index enforces exactly 30 entries when the byte budget permits", t => {
   const h = fixture(t);
   for (let i = 0; i < 31; i++) { const name = String(i).padStart(2, "0"); h.put(name, `---\nname: ${name}\ndescription: x\n---\nBODY_SENTINEL`); }
-  const index = buildCrossCwdSkillIndex(h.options, h.root);
+  // Use the larger budget to isolate the count cap even in deeply nested worktrees.
+  const knowledgeRoot = resolve(h.root, "knowledge"); mkdirSync(knowledgeRoot);
+  const index = buildCrossCwdSkillIndex({ ...h.options, knowledgeRoot }, h.root);
   assert.equal(index.split("\n").filter(line => line.startsWith("- ")).length, MAX_SKILL_INDEX_SKILLS);
-  assert.match(index, /1 skills omitted/); assert.ok(Buffer.byteLength(index) <= MAX_SKILL_INDEX_BYTES);
+  assert.match(index, /1 skills omitted/); assert.ok(Buffer.byteLength(index) <= MAX_KNOWLEDGE_SKILL_INDEX_BYTES);
 });
 test("cross-cwd index respects 30 entries / 4 KiB including omission note", t => {
   const h = fixture(t); for (let i = 0; i < 55; i++) h.put("s-" + String(i).padStart(2, "0"));

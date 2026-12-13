@@ -1,7 +1,7 @@
 import fs, { constants as C, type Stats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { canonicalPath, within } from "../path-utils.js";
+import { canonicalPath, within } from "./paths.js";
 import { captureProcessFingerprint, getOwnProcessFingerprint, type ProcessFingerprint } from "./process-fingerprint.js";
 
 type ReadIO = Pick<typeof fs, "lstatSync" | "realpathSync" | "openSync" | "closeSync" | "fstatSync" | "readSync">;

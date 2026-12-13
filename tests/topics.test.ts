@@ -590,7 +590,7 @@ test("StateStore.delete preserves memory/disk on failed exclusive temporary-file
   let stale = "";
   const open = fs.openSync;
   const collision = t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
-    if (!stale && String(args[0]).startsWith(h.stateFile + ".tmp.")) {
+    if (!stale && String(args[0]).startsWith(h.stateFile + ".tmp-")) {
       stale = String(args[0]);
       writeFileSync(stale, "do not overwrite", { mode: 0o600 });
     }
