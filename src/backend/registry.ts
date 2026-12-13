@@ -36,18 +36,6 @@ export const backendCli = {
   codex: cli("codex", /^(?:codex-cli\s+)?(\d+\.\d+\.\d+)$/),
 };
 
-// A pending probe is shared too. Failed checks are retryable after an operator fixes the CLI.
-const taskVersions = new Map<string, Promise<string>>();
-export function checkTaskBackendVersion(kind: AgentBackendKind, binary: string): Promise<string> {
-  const key = JSON.stringify([kind, binary]);
-  const cached = taskVersions.get(key);
-  if (cached) return cached;
-  const probe = backendCli[kind].checkVersion(binary).catch(error => {
-    taskVersions.delete(key);
-    throw error;
-  });
-  taskVersions.set(key, probe);
-  return probe;
-}
+
 
 export { quotaUsage, parseUsage, type QuotaProbe, type QuotaQuery, type UsageResult, type UsageFailureCode } from "./agy/usage.js";

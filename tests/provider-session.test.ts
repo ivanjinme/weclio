@@ -111,7 +111,7 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
   const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };
   subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined);
-  const manager = new SessionManager(subscription, store, config, () => factory());
+  const manager = new SessionManager(subscription, store, config);
   manager.onEvent(event => events.push(event));
   t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });
   const api = () => { assert.ok(apis.length); return apis.at(-1)!; };
@@ -333,7 +333,7 @@ test("switch lock rejects concurrent switches and acquisition; failed prewarm pr
   const failedClient = new FakeClient("failed", true); failedClient.ensureGate = gate.promise;
   const otherSub = new FakeClient("other-sub");
   otherSub.providerControl = new AgyProviders(otherSub, () => failedClient);
-  const other = new SessionManager(otherSub, new StateStore(resolve(h.root, "other-state.json")), h.config, () => failedClient);
+  const other = new SessionManager(otherSub, new StateStore(resolve(h.root, "other-state.json")), h.config);
   t.after(() => other.dispose());
   const attempt = other.switchProvider("gemini_api"); await flush();
   await assert.rejects(other.ensureSession("1"), ui(UiErrorCode.ProviderSwitching));

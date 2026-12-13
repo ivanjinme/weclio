@@ -35,8 +35,6 @@ const createClient: Record<AgentBackendKind, (config: Config, runtimeRouting: Ru
 };
 
 export function createSessionClient(kind: AgentBackendKind, config: Config, routing: RuntimeBotRouting,
-  env: NodeJS.ProcessEnv, provider: "subscription" | "gemini_api" = "subscription"): AgentBackend {
-  if (provider === "subscription") return createClient[kind](config, routing, env);
-  if (kind !== "agy" || !config.geminiFallbackApiKey) throw new Error("provider_unavailable");
-  return new AgyBackend(() => createGeminiApiTransport(config, routing, env), config.startupTimeoutMs, undefined, config);
+  env: NodeJS.ProcessEnv): AgentBackend {
+  return createClient[kind](config, routing, env);
 }

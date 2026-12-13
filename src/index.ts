@@ -7,7 +7,7 @@ import { expandPath } from "./path-utils.js";
 import { log, registerSecret } from "./logger.js";
 import { createSessionClient } from "./backend/factory.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
-import { backendCli, checkTaskBackendVersion } from "./backend/registry.js";
+import { backendCli } from "./backend/registry.js";
 import { DEFAULT_BACKEND } from "./backend/types.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
@@ -151,10 +151,7 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   const store = new StateStore(config.stateFile);
   const client = createSessionClient(kind, config, routing, launch.env);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
-  const manager = new SessionManager(client, store, config,
-    target => createSessionClient(target.backend, config, routing, launch.env,
-      target.backend === "agy" && target.provider === "gemini_api" ? "gemini_api" : "subscription"),
-    backend => checkTaskBackendVersion(backend, backendCli[backend].binary(config)));
+  const manager = new SessionManager(client, store, config);
   const telegram = createTelegramBot(config, manager, () => ({ version, pid: manager.client.pid,
     connected: manager.client.connected ?? false }), { runReviewPrompt: reviewPrompt(config, launch.env) });
   const scheduler = new CronScheduler(config, manager, telegram.deliverScheduledResult);

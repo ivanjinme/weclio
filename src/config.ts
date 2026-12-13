@@ -101,6 +101,8 @@ const envSchema = z.object({
   MESSAGE_BATCH_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(0).max(10000)).default(1200),
   ALBUM_DEBOUNCE_MS: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().min(100).max(5000)).default(800),
   AUTO_SEED_SKILL_MANAGER: z.enum(["true", "false"]).default("true"),
+  CRON_MODEL: z.string().trim().max(120).regex(/^\S*$/).default(""),
+  CRON_EFFORT: z.string().trim().max(64).regex(/^\S*$/).default(""),
   CRON_ENABLED: z.enum(["true", "false"]).default("true"),
   CRON_MAX_CONCURRENCY: z.string().regex(/^[1-3]$/).transform(Number).default(1),
   HISTORY_ARCHIVE_ENABLED: z.enum(["true", "false"]).default("true"),
@@ -238,7 +240,7 @@ export interface Config extends CodexConfig, ClaudeConfig {
   wandaHome?: string;
   sharedContextEnabled?: boolean;
   rosterEnabled?: boolean;
-  cronEnabled: boolean; cronMaxConcurrency: number;
+  cronEnabled: boolean; cronMaxConcurrency: number; cronModel?: string; cronEffort?: string;
   locale: LocalePreference;
   autoSeedSkillManager: boolean;
   historyArchiveEnabled: boolean; contextWarnPercent: number; mcpEnabled: boolean;
@@ -272,7 +274,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
   if (!options.readOnly) mkdirSync(defaultCwd, { recursive: true, mode: 0o700 });
   return {
     ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, roots, stateFile, home) } : {}),
-    ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
+    ...(knowledgeRoot ? { knowledgeRoot } : {}), ...(knowledgeSkills !== undefined ? { knowledgeSkills } : {}), ...(knowledgeInbox ? { knowledgeInbox } : {}), ...(wandaHome ? { wandaHome } : {}), sharedContextEnabled: e.SHARED_CONTEXT_ENABLED === "true", rosterEnabled: e.ROSTER_ENABLED === "true", mcpEnabled: e.WANDA_MCP_ENABLED === "true", cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY,
+    cronModel: e.CRON_MODEL, cronEffort: e.CRON_EFFORT, autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true", historyArchiveEnabled: e.HISTORY_ARCHIVE_ENABLED === "true", contextWarnPercent: e.CONTEXT_WARN_PERCENT, messageBatchMs: e.MESSAGE_BATCH_MS, albumDebounceMs: e.ALBUM_DEBOUNCE_MS, locale: e.BOT_LOCALE, token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids),
     defaultCwd: options.readOnly && !existsSync(defaultCwd)
       ? canonicalPath(defaultCwd) : validateCwd(defaultCwd, roots, stateFile, home), stateFile,
     allowedCwdRoots: roots, agyBinary: e.AGY_BINARY,

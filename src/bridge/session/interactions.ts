@@ -235,7 +235,7 @@ export class InteractionCoordinator {
     const mode = isolated?.bgTaskId ? isolated.approvalMode : r?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode;
     const policy = client.reviewPermission?.(req, {
       plan: mode === "plan", background: !!isolated?.bgTaskId,
-      relaxed: (isolated?.target.permissionPolicy ?? this.host.permissionPolicy()) === "relaxed",
+      relaxed: this.host.permissionPolicy() === "relaxed",
       memory: cfg.mcpEnabled !== false, knowledge: cfg.mcpEnabled !== false && !!cfg.knowledgeRoot,
     });
     if (policy?.deny) { void client.respondPermission(req.rpcId, { outcome: "cancelled" }).catch(() => {}); return; }

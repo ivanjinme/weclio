@@ -28,8 +28,6 @@ import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills, formatSkillDeltaNotice } from "../skills/skills.js";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "./async-output.js";
 import { InteractionCoordinator } from "./interactions.js";
-import { ClientLease, type IsolatedClientFactory } from "./client-lease.js";
-import { TargetError, type ExecutionIdentity, type ExecutionSelection } from "./execution-target.js";
 import { IsolatedRunner, type BackgroundTaskInfo, type IsolatedRun, type IsolatedTaskOptions, type IsolatedTaskResult } from "./isolated-runner.js";
 import { ChatControl } from "./chat-control.js";
 import { reapIdleSessions } from "./idle-reaper.js";
@@ -88,7 +86,7 @@ export class SessionManager {
   private openingSessions = 0;
   private earlyMetadata = new Map<string, Map<string, SessionUpdate>>();
   private listeners = new Map<(event: BridgeEvent) => void, () => void>();
-  private leases = new WeakMap<AgentBackend, ClientLease>();
+  private clients = new WeakMap<AgentBackend, { retain(): void; release(): Promise<void> }>();
   private watch: Watch;
   private asyncOutput: AsyncOutputBuffer;
   private stopping = false;
@@ -103,19 +101,12 @@ export class SessionManager {
   private now: () => number;
   private nextInputRevision = 0;
   get client(): AgentBackend { return this.subscriptionClient.providerControl?.current ?? this.subscriptionClient; }
-  private acquireTaskClient(identity: ExecutionIdentity, dedicated: boolean, side: boolean): ClientLease {
-    if (!dedicated) return this.leases.get(side ? this.client : this.subscriptionClient)!.retain();
-    if (this.isolatedClientFactory) return this.attachClient(this.isolatedClientFactory(identity));
-    throw new TargetError("backend_unavailable");
-  }
   activeProvider(): FrontendProvider { return this.provider; }
   backendKind(): AgentBackendKind { return this.backendCapabilities().kind; }
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
   permissionPolicy(): PermissionPolicy { return this.config.permissionPolicy ?? "relaxed"; }
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
-    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number },
-    private isolatedClientFactory?: IsolatedClientFactory,
-    checkTaskVersion?: (kind: AgentBackendKind) => Promise<string>) {
+    private config: Pick<Config, "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs"> & Partial<Pick<Config, "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" | "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "permissionPolicy">> & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; sessionIdleTimeoutMs?: number; idleTickMs?: number; now?: () => number }) {
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
     subscriptionClient.providerControl?.bind(store.activeProvider(), client => this.attachClient(client));
@@ -152,11 +143,13 @@ export class SessionManager {
       emit: event => this.emit(event),
     });
     this.isolatedRunner = new IsolatedRunner({
-      subscriptionClient, checkTaskVersion,
-      client: () => this.client,
-      provider: () => this.provider,
-      permissionPolicy: () => this.permissionPolicy(),
-      acquire: (identity, dedicated, side) => this.acquireTaskClient(identity, dedicated, side),
+      subscriptionClient, client: () => this.client, provider: () => this.provider,
+      preferences: key => this.runtimes.get(key) ?? { state: this.store.get(key), options: [] },
+      retain: client => {
+        const owner = this.clients.get(client)!;
+        owner.retain();
+        return owner.release;
+      },
       isFrontendClient: client => this.isFrontendClient(client),
       isStopping: () => this.stopping,
       isSwitching: () => !!this.switching,
@@ -295,14 +288,21 @@ export class SessionManager {
       }
     } catch { log("tool_loop_hint_skipped"); }
   }
-  private attachClient(client: AgentBackend): ClientLease {
-    // A factory must return a fresh instance; never dispose an existing owner's client.
-    if (this.leases.has(client)) throw new TargetError("backend_unavailable");
-    const lease = new ClientLease(client);
-    this.leases.set(client, lease);
+  private attachClient(client: AgentBackend) {
+    // A provider switch may retire the API client before its last /bg finishes.
+    let references = 1;
+    const subscriptions: Array<() => void> = [];
+    const lease = { client, retain: () => { references++; }, release: async () => {
+      if (--references) return;
+      for (const unsubscribe of subscriptions) {
+        try { unsubscribe(); } catch { /* continue cleanup */ }
+      }
+      await client.dispose();
+    } };
+    this.clients.set(client, lease);
     try {
       client.configureBrain?.(this.config);
-      if (client.onNotice) lease.subscribe(client.onNotice((id, code, values) => {
+      if (client.onNotice) subscriptions.push(client.onNotice((id, code, values) => {
         if (this.stopping) return;
         const run = this.isolatedRun(client, id);
         if (run) {
@@ -313,7 +313,7 @@ export class SessionManager {
         const match = this.isFrontendClient(client) && this.findSession(id);
         if (match) this.emit({ kind: "notice", chatKey: match[0], code, values });
       }));
-      lease.subscribe(client.onSessionUpdate((id, update) => {
+      subscriptions.push(client.onSessionUpdate((id, update) => {
         if (this.stopping) return;
         const isolated = this.isolatedRun(client, id);
         const match = this.isFrontendClient(client) && !isolated ? this.findSession(id) : undefined;
@@ -361,16 +361,16 @@ export class SessionManager {
           this.asyncOutput.observe(chatKey, id, update);
         }
       }));
-      lease.subscribe(client.onPermissionRequest(req => this.interactions.handlePermission(req, client)));
-      lease.subscribe(client.onElicitationRequest(req => {
+      subscriptions.push(client.onPermissionRequest(req => this.interactions.handlePermission(req, client)));
+      subscriptions.push(client.onElicitationRequest(req => {
         if (!this.isFrontendClient(client) || this.isolatedRun(client, req.sessionId))
           void client.respondElicitation(req.rpcId, { action: "decline" }).catch(() => {});
         else this.interactions.handleQuestion(req);
       }));
-      if (client.onRequestCancelled) lease.subscribe(client.onRequestCancelled((id, rpcId) => {
+      if (client.onRequestCancelled) subscriptions.push(client.onRequestCancelled((id, rpcId) => {
         this.interactions.withdraw(id, rpcId, client);
       }));
-      lease.subscribe(client.onDisconnect((reason, sessionId) => this.backendDisconnected(client, reason, sessionId)));
+      subscriptions.push(client.onDisconnect((reason, sessionId) => this.backendDisconnected(client, reason, sessionId)));
       return lease;
     } catch (error) {
       void lease.release().catch(() => {});
@@ -1159,8 +1159,8 @@ export class SessionManager {
   runSideQuestion(chatKey: string, question: string): Promise<IsolatedTaskResult> {
     return this.isolatedRunner.runSideQuestion(chatKey, question);
   }
-  startBackgroundTask(chatKey: string, task: string, selection?: ExecutionSelection): BackgroundTaskInfo {
-    return this.isolatedRunner.startBackgroundTask(chatKey, task, selection);
+  startBackgroundTask(chatKey: string, task: string): BackgroundTaskInfo {
+    return this.isolatedRunner.startBackgroundTask(chatKey, task);
   }
   listBackgroundTasks(chatKey: string): BackgroundTaskInfo[] {
     return this.isolatedRunner.listBackgroundTasks(chatKey);
@@ -1183,6 +1183,6 @@ export class SessionManager {
     for (const r of this.runtimes.values()) for (const done of [...r.commandsWaiters]) done();
     await this.isolatedRunner.dispose();
     await this.switching?.catch(() => {});
-    await Promise.allSettled([this.leases.get(this.subscriptionClient)!.release(), this.subscriptionClient.providerControl?.dispose()]);
+    await Promise.allSettled([this.clients.get(this.subscriptionClient)!.release(), this.subscriptionClient.providerControl?.dispose()]);
   }
 }
