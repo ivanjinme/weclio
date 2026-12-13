@@ -68,3 +68,34 @@ test("unsafe index is not followed; JSONL remains authoritative", t => {
   unlinkSync(h.db);
   assert.equal(h.search("kept").length, 1);
 });
+
+test("WAL search snapshot holds no writer reservation", t => {
+  const h = fixture(t);
+  withHistory(h.o, db => {
+    assert.equal(db.prepare("SELECT count(*) n FROM messages").get()?.n, 1);
+    const other = new DatabaseSync(h.db);
+    try { other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE; COMMIT"); } finally { other.close(); }
+    assert.throws(() => db.exec("DELETE FROM messages"), /readonly/);
+  });
+});
+
+test("busy index preserves idempotent plaintext, replays only once, and cleans only recognized old cache files", t => {
+  const h = fixture(t), legacy = h.db.slice(0, -7);
+  mkdirSync(legacy); const old = resolve(legacy, "index.sqlite");
+  symlinkSync(h.file, old); syncHistoryIndex(h.o); assert.ok(existsSync(old));
+  unlinkSync(old); writeFileSync(old, "old cache");
+  const entry = { text: "pager-record", idempotencyKey: "agent:turn:user", chatKey: "1",
+    role: "user", kind: "message", origin: "interactive" } as const;
+  const busy = new DatabaseSync(h.db);
+  try {
+    busy.exec("BEGIN IMMEDIATE");
+    assert.equal(appendHistoryChecked(h.o, entry).status, "appended");
+    assert.match(readFileSync(h.file, "utf8"), /pager-record/);
+  } finally { busy.close(); }
+  const line = readFileSync(h.file, "utf8").trimEnd().split("\n").at(-1)!;
+  appendFileSync(h.file, line + "\n");
+  assert.equal(syncHistoryIndex(h.o, true), true);
+  assert.equal(existsSync(legacy), false);
+  assert.equal(h.search("pager-record").length, 1);
+  assert.equal(appendHistoryChecked(h.o, entry).status, "duplicate");
+});

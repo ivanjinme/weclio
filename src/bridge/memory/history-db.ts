@@ -1,5 +1,5 @@
 import { constants as C, chmodSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync,
-  readdirSync, realpathSync, unlinkSync, writeSync, type Stats } from "node:fs";
+  readdirSync, realpathSync, rmdirSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { closeQuietly, optionalStat } from "../../core/safe-fs.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -106,10 +106,14 @@ CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON messages BEGIN DELETE FROM m
 
 function writer(db: DatabaseSync) {
   const add = db.prepare("INSERT INTO messages VALUES(NULL,?,?,?,?,?,?,?,?,?,?)");
+  const seen = db.prepare("SELECT 1 FROM messages WHERE anchor=?");
   const fts = db.prepare("INSERT INTO messages_fts(rowid,tokens) VALUES(?,?)");
   const save = db.prepare("INSERT OR REPLACE INTO indexed_files VALUES(?,?,?,?)");
   return {
     row(r: Row) {
+      // Offline retries can leave multiple physical records. Do not collapse
+      // unrelated hand-edited/ambiguous anchors, only our idempotent IDs.
+      if (r.id && /^idem-[a-f0-9]{32}$/.test(r.id) && seen.get(r.id)) return;
       const { lastInsertRowid } = add.run(r.file, r.line, r.anchor, r.ts, r.sessionId ?? null, r.chatKey,
         r.origin ?? (r.kind === "scheduled" ? "scheduled" : "legacy"), r.kind, r.role, JSON.stringify(r));
       fts.run(lastInsertRowid, tokenizeForFts(r.text).join(" "));
@@ -162,7 +166,27 @@ function sync(db: DatabaseSync, dir: string) {
 
 export class EmptyArchive extends Error {}
 
+function retireLegacyCache(dir: string, stateFile: string) {
+  try {
+    const stat = optionalStat(dir);
+    if (!stat?.isDirectory() || stat.uid !== process.getuid?.() || realpathSync(dir) !== dir ||
+        within(canonicalPath(stateFile), dir)) return;
+    const names = readdirSync(dir);
+    if (!names.includes("index.sqlite") || !names.every(name => {
+      if (!/^index\.sqlite(?:-wal|-shm|-journal)?$/.test(name)) return false;
+      const file = lstatSync(resolve(dir, name));
+      return file.isFile() && file.uid === stat.uid && file.nlink === 1;
+    })) return;
+    for (const name of names) unlinkSync(resolve(dir, name));
+    rmdirSync(dir);
+  } catch { /* Optional cache maintenance must never block the archive. */ }
+}
+
 export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild = false): T {
+  return historyTransaction(options, work, rebuild, false);
+}
+
+function historyTransaction<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild: boolean, writing: boolean): T {
   const dir = location(options, false), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const path = resolve(parent, createHash("sha256").update(dir).digest("hex").slice(0, 24) + ".sqlite");
@@ -186,8 +210,11 @@ export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync,
       const tables = db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name IN ('messages','messages_fts','indexed_files')").get();
       if (rebuild || tables?.n !== 3) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
       db.exec(schema);
-      const result = work(db, sync(db, dir));
+      const unavailable = sync(db, dir);
+      if (!writing) db.exec("COMMIT; PRAGMA query_only=ON; BEGIN");
+      const result = work(db, unavailable);
       db.exec("COMMIT");
+      retireLegacyCache(path.slice(0, -7), options.stateFile);
       return result;
     } catch (e) {
       // Never discard an index for contention, permissions, disk-full or application errors.
@@ -219,10 +246,12 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
       ...(entry.sessionId ? { sessionId: cleanHistoryField(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: cleanHistoryField(entry.cwd) } : {}), kind: entry.kind, text,
       ...(text !== redacted ? { truncated: true } : {}) };
     const data = Buffer.from(JSON.stringify(record) + "\n", "utf8");
+    let started = false;
     const append = (db?: DatabaseSync): AppendHistoryResult => {
       if (saved) return saved;
       if (entry.idempotencyKey && db?.prepare("SELECT 1 FROM messages WHERE anchor=?").get(id)) return { status: "duplicate", id };
       const previous = db?.prepare("SELECT * FROM indexed_files WHERE filename=?").get(name);
+      started = true;
       const fd = openSync(path, C.O_RDWR | C.O_CREAT | C.O_APPEND | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
       try {
         const stat = fstatSync(fd);
@@ -246,11 +275,10 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
         return saved;
       } finally { closeQuietly(fd); }
     };
-    let started = false;
-    try { return withHistory(options, db => { started = true; return append(db); }); }
+    try { return historyTransaction(options, append, false, true); }
     catch (e) {
       if (saved) return saved;
-      if (started || entry.idempotencyKey) throw e;
+      if (started) throw e;
       return append(); // The plaintext archive remains writable even when SQLite isn't.
     }
   } catch {
