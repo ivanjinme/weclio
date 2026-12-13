@@ -582,13 +582,6 @@ export class SessionManager {
         excludeHandoffUserText: input.archiveText });
     }, undefined);
   }
-  /** No RPC IDs, tokens, request payloads or references to live cards escape. */
-  pendingInteractions() {
-    return [
-      ...Array.from(this.questions.values(), q => ({ kind: "question" as const, chatKey: q.chatId })),
-      ...Array.from(this.approvals.values(), a => ({ kind: "approval" as const, chatKey: a.chatId })),
-    ];
-  }
   onEvent(handler: (event: BridgeEvent) => void, onError: () => void = () => log("session_listener_error")): () => void {
     this.listeners.set(handler, onError);
     return () => this.listeners.delete(handler);
