@@ -19,13 +19,14 @@ function uiSetup(t: TestContext, kind: "agy" | "pi") {
     return { ok: true, result: { message_id: ++id, date: 0, chat: { id: 1, type: "private" }, text: p.text } } as Awaited<ReturnType<typeof _prev>>;
   });
   t.after(() => ui.dispose());
-  const message = (text: string, thread = 7, user = 1) => ui.bot.handleUpdate({ update_id: ++id, message: {
+  const updateFor = (text: string, thread = 7, user = 1) => ({ update_id: ++id, message: {
     message_id: id, date: 0, chat: { id: user, type: "private" }, from: { id: user, is_bot: false, first_name: "test", language_code: "en" },
     text, message_thread_id: thread, is_topic_message: true, entities: [{ type: "bot_command", offset: 0, length: text.split(/\s/)[0]!.length }],
   } } as Update);
+  const message = (...args: Parameters<typeof updateFor>) => ui.bot.handleUpdate(updateFor(...args));
   const callback = (data: string, thread = 7) => ui.bot.handleUpdate({ update_id: ++id, callback_query: { id: String(id), chat_instance: "test", data,
     from: { id: 1, is_bot: false, first_name: "test" }, message: { message_id: 1, date: 0, chat: { id: 1, type: "private" }, text: "card", message_thread_id: thread, is_topic_message: true } } } as Update);
-  return { ...h, ui, calls, message, callback };
+  return { ...h, ui, calls, updateFor, message, callback };
 }
 for (const kind of ["agy", "pi"] as const) {
   test(`${kind}: bg confirms with cancel card, redacts and sends artifact from captured cwd to original topic`, async t => {
@@ -49,7 +50,7 @@ for (const kind of ["agy", "pi"] as const) {
     const asking = h.message("/btw quick question"); await until(() => h.prompts.length === 1);
     h.update(h.prompts[0]!.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } });
     h.prompts[0]!.resolve({ stopReason: "end_turn" }); await asking;
-    assert.ok(h.calls.some(c => String(c.payload.text).includes("[Quick Ask]")));
+    await until(() => h.calls.some(c => String(c.payload.text).includes("[Quick Ask]")));
     await h.manager.prompt("1:7", "main");
     await h.message("/queue followup"); const item = h.manager.listQueue("1:7").items[0]!;
     assert.ok(h.calls.some(c => String(c.payload.text).includes("Queued #1")));
@@ -100,4 +101,15 @@ test("pi: skipped /compact shows friendly status without pausing queue, and Pi e
     assert.match(noticeText, /Pi/);
     assert.doesNotMatch(noticeText, /agy/i);
   }
+});
+
+test("grammY polling batch can cancel another topic before a slow quick ask completes", async t => {
+  const h = uiSetup(t, "agy");
+  await h.manager.prompt("1:8", "foreground"); await until(() => h.prompts.length === 1);
+  const batch = h.ui.bot["handleUpdates"]([h.updateFor("/btw slow", 7), h.updateFor("/cancel", 8)]);
+  await until(() => h.cancelled.includes(h.prompts[0]!.id));
+  await batch; await until(() => h.prompts.length === 2);
+  assert.ok(!h.calls.some(c => String(c.payload.text).includes("[Quick Ask]")));
+  h.prompts[1]!.resolve({ stopReason: "end_turn" });
+  await until(() => h.calls.some(c => String(c.payload.text).includes("[Quick Ask]")));
 });

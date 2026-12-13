@@ -5,7 +5,7 @@ import { UiError, UiErrorCode } from "../i18n.js";
 import { redactSecrets } from "../logger.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
 import { renderTables, splitText } from "./formatter.js";
-import type { TelegramUiHost } from "./ui-host.js";
+import { MAX_PENDING_DELIVERIES, type TelegramUiHost } from "./ui-host.js";
 
 export function parseBackgroundTask(arg: string): string {
   return arg.trim().replace(/^--(?:\s+|$)/, "").trim();
@@ -41,19 +41,26 @@ export function createBusyUi(host: TelegramUiHost) {
     host.bot.command("btw", host.safe(async ctx => {
       const question = host.argument(ctx), chatKey = host.key(ctx);
       if (!question) { await host.reply(ctx, host.ct(ctx, "btwUsage")); return; }
+      if (host.pendingDeliveries() >= MAX_PENDING_DELIVERIES) throw new UiError(UiErrorCode.SideTaskLimitReached);
+      const done = host.manager.runSideQuestion(chatKey, question);
+      void done.catch(() => {}); // The acknowledgement may fail before delivery is admitted.
       const flight = { chatKey, invalidated: false }; flights.add(flight);
+      let admitted = false;
       try {
-        const done = host.manager.runSideQuestion(chatKey, question);
         await host.ordered(chatKey, () => host.reply(ctx, host.ct(ctx, "btwWorking")));
-        const result = await done;
-        const final = host.getFinalJob(chatKey) ?? Promise.resolve(); await final.catch(() => {});
-        await host.ordered(chatKey, async () => {
-          if (flight.invalidated) return;
-          const text = result.status === "ok" ? result.text : host.ct(ctx, result.errorKind === "tool_loop" ? "sideToolLoop" :
-            result.status === "timeout" ? "sideTimeout" : result.status === "cancelled" ? "sideCancelled" : "sideFailed");
-          await formatted(chatKey, host.ct(ctx, "btwHeader") + "\n\n" + text);
+        admitted = host.deliver(async () => {
+          try {
+            const result = await done;
+            await host.getFinalJob(chatKey)?.catch(() => {});
+            await host.ordered(chatKey, async () => {
+              if (flight.invalidated || host.shutdownSignal.aborted) return;
+              const text = result.status === "ok" ? result.text : host.ct(ctx, result.errorKind === "tool_loop" ? "sideToolLoop" :
+                result.status === "timeout" ? "sideTimeout" : result.status === "cancelled" ? "sideCancelled" : "sideFailed");
+              await formatted(chatKey, host.ct(ctx, "btwHeader") + "\n\n" + text);
+            });
+          } finally { flights.delete(flight); }
         });
-      } finally { flights.delete(flight); }
+      } finally { if (!admitted) flights.delete(flight); }
     }));
     host.bot.command("bg", host.safe(async ctx => {
       const chatKey = host.key(ctx), arg = host.argument(ctx);
