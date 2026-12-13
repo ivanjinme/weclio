@@ -24,11 +24,12 @@ const schema = z.object({ version: z.literal(1), jobs: z.record(idSchema, jobSta
   modelOverride: modelSchema.optional(), recentBroadcasts: z.array(broadcast).max(30).default([]) });
 export type CronJobState = z.infer<typeof jobState>;
 export type CronRunStatus = NonNullable<CronJobState["lastStatus"]>;
-export type Broadcast = z.infer<typeof broadcast>;
 type State = z.infer<typeof schema>;
 export class CronState {
   constructor(private stateFile: string) {}
-  read(change?: (state: State) => void) {
+  read() { return this.access(); }
+  update(change: (state: State) => void) { this.access(change); }
+  private access(change?: (state: State) => void) {
     const path = resolve(dirname(this.stateFile), "cron-state.json");
     if (canonicalPath(path) === canonicalPath(this.stateFile)) throw new Error("state_collision");
     const store = new PrivateJsonStore(path, schema, 512 * 1024);
@@ -37,6 +38,6 @@ export class CronState {
     return state;
   }
   patch(id: string, patch: CronJobState) {
-    this.read(({ jobs }) => { jobs[id] = { ...jobs[id], ...patch }; });
+    this.update(({ jobs }) => { jobs[id] = { ...jobs[id], ...patch }; });
   }
 }

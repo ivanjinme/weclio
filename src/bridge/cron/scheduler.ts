@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Config } from "../../config.js";
+import { redactDiagnostics } from "../../core/diagnostics.js";
 import { log } from "../../logger.js";
 import { encodeChatKey } from "../chat-key.js";
 import { appendHistory, redactHistory } from "../memory/history.js";
@@ -39,20 +40,20 @@ export class CronScheduler {
       agentBackend: this.manager.backendCapabilities?.().kind ?? this.config.agentBackend });
     const state = this.state.read(), ids = new Set(defs.jobs.map(j => j.id));
     const removed = Object.keys(state.jobs).filter(id => !ids.has(id));
-    if (removed.length) this.state.read(s => { for (const id of removed) delete s.jobs[id]; });
+    if (removed.length) this.state.update(s => { for (const id of removed) delete s.jobs[id]; });
     return { ...defs, state };
   }
   model(): CronModel {
     return this.state.read().modelOverride ?? { model: this.config.cronModel || undefined, effort: this.config.cronEffort || undefined };
   }
-  setModel(value?: CronModel) { this.state.read(s => { s.modelOverride = value && modelSchema.parse(value); }); }
+  setModel(value?: CronModel) { this.state.update(s => { s.modelOverride = value && modelSchema.parse(value); }); }
   lookupReply(chatKey: string, messageId: number) {
     try { return this.state.read().recentBroadcasts.findLast(b => b.chatKey === chatKey && b.messageIds.includes(messageId)); }
     catch { log("cron_state_invalid"); return; }
   }
   clearChat(chatKey: string) {
     try { if (this.state.read().recentBroadcasts.some(b => b.chatKey === chatKey))
-      this.state.read(s => { s.recentBroadcasts = s.recentBroadcasts.filter(b => b.chatKey !== chatKey); }); }
+      this.state.update(s => { s.recentBroadcasts = s.recentBroadcasts.filter(b => b.chatKey !== chatKey); }); }
     catch { log("cron_state_invalid"); }
   }
   start() {
@@ -152,10 +153,11 @@ export class CronScheduler {
         } else if (result.status === "ok" || result.status === "silent") this.strikes = this.backoff = 0;
       }
     } catch { result = { ...base, status: "error" }; }
-    const summary = redactHistory(extractOutboundFiles(result.text).text.replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}]/gu, "")).trim();
+    const visible = extractOutboundFiles(result.text).text.replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}]/gu, "");
+    const summary = redactHistory(redactDiagnostics(visible)).trim();
     const failed = result.status === "error" || result.status === "timeout";
     const muted = failed && source === "scheduled" && last.lastErrorNotifiedAt && +now - Date.parse(last.lastErrorNotifiedAt) < 360 * minute;
-    let status: CronRunStatus = result.status;
+    let status: CronRunStatus = result.status, notified = false;
     const messageIds: number[] = [];
     if (!signal.aborted && status !== "cancelled" && !muted && (status !== "silent" || source === "manual")) {
       for (const ms of [0, 5000, 20000]) {
@@ -163,21 +165,23 @@ export class CronScheduler {
           if (ms) await (this.options.delay?.(ms, signal) ?? sleep(ms, undefined, { signal }));
           if (signal.aborted) break;
           const sent = await this.deliver(job, result, { signal, source, sourceChatKey, messageIds });
-          if (sent !== "error") { status = sent === "ok" ? result.status : sent; break; }
+          if (sent !== "error") {
+            notified = sent === "ok"; status = notified ? result.status : sent; break;
+          }
         } catch { if (signal.aborted) break; }
         status = "error"; log("cron_delivery_failed");
       }
     }
     if (signal.aborted) status = "cancelled";
-    if (status !== "cancelled" && summary) appendHistory({ ...this.config, allowedRoots: this.config.allowedCwdRoots }, {
+    if (status !== "cancelled" && status !== "silent" && summary) appendHistory({ ...this.config, allowedRoots: this.config.allowedCwdRoots }, {
       role: "assistant", kind: "scheduled", origin: "scheduled", chatKey, threadId, sessionId: result.sessionId, cwd, text: `[cron: ${id}]\n${summary}` });
     const error = ["error", "timeout", "topic_not_found"].includes(status);
-    this.state.read(s => {
+    this.state.update(s => {
       s.jobs[id] = { ...s.jobs[id], lastRunAt: time, lastStatus: status, consecutiveFailures: error ? (last.consecutiveFailures ?? 0) + 1 : 0,
-        lastErrorNotifiedAt: error ? failed && !muted ? time : last.lastErrorNotifiedAt : undefined };
+        lastErrorNotifiedAt: error ? failed && notified ? this.now().toISOString() : last.lastErrorNotifiedAt : undefined };
       if (messageIds.length && summary && status === "ok") {
         s.recentBroadcasts.push({ jobId: id, jobName: redactHistory(job.name), chatKey, deliveredAt: this.now().toISOString(),
-          summary: summary.slice(0, 2048), messageIds: messageIds.slice(-100) });
+          summary: Buffer.from(summary).subarray(0, 2048).toString().replace(/\uFFFD$/, ""), messageIds: messageIds.slice(-100) });
         s.recentBroadcasts = s.recentBroadcasts.slice(-30);
       }
     });

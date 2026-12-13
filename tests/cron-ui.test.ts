@@ -1,18 +1,15 @@
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CronScheduler } from "../src/bridge/cron/scheduler.js";
-import { t as text, type Locale } from "../src/i18n.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { until } from "./helpers.js";
 const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
 const last = (h: ReturnType<typeof mockTelegram>) => String(sends(h).at(-1)?.payload.text);
 function cronCard(h: ReturnType<typeof mockTelegram>) {
   const buttons = (sends(h).at(-1)?.payload.reply_markup as { inline_keyboard?: { text: string; callback_data: string }[][] } | undefined)?.inline_keyboard?.flat() ?? [];
   return { id: h.lastId(), buttons, token: buttons.find(b => b.callback_data.startsWith("ca:"))?.callback_data ?? "" };
 }
-const answer = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "answerCallbackQuery").at(-1)?.payload.text;
 
 for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation and Bot model settings: " + locale, async t => {
   const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale });

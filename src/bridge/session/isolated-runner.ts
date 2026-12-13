@@ -203,8 +203,8 @@ export class IsolatedRunner {
     const { state, options: live } = options.chatKey ? this.host.preferences(options.chatKey) : { state: undefined, options: [] };
     const api = this.host.provider() === "gemini_api", cfg = this.host.config();
     const current = (id: string) => live.find(o => o.id === id)?.currentValue || undefined;
-    const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel : state?.preferredModel);
-    const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort : state?.preferredEffort);
+    const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? "gemini-4-neon" : state?.preferredModel);
+    const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? "medium" : state?.preferredEffort);
     const model = options.cronModel || mainModel, effort = options.cronEffort || mainEffort;
     const guarded = !side && caps.approval === "guarded";
     const approvedFull = !side && options.mode === "full" && (!guarded || options.approvedFull === true);
@@ -296,12 +296,12 @@ export class IsolatedRunner {
         // Pi model IDs are provider-scoped, not display labels.
         const snapshot = () => client.getModelSnapshot?.(session.sessionId);
         const provider = caps.kind === "pi" ? (mainModel?.includes("/") ? mainModel.split("/")[0] : snapshot()?.current?.provider) : undefined;
-        const selected = provider && model && snapshot()?.available.some(m => m.provider === provider && m.id === model)
+        const selected = provider && model && !model.startsWith(provider + "/") && snapshot()?.available.some(m => m.provider === provider && m.id === model)
           ? provider + "/" + model : model;
         if (caps.kind === "pi" && (!provider || provider.includes("/") || selected && !selected.startsWith(provider + "/")))
           throw new OptionError("provider_unavailable");
         // Model changes may replace the effort menu. Check the updated options after each RPC.
-        for (const [id, value, strict] of [["model", selected, options.cronModel],
+        for (const [id, value, strict] of [["model", selected, options.cronModel || current("model")],
           ["thought_level", effort, options.cronEffort], ["mode", approvalMode, false]] as const) {
           if (!value) continue;
           const option = configOptions.find(o => o.id === id);
@@ -322,7 +322,7 @@ export class IsolatedRunner {
         if (side?.kind === "bg" && approvalMode === "plan" && final("mode") !== "plan") throw new Error("background_mode_unavailable");
         const observed = caps.kind === "pi" ? snapshot()?.current : undefined;
         if (caps.kind === "pi" && observed?.provider !== provider) throw new OptionError("provider_unavailable");
-        if (options.cronModel && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
+        if ((options.cronModel || current("model")) && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
           throw new OptionError("unsupported_model");
         if (options.cronEffort && final("thought_level") !== effort) throw new OptionError("unsupported_effort");
         const instructions = buildSessionInstructions({ ...this.host.memoryOptions(), sessionCwd: cwd, indexLocalSkills: caps.kind === "claude", contextOnly: side?.kind === "btw" }).text;

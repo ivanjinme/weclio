@@ -2,7 +2,6 @@ import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 import { safeLogs } from "../src/ops/service.js";
 import { loadConfig } from "../src/config.js";
@@ -30,6 +29,8 @@ test("local cron logs preserve diagnostics but redact tokens", () => {
 test("cron environment defaults, strict bounds and read-only loading", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: "offline", TELEGRAM_ALLOWED_USER_IDS: "1" };
   const c = loadConfig(env, root, { readOnly: true });
+  const custom = loadConfig({ ...env, CRON_MODEL: "hydrogen", CRON_EFFORT: "low" }, root, { readOnly: true });
+  assert.equal(custom.cronModel, "hydrogen"); assert.equal(custom.cronEffort, "low");
   assert.equal(c.cronEnabled, true); assert.equal(c.cronMaxConcurrency, 1); assert.equal(fs.existsSync(c.defaultCwd), false);
   assert.equal(loadConfig({ ...env, CRON_ENABLED: "false", CRON_MAX_CONCURRENCY: "3" }, root, { readOnly: true }).cronMaxConcurrency, 3);
   for (const n of ["0", "4", "1.5", "01", "-1", "true"]) assert.throws(() => loadConfig({ ...env, CRON_MAX_CONCURRENCY: n }, root, { readOnly: true }));
@@ -122,12 +123,13 @@ function isolated(t: TestContext) {
     onSessionUpdate: f => { updates.push(f); return () => {}; }, onPermissionRequest: f => { permissions.push(f); return () => {}; },
     onElicitationRequest: f => { questions.push(f); return () => {}; }, onDisconnect: f => { disconnects.push(f); return () => {}; },
   };
-  const manager = new SessionManager(client, new StateStore(h.stateFile), { defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0 });
+  const store = new StateStore(h.stateFile);
+  const manager = new SessionManager(client, store, { defaultCwd: h.cwd, allowedCwdRoots: [h.root], stateFile: h.stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0 });
   // The fake client has no socket/process handle; keep the fixture alive while production timers are unref'ed.
   const keepAlive = setInterval(() => {}, 1000);
   t.after(async () => { try { await manager.dispose(); } finally { clearInterval(keepAlive); } });
   const options: IsolatedTaskOptions = { id: "daily", name: "Daily", cwd: h.cwd, prompt: "check", source: "scheduled", mode: "full", timeoutSeconds: 30 };
-  return { ...h, manager, client, calls, options, finish: () => finish({ stopReason: "end_turn" }),
+  return { ...h, store, manager, client, calls, options, finish: () => finish({ stopReason: "end_turn" }),
     update: (text: string, kind = "agent_message_chunk") => updates.forEach(f => f("isolated" + nextId, { sessionUpdate: kind, content: { type: "text", text } })),
     permission: (kinds: string[]) => permissions.forEach(f => f({ rpcId: 1, sessionId: "isolated" + nextId, toolCall: { rawInput: {} }, options: kinds.map((kind, i) => ({ optionId: "o" + i, kind, name: kind })) })),
     question: () => questions.forEach(f => f({ rpcId: 2, sessionId: "isolated" + nextId, mode: "form", message: "Question", requestedSchema: {} })),
@@ -261,4 +263,14 @@ test("unsafe schedule links and corrupt state never execute or overwrite files",
   const linked = resolve(h.cwd, "linked"); fs.renameSync(h.path, linked); fs.symlinkSync(linked, h.path);
   assert.throws(() => schedules(h.options)); fs.unlinkSync(h.path); fs.linkSync(linked, h.path);
   assert.throws(() => schedules(h.options)); assert.equal(h.starts.length, 0);
+});
+
+test("Cron without overrides inherits the destination topic's model and effort without opening a foreground session", async t => {
+  const h = isolated(t);
+  h.store.set("1:8", { defaultCwd: h.cwd, preferredModel: "test", preferredEffort: "high", updatedAt: new Date().toISOString() });
+  const run = h.manager.runIsolatedTask({ ...h.options, chatKey: "1:8" });
+  await until(() => h.calls.some(c => c.kind === "prompt"));
+  assert.deepEqual(h.calls.slice(0, 2), [{ kind: "model", value: "test" }, { kind: "thought_level", value: "high" }]);
+  h.finish(); assert.equal((await run).status, "ok");
+  assert.equal(h.store.get("1:8")?.activeSessionId, undefined);
 });

@@ -69,3 +69,23 @@ for (const noAgent of [true, false]) test("preflight routes raw output: noAgent=
   writeFileSync(file, "console.error('token=private-value failure'); process.exitCode=4"); await h.tick(1);
   assert.match(sent[1]!, /failure/); assert.doesNotMatch(sent[1]!, /private-value/);
 });
+
+test("unreceived error alerts do not mute the next notification", async t => {
+  let attempts = 0;
+  const h = fixture(t, async () => ++attempts <= 3 ? "error" : "ok");
+  h.result.status = "error";
+  await h.tick(0); await h.tick(1); await h.tick(2);
+  assert.equal(attempts, 4);
+});
+
+test("legacy state keeps completed times but requires new consent, and drops obsolete fields on write", t => {
+  const h = fixture(t, async () => "ok");
+  const path = resolve(h.stateFile, "../cron-state.json");
+  const time = new Date().toISOString();
+  writeFileSync(path, JSON.stringify({ version: 1, jobs: { job: { approvedDigest: "a".repeat(64), lastRunAt: time, recentSlots: [] } } }));
+  assert.equal(h.scheduler.listJobs().jobs[0]?.approved, false);
+  h.scheduler.setEnabled("job", true);
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(saved.jobs.job.lastRunAt, time);
+  assert.deepEqual(Object.keys(saved.jobs.job).sort(), ["approvedHash", "lastRunAt"]);
+});

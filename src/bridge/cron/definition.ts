@@ -13,11 +13,11 @@ export const MAX_CRON_JOBS = 50;
 export const idSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9_-]{0,46}[a-z0-9])?$/);
 export const timestamp = z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/)
   .refine(value => Number.isFinite(Date.parse(value)));
-export const preflightSchema = z.object({
-    command: z.string().trim().min(1).max(1024),
-    args: z.array(z.string().max(1024).refine(v => !v.includes("\0"))).max(32).optional(),
-    timeoutSeconds: z.number().int().min(1).max(120).default(30), noAgent: z.boolean().default(false),
-  }).strict();
+export const preflightSchema = z.strictObject({
+  command: z.string().trim().min(1).max(1024).regex(/^[^\x00-\x1f\x7f]+$/),
+  args: z.array(z.string().max(1024).refine(v => !v.includes("\0"))).max(32).optional(),
+  timeoutSeconds: z.number().int().min(1).max(120).default(30), noAgent: z.boolean().default(false),
+});
 const jobSchema = z.object({
   id: idSchema, name: z.string().trim().min(1).max(80).optional(), enabled: z.boolean().default(true),
   cron: z.string().transform(value => value.trim().split(/\s+/).join(" "))

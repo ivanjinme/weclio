@@ -1,13 +1,12 @@
 import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, rmdirSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { BackendRpcError, type AgentBackend, type AcpConfigOption } from "../src/backend/types.js";
 import type { PromptResult, SessionUpdate } from "../src/backend/types.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { extractOutboundFiles } from "../src/bridge/outbound-files.js";
 import { temp, until } from "./helpers.js";
 
 // Same in-memory ACP fixture pattern as cron.test.ts: no live service or model calls.

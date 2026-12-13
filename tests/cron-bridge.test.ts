@@ -1,12 +1,11 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { CronScheduler, type CronJob } from "../src/bridge/cron/scheduler.js";
 import { MAX_CRON_REPLY_CONTEXT_BYTES } from "../src/telegram/bot.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
-import type { IsolatedTaskResult } from "../src/bridge/session/manager.js";
-import { mockTelegram, elicit, type TelegramMockOptions } from "./telegram-helpers.js";
+import { mockTelegram, type TelegramMockOptions } from "./telegram-helpers.js";
 import { until } from "./helpers.js";
 
 const frames = (h: ReturnType<typeof mockTelegram>) => h.sent.filter(frame => frame.method === "session/prompt");
