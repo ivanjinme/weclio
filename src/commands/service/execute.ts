@@ -1,72 +1,29 @@
-import * as fs from "node:fs";
-import { randomBytes } from "node:crypto";
+import { writeFileAtomic, optionalStat, sameNode } from "../../core/safe-fs.js";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig, type Config } from "../../config.js";
-import { canonicalPath } from "../../path-utils.js";
+import { resolveEnvFile, launchPath, normalizeLaunchEnv } from "../../env-file.js";
 import { redactDiagnostics } from "../../core/diagnostics.js";
 import { guardProfileDirectory, inspectServiceEnvBinding, readProfileEnv, redactProfileOutput, rememberSensitive, requireProfile } from "../../profiles.js";
 import { RestartGuard, RESTART_TRIPPED_MESSAGE } from "../../runtime/restart-guard.js";
 import {
   OpsError, fail, clean, validateLabel, parseArgs, type Dependencies, servicePathDirectories,
-  createDependencies, type CommandResult, childEnvironment, resolvePersistentNode, parseDotEnv, statusSummary,
+  createDependencies, type CommandResult, childEnvironment, resolvePersistentNode, statusSummary,
 } from "./environment.js";
 import { renderLaunchdPlist } from "./launchd.js";
 import { renderSystemdUnit } from "./systemd.js";
 
-// Create/check one component at a time; never traverse a symlink parent, even during mkdir.
-function serviceDirectories(io: Dependencies["fs"], directory: string) {
-  const paths: string[] = [];
-  for (let p = resolve(directory);; p = dirname(p)) { paths.unshift(p); if (dirname(p) === p) break; }
-  const dirs: Array<{ path: string; stat: fs.Stats }> = [];
-  const verify = () => {
-    for (const d of dirs) {
-      const now = io.lstatSync(d.path);
-      if (!now.isDirectory() || now.isSymbolicLink() || now.dev !== d.stat.dev || now.ino !== d.stat.ino)
-        fail("Service configuration directory changed.");
-    }
-  };
-  for (const path of paths) {
-    verify();
-    try { io.mkdirSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-    const stat = io.lstatSync(path);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) fail("Refusing a symlink service directory.");
-    dirs.push({ path, stat });
-  }
-  verify();
-  return { dirs, verify };
-}
-function atomicServiceWrite(io: Dependencies["fs"], target: string, content: string): void {
-  const { dirs, verify } = serviceDirectories(io, dirname(target));
-  const checkTarget = () => {
-    verify();
-    try {
-      const s = io.lstatSync(target);
-      if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1) fail("Refusing an unsafe service configuration.");
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  };
-  const temp = target + ".tmp." + randomBytes(8).toString("hex");
-  let fd: number | undefined, dir: number | undefined, created = false;
-  try {
-    checkTarget();
-    dir = io.openSync(dirname(target), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-    const parent = io.fstatSync(dir), expected = dirs.at(-1)!.stat;
-    if (parent.dev !== expected.dev || parent.ino !== expected.ino) fail("Service configuration directory changed.");
-    fd = io.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o644);
-    created = true;
-    const checkTemp = () => {
+function atomicServiceWrite(io: Dependencies["fs"], target: string, content: string) {
+  const verify = guardProfileDirectory(dirname(target), io, true);
+  const expectedStat = optionalStat(target, io) ?? null;
+  if (expectedStat && (!expectedStat.isFile() || expectedStat.nlink !== 1)) fail("Refusing an unsafe service configuration.");
+  const result = writeFileAtomic(target, content, { io, expectedStat, mode: 0o644,
+    beforePublish(temp, stat) {
       verify();
-      const a = io.fstatSync(fd!), b = io.lstatSync(temp);
-      if (!a.isFile() || !b.isFile() || b.isSymbolicLink() || a.nlink !== 1 || b.nlink !== 1 || a.dev !== b.dev || a.ino !== b.ino)
-        fail("Service temporary configuration changed.");
-    };
-    checkTemp(); io.fchmodSync(fd, 0o644); io.writeFileSync(fd, content); io.fsyncSync(fd);
-    checkTemp(); checkTarget();
-    // rename replaces a raced-in symlink/hardlink entry, never truncates its referent.
-    io.renameSync(temp, target); created = false; io.fsyncSync(dir);
-  } finally {
-    for (const descriptor of [fd, dir]) if (descriptor !== undefined) { try { io.closeSync(descriptor); } catch { /* Suppress native paths. */ } }
-    if (created) { try { verify(); io.unlinkSync(temp); } catch { /* Never clean through changed parents. */ } }
-  }
+      const actual = io.lstatSync(temp);
+      if (!sameNode(stat, actual) || actual.nlink !== 1) fail("Service temporary configuration changed.");
+    },
+  });
+  if (result.uncertain) fail("Service configuration published; directory sync failed. Check before retrying.");
 }
 export function safeLogs(raw: string, lines: number): string {
   if (lines <= 0) return "";
@@ -94,13 +51,9 @@ export async function runService(args: string[], deps = createDependencies()): P
     if (deps.profile && (o.label || o.envFile)) fail("Profile routing cannot be combined with --label or --env-file.");
     const label = validateLabel(deps.profile?.label ?? o.label ?? (mac ? "com.wanda.service" : "wanda"));
     const unit = label.endsWith(".service") ? label : label + ".service";
-    const expand = (p: string) => resolve(deps.cwd, p === "~" ? deps.home : p.startsWith("~/") ? resolve(deps.home, p.slice(2)) : p);
-    const wandaHome = deps.env.WANDA_HOME?.trim() ? expand(deps.env.WANDA_HOME.trim()) : resolve(deps.home, ".wanda");
-    const repoEnv = resolve(deps.repoRoot, ".env"), homeEnv = resolve(wandaHome, ".env");
+    const expand = (path: string) => launchPath(path, deps.cwd, deps.home);
     const isFile = (path: string) => { try { return deps.fs.statSync(path).isFile(); } catch { return false; } };
-    const defaultEnvFile = canonicalPath(deps.repoRoot) === canonicalPath(resolve(wandaHome, "app"))
-      ? homeEnv : (isFile(repoEnv) ? repoEnv : isFile(homeEnv) ? homeEnv : repoEnv);
-    const envFile = expand(deps.profile?.envFile ?? o.envFile ?? deps.env.WANDA_ENV_FILE?.trim() ?? defaultEnvFile);
+    const envFile = resolveEnvFile(deps.profile?.envFile ?? o.envFile, deps.repoRoot, deps.env, deps.home, deps.cwd, deps.fs.existsSync);
     const logFile = expand(o.logFile ?? deps.profile?.logFile ?? resolve(deps.home, "Library/Logs", label + ".log"));
     const target = mac ? resolve(deps.home, "Library/LaunchAgents", label + ".plist")
       : resolve(deps.home, ".config/systemd/user", unit);
@@ -108,7 +61,7 @@ export async function runService(args: string[], deps = createDependencies()): P
     if (deps.profile && deps.profile.name !== "default") requireProfile(deps.profile, deps.fs);
     let parsed: NodeJS.ProcessEnv | undefined;
     try {
-      parsed = deps.profile ? readProfileEnv(deps.profile, { fs: deps.fs }) : parseDotEnv(deps.fs.readFileSync(envFile, "utf8"));
+      parsed = readProfileEnv(deps.profile ?? { envFile, profileDir: dirname(envFile) }, { fs: deps.fs });
       rememberSensitive(parsed, secrets);
     } catch (error) {
       if (deps.profile && (error as NodeJS.ErrnoException).code !== "ENOENT") fail("Unsafe or unreadable profile .env (details suppressed).");
@@ -150,13 +103,7 @@ export async function runService(args: string[], deps = createDependencies()): P
       : ["systemctl", ["--user", "status", unit, "--no-pager"]];
     const configEnv = (): NodeJS.ProcessEnv => {
       if (!parsed) fail(".env is missing or unreadable.");
-      // The daemon runs in repoRoot, regardless of the invoking terminal's cwd.
-      const env = { ...parsed };
-      const configPath = (p: string) => p === "~" || p.startsWith("~/") ? p : resolve(deps.repoRoot, p);
-      for (const key of ["DEFAULT_CWD", "STATE_FILE"]) if (env[key]) env[key] = configPath(env[key]);
-      if (env.KNOWLEDGE_ROOT?.trim()) env.KNOWLEDGE_ROOT = configPath(env.KNOWLEDGE_ROOT.trim());
-      if (env.ALLOWED_CWD_ROOTS?.trim()) env.ALLOWED_CWD_ROOTS = env.ALLOWED_CWD_ROOTS.split(",").map(p => configPath(p.trim())).join(",");
-      return env;
+      return normalizeLaunchEnv(parsed, deps.repoRoot, deps.home);
     };
     const config = (): Config => {
       if (!parsed) fail(".env is missing or unreadable.");
@@ -214,7 +161,7 @@ export async function runService(args: string[], deps = createDependencies()): P
             fail("Existing user service does not clearly bind this bot's .env (such as a legacy profiles/ or custom service); uninstall or migrate it before installing.");
           }
         }
-        if (mac) serviceDirectories(deps.fs, dirname(logFile));
+        if (mac) guardProfileDirectory(dirname(logFile), deps.fs, true);
         atomicServiceWrite(deps.fs, target, content);
       }
       resetGuard(installConfig);
@@ -309,14 +256,14 @@ export async function runService(args: string[], deps = createDependencies()): P
       if (mac) {
         if (o.dryRun) output.push(`Read last ${o.lines} lines: ${logFile}`);
         else if (!isFile(logFile)) output.push("[WARN] Log file does not exist yet; check service status.");
-        else output.push(safeLogs(redactProfileOutput(deps.fs.readFileSync(logFile, "utf8"), secrets), o.lines));
+        else output.push(safeLogs(deps.fs.readFileSync(logFile, "utf8"), o.lines));
       } else {
         const argv = ["--user", "-u", unit, "-n", String(o.lines), "--no-pager"];
         if (o.dryRun) plan("journalctl", argv);
         else {
           const result = call("journalctl", argv);
           if (result.code !== 0) fail(commandFailure("journalctl", result));
-          output.push(safeLogs(redactProfileOutput(result.stdout, secrets), o.lines));
+          output.push(safeLogs(result.stdout, o.lines));
         }
       }
     }

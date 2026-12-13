@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { extractSkillNamesFromToolUpdate, readSkillUsage, recordSkillUsage, MAX_SKILL_USAGE_BYTES, MAX_SKILL_USAGE_ENTRIES } from "../src/bridge/skills/usage.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { fixture, epoch, body } from "./skill-lifecycle-helpers.js";
 const input = { skills: ["demo"], channel: "telegram" as const, hadFailure: false, at: epoch };
 

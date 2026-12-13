@@ -1,21 +1,11 @@
-import {
-  runService, createDependencies, parseArgs as parseServiceArgs, probeTelegramApi, type Dependencies,
-  type ServiceResult, type TelegramProbeOutcome,
-} from "../service.js";
+import { runService, type ServiceResult } from "../service/execute.js";
+import { createDependencies, parseArgs as parseServiceArgs, probeTelegramApi, type Dependencies, type TelegramProbeOutcome } from "../service/environment.js";
 import {
   ProfileError, discoverProfiles, checkCrossProfileConflicts, readProfileEnv, profileServiceInstalled,
   type ProfileLayout,
 } from "../../profiles.js";
 import { resolveWandaHome } from "../../env-file.js";
 import { type CliContext, profileDeps } from "./context.js";
-
-function normalizeLogFlags(args: string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    out.push(args[i] === "-n" ? "--lines" : args[i]!);
-  }
-  return out;
-}
 
 function serviceDeps(ctx: CliContext, profile = ctx.profile): Dependencies {
   return createDependencies({ ...ctx.serviceDependencies, repoRoot: ctx.appRoot, home: ctx.home, cwd: ctx.cwd, env: ctx.env, profile });
@@ -96,7 +86,7 @@ async function runAllReport(command: string, args: string[], ctx: CliContext, wa
 
 export async function runServiceCommand(command: string, args: string[], ctx: CliContext, all: boolean): Promise<number> {
   if (all) return runAll(command, args, ctx);
-  const normalized = command === "logs" ? normalizeLogFlags(args) : args;
+  const normalized = command === "logs" ? args.map(arg => arg === "-n" ? "--lines" : arg) : args;
   const result = await runService([command, ...normalized], serviceDeps(ctx));
   // A fixed protocol marker is not user data and must stay byte-exact after redaction.
   if (command === "doctor" && args.includes("--quiet-if-clean") && result.exitCode === 0 && !result.hasWarnings && result.output === "[[NO_NOTIFY]]") ctx.jsonOutput!("[[NO_NOTIFY]]");

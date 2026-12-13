@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import { backendCli } from "../src/backend/registry.js";
 import { runCli } from "../src/cli.js";
 import { log } from "../src/logger.js";
-import { createDependencies, runService, safeLogs } from "../src/ops/service.js";
+import { createDependencies } from "../src/commands/service/environment.js";
+import { runService, safeLogs } from "../src/commands/service/execute.js";
 import {
   extractSafeSemver, isValidVersionString, MIN_PASEO_VERSION, parseSemverAtLeast,
   parseVersionsManifest, readWandaVersion, readWandaVersionInfo,

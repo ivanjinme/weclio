@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { resolve } from "node:path";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { loadConfig } from "../src/config.js";
 import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { schedules } from "../src/bridge/cron/definition.js";

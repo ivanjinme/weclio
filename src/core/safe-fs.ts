@@ -120,6 +120,7 @@ interface WriteOptions {
   /** null requires an absent destination. Omission allows replacement. */
   expectedStat?: Pick<Stats, "mtimeMs" | "size" | "ino"> | null;
   privateDirectory?: boolean;
+  mode?: 0o600 | 0o644;
   beforePublish?: (temp: string, stat: Stats) => void;
 }
 
@@ -135,6 +136,7 @@ export function writeFileAtomic(path: string, data: string | Buffer, options: Wr
     if (options.privateDirectory) io.fchmodSync(parent, 0o700);
     fd = io.openSync(temp, exclusive, 0o600);
     if (io.fstatSync(fd).nlink !== 1) throw new FilePolicyError("notAllowed");
+    if (options.mode) io.fchmodSync(fd, options.mode);
     io.writeFileSync(fd, data);
     io.fsyncSync(fd);
     const stat = io.fstatSync(fd);

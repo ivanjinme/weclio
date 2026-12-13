@@ -5,11 +5,11 @@ import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
 import { RestartGuard, restartGuardPath } from "../src/runtime/restart-guard.js";
-import {
-  childEnvironment, createDependencies, isTransient, parseArgs, parseDotEnv, persistentPath,
-  probeTelegramApi, renderLaunchdPlist, renderSystemdUnit, resolvePersistentNode, runService, safeLogs,
-  type CommandResult, type RenderOptions,
-} from "../src/ops/service.js";
+import { childEnvironment, createDependencies, isTransient, parseArgs, parseDotEnv, probeTelegramApi, resolvePersistentNode, type CommandResult } from "../src/commands/service/environment.js";
+import { persistentPath, type RenderOptions } from "../src/commands/service/render.js";
+import { renderLaunchdPlist } from "../src/commands/service/launchd.js";
+import { renderSystemdUnit } from "../src/commands/service/systemd.js";
+import { runService, safeLogs } from "../src/commands/service/execute.js";
 
 const token = "987654321:TEST_ONLY_NEVER_PRINT_THIS_SECRET";
 const ids = "876543219,765432198";
@@ -83,8 +83,8 @@ for (const platform of ["darwin", "linux"]) {
     const open = h.deps.fs.openSync, rename = h.deps.fs.renameSync, sync = h.deps.fs.fsyncSync, write = h.deps.fs.writeFileSync;
     h.deps.fs.openSync = ((path: fs.PathLike, flags: number, mode?: fs.Mode) => {
       const fd = open(path, flags, mode);
-      if (String(path).startsWith(h.target + ".tmp.")) {
-        assert.ok(flags & fs.constants.O_EXCL); assert.ok(flags & fs.constants.O_NOFOLLOW); assert.equal(mode, 0o644);
+      if (String(path).startsWith(h.target + ".tmp-")) {
+        assert.ok(flags & fs.constants.O_EXCL); assert.ok(flags & fs.constants.O_NOFOLLOW); assert.equal(mode, 0o600);
         temp = String(path); tempFd = fd; events.push("open");
       }
       return fd;
@@ -105,7 +105,7 @@ for (const platform of ["darwin", "linux"]) {
     const h = fixture(t, platform); fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "old");
     const sync = h.deps.fs.fsyncSync; let swapped = false, tmp = "";
     h.deps.fs.openSync = ((path: fs.PathLike, flags: number, mode?: fs.Mode) => {
-      if (String(path).startsWith(h.target + ".tmp.")) tmp = String(path);
+      if (String(path).startsWith(h.target + ".tmp-")) tmp = String(path);
       return fs.openSync(path, flags, mode);
     }) as typeof fs.openSync;
     h.deps.fs.fsyncSync = fd => {
@@ -441,7 +441,7 @@ test("CLI accepts one package-manager separator immediately after the command, w
 });
 test("package scripts expose service:doctor without shadowing pnpm's built-in doctor", () => {
   const pkg = JSON.parse(fs.readFileSync(resolve("package.json"), "utf8"));
-  assert.equal(pkg.scripts["service:doctor"], "node --import tsx src/ops/service.ts doctor");
+  assert.equal(pkg.scripts["service:doctor"], "node --import tsx src/cli.ts doctor");
   assert.equal(Object.hasOwn(pkg.scripts, "doctor"), false);
 });
 test("CLI boundaries: unknown commands/options, missing/duplicate values, lines bounds and unsupported platform", async t => {
@@ -863,3 +863,15 @@ for (const platform of ["darwin", "linux"] as const) {
     assert.match(dryRes.output, /Check: Telegram API \(api\.telegram\.org\) connectivity \(deferred in doctor dry-run\)/);
   });
 }
+
+test("doctor diagnoses stale and unsafe instance locks without reclaiming them", async t => {
+  const h = fixture(t), path = resolve(h.home, ".wanda/state/wanda.lock");
+  fs.mkdirSync(dirname(path), { recursive: true });
+  for (const [body, expected] of [[JSON.stringify({ pid: 2147483647, createdAt: new Date().toISOString() }), /Stale wanda\.lock/],
+    ["malformed", /Unsafe or unreadable wanda\.lock/]] as const) {
+    fs.writeFileSync(path, body, { mode: 0o600 });
+    const result = await h.call("doctor", "--dry-run");
+    assert.match(result.output, expected);
+    assert.equal(fs.readFileSync(path, "utf8"), body);
+  }
+});

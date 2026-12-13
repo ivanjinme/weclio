@@ -16,7 +16,7 @@ import type { JsonRpcMessage, PromptContentBlock } from "../src/backend/types.js
 import { continuationPrompt } from "../src/backend/agy/recovery.js";
 import { applyMessageContext, extractMessageContext } from "../src/telegram/context.js";
 import { documentPrompt, t as text, UiError, UiErrorCode } from "../src/i18n.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { setup, temp, until, fixture } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 

@@ -9,7 +9,7 @@ import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { loadConfig } from "../src/config.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { seedSkillManager, checkBuiltinSkillManager, parseSkillFrontmatter, listBotSkills, readBotSkill, buildCrossCwdSkillIndex,
   BUILTIN_SKILL_MANAGER_MD, SKILL_FILENAME, SKILL_MANAGER_NAME, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
   MAX_SKILLS_LIST, MAX_SKILL_INDEX_SKILLS, MAX_SKILL_INDEX_BYTES, MAX_KNOWLEDGE_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";

@@ -13,34 +13,69 @@ import {
   findExecutableCommand, commandSearchDirs, transientCallerDirs, probeTelegramApi, execute, type NodeResolution,
   resolvePersistentNode, statusSummary,
 } from "./environment.js";
-
-function cliInstallHint(bin: string, mac: boolean): string {
-  switch (bin) {
-    case "rg": return mac ? " (install: brew install ripgrep)" : " (install: apt install ripgrep)";
-    case "uv": return mac ? " (install: brew install uv)" : " (install: https://docs.astral.sh/uv/)";
-    case "ffmpeg": return mac ? " (install: brew install ffmpeg)" : " (install: apt install ffmpeg)";
-    case "gh": return mac ? " (install: brew install gh)" : " (install: apt install gh)";
-    case "jq": return mac ? " (install: brew install jq)" : " (install: apt install jq)";
-    default: return "";
-  }
-}
+import { inspectInstanceLock } from "../../runtime/instance-lock.js";
 
 interface DoctorContext {
-  o: Options;
-  deps: Dependencies;
-  mac: boolean;
-  parsed?: NodeJS.ProcessEnv;
-  envFile: string;
-  distEntry: string;
-  target: string;
-  output: string[];
-  statusCommand: [string, string[]];
+  o: Options; deps: Dependencies; mac: boolean; parsed?: NodeJS.ProcessEnv; envFile: string;
+  distEntry: string; target: string; output: string[]; statusCommand: [string, string[]];
   config(): Config;
   isFile(path: string): boolean;
   call(binary: string, argv: string[]): CommandResult;
   plan(binary: string, argv: string[]): void;
   report(level: "OK" | "WARN" | "FAIL", message: string): void;
   inspectGuard(config: Pick<Config, "stateFile">): void;
+}
+
+// Optional local diagnostics never execute a skill or a binary declared in its metadata.
+function inspectResources(ctx: DoctorContext, c: Config | undefined, dirs: string[]) {
+  const { deps, report, mac, parsed } = ctx, io = deps.fs;
+  const native = (["existsSync", "lstatSync", "openSync", "realpathSync", "fstatSync", "readFileSync",
+    "readdirSync", "readSync", "closeSync", "statSync", "accessSync"] as const).every(key => io[key] === fs[key]);
+  const hint = (bin: string) => {
+    if (!["rg", "uv", "ffmpeg", "gh", "jq"].includes(bin)) return "";
+    if (!mac && bin === "uv") return " (install: https://docs.astral.sh/uv/)";
+    return " (install: " + (mac ? "brew" : "apt") + " install " + (bin === "rg" ? "ripgrep" : bin) + ")";
+  };
+  const transient = transientCallerDirs(deps);
+  const standard = (deps.rgStandardPaths ?? KNOWLEDGE_RG_PATHS).find(p => isExecutableFile(p, io));
+  const find = (name: string) => findExecutableCommand(name, dirs, io);
+  const temporary = (name: string) => findExecutableCommand(name, transient, io);
+  if (standard) report("OK", "ripgrep (rg) executable available (fast knowledge search & skills)");
+  else if (find("rg")) {
+    if (c?.knowledgeRoot || parsed?.KNOWLEDGE_ROOT?.trim())
+      report("WARN", "ripgrep (rg) available in service PATH, but not in /opt/homebrew/bin, /usr/local/bin or /usr/bin; knowledge MCP tools will fall back to Node scanner");
+    else report("OK", "ripgrep (rg) executable available in service PATH");
+  } else report("WARN", "ripgrep (rg) " + (temporary("rg") ? "found only in transient PATH; background service will not see it"
+    : "not found; knowledge search falls back to slower Node scanner and rg-based skills may fail") + hint("rg"));
+  if (!c) return;
+  const { defaultCwd, stateFile, knowledgeRoot, knowledgeSkills, wandaHome, sharedContextEnabled } = c;
+  const options = { defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile, knowledgeRoot, knowledgeSkills, wandaHome, sharedContextEnabled };
+  for (const name of knowledgeSkills ?? []) if (!ctx.isFile(resolve(knowledgeRoot ?? defaultCwd, ".agents/skills", name, "SKILL.md")))
+    report("WARN", "KNOWLEDGE_SKILLS specified skill missing on disk: " + name);
+  const check = deps.checkSkillManager ?? (native ? checkBuiltinSkillManager : undefined);
+  if (c.autoSeedSkillManager && io.existsSync(defaultCwd)) {
+    const kind = check?.(options).kind;
+    if (kind === "outdated") report("WARN", "skill-manager/SKILL.md matches an older built-in template; review or remove it to re-seed updated rules on restart");
+    if (kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
+  }
+  if (native && sharedContextEnabled !== false) {
+    const user = loadSharedUserProfile(options), skills = inspectSharedSkillsRoot(options);
+    if (user.kind === "skipped") report("WARN", "shared/USER.md could not be safely loaded (check permissions, symlinks, size <= 64 KiB, sensitive path, and ALLOWED_CWD_ROOTS)");
+    if (user.kind === "ok" && user.truncated) report("WARN", "shared/USER.md exceeds 8 KiB and will be truncated at session start");
+    if (skills.kind === "outside_allowed_roots") report("WARN", "shared/skills exists but is outside ALLOWED_CWD_ROOTS (add ~/.wanda/shared to ALLOWED_CWD_ROOTS or set SHARED_CONTEXT_ENABLED=false)");
+    if (skills.kind === "unsafe") report("WARN", "shared/skills exists but failed safety checks (check symlinks, directory type and sensitive path boundaries)");
+  }
+  if (!io.existsSync(defaultCwd) && !(knowledgeRoot && io.existsSync(knowledgeRoot))) return;
+  const inv = (deps.collectSkillDependencies ?? (native ? collectSkillDependencies : undefined))?.(options);
+  if (!inv) return;
+  if (inv.invalidSkills.length) report("WARN", "Skill frontmatter has invalid CLI dependency name(s) in: " + inv.invalidSkills.join(", ") + " (ignored)");
+  if (inv.truncatedDepsSkills.length) report("WARN", `Skill CLI dependency list exceeded cap (${MAX_SKILL_DEPS}) in: ${inv.truncatedDepsSkills.join(", ")}; remaining dependencies were not checked`);
+  if (inv.truncatedList) report("WARN", "Skill list truncated at discovery cap; some skill CLI dependencies may not have been checked");
+  const missing = inv.bins.filter(({ bin }) => !(bin === "rg" && standard) && !find(bin));
+  if (inv.bins.length && !missing.length) report("OK", `Skill CLI dependencies (${inv.bins.length} checked across ${inv.skillCount} skills)`);
+  for (const { bin, skills } of missing) report("WARN", (temporary(bin) ?
+    "Skill CLI dependency available only in transient PATH (background service will not see it): " : "Missing skill CLI dependency: ") +
+    bin + " (required by: " + skills.join(", ") + ")" + hint(bin));
 }
 
 export async function runDoctor(context: DoctorContext): Promise<void> {
@@ -96,107 +131,18 @@ export async function runDoctor(context: DoctorContext): Promise<void> {
   }
   if (c) {
     inspectGuard(c);
-    for (const name of c.knowledgeSkills ?? []) {
-      let present = false;
-      try { present = deps.fs.statSync(resolve(c.knowledgeRoot ?? c.defaultCwd, ".agents/skills", name, "SKILL.md")).isFile(); } catch { /* Sync lag is advisory only. */ }
-      if (!present) report("WARN", `KNOWLEDGE_SKILLS specified skill missing on disk: ${name}`);
-    }
+    const lock = inspectInstanceLock(c.stateFile, { fs: deps.fs });
+    if (lock === "stale") report("WARN", "Stale wanda.lock; next startup will reclaim it.");
+    if (lock === "unknown") report("WARN", "Unsafe or unreadable wanda.lock; inspect it before restarting.");
     if (!deps.fs.existsSync(c.defaultCwd)) report("WARN", "DEFAULT_CWD will be created when the bot starts");
-    if (deps.fs.existsSync(c.stateFile)) report((deps.fs.statSync(c.stateFile).mode & 0o077) ? "WARN" : "OK", "state.json permissions; recommended chmod 600");
-    else report("OK", "state.json not yet created");
-    for (const name of ["skill-proposals.json", "skill-history.json", "skill-ledger.json"]) {
-      const path = resolve(dirname(c.stateFile), name);
-      if (deps.fs.existsSync(path)) report((deps.fs.statSync(path).mode & 0o077) ? "WARN" : "OK", name + " permissions; recommended chmod 600");
-    }
-    const usingNativeFs = deps.fs.existsSync === fs.existsSync && deps.fs.lstatSync === fs.lstatSync &&
-      deps.fs.openSync === fs.openSync && deps.fs.realpathSync === fs.realpathSync &&
-      deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync &&
-      deps.fs.readdirSync === fs.readdirSync && deps.fs.readSync === fs.readSync &&
-      deps.fs.closeSync === fs.closeSync && deps.fs.statSync === fs.statSync &&
-      deps.fs.accessSync === fs.accessSync;
-    const inspectSkillManager = deps.checkSkillManager ?? (usingNativeFs ? checkBuiltinSkillManager : undefined);
-    if (inspectSkillManager && c.autoSeedSkillManager !== false && deps.fs.existsSync(c.defaultCwd)) {
-      const skillStatus = inspectSkillManager({ defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile });
-      if (skillStatus.kind === "outdated") report("WARN", "skill-manager/SKILL.md matches an older built-in template; review or remove it to re-seed updated rules on restart");
-      else if (skillStatus.kind === "unsafe") report("WARN", "skill-manager/SKILL.md could not be safely inspected");
-    }
-    if (usingNativeFs && c.sharedContextEnabled !== false) {
-      const sharedOpts = {
-        defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile,
-        wandaHome: c.wandaHome, sharedContextEnabled: c.sharedContextEnabled,
-      };
-      const userProfile = loadSharedUserProfile(sharedOpts);
-      if (userProfile.kind === "skipped") {
-        report("WARN", "shared/USER.md could not be safely loaded (check permissions, symlinks, size <= 64 KiB, sensitive path, and ALLOWED_CWD_ROOTS)");
-      } else if (userProfile.kind === "ok" && userProfile.truncated) {
-        report("WARN", "shared/USER.md exceeds 8 KiB and will be truncated at session start");
-      }
-      const sharedSkills = inspectSharedSkillsRoot(sharedOpts);
-      if (sharedSkills.kind === "outside_allowed_roots") {
-        report("WARN", "shared/skills exists but is outside ALLOWED_CWD_ROOTS (add ~/.wanda/shared to ALLOWED_CWD_ROOTS or set SHARED_CONTEXT_ENABLED=false)");
-      } else if (sharedSkills.kind === "unsafe") {
-        report("WARN", "shared/skills exists but failed safety checks (check symlinks, directory type and sensitive path boundaries)");
-      }
+    for (const name of ["state.json", "skill-proposals.json", "skill-history.json", "skill-ledger.json"]) {
+      const path = name === "state.json" ? c.stateFile : resolve(dirname(c.stateFile), name);
+      if (deps.fs.existsSync(path)) report(deps.fs.statSync(path).mode & 0o077 ? "WARN" : "OK", name + " permissions; recommended chmod 600");
+      else if (path === c.stateFile) report("OK", "state.json not yet created");
     }
   }
-  const persistentNodePath = resolvedNode?.persistent ? resolvedNode.path : undefined;
-  const searchDirs = commandSearchDirs(deps, persistentNodePath);
-  const transientDirs = transientCallerDirs(deps);
-  const rgStdPaths = deps.rgStandardPaths ?? KNOWLEDGE_RG_PATHS;
-  const rgStandard = rgStdPaths.find(p => isExecutableFile(p, deps.fs));
-  const rgAny = rgStandard ?? findExecutableCommand("rg", searchDirs, deps.fs);
-  const rgTransientOnly = !rgAny && Boolean(findExecutableCommand("rg", transientDirs, deps.fs));
-  const knowledgeBound = Boolean(c?.knowledgeRoot || parsed?.KNOWLEDGE_ROOT?.trim());
-  if (rgStandard) {
-    report("OK", "ripgrep (rg) executable available (fast knowledge search & skills)");
-  } else if (rgAny) {
-    report(knowledgeBound ? "WARN" : "OK", knowledgeBound
-      ? "ripgrep (rg) available in service PATH, but not in /opt/homebrew/bin, /usr/local/bin or /usr/bin; knowledge MCP tools will fall back to Node scanner"
-      : "ripgrep (rg) executable available in service PATH");
-  } else if (rgTransientOnly) {
-    report("WARN", `ripgrep (rg) found only in transient PATH; background service will not see it${cliInstallHint("rg", mac)}`);
-  } else {
-    report("WARN", `ripgrep (rg) not found; knowledge search falls back to slower Node scanner and rg-based skills may fail${cliInstallHint("rg", mac)}`);
-  }
-  if (c) {
-    const usingNativeFs = deps.fs.existsSync === fs.existsSync && deps.fs.lstatSync === fs.lstatSync &&
-      deps.fs.openSync === fs.openSync && deps.fs.realpathSync === fs.realpathSync &&
-      deps.fs.fstatSync === fs.fstatSync && deps.fs.readFileSync === fs.readFileSync &&
-      deps.fs.readdirSync === fs.readdirSync && deps.fs.readSync === fs.readSync &&
-      deps.fs.closeSync === fs.closeSync && deps.fs.statSync === fs.statSync &&
-      deps.fs.accessSync === fs.accessSync;
-    const inspectSkillDeps = deps.collectSkillDependencies ?? (usingNativeFs ? collectSkillDependencies : undefined);
-    if (inspectSkillDeps && (deps.fs.existsSync(c.defaultCwd) || (c.knowledgeRoot && deps.fs.existsSync(c.knowledgeRoot)))) {
-      const inv = inspectSkillDeps({
-        defaultCwd: c.defaultCwd, allowedRoots: c.allowedCwdRoots, stateFile: c.stateFile,
-        knowledgeRoot: c.knowledgeRoot, knowledgeSkills: c.knowledgeSkills,
-        wandaHome: c.wandaHome, sharedContextEnabled: c.sharedContextEnabled,
-      });
-      if (inv.invalidSkills.length > 0) {
-        report("WARN", `Skill frontmatter has invalid CLI dependency name(s) in: ${inv.invalidSkills.join(", ")} (ignored)`);
-      }
-      if (inv.truncatedDepsSkills.length > 0) {
-        report("WARN", `Skill CLI dependency list exceeded cap (${MAX_SKILL_DEPS}) in: ${inv.truncatedDepsSkills.join(", ")}; remaining dependencies were not checked`);
-      }
-      if (inv.bins.length > 0) {
-        const hasBin = (bin: string) => bin === "rg" ? Boolean(rgAny) : Boolean(findExecutableCommand(bin, searchDirs, deps.fs));
-        const missingBins = inv.bins.filter(entry => !hasBin(entry.bin));
-        if (missingBins.length === 0) {
-          report("OK", `Skill CLI dependencies (${inv.bins.length} checked across ${inv.skillCount} skill${inv.skillCount === 1 ? "" : "s"})`);
-        } else {
-          for (const entry of missingBins) {
-            const transientOnly = Boolean(findExecutableCommand(entry.bin, transientDirs, deps.fs));
-            report("WARN", transientOnly
-              ? `Skill CLI dependency available only in transient PATH (background service will not see it): ${entry.bin} (required by: ${entry.skills.join(", ")})${cliInstallHint(entry.bin, mac)}`
-              : `Missing skill CLI dependency: ${entry.bin} (required by: ${entry.skills.join(", ")})${cliInstallHint(entry.bin, mac)}`);
-          }
-        }
-      }
-      if (inv.truncatedList) {
-        report("WARN", "Skill list truncated at discovery cap; some skill CLI dependencies may not have been checked");
-      }
-    }
-  }
+  const searchDirs = commandSearchDirs(deps, resolvedNode?.persistent ? resolvedNode.path : undefined);
+  inspectResources(context, c, searchDirs);
   const cli = backendCli[engine], { minimum } = cli;
   const binary = cli.binary(c, parsed);
   if (o.dryRun) output.push(cli.doctorDryRun);
@@ -219,40 +165,23 @@ export async function runDoctor(context: DoctorContext): Promise<void> {
       report("FAIL", showDetected ? `${engine} unavailable or version < ${minimum} (found ${detected})` : `${engine} unavailable or version < ${minimum}`);
     }
   }
-  const paseoBin = findExecutableCommand("paseo", searchDirs, deps.fs);
-  if (paseoBin) {
-    if (o.dryRun) output.push(`Check: paseo --version (>= ${MIN_PASEO_VERSION}; optional, deferred in doctor dry-run)`);
-    else {
-      const paseoResult = call(paseoBin, ["--version"]);
-      const paseoVersion = paseoResult.code === 0 ? parseSemverAtLeast(paseoResult.stdout, MIN_PASEO_VERSION) : undefined;
-      const paseoDetected = !paseoVersion && paseoResult.code === 0 ? extractSafeSemver(paseoResult.stdout) : undefined;
-      const showPaseoDetected = paseoDetected && isSemverStrictlyLess(paseoDetected, MIN_PASEO_VERSION);
-      report(
-        paseoVersion ? "OK" : "WARN",
-        paseoVersion
-          ? `paseo executable/version ${paseoVersion} (>= ${MIN_PASEO_VERSION}, optional)`
-          : showPaseoDetected
-            ? `paseo version ${paseoDetected} < ${MIN_PASEO_VERSION} (optional; required for Paseo plugin integration)`
-            : `paseo unavailable or version < ${MIN_PASEO_VERSION} (optional; required for Paseo plugin integration)`,
-      );
-    }
+  const paseo = findExecutableCommand("paseo", searchDirs, deps.fs);
+  if (paseo && o.dryRun) output.push(`Check: paseo --version (>= ${MIN_PASEO_VERSION}; optional, deferred in doctor dry-run)`);
+  else if (paseo) {
+    const result = call(paseo, ["--version"]), raw = result.code ? "" : result.stdout;
+    const min = MIN_PASEO_VERSION, version = parseSemverAtLeast(raw, min), found = extractSafeSemver(raw);
+    const issue = found && isSemverStrictlyLess(found, min) ? "version " + found + " < " : "unavailable or version < ";
+    report(version ? "OK" : "WARN", version ? `paseo executable/version ${version} (>= ${min}, optional)`
+      : `paseo ${issue}${min} (optional; required for Paseo plugin integration)`);
   }
-  if (o.dryRun) {
-    output.push("Check: Telegram API (api.telegram.org) connectivity (deferred in doctor dry-run)");
-  } else {
-    const checkTelegram = deps.checkTelegramReachable ?? (deps.run === execute ? () => probeTelegramApi() : undefined);
-    if (checkTelegram) {
-      let outcome: TelegramProbeOutcome = "unreachable";
-      try { outcome = await checkTelegram(); } catch { outcome = "unreachable"; }
-      report(
-        outcome === "reachable" ? "OK" : "WARN",
-        outcome === "reachable"
-          ? "Telegram API (api.telegram.org) reachable"
-          : outcome === "http_error"
-            ? "Telegram API (api.telegram.org) returned an unexpected HTTP status; check your network environment"
-            : "Telegram API (api.telegram.org) unreachable; check your network environment",
-      );
-    }
+  const check = deps.checkTelegramReachable ?? (deps.run === execute ? () => probeTelegramApi() : undefined);
+  if (o.dryRun) output.push("Check: Telegram API (api.telegram.org) connectivity (deferred in doctor dry-run)");
+  else if (check) {
+    let outcome: TelegramProbeOutcome;
+    try { outcome = await check(); } catch { outcome = "unreachable"; }
+    const message = { reachable: "reachable", http_error: "returned an unexpected HTTP status; check your network environment",
+      unreachable: "unreachable; check your network environment" };
+    report(outcome === "reachable" ? "OK" : "WARN", "Telegram API (api.telegram.org) " + message[outcome]);
   }
   report(isFile(target) ? "OK" : "WARN", "User service configuration " + (isFile(target) ? "exists" : "not installed"));
   if (o.dryRun) plan(...statusCommand);

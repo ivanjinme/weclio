@@ -13,7 +13,8 @@ import { reviewChildEnvironment } from "../src/backend/review.js";
 import { queryUsage } from "../src/backend/agy/usage.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
 import { redact, redactSecrets, registerSecret } from "../src/logger.js";
-import { childEnvironment, createDependencies, runService } from "../src/ops/service.js";
+import { childEnvironment, createDependencies } from "../src/commands/service/environment.js";
+import { runService } from "../src/commands/service/execute.js";
 
 const fakeKey = "TEST_ONLY_fallback.[literal]+secret";
 function fixture(t: TestContext, key = fakeKey) {

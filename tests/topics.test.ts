@@ -11,7 +11,7 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { sendOutboundFile } from "../src/telegram/outbound.js";
-import { safeLogs } from "../src/ops/service.js";
+import { safeLogs } from "../src/commands/service/execute.js";
 import { commands, help, t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, sleep, until, fixture } from "./helpers.js";

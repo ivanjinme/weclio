@@ -16,7 +16,8 @@ import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_BYT
 import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
 import wandaPiExtension, { APPROVAL_PREFIX } from "../src/backend/pi/extension.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
-import { createDependencies, runService } from "../src/ops/service.js";
+import { createDependencies } from "../src/commands/service/environment.js";
+import { runService } from "../src/commands/service/execute.js";
 import { t as text } from "../src/i18n.js";
 import { setup, temp, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
