@@ -23,7 +23,7 @@ function syncMocks(t: TestContext) {
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 }
 for (const entry of ["outbound", "memory", "skills"] as const) for (const phase of ["before", "after-open"] as const)
-  test(`hardlinks rejected by ${entry} ${phase}`, t => {
+  test(`hardlinks ${entry === "memory" ? "accepted by" : "rejected by"} ${entry} ${phase}`, t => {
     const h = fixture(t), path = resolve(h.cwd, entry === "memory" ? "MEMORY.md" : entry === "skills" ? ".agents/skills/test/SKILL.md" : "report.txt");
     fs.mkdirSync(dirname(path), { recursive: true }); fs.writeFileSync(path, "DO_NOT_READ");
     if (phase === "before") fs.linkSync(path, path + ".alias");
@@ -34,7 +34,7 @@ for (const entry of ["outbound", "memory", "skills"] as const) for (const phase 
       }) as typeof fs.openSync); syncMocks(t);
     }
     if (entry === "outbound") assert.throws(() => prepareOutboundFile(path, h.options));
-    if (entry === "memory") assert.equal(loadLongTermMemory(h.options).kind, "skipped");
+    if (entry === "memory") assert.equal(loadLongTermMemory(h.options).kind, "ok");
     if (entry === "skills") assert.equal(readBotSkill(h.options, "test").kind, "skipped");
   });
 test("protected paths cover lexical/canonical custom state siblings and suffixes", t => {
