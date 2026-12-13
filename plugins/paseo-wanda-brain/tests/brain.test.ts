@@ -321,8 +321,16 @@ test("agent.turn.after skips without frozen binding, freezes policy until reopen
   );
   assert.equal(appended.length, 0);
 
-  // 2. Open agent to establish frozen binding, then fire TWO concurrent identical turn-1 notifications.
+  // The fake CLI resolves on the next microtask: close wins before publication.
+  const late = openHook({ request: makeOpenRequest(agent.provider, agent.id, root) }, { signal: new AbortController().signal });
+  await hooks.get("agent.close.after")!({ agent });
+  assert.equal(await late, undefined);
+  await turnAfter({ agent, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: fakePaseo, signal: new AbortController().signal });
+  assert.equal(appended.length, 0);
+
+  // 2. Viewing history does not displace the interactive binding. Duplicate notifications share it.
   await openHook({ request: makeOpenRequest("wanda-karen", "agent-99", root) }, { signal: new AbortController().signal });
+  await openHook({ request: { ...makeOpenRequest(agent.provider, agent.id, root), purpose: "history" } }, { signal: new AbortController().signal });
   await Promise.all([
     turnAfter({ agent, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: fakePaseo, signal: new AbortController().signal }),
     turnAfter({ agent, turnId: "turn-1", outcome: { kind: "completed" } }, { paseo: fakePaseo, signal: new AbortController().signal }),

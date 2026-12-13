@@ -33,19 +33,27 @@ export function createContribution(options: ContributionOptions = {}) {
   const cli = options.cli ?? defaultWandaCliRunner;
   return function contribute(server: PluginServerContext) {
     const sessions = new Map<string, Snapshot>(), archived = new Set<string>(), pending = new Set<string>();
-    const forget = async ({ agent }: { agent: { id: string } }) => { sessions.delete(agent.id); };
+    const opening = new Map<string, ResolvedProviderBinding>();
+    const forget = async ({ agent }: { agent: { id: string } }) => { opening.delete(agent.id); sessions.delete(agent.id); };
     const open = server.addHook("agent.open.before", async ({ request }, { signal }) => {
-      sessions.delete(request.agentId);
       if (request.purpose === "history" || request.background) return;
+      const id = request.agentId;
+      opening.delete(id); sessions.delete(id);
       const lookup = loadProviderBinding(request.provider, options);
       if (lookup.kind === "unbound") return;
       if (lookup.kind === "config_error") { console.error("[paseo-wanda-brain] " + lookup.reason); return; }
       if (lookup.kind === "invalid_binding") throw new Error("Invalid Wanda provider binding: " + lookup.reason);
-      const { binding } = lookup, brain = await cli.fetchBrainContext(binding, request.cwd, signal);
-      if (signal.aborted) return;
+      const { binding } = lookup;
+      // A later open, close or dispose supersedes this request during the CLI call.
+      opening.set(id, binding);
+      let brain;
+      try {
+        brain = await cli.fetchBrainContext(binding, request.cwd, signal);
+        if (signal.aborted || opening.get(id) !== binding) return;
+      } finally { if (opening.get(id) === binding) opening.delete(id); }
       // Changes to the provider map take effect on next open, never mid-turn.
       if (brain.historyArchiveEnabled && binding.archiveHistory !== false) {
-        sessions.set(request.agentId, { binding, defaultCwd: brain.defaultCwd, source: binding.proxySource ?? brain.proxySource });
+        sessions.set(id, { binding, defaultCwd: brain.defaultCwd, source: binding.proxySource ?? brain.proxySource });
         if (sessions.size > 512) sessions.delete(sessions.keys().next().value!);
       }
       const m = brain.mcpEnabled && binding.mcpEnabled !== false && brain.mcpServer;
@@ -83,7 +91,7 @@ export function createContribution(options: ContributionOptions = {}) {
     });
     const close = server.addHook("agent.close.after", forget);
     const archive = server.addHook("agent.archive.after", forget);
-    return () => { sessions.clear(); archived.clear(); pending.clear(); open(); turn(); close(); archive(); };
+    return () => { opening.clear(); sessions.clear(); archived.clear(); pending.clear(); open(); turn(); close(); archive(); };
   };
 }
 export default createContribution();
