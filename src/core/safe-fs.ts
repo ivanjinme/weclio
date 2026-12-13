@@ -206,8 +206,17 @@ const lockRead = (path: string, io: FileIO) => readBoundedFile(path, 4096, { io,
 function checkLock(path: string, options: LockOptions) {
   const io = options.fs ?? fs;
   checkParent(path, io);
-  if (!optionalStat(path, io)) return "missing";
-  const snapshot = lockRead(path, io);
+  const before = optionalStat(path, io);
+  if (!before) return "missing";
+  let snapshot;
+  try { snapshot = lockRead(path, io); }
+  catch (error) {
+    // Release can race the descriptor checks too (ENOENT or nlink=0).
+    const current = optionalStat(path, io);
+    if (!current) return "missing";
+    if (!sameNode(current, before)) return "occupied";
+    throw error;
+  }
   const { pid, startTime, createdAt, acquiredAt, version, token } = JSON.parse(snapshot.data.toString());
   // Accept v1 instance locks from previous releases as well as plain cooperative locks.
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff ||

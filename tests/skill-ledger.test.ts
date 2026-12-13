@@ -466,9 +466,9 @@ for (const failure of ["hook-throws", "ledger-replaced", "lock-replaced"] as con
     assert.equal(existsSync(f.lock), true, "skills.lock must be retained across process restarts");
     if (failure !== "hook-throws") assert.equal(ledgerErrors, 1);
 
-    // Same service is latched read-only; another process sees busy.
+    // Corrupt replacement metadata is unsafe; the original live lock is busy.
     err(svc.rollback(e.entryId, e.digest), "state_invalid");
-    err(f.child("rollback", [e.entryId, e.digest]), "busy");
+    err(f.child("rollback", [e.entryId, e.digest]), failure === "lock-replaced" ? "state_invalid" : "busy");
     if (failure !== "ledger-replaced") {
       const hist = ok(f.service().history("demo"));
       assert.equal(hist.readOnly, true);

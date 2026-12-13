@@ -42,6 +42,20 @@ test("a lock released after EEXIST is retried once without claiming recovery", t
   lock.verify(); lock.release();
 });
 
+test("release during metadata open also gets exactly one exclusive retry", t => {
+  const path = resolve(temp(t), "read-race.lock"), owner = acquireLock(path), open = fs.openSync;
+  let attempts = 0, released = false;
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
+    if (args[0] === path) {
+      if (Number(args[1]) & fs.constants.O_EXCL) attempts++;
+      else if (!released) { released = true; owner.release(); }
+    }
+    return open(...args);
+  });
+  const lock = acquireLock(path);
+  assert.equal(attempts, 2); assert.equal(lock.recovered, false); lock.release();
+});
+
 test("plain cooperative lock metadata recovers a dead PID but never steals a live lock", t => {
   const path = resolve(temp(t), "test.lock");
   fs.writeFileSync(path, JSON.stringify({ pid: 2147483647, createdAt: new Date().toISOString() }));

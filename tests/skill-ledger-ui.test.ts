@@ -132,12 +132,14 @@ test("skill ledger show bindings capped at 256 and deletion during send never bi
 for (const mode of ["locked", "invalid"] as const) test("skill ledger read-only degradation never enables rollback: " + mode, async t => {
   const f = fixture(t); const entry = f.apply(); const h = mockTelegram(t, { skillProposals: f.service }, "normal", { locale: "en" });
   await h.message("/skills history"); const data = buttons(h)[0]!.callback_data, id = h.lastId();
-  const path = mode === "locked" ? resolve(dirname(f.stateFile), "skills.lock") : f.ledger; writeFileSync(path, "invalid");
+  const path = mode === "locked" ? resolve(dirname(f.stateFile), "skills.lock") : f.ledger;
+  const original = mode === "locked" ? JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }) : "invalid";
+  writeFileSync(path, original);
   await h.callback(data, id);
   if (mode === "locked") { assert.equal(buttons(h).length, 0); assert.ok(last(h).includes(text("en", "skillLedgerReadOnly"))); }
   else assert.equal(ack(h), text("en", "skillLedgerReadOnly"));
   await h.message("/skills history"); assert.ok(last(h).includes(text("en", "skillLedgerReadOnly")));
   await h.message(`/skills rollback ${entry.entryId} ${entry.digest}`);
   assert.equal(last(h), text("en", mode === "locked" ? "skillProposalBusy" : "skillLedgerReadOnly"));
-  assert.equal(readFileSync(path, "utf8"), "invalid"); assert.equal(existsSync(f.path()), true);
+  assert.equal(readFileSync(path, "utf8"), original); assert.equal(existsSync(f.path()), true);
 });

@@ -146,7 +146,11 @@ test("multi-process writers with one base version have one winner; reviewed retr
   const module = pathToFileURL(resolve("src/bridge/memory/store.ts")).href;
   const script = (i: number, retry: boolean) => `import {memoryWrite,memoryRead} from ${JSON.stringify(module)};
     const o=${JSON.stringify(h.options)};let v=${JSON.stringify(h.read().version)},r;
-    for(let n=0;n<20;n++){r=memoryWrite(o,{expectedVersion:v,op:'add',text:'writer-${i}\\n'});if(r.kind==='ok'||!${retry})break;v=memoryRead(o).version;}
+    for(let n=0;n<20;n++){r=memoryWrite(o,{expectedVersion:v,op:'add',text:'writer-${i}\\n'});if(r.kind==='ok')break;
+      // An O_EXCL winner can still be writing metadata. Unsafe locks now fail immediately.
+      // Retry that admission with the SAME snapshot; only a reviewed conflict may advance v.
+      if(r.error==='unavailable'){await new Promise(done=>setTimeout(done,10));continue;}
+      if(!${retry}||r.error!=='conflict')break;v=memoryRead(o).version;}
     console.log(JSON.stringify(r));`;
   const first = await Promise.all(Array.from({ length: 4 }, (_, i) => child(script(i, false))));
   assert.equal(first.filter(r => r.kind === "ok").length, 1); assert.equal(first.filter(r => r.error === "conflict").length, 3);
