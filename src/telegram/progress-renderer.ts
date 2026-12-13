@@ -312,7 +312,15 @@ export class ProgressRenderer {
       }
       if (this.terminated || this.ended) return;
       await this.render(this.formatFlushText(this.turn));
-    }).catch(error => this.handleError(error)).finally(() => { this.flushing = false; this.scheduleNext(); });
+    }).catch(error => {
+      this.handleError(error);
+      // Waiting and cancelling have no heartbeat to repair a missed transition.
+      if (!this.ended) this.deferPreview(1000);
+    }).finally(() => { this.flushing = false; this.scheduleNext(); });
+  }
+  private deferPreview(delayMs: number): void {
+    this.rateLimitUntil = Math.max(this.rateLimitUntil, this.now() + delayMs);
+    this.dirtyTransition = true;
   }
   // Only final chunks are formatted and retried; previews must never sleep on a 429.
   private async render(text: string | FormattedChunk): Promise<void> {
@@ -351,8 +359,7 @@ export class ProgressRenderer {
         if (e.error_code !== 429) throw error;
         const seconds = e.parameters?.retry_after;
         const delay = typeof seconds === "number" && Number.isFinite(seconds) ? Math.max(0.5, Math.min(60, seconds)) : 1;
-        this.rateLimitUntil = Math.max(this.rateLimitUntil, this.now() + delay * 1000);
-        this.dirtyTransition = true;
+        this.deferPreview(delay * 1000);
         return;
       }
     }

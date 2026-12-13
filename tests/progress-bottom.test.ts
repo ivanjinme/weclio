@@ -920,6 +920,26 @@ test("one dynamic deadline: silence, structural transitions, text, paused intera
   assert.equal(renderer["typingTimer"], undefined);
 });
 
+for (const state of ["approval", "cancel"] as const)
+  test("a 500 while paused retries the missed transition once without a heartbeat: " + state, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+    const { turn } = makeTurn(), edits: string[] = [];
+    const renderer = new ProgressRenderer({
+      send: async () => 1, edit: async (_, body) => {
+        edits.push(body);
+        if (edits.length === 1) throw { error_code: 500 };
+      },
+    }, turn);
+    t.after(() => renderer.dispose()); await renderer["work"];
+    if (state === "approval") { turn.pendingApprovals.add("p"); renderer.syncInteractionState(); }
+    else { turn.canceling = true; renderer.update(turn); }
+    t.mock.timers.tick(900); await renderer["work"];
+    assert.match(edits[0]!, state === "approval" ? /approval/i : /cancel/i);
+    t.mock.timers.tick(999); await renderer["work"]; assert.equal(edits.length, 1);
+    t.mock.timers.tick(1); await renderer["work"]; assert.equal(edits.length, 2);
+    assert.equal(edits[1], edits[0]); assert.equal(renderer["timer"], undefined);
+  });
+
 test("thought signal advances thinking, but completed text and live tools take precedence", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const { turn } = makeTurn(), edits: string[] = [];

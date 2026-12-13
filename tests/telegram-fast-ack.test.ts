@@ -134,6 +134,42 @@ for (const mode of ["attachment", "registration", "edit-missing", "ack-failed", 
     if (edits.length) assert.equal(edits[0]!.payload.message_id, 100);
   });
 
+for (const mode of ["retry", "exhausted", "network", "deleted"] as const)
+  test("failed submission preserves the error notice unless the topic is gone: " + mode, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let attempts = 0;
+    const h = mockTelegram(t, {}, "normal", { api: method => {
+      if (method !== "editMessageText") return;
+      attempts++;
+      if (mode === "deleted") throw missing;
+      if (mode === "network") throw new Error("connection reset");
+      if (mode === "exhausted" || attempts === 1) throw { error_code: 429, parameters: { retry_after: 1 } };
+    } });
+    t.mock.method(h.manager, "submitBatch", async () => { throw new UiError(UiErrorCode.UploadFailed); });
+    const inbound = h.message("cold");
+    await tick();
+    for (let i = 0; i < 4; i++) { t.mock.timers.tick(1000); await tick(); }
+    await inbound;
+    const error = text("zh", "uploadFailed");
+    assert.equal(attempts, mode === "exhausted" ? 5 : mode === "retry" ? 2 : 1);
+    assert.ok(calls(h, "editMessageText").every(c => c.payload.message_id === 100 && c.payload.text === error));
+    assert.deepEqual(sends(h), mode === "exhausted" || mode === "network" ? [processing, error] : [processing]);
+  });
+
+test("unclaimed ack cleanup retries a rate-limited delete with the original message ID", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const h = mockTelegram(t, {}, "normal", { api: method => {
+    if (method === "deleteMessage" && ++attempts === 1) throw { error_code: 429, parameters: { retry_after: 1 } };
+  } });
+  t.mock.method(h.manager, "submitBatch", async () => { await tick(); });
+  await h.message("unclaimed"); await tick();
+  t.mock.timers.tick(999); await tick(); assert.equal(attempts, 1);
+  t.mock.timers.tick(1); await tick();
+  assert.deepEqual(calls(h, "deleteMessage").map(c => c.payload.message_id), [100, 100]);
+  assert.deepEqual(sends(h), [processing]); assert.equal(h.ui.outputQueueStats().pending, 0);
+});
+
 test("topic deletion during download aborts an unclaimed HTTP send and drops late bytes", async t => {
   const download = Promise.withResolvers<Response>();
   let signal: AbortSignal | undefined, downloading = false;

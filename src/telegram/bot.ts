@@ -84,8 +84,10 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
         signal as unknown as Parameters<typeof bot.api.deleteMessage>[2]), signal);
       return true;
     } catch (error) {
-      if (signal.aborted || error instanceof DeletedTopicError || isThreadNotFoundError(error)) throw error;
-      if (telegramError(error).error_code !== 400) log("telegram_error");
+      const code = telegramError(error).error_code;
+      // Only unclaimed ack cleanup retries 429s. Renderer deletes stay best-effort.
+      if (signal.aborted || error instanceof DeletedTopicError || isThreadNotFoundError(error) || code === 429) throw error;
+      if (code !== 400) log("telegram_error");
       return false;
     }
   });
@@ -326,12 +328,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     if (shutdownSignal.aborted || isTopicDeleted(chatKey) || (result.status === "failed" && !errorText)) return;
     await ordered(chatKey, async () => {
       if (result.status === "ok") {
-        if (!errorText) return deleteMessage(chatKey, result.messageId);
-        try { return await editText(chatKey, result.messageId, errorText); }
-        catch (error) {
-          const e = telegramError(error);
-          if (terminal(error) || e.error_code !== 400 || !/message to edit not found|message can't be edited/i.test(e.description ?? "")) throw error;
-        }
+        if (!errorText) return telegramRetry(() => deleteMessage(chatKey, result.messageId));
+        try { return await telegramRetry(() => editText(chatKey, result.messageId, errorText)); }
+        catch (error) { if (terminal(error)) throw error; }
       }
       if (errorText) await send(chatKey, errorText);
     }).catch(deliveryError);
