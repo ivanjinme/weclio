@@ -11,8 +11,8 @@ import { backendCli, checkTaskBackendVersion } from "./backend/registry.js";
 import { DEFAULT_BACKEND } from "./backend/types.js";
 import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
-import { ReviewService } from "./bridge/review/review.js";
-import { ReviewAutoScheduler } from "./bridge/review/scheduler.js";
+import { reviewPrompt } from "./backend/review.js";
+import { autoReview } from "./bridge/review/review.js";
 import { SessionManager } from "./bridge/session/manager.js";
 import { createTelegramBot } from "./telegram/bot.js";
 import { RestartGuard, RESTART_WINDOW_MS } from "./runtime/restart-guard.js";
@@ -155,42 +155,11 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
     target => createSessionClient(target.backend, config, routing, launch.env,
       target.backend === "agy" && target.provider === "gemini_api" ? "gemini_api" : "subscription"),
     backend => checkTaskBackendVersion(backend, backendCli[backend].binary(config)));
-  const review = new ReviewService({
-    ...manager.memoryOptions(),
-    agyBinary: config.agyBinary,
-    claudeBinary: config.claudeBinary, claudeModel: config.claudeModel, claudeEffort: config.claudeEffort,
-    codexBinary: config.codexBinary, codexModel: config.codexModel, codexEffort: config.codexEffort,
-    agentBackend: config.agentBackend, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
-    historyArchiveEnabled: config.historyArchiveEnabled,
-  }, { env: launch.env });
   const telegram = createTelegramBot(config, manager, () => ({ version, pid: manager.client.pid,
-    connected: manager.client.connected ?? false }), { review });
+    connected: manager.client.connected ?? false }), { runReviewPrompt: reviewPrompt(config, launch.env) });
   const scheduler = new CronScheduler(config, manager, telegram.deliverScheduledResult);
   telegram.setCronScheduler(scheduler);
-  const reviewAuto = new ReviewAutoScheduler(
-    {
-      enabled: config.reviewAutoEnabled,
-      intervalMinutes: config.reviewAutoIntervalMinutes,
-      maxRunsPerDay: config.reviewAutoMaxRunsPerDay,
-      historyArchiveEnabled: config.historyArchiveEnabled,
-    },
-    {
-      review,
-      isBusy: () => telegram.isReviewBusy(),
-      deliver: (payload, signal) => telegram.deliverAutoReview(payload, signal),
-      onEvent: (event, fields) => {
-        const events = {
-          started: "review_auto_started",
-          completed: "review_run_completed",
-          failed: "review_run_failed",
-          skipped_limit: "review_auto_skipped_limit",
-          skipped_busy: "review_auto_skipped_busy",
-          state_invalid: "review_state_invalid",
-        } as const;
-        log(events[event], fields);
-      },
-    },
-  );
+  const reviewAuto = autoReview(config, telegram.review, telegram.deliverAutoReview, telegram.isReviewBusy);
   await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks);
 }
 

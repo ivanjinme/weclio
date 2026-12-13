@@ -44,10 +44,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const bot = new Bot(config.token);
   let scheduler = services.cron;
   const review = services.review ?? new ReviewService({ ...manager.memoryOptions(), agentBackend: manager.backendKind(),
-    claudeBinary: config.claudeBinary, claudeModel: config.claudeModel, claudeEffort: config.claudeEffort,
-    codexBinary: config.codexBinary, codexModel: config.codexModel, codexEffort: config.codexEffort,
-    agyBinary: config.agyBinary, piBinary: config.piBinary, piModel: config.piModel, piThinking: config.piThinking,
-    historyArchiveEnabled: config.historyArchiveEnabled });
+    historyArchiveEnabled: config.historyArchiveEnabled }, services.runReviewPrompt);
   const skillProposals = services.skillProposals ?? new SkillProposalService(manager.memoryOptions(), { onLedgerError: () => log("skill_ledger_state_invalid") });
   const inboundFlights = new Set<{ chatKey: string; invalidated: boolean }>();
   const renderers = new Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight }>();
@@ -473,7 +470,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     bot,
     setCronScheduler: (value: CronScheduler) => { scheduler = value; },
     deliverScheduledResult: cronUi.deliverScheduledResult,
-    isReviewBusy: reviewUi.isBusy,
+    review, isReviewBusy: reviewUi.isBusy,
     deliverAutoReview: reviewUi.deliverAutoReview,
     registerCommands: async () => {
       const preference = config.locale ?? "auto";

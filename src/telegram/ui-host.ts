@@ -1,7 +1,7 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
 import type { loadLongTermMemory } from "../bridge/memory/memory.js";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
-import type { ReviewService } from "../bridge/review/review.js";
+import type { ReviewService, RunPrompt } from "../bridge/review/review.js";
 import type { SkillProposalService } from "../bridge/skills/proposals.js";
 import type { knowledgeCapture } from "../bridge/knowledge/capture.js";
 import type { auditBotSkills } from "../bridge/skills/audit.js";
@@ -21,6 +21,7 @@ export interface BotServices {
   knowledgeCapture?: typeof knowledgeCapture;
   cron?: CronScheduler;
   review?: ReviewService;
+  runReviewPrompt?: RunPrompt;
   skillProposals?: Pick<SkillProposalService, "list" | "show" | "approve" | "reject"> & Partial<Pick<SkillProposalService, "history" | "showHistory" | "rollback">>;
   auditBotSkills?: typeof auditBotSkills;
   readSkillUsage?: typeof readSkillUsage;
