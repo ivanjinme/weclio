@@ -4,9 +4,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { redactHistory } from "../src/bridge/memory/history.js";
 import { canonicalReview } from "../src/core/canonical-hash.js";
-import { scanSkillScriptWarnings } from "../src/bridge/skills/supporting-files.js";
-import { scanSkillRegressionWarnings, SkillProposalService, skillProposalDigest } from "../src/bridge/skills/proposals.js";
-import { formatSkillProposalDetails, formatSkillProposalSummary } from "../src/bridge/skills/proposal-format.js";
+import { scanSkillScriptWarnings } from "../src/bridge/skills/skills.js";
+import { scanSkillRegressionWarnings, SkillProposalService } from "../src/bridge/skills/store.js";
+import { details } from "../src/bridge/skills/format.js";
 import { fixture, body, ok as skillOk, sha, epoch } from "./skill-lifecycle-helpers.js";
 
 for (const [marked, value] of [
@@ -46,13 +46,12 @@ test("skill regression compares bodies with strict thresholds and Unicode counts
 test("skill regression warnings survive reload, show bilingually, and remain non-blocking", t => {
   const f = fixture(t); f.put("SKILL.md", body("demo", "操作说明".repeat(40)));
   const p = skillOk(f.service.propose({ name: "demo", action: "update", rationale: "Reviewed simplification", content: body() })).proposal!;
-  assert.deepEqual(p.regressionWarnings, ["content_shrink", "non_ascii_shrink"]);
   const service = new SkillProposalService(f.options, { now: () => epoch });
-  assert.equal(skillOk(service.show(p.proposalId)).proposal!.digest, p.digest);
-  for (const locale of ["zh", "en"] as const) for (const text of [formatSkillProposalSummary(p, 0, locale), formatSkillProposalDetails(p, locale)]) {
-    assert.match(text, /25%/); assert.match(text, /非阻断|non-blocking/); assert.match(text, /ASCII/);
+  assert.deepEqual(skillOk(service.show(p.proposalId)).proposal, p);
+  for (const locale of ["zh", "en"] as const) {
+    assert.match(details(p, locale), /content_shrink, non_ascii_shrink/);
   }
-  skillOk(service.approve(p.proposalId, p.digest));
+  skillOk(service.approve(p.proposalId));
 });
 test("script warnings flag sensitive paths and common core writes, not ordinary reads", () => {
   for (const path of [".env", "~/.ssh/config", "~/.aws/credentials", "~/.gnupg", "id_rsa", "id_ed25519", "/etc/shadow", "~/.wanda/.env"]) {
@@ -62,23 +61,4 @@ test("script warnings flag sensitive paths and common core writes, not ordinary 
     assert.ok(scanSkillScriptWarnings(script).includes("core_config_write"), script);
   }
   assert.deepEqual(scanSkillScriptWarnings("cat README.md\ncat BOT.md\necho ordinary"), []);
-});
-test("legacy skill proposals keep pre-extension IDs/digests and approve with old script warnings", t => {
-  const f = fixture(t);
-  const p = skillOk(f.service.propose({ name: "demo", action: "create", rationale: "Legacy", content: body(), files: [
-    { path: "scripts/check.sh", action: "create", content: "cat ~/.ssh/config\necho note > BOT.md\n" },
-  ] })).proposal!;
-  const path = resolve(f.state, "skill-proposals.json"), store = JSON.parse(readFileSync(path, "utf8"));
-  const legacy = store.proposals[0]; legacy.files[0].warnings = ["network_access"];
-  const { name, action, baseSkillHash, content, rationale, files } = legacy;
-  legacy.proposalId = sha(canonicalReview({ name, action, baseSkillHash, content, rationale, files }));
-  const { status: _status, digest: _digest, ...material } = legacy;
-  legacy.digest = sha(canonicalReview(material));
-  assert.equal(skillProposalDigest(legacy), legacy.digest);
-  writeFileSync(path, JSON.stringify(store));
-  const service = new SkillProposalService(f.options, { now: () => epoch });
-  const loaded = skillOk(service.show(legacy.proposalId)).proposal!;
-  assert.equal(loaded.digest, legacy.digest); assert.notEqual(p.digest, loaded.digest);
-  assert.match(formatSkillProposalDetails(loaded, "en"), /Sensitive credential path/);
-  skillOk(service.approve(loaded.proposalId, loaded.digest));
 });

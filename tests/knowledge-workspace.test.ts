@@ -10,7 +10,7 @@ import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
   MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
 import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skills/usage.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
-import { SkillProposalService, skillProposalDigest } from "../src/bridge/skills/proposals.js";
+import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron/scheduler.js";
 import type { IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
@@ -295,7 +295,7 @@ test("read-only audit and CLI resolve references under each root, detect cross-r
   assert.equal(tree(h.root), before);
 });
 
-test("seed, propose, approve and rollback never target knowledge skills; digests stay compatible", t => {
+test("seed, propose, approve and rollback never target knowledge skills; short IDs remain scoped", t => {
   const h = fixture(t); skill(h.knowledgeRoot, "research", "ORIGINAL_KNOWLEDGE");
   const before = tree(h.knowledgeRoot);
   assert.equal(seedSkillManager(h.options).kind, "seeded");
@@ -308,16 +308,16 @@ test("seed, propose, approve and rollback never target knowledge skills; digests
   const proposal = service.propose({ name: "research", action: "create", rationale: "private workflow", content: content("research", "BOT_PRIVATE_COPY") });
   assert.equal(proposal.kind, "ok"); if (proposal.kind !== "ok" || !proposal.proposal) return assert.fail("missing proposal");
   const p = proposal.proposal;
-  assert.equal(p.digest, skillProposalDigest(p)); assert.equal(p.baseSkillHash, "missing");
+  assert.match(p.proposalId, /^[a-f0-9]{8}$/); assert.equal(p.before.files["SKILL.md"], null);
   assert.equal(tree(h.knowledgeRoot), before);
-  assert.equal(service.approve(p.proposalId, p.digest).kind, "ok");
+  assert.equal(service.approve(p.proposalId).kind, "ok");
   const botPath = resolve(h.defaultCwd, ".agents/skills/research/SKILL.md"); assert.match(readFileSync(botPath, "utf8"), /BOT_PRIVATE_COPY/);
   const history = service.history(); assert.equal(history.kind, "ok");
   if (history.kind !== "ok" || !history.entries?.[0]) return assert.fail("missing ledger entry");
-  const entry = history.entries[0]; assert.equal(service.rollback(entry.entryId, entry.digest).kind, "ok");
+  const entry = history.entries[0]; assert.equal(service.rollback(entry.entryId).kind, "ok");
   assert.equal(existsSync(botPath), false); assert.equal(tree(h.knowledgeRoot), before);
-  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-proposals.json"), "utf8")).version, 1);
-  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-ledger.json"), "utf8")).version, 1);
+  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-proposals.json"), "utf8")).version, 2);
+  assert.equal(JSON.parse(readFileSync(resolve(h.root, "state/skill-history.json"), "utf8")).version, 1);
 });
 
 test("doctor checks configured knowledge existence/type/isolation, stays silent when absent, and never mkdirs", async t => {

@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import { runCli } from "../src/cli.js";
 import { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult } from "../src/bridge/skills/cli.js";
-import { SkillProposalService } from "../src/bridge/skills/proposals.js";
+import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { loadConfig } from "../src/config.js";
@@ -337,9 +337,9 @@ test("skills CLI parses all actions and rejects duplicate, misplaced or unknown 
   assert.deepEqual(parseSkillsArgs(["propose", JSON.stringify(input), "--json", "--env-file", "brain.env"]),
     { action: "propose", input, stdin: false, json: true, envFile: "brain.env" });
   assert.deepEqual(parseSkillsArgs(["propose", "--stdin"]), { action: "propose", stdin: true, json: false, envFile: undefined });
-  assert.deepEqual(parseSkillsArgs(["proposals", "--all", "--json"]), { action: "proposals", all: true, json: true, envFile: undefined });
-  for (const action of ["show", "reject"]) assert.equal(parseSkillsArgs([action, "a".repeat(64)]).action, action);
-  assert.equal(parseSkillsArgs(["approve", "a".repeat(64), "b".repeat(64)]).action, "approve");
+  assert.deepEqual(parseSkillsArgs(["proposals", "--json"]), { action: "proposals", json: true, envFile: undefined });
+  for (const action of ["show", "reject"]) assert.equal(parseSkillsArgs([action, "a".repeat(8)]).action, action);
+  assert.equal(parseSkillsArgs(["approve", "a".repeat(8)]).action, "approve");
   for (const args of [
     [], ["unknown"], ["propose"], ["propose", "{"], ["propose", "--stdin", "{}"],
     ["propose", "--stdin", "--stdin"], ["propose", "{}", "--all"], ["proposals", "extra"],
@@ -361,21 +361,19 @@ test("skills CLI executes propose/list/show/approve/reject without direct draft 
   const p = created.proposal, file = resolve(h.skills, "demo", SKILL_FILENAME);
   assert.equal(existsSync(file), false);
   const listing = execute(["proposals"]), formatted = formatSkillsCliResult(listing);
-  for (const value of [p.proposalId, p.digest, "pending"]) assert.ok(formatted.includes(value));
+  assert.ok(formatted.includes(p.proposalId));
   assert.deepEqual(execute(["show", p.proposalId]), service.show(p.proposalId));
   const details = formatSkillsCliResult(created);
-  assert.ok(details.includes("wanda skills approve " + p.proposalId + " " + p.digest));
-  assert.ok(details.includes(content));
-  assert.doesNotMatch(formatSkillsCliResult({ ...created, readOnly: true }), /Manual approval:/);
-  assert.equal(execute(["approve", p.proposalId, p.digest.slice(0, 8)]).kind, "error");
+  assert.ok(details.includes("wanda skills approve " + p.proposalId));
+  assert.ok(details.includes("Check expected output."));
+  assert.throws(() => execute(["approve", p.proposalId, "digest"]));
   assert.equal(existsSync(file), false);
-  assert.equal(execute(["approve", p.proposalId, p.digest]).kind, "ok");
+  assert.equal(execute(["approve", p.proposalId]).kind, "ok");
   assert.equal(readFileSync(file, "utf8"), content);
   const deletion = execute(["propose", JSON.stringify({ name: "demo", action: "delete", rationale: "No longer needed" })]);
   if (deletion.kind !== "ok" || !deletion.proposal) return assert.fail("missing delete proposal");
   assert.equal(execute(["reject", deletion.proposal.proposalId]).kind, "ok");
   assert.equal(readFileSync(file, "utf8"), content);
-  assert.match(formatSkillsCliResult(execute(["proposals", "--all"])), /approved[\s\S]*rejected/);
   assert.equal(execute(["proposals"]).kind, "ok");
   assert.match(formatSkillsCliResult(execute(["proposals"])), /No pending/);
   assert.equal(execute(["propose", "--stdin"], () => "{").kind, "error");
@@ -393,7 +391,7 @@ test("wanda skills registration uses isolated brain config, JSON exit codes and 
   const invoke = async (args: string[]) => { out.length = 0; err.length = 0; return runCli(args, ctx); };
   assert.equal(await invoke(["help"]), 0); assert.match(out.join("\n"), /skills propose\|proposals\|show\|approve\|reject/);
   for (const args of [["skills", "--help"], ["skills", "propose", "-h"]]) {
-    assert.equal(await invoke(args), 0); assert.match(out.join("\n"), /--stdin/); assert.match(out.join("\n"), /--all/);
+    assert.equal(await invoke(args), 0); assert.match(out.join("\n"), /--stdin/); assert.match(out.join("\n"), /8-character ID/);
   }
   assert.equal(await invoke(["skills", "proposals", "--env-file", envFile, "--json"]), 0);
   assert.deepEqual(JSON.parse(out[0]!).proposals, []);
@@ -406,9 +404,9 @@ test("wanda skills registration uses isolated brain config, JSON exit codes and 
   assert.equal(await invoke(["skills", "propose", JSON.stringify(input), "--env-file", envFile, "--json"]), 0, err.join("\n"));
   const proposal = JSON.parse(out[0]!).proposal;
   assert.equal(existsSync(resolve(h.skills, "demo", SKILL_FILENAME)), false);
-  assert.equal(await invoke(["skills", "approve", proposal.proposalId, proposal.digest, "--env-file", envFile, "--json"]), 0);
-  assert.equal(JSON.parse(out[0]!).proposal.status, "approved");
-  assert.equal(await invoke(["skills", "show", "short", "--env-file", envFile, "--json"]), 1);
+  assert.equal(await invoke(["skills", "approve", proposal.proposalId, "--env-file", envFile, "--json"]), 0);
+  assert.equal(JSON.parse(out[0]!).kind, "ok");
+  assert.equal(await invoke(["skills", "show", "12345678", "--env-file", envFile, "--json"]), 1);
   assert.equal(JSON.parse(out[0]!).kind, "error");
   assert.equal(await invoke(["skills", "proposals", "--env-file", resolve(h.root, "PRIVATE_MISSING.env")]), 1);
   assert.doesNotMatch(err.join("\n"), /PRIVATE_MISSING/);

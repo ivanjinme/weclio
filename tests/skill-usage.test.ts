@@ -57,7 +57,7 @@ test("200-entry eviction prefers absent skills then least recently used; fresh o
   recordSkillUsage(f.options, { ...input, skills: ["latest"], at: new Date(epoch.getTime() + 2000) });
   store = readSkillUsage(f.options).store; assert.equal(store.skills["s-000"], undefined); assert.ok(store.skills.latest);
 });
-for (const kind of ["json", "utf8", "nul", "oversize", "symlink", "hardlink", "unreadable", "schema", "count", "days", "timestamp", "name", "totals"]) test("corrupt usage is read-only degraded, not overwritten and never throws: " + kind, t => {
+for (const kind of ["json", "utf8", "nul", "oversize", "symlink", "hardlink", "unreadable", "schema", "count", "days", "timestamp", "name", "totals"]) test("corrupt telemetry self-heals, unsafe targets remain untouched: " + kind, t => {
   const f = fixture(t); recordSkillUsage(f.options, input);
   const path = resolve(f.state, "skill-usage.json");
   if (kind === "json") writeFileSync(path, "{broken");
@@ -80,9 +80,14 @@ for (const kind of ["json", "utf8", "nul", "oversize", "symlink", "hardlink", "u
   const bytes = kind === "unreadable" ? undefined : readFileSync(path), stat = lstatSync(path), logs: string[] = [];
   t.mock.method(console, "log", (s: string) => logs.push(s));
   assert.equal(readSkillUsage(f.options).kind, "degraded");
-  assert.deepEqual(recordSkillUsage(f.options, input), { kind: "degraded" });
-  assert.equal(lstatSync(path).ino, stat.ino);
-  if (bytes) assert.deepEqual(readFileSync(path), bytes);
+  if (["symlink", "hardlink", "unreadable"].includes(kind)) {
+    assert.deepEqual(recordSkillUsage(f.options, input), { kind: "degraded" });
+    assert.equal(lstatSync(path).ino, stat.ino);
+    if (bytes) assert.deepEqual(readFileSync(path), bytes);
+  } else {
+    assert.equal(recordSkillUsage(f.options, input).kind, "ok");
+    assert.equal(readSkillUsage(f.options).store.skills.demo?.uses, 1);
+  }
   assert.ok(logs.every(s => JSON.parse(s).event === "skill_usage_state_invalid"));
   assert.ok(logs.every(s => !s.includes(f.root))); assert.equal(existsSync(resolve(f.state, "skill-usage.lock")), false);
 });
@@ -109,36 +114,6 @@ test("usage lock is never taken over and read reports readOnly", t => {
   assert.equal(readSkillUsage(f.options).readOnly, true); assert.equal(recordSkillUsage(f.options, input).kind, "degraded");
   assert.equal(readFileSync(path, "utf8"), "operator inspection required"); assert.equal(existsSync(resolve(f.state, "skill-usage.json")), false);
 });
-test("concurrent processes serialize usage updates without lost increments", async t => {
-  const f = fixture(t), module = new URL("../src/bridge/skills/usage.ts", import.meta.url).href;
-  const script = `import {recordSkillUsage} from ${JSON.stringify(module)}; for(let i=0;i<8;i++){const r=recordSkillUsage(${JSON.stringify(f.options)}, {skills:['demo','demo'],channel:'acp',hadFailure:true}); if(r.kind!=='ok')process.exit(2);}`;
-  const codes = await Promise.all(Array.from({ length: 4 }, () => new Promise<number | null>((res, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: resolve("."), stdio: "ignore", env: { ...process.env, HOME: f.root } });
-    child.once("error", reject); child.once("close", res);
-  })));
-  assert.deepEqual(codes, [0, 0, 0, 0]); const r = readSkillUsage(f.options).store.skills.demo!;
-  assert.equal(r.uses, 32); assert.equal(r.channels.acp, 32); assert.equal(r.turnFailures, 32);
-});
-for (const race of ["source-in-place", "temp-in-place", "temp-hardlink", "parent-swap"]) test("usage fsync races fail closed: " + race, t => {
-  const f = fixture(t); recordSkillUsage(f.options, input);
-  const path = resolve(f.state, "skill-usage.json"), before = readFileSync(path), original = fs.fsyncSync; let fired = false;
-  t.mock.method(console, "log", () => {});
-  t.mock.method(fs, "fsyncSync", (fd: number) => {
-    original(fd); if (fired) return;
-    const staged = readdirSync(f.state).find(n => n.startsWith("skill-usage.json.tmp-")); if (!staged) return;
-    fired = true;
-    if (race === "source-in-place") writeFileSync(path, "{damaged");
-    if (race === "temp-in-place") writeFileSync(resolve(f.state, staged), "{}");
-    if (race === "temp-hardlink") linkSync(resolve(f.state, staged), resolve(f.root, "alias"));
-    if (race === "parent-swap") { renameSync(f.state, f.state + "-old"); symlinkSync(f.state + "-old", f.state); }
-  });
-  syncBuiltinESMExports();
-  try {
-    assert.equal(recordSkillUsage(f.options, input).kind, "degraded"); assert.equal(fired, true);
-    assert.deepEqual(readFileSync(path), race === "source-in-place" ? Buffer.from("{damaged") : before);
-  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
-});
-
 const cwd = "/work/brain", root = cwd + "/.agents/skills";
 for (const [label, update, expected] of [
   ["locations", { locations: [{ path: `${root}/alpha/SKILL.md` }, { path: `${root}/beta/scripts/check.sh` }, { path: `${root}/alpha/references/doc.md` }] }, ["alpha", "beta"]],

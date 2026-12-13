@@ -2,9 +2,9 @@ import { lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { Locale } from "../../i18n.js";
 import { escapeUnsafeDisplayText } from "../../core/display-safety.js";
-import { checkedLedgerStore, SkillLedgerFiles, type SkillLedgerStore } from "./ledger.js";
+import { SkillProposalService, type SkillHistoryEntry } from "./store.js";
 import { optionalStat } from "../safe-io.js";
-import { isValidSkillSupportingPath, readSupportingFile } from "./supporting-files.js";
+import { isValidSkillSupportingPath, readSupportingFile } from "./skills.js";
 import { readSkillUsage, type SkillUsageRecord } from "./usage.js";
 import { checkBuiltinSkillManager, inspectSharedSkillsRoot, listBotSkills, parseSkillFrontmatter, readBotSkillSource, snapshotBotSkills,
   SKILL_MANAGER_NAME, type SkillOptions, type SkillSource } from "./skills.js";
@@ -62,9 +62,9 @@ function references(body: string): string[] {
   }
   return [...result].sort();
 }
-function activity(name: string, usage: SkillUsageRecord | undefined, ledger: SkillLedgerStore): SkillAuditActivity {
+function activity(name: string, usage: SkillUsageRecord | undefined, ledger: SkillHistoryEntry[]): SkillAuditActivity {
   return { name, uses: usage?.uses ?? 0, explicitUses: usage?.explicitUses ?? 0, turnFailures: usage?.turnFailures ?? 0,
-    ...(usage?.lastUsedAt ? { lastUsedAt: usage.lastUsedAt } : {}), rollbacks: ledger.entries.filter(e => e.name === name && e.kind === "rollback").length };
+    ...(usage?.lastUsedAt ? { lastUsedAt: usage.lastUsedAt } : {}), rollbacks: ledger.filter(e => e.name === name && e.kind === "rollback").length };
 }
 
 /** Local, bounded, read-only diagnostics. No model calls, timers or state repair. */
@@ -80,9 +80,9 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
   try {
     const usage = readSkillUsage(options);
     if (usage.kind === "degraded" || usage.readOnly) degrade("usage");
-    let ledger: SkillLedgerStore = { version: 1, entries: [], blobs: {} };
-    try { ledger = checkedLedgerStore(new SkillLedgerFiles(options).load()); }
-    catch { degrade("ledger"); }
+    const history = new SkillProposalService(options).history();
+    if (history.kind === "error") degrade("ledger");
+    const ledger = history.kind === "ok" ? history.entries! : [];
     const builtin = checkBuiltinSkillManager(options);
     if (builtin.kind === "outdated") finding("builtin_outdated", SKILL_MANAGER_NAME);
     if (builtin.kind === "unsafe") finding("builtin_unsafe", SKILL_MANAGER_NAME);
@@ -116,7 +116,7 @@ export function auditBotSkills(options: SkillOptions, opts: { now?: Date; staleD
         try { if (!readSupportingFile(scope, skill.name, path, layout)) finding("broken_reference", skill.name, "warning", { path }); }
         catch { finding("broken_reference", skill.name, "warning", { path }); degrade("skills"); }
       }
-      const created: number[] = ledger.entries.filter(e => e.name === skill.name).map(e => Date.parse(e.recordedAt));
+      const created: number[] = ledger.filter(e => e.name === skill.name).map(e => Date.parse(e.recordedAt));
       try { created.push(lstatSync(skill.filePath).mtimeMs, lstatSync(dirname(skill.filePath)).mtimeMs); }
       catch { degrade("skills"); }
       if (created.length) summary.createdAt = new Date(Math.min(...created)).toISOString();

@@ -41,14 +41,14 @@ test("protected paths cover lexical/canonical custom state siblings and suffixes
   const h = fixture(t), alias = resolve(h.root, "alias"); fs.symlinkSync(dirname(h.stateFile), alias);
   const states = protectedStatePaths(resolve(alias, "chat.json"));
   for (const dir of [alias, dirname(h.stateFile)]) for (const file of ["chat.json", "cron-state.json", "skill-ledger.json"]) assert.ok(states.includes(resolve(dir, file)));
-  for (const name of ["cron-state.json", "cron-state.json.tmp.123", "chat.json.bak", "skill-ledger.json", "skill-ledger.json.tmp-123", "skill-ledger.json.bak"]) {
+  for (const name of ["cron-state.json", "cron-state.json.tmp.123", "chat.json.bak", "skill-history.json", "skill-history.json.tmp-123", "skill-ledger.json", "skill-ledger.json.tmp-123", "skill-ledger.json.bak"]) {
     const path = resolve(dirname(h.stateFile), name); fs.writeFileSync(path, "private");
     assert.throws(() => prepareOutboundFile(path, h.options));
     const link = resolve(h.cwd, "BOT.md"); fs.symlinkSync(path, link);
     assert.equal(loadCustomBotInstructions(h.options).kind, "skipped"); fs.unlinkSync(link);
   }
 });
-for (const name of ["cron-state.json", "skill-ledger.json", "skill-ledger.json.tmp-123"]) test("Telegram /send blocks protected state in a custom directory: " + name, async t => {
+for (const name of ["cron-state.json", "skill-history.json", "skill-history.json.tmp-123", "skill-ledger.json", "skill-ledger.json.tmp-123"]) test("Telegram /send blocks protected state in a custom directory: " + name, async t => {
   const h = mockTelegram(t); fs.mkdirSync(dirname(h.stateFile), { recursive: true });
   const path = resolve(dirname(h.stateFile), name); fs.writeFileSync(path, "private authorization");
   await h.message("/send " + path);

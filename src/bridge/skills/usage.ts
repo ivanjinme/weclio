@@ -1,16 +1,11 @@
-import { getOwnProcessFingerprint } from "../../core/process-fingerprint.js";
-import { constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { acquireLock, optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, within } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
-import { directories, readSafe, verifyDirectories } from "../secure-json-file.js";
-import { closeQuietly, optionalStat, sameNode } from "../safe-io.js";
-import { isValidSkillSupportingPath } from "./supporting-files.js";
-import { readBotSkill, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
+import { isValidSkillSupportingPath, readBotSkill, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";
 
 export const MAX_SKILL_USAGE_BYTES = 256 * 1024;
 export const MAX_SKILL_USAGE_ENTRIES = 200;
@@ -91,79 +86,46 @@ export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Reco
   } catch { return []; }
 }
 
-function usagePath(options: SkillOptions, create = false): string {
-  const directory = resolve(dirname(options.stateFile)), path = resolve(directory, SKILL_USAGE_FILENAME);
-  const canonical = canonicalPath(directory);
-  if (within(canonical, canonicalPath(options.defaultCwd)) ||
-    [path, resolve(directory, SKILL_USAGE_LOCK_FILENAME)].some(p => canonicalPath(p) === canonicalPath(options.stateFile))) fail();
-  // Only create missing components after checking the existing chain. Do not mkdir through links.
-  if (create && !optionalStat(directory)) {
-    const missing: string[] = [];
-    for (let p = directory; !optionalStat(p); p = dirname(p)) missing.unshift(p);
-    for (const p of missing) {
-      const parents = directories(p);
-      verifyDirectories(parents);
-      try { mkdirSync(p, { mode: 0o700 }); }
-      catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
-      verifyDirectories(parents);
-      const s = lstatSync(p);
-      if (!s.isDirectory() || s.isSymbolicLink()) fail();
-    }
-  }
-  if (optionalStat(directory)) directories(path);
+function usagePath(o: SkillOptions) {
+  const dir = dirname(resolve(o.stateFile)), path = resolve(dir, SKILL_USAGE_FILENAME);
+  if (within(canonicalPath(dir), canonicalPath(o.defaultCwd)) ||
+    [path, resolve(dir, SKILL_USAGE_LOCK_FILENAME)].some(p => canonicalPath(p) === canonicalPath(o.stateFile))) fail();
   return path;
 }
-function load(path: string): { store: SkillUsageStore; stat?: Stats; data?: Buffer } {
-  if (!optionalStat(path)) return { store: empty() };
-  const snapshot = readSafe(path, MAX_SKILL_USAGE_BYTES), current = lstatSync(path);
-  if (!(snapshot.stat.mode & 0o444) || !sameNode(current, snapshot.stat) || current.size !== snapshot.data.length ||
-    current.mtimeMs !== snapshot.stat.mtimeMs || current.ctimeMs !== snapshot.stat.ctimeMs) fail();
-  const store = storeSchema.parse(JSON.parse(snapshot.data.toString("utf8")));
-  return { store, ...snapshot };
+function load(path: string) {
+  const stat = optionalStat(path);
+  if (!stat) return { store: empty(), stat: null };
+  if (!stat.isFile() || stat.nlink !== 1 || !(stat.mode & 0o444)) fail();
+  try {
+    const file = readBoundedFile(path, MAX_SKILL_USAGE_BYTES, { noFollow: true, singleLink: true });
+    return { store: storeSchema.parse(JSON.parse(file.data.toString())), stat: file.stat };
+  } catch (e) {
+    if (!(e instanceof SyntaxError || e instanceof z.ZodError || stat.size > MAX_SKILL_USAGE_BYTES)) throw e;
+    reportInvalid(); return { store: empty(), stat, corrupt: true };
+  }
 }
 export function readSkillUsage(options: SkillOptions): { kind: "ok"; store: SkillUsageStore; readOnly: boolean } | { kind: "degraded"; store: SkillUsageStore; readOnly: true } {
   try {
     const path = usagePath(options), snapshot = load(path);
     const lock = optionalStat(resolve(dirname(path), SKILL_USAGE_LOCK_FILENAME));
-    if (lock && (!lock.isFile() || lock.nlink !== 1 || !(lock.mode & 0o444))) fail();
-    return { kind: "ok", store: snapshot.store, readOnly: lock !== undefined };
+    if (lock && (!lock.isFile() || lock.nlink !== 1)) fail();
+    const readOnly = !!lock;
+    if (snapshot.corrupt) return { kind: "degraded", store: snapshot.store, readOnly: true };
+    return { kind: "ok", store: snapshot.store, readOnly };
   } catch { reportInvalid(); return { kind: "degraded", store: empty(), readOnly: true }; }
 }
-
 export function recordSkillUsage(options: SkillOptions, input: {
   skills: string[]; channel: "telegram" | "acp"; explicitSkills?: string[]; hadFailure: boolean; at?: Date;
-  waitForLock?: boolean; // Live protocol paths may fail fast instead of delaying delivery on contention.
 }): { kind: "ok" | "noop" | "degraded" } {
-  let lockFd: number | undefined, dirFd: number | undefined, tempFd: number | undefined;
-  let lockPath: string | undefined, lockStat: Stats | undefined, temp: string | undefined, tempStat: Stats | undefined;
-  let dirs: ReturnType<typeof directories> | undefined;
+  let lock;
   try {
     const skills = [...new Set(input.skills.filter(s => typeof s === "string" && SKILL_NAME_PATTERN.test(s)))].sort();
     if (!skills.length) return { kind: "noop" };
     if (!["telegram", "acp"].includes(input.channel) || typeof input.hadFailure !== "boolean" || skills.length > MAX_SKILL_USAGE_ENTRIES) fail();
     const at = (input.at ?? new Date()).toISOString();
-    const path = usagePath(options, true);
-    // Validate only under the lock: a pre-lock read could race another writer's rename.
-    // A corrupt store still fails before any write to it.
-    dirs = directories(path);
-    lockPath = resolve(dirname(path), SKILL_USAGE_LOCK_FILENAME);
-    // Bounded contention wait, no stale-lock takeover. Independent processes serialize updates.
-    for (let attempt = 0; ; attempt++) {
-      verifyDirectories(dirs);
-      try { lockFd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600); break; }
-      catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST" || input.waitForLock === false || attempt >= 400) throw e;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-      }
-    }
-    lockStat = fstatSync(lockFd);
-    const verify = () => {
-      verifyDirectories(dirs!);
-      const s = lstatSync(lockPath!);
-      if (!s.isFile() || s.nlink !== 1 || !sameNode(s, lockStat!)) fail();
-    };
-    verify(); writeFileSync(lockFd, JSON.stringify({ pid: process.pid, startTime: getOwnProcessFingerprint()?.startTime, createdAt: new Date().toISOString() }) + "\n"); fsyncSync(lockFd);
-    const before = load(path), store = before.store;
+    const path = usagePath(options);
+    lock = acquireLock(resolve(dirname(path), SKILL_USAGE_LOCK_FILENAME));
+    const { store, stat } = load(path);
     const explicit = new Set(input.explicitSkills ?? []);
     for (const name of skills) {
       const r = Object.hasOwn(store.skills, name) ? store.skills[name]! : {
@@ -186,36 +148,9 @@ export function recordSkillUsage(options: SkillOptions, input: {
       const candidate = candidates.shift(); if (!candidate) fail(); delete store.skills[candidate.name];
     }
     store.updatedAt = store.updatedAt > at ? store.updatedAt : at;
-    storeSchema.parse(store);
-    const data = Buffer.from(JSON.stringify(store) + "\n");
-    if (data.length > MAX_SKILL_USAGE_BYTES) fail();
-    const unchanged = () => {
-      verify(); const current = load(path);
-      if (before.stat ? !current.stat || !sameNode(before.stat, current.stat) || before.stat.size !== current.stat.size ||
-        before.stat.mtimeMs !== current.stat.mtimeMs || before.stat.ctimeMs !== current.stat.ctimeMs || !before.data!.equals(current.data!) : current.stat !== undefined) fail();
-    };
-    unchanged();
-    dirFd = openSync(dirname(path), constants.O_RDONLY | constants.O_NOFOLLOW);
-    if (!sameNode(fstatSync(dirFd), dirs[0]!.stat)) fail();
-    fchmodSync(dirFd, 0o700);
-    temp = path + ".tmp-" + randomUUID();
-    tempFd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-    tempStat = fstatSync(tempFd);
-    writeFileSync(tempFd, data); fsyncSync(tempFd);
-    const staged = readSafe(temp, MAX_SKILL_USAGE_BYTES);
-    if (!sameNode(staged.stat, tempStat) || !staged.data.equals(data)) fail();
-    unchanged(); renameSync(temp, path); temp = undefined; fsyncSync(dirFd);
-    const saved = readSafe(path, MAX_SKILL_USAGE_BYTES);
-    verify();
-    if (!sameNode(saved.stat, tempStat) || !saved.data.equals(data)) fail();
+    lock.verify();
+    writeFileAtomic(path, JSON.stringify(storeSchema.parse(store)) + "\n", { expectedStat: stat, maxBytes: MAX_SKILL_USAGE_BYTES, privateDirectory: true });
     return { kind: "ok" };
   } catch { reportInvalid(); return { kind: "degraded" }; }
-  finally {
-    // Never unlink a replacement or a hardlinked lock/temp, even on an error path.
-    if (dirs) for (const [path, stat] of [[temp, tempStat], [lockPath, lockStat]] as const) {
-      if (!path || !stat) continue;
-      try { verifyDirectories(dirs); const s = lstatSync(path); if (s.isFile() && s.nlink === 1 && sameNode(s, stat)) unlinkSync(path); } catch { /* Fail closed. */ }
-    }
-    closeQuietly(tempFd); closeQuietly(dirFd); closeQuietly(lockFd);
-  }
+  finally { lock?.release(); }
 }

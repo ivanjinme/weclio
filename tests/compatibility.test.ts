@@ -4,7 +4,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { capabilitiesFor } from "../src/backend/types.js";
 import { CronScheduler, jobDigest, legacyJobDigest } from "../src/bridge/cron/scheduler.js";
-import { skillProposalDigest } from "../src/bridge/skills/proposals.js";
 import { StateStore, sessionBackend } from "../src/bridge/state-store.js";
 import { temp } from "./helpers.js";
 
@@ -52,14 +51,4 @@ for (const [kind, implicit, explicit] of [
     assert.equal(legacyJobDigest(job), expected);
     assert.equal(jobDigest(job), scoped[kind][mode === undefined ? 0 : 1]);
   }
-});
-
-test("legacy skill and memory proposal consent bytes (nested data, Unicode and ordered anchors)", () => {
-  const shared = { proposalId: "a".repeat(64), status: "pending", rationale: "兼容性",
-    createdAt: "2026-01-01T00:00:00.000Z", expiresAt: "2026-01-08T00:00:00.000Z" } as const;
-  assert.equal(skillProposalDigest({ ...shared, name: "demo", action: "create", baseSkillHash: "missing",
-    content: "---\nname: demo\ndescription: Test\n---\n",
-    files: [{ path: "scripts/demo.sh", action: "create", baseHash: "missing", content: "echo ok\n", executable: true }],
-  }), "5d76342139fb387d1c6b05f88511ff8c04a4cd72b9ad93e42b4c59053b5d8cd2");
-
 });

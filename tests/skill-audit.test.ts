@@ -87,7 +87,7 @@ test("high friction requires at least three uses and >=40% failure, or two rollb
   for (let i = 0; i < 2; i++) recordSkillUsage(f.options, { skills: ["small"], channel: "telegram", hadFailure: true, at: now });
   f.approve({ name: "rollback-prone", action: "create", rationale: "verified", content: body("rollback-prone") });
   const e = ok(f.service.history("rollback-prone")).entries![0]!; f.advance();
-  const rb = ok(f.service.rollback(e.entryId, e.digest)).entry!; f.advance(); ok(f.service.rollback(rb.entryId, rb.digest));
+  const rb = ok(f.service.rollback(e.entryId)).entry!; f.advance(); ok(f.service.rollback(rb.entryId));
   const report = auditBotSkills(f.options, { now, unusedGraceDays: 99999 });
   assert.deepEqual(report.findings.filter(f => f.code === "high_friction").map(f => f.skill), ["friction", "rollback-prone"]);
 });

@@ -73,7 +73,7 @@ export class AcpProxy {
     if (!prompt) return;
     this.prompts.delete(id);
     if (this.current.get(prompt.sessionId) === id) this.current.delete(prompt.sessionId);
-    try { recordSkillUsage(this.brain, { skills: [...prompt.usedSkills], channel: "acp", waitForLock: false, hadFailure: partial || prompt.hadToolFailure }); }
+    try { recordSkillUsage(this.brain, { skills: [...prompt.usedSkills], channel: "acp", hadFailure: partial || prompt.hadToolFailure }); }
     catch { /* Never interfere with protocol forwarding. */ }
     if (this.config.historyArchiveEnabled && prompt.text.trim()) this.archive(prompt.sessionId, prompt.cwd, "assistant", prompt.text, partial ? "partial" : "message");
   }

@@ -19,7 +19,7 @@ for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lo
         const meta = JSON.parse(fs.readFileSync(path, "utf8"));
         assert.equal(meta.pid, process.pid); assert.equal(meta.startTime, expected.startTime);
         assert.ok(Number.isFinite(Date.parse(meta.createdAt)));
-        assert.deepEqual(Object.keys(meta).sort(), name === "review.lock"
+        assert.deepEqual(Object.keys(meta).sort(), ["review.lock", "skill-usage.lock", "skills.lock"].includes(name)
           ? ["acquiredAt", "createdAt", "pid", "startTime", "token", "version"] : ["createdAt", "pid", "startTime"]);
         assert.equal(fs.statSync(path).mode & 0o777, 0o600); observed++;
       }
@@ -41,10 +41,7 @@ for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lo
     if (name === "memory.lock") assert.equal(memoryWrite(f.options, { op: "add", text: "fact", expectedVersion: "missing" }).kind, "ok");
     if (name === "review.lock") acquireLock(path).release();
     if (name === "skills.lock") assert.equal(f.service.propose({ name: "demo", action: "create", rationale: "Verified workflow", content: body() }).kind, "ok");
-    if (name === "skill-usage.lock") {
-      // Telemetry still has its own lock until the Skills migration.
-      assert.equal(recordSkillUsage(f.options, { skills: ["demo"], channel: "acp", hadFailure: false, waitForLock: false }).kind, "degraded");
-      assert.equal(fs.readFileSync(path, "utf8"), metadata);
-    } else assert.equal(fs.existsSync(path), false);
+    if (name === "skill-usage.lock") assert.equal(recordSkillUsage(f.options, { skills: ["demo"], channel: "acp", hadFailure: false }).kind, "ok");
+    assert.equal(fs.existsSync(path), false);
   });
 }
