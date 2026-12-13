@@ -142,3 +142,38 @@ test("release checks token even when a lock inode is retained", t => {
   fs.writeFileSync(lock.path, JSON.stringify(successor)); lock.release();
   assert.deepEqual(JSON.parse(fs.readFileSync(lock.path, "utf8")), successor);
 });
+
+test("atomic publication exposes complete metadata, even before staging unlink; old empty locks recover", t => {
+  const state = resolve(temp(t), "state.json"), path = instanceLockPath(state);
+  fs.writeFileSync(path, "");
+  assert.equal(inspectInstanceLock(state), "occupied");
+  fs.utimesSync(path, 1, 1);
+  assert.equal(inspectInstanceLock(state), "stale");
+  let observed = false;
+  const lock = acquireInstanceLock(state, { fs: { ...fs, linkSync(from, to) {
+    fs.linkSync(from, to); observed = true;
+    assert.equal(JSON.parse(fs.readFileSync(path, "utf8")).pid, process.pid);
+    assert.equal(inspectInstanceLock(state), "occupied");
+  } } });
+  assert.ok(observed && lock.recovered); lock.release();
+  assert.deepEqual(fs.readdirSync(dirname(path)), []);
+});
+
+test("reclaimer serializes the last check/unlink gap; dead claimant and orphaned staging link recover", t => {
+  const state = resolve(temp(t), "state.json"), path = instanceLockPath(state), token = randomUUID();
+  const tmp = path + ".tmp-" + token, guard = path + ".reclaim";
+  fs.mkdirSync(guard);
+  const deadLock = JSON.stringify({ pid: 2147483647, token, createdAt: new Date().toISOString() });
+  fs.writeFileSync(resolve(guard, token), deadLock);
+  fs.writeFileSync(tmp, deadLock); fs.linkSync(tmp, path);
+  let raced = false;
+  const lock = acquireInstanceLock(state, { fs: { ...fs, unlinkSync(file) {
+    if (file === path && !raced) {
+      raced = true;
+      assert.throws(() => acquireInstanceLock(state), { reason: "occupied" });
+    }
+    fs.unlinkSync(file);
+  } } });
+  assert.ok(raced && lock.recovered); lock.verify(); lock.release();
+  assert.deepEqual(fs.readdirSync(dirname(path)), []);
+});

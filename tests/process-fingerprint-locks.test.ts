@@ -11,10 +11,11 @@ import { fixture, body } from "./skill-lifecycle-helpers.js";
 
 for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lock"]) {
   test(`${name} writes cached process fingerprint and 0600 metadata, then removes only its own lock`, t => {
-    const f = fixture(t), path = resolve(f.state, name), original = fs.fsyncSync;
+    const f = fixture(t), path = resolve(f.state, name), original = fs.linkSync;
     const expected = getOwnProcessFingerprint(); assert.ok(expected);
     let observed = 0;
-    t.mock.method(fs, "fsyncSync", (fd: number) => {
+    t.mock.method(fs, "linkSync", (...args: Parameters<typeof fs.linkSync>) => {
+      original(...args);
       if (fs.existsSync(path)) {
         const meta = JSON.parse(fs.readFileSync(path, "utf8"));
         assert.equal(meta.pid, process.pid); assert.equal(meta.startTime, expected.startTime);
@@ -22,7 +23,6 @@ for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lo
         assert.deepEqual(Object.keys(meta).sort(), ["acquiredAt", "createdAt", "pid", "startTime", "token", "version"]);
         assert.equal(fs.statSync(path).mode & 0o777, 0o600); observed++;
       }
-      return original(fd);
     });
     syncBuiltinESMExports();
     try {

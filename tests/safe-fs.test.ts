@@ -28,14 +28,14 @@ test("bounded atomic writes reject stale versions and oversized UTF-8 before pub
 });
 
 test("a lock released after EEXIST is retried once without claiming recovery", t => {
-  const path = resolve(temp(t), "race.lock"), owner = acquireLock(path), open = fs.openSync;
+  const path = resolve(temp(t), "race.lock"), owner = acquireLock(path), link = fs.linkSync;
   let attempts = 0;
-  t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
-    if (args[0] === path && Number(args[1]) & fs.constants.O_EXCL && ++attempts === 1) {
+  t.mock.method(fs, "linkSync", (...args: Parameters<typeof fs.linkSync>) => {
+    if (args[1] === path && ++attempts === 1) {
       owner.release();
       throw Object.assign(new Error(), { code: "EEXIST" });
     }
-    return open(...args);
+    return link(...args);
   });
   const lock = acquireLock(path);
   assert.equal(attempts, 2); assert.equal(lock.recovered, false);
@@ -45,11 +45,10 @@ test("a lock released after EEXIST is retried once without claiming recovery", t
 test("release during metadata open also gets exactly one exclusive retry", t => {
   const path = resolve(temp(t), "read-race.lock"), owner = acquireLock(path), open = fs.openSync;
   let attempts = 0, released = false;
+  const link = fs.linkSync;
+  t.mock.method(fs, "linkSync", (...args: Parameters<typeof fs.linkSync>) => { attempts++; return link(...args); });
   t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
-    if (args[0] === path) {
-      if (Number(args[1]) & fs.constants.O_EXCL) attempts++;
-      else if (!released) { released = true; owner.release(); }
-    }
+    if (args[0] === path && !released) { released = true; owner.release(); }
     return open(...args);
   });
   const lock = acquireLock(path);

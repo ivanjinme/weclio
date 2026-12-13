@@ -194,18 +194,29 @@ export class PrivateJsonStore<T> {
 }
 
 export interface LockOptions {
-  fs?: FileIO;
+  fs?: FileIO & Partial<Pick<typeof fs, "linkSync" | "readdirSync" | "rmdirSync">>;
   probe?: (pid: number) => void;
   capture?: (pid: number) => ProcessFingerprint | undefined;
   ownFingerprint?: () => ProcessFingerprint | undefined;
-  payload?: string | (() => string);
 }
 export type LockStatus = "missing" | "stale" | "occupied" | "unknown";
 export class LockError extends Error {
   constructor(readonly reason: "occupied" | "unsafe") { super("Lock " + reason + "."); }
 }
 
-const lockRead = (path: string, io: FileIO) => readBoundedFile(path, 4096, { io, noFollow: true, singleLink: true });
+function lockRead(path: string, io: FileIO) {
+  const file = readBoundedFile(path, 4096, { io, noFollow: true });
+  if (file.stat.nlink !== 1) {
+    // A crash between link and unlink may leave exactly our private staging name.
+    const token = JSON.parse(file.data.toString()).token;
+    const tmp = typeof token === "string" && /^[a-f0-9-]{36}$/.test(token) && optionalStat(path + ".tmp-" + token, io);
+    if (!(file.stat.nlink === 2 && tmp && sameNode(tmp, file.stat))) {
+      const now = io.lstatSync(path);
+      if (now.nlink !== 1 || !sameNode(now, file.stat)) throw new LockError("unsafe");
+    }
+  }
+  return file;
+}
 function checkLock(path: string, options: LockOptions) {
   const io = options.fs ?? fs;
   checkParent(path, io);
@@ -220,6 +231,7 @@ function checkLock(path: string, options: LockOptions) {
     if (!sameNode(current, before)) return "occupied";
     throw error;
   }
+  if (!snapshot.data.length) return Date.now() - snapshot.stat.mtimeMs > 10_000 ? snapshot : "occupied";
   const { pid, startTime, createdAt, acquiredAt, version, token } = JSON.parse(snapshot.data.toString());
   // Accept v1 instance locks from previous releases as well as plain cooperative locks.
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff ||
@@ -240,42 +252,77 @@ export function inspectLock(path: string, options: LockOptions = {}): LockStatus
   } catch { return "unknown"; }
 }
 
+function stageLock(path: string, io: FileIO, payload: string) {
+  const fd = io.openSync(path, exclusive, 0o600);
+  try {
+    io.writeFileSync(fd, payload);
+    io.fsyncSync(fd);
+    return io.fstatSync(fd);
+  } catch (error) { io.unlinkSync(path); throw error; }
+  finally { closeQuietly(fd, io); }
+}
+
+// POSIX rename cannot replace a nonempty directory. A dead reclaimer's unique
+// child can be removed by name; rmdir can never remove a successor with its own child.
+function serialReclaim(path: string, options: LockOptions, token: string, payload: string, action: () => void) {
+  const io = options.fs ?? fs, guard = path + ".reclaim", tmp = guard + "-" + token;
+  const rmdir = io.rmdirSync ?? fs.rmdirSync;
+  io.mkdirSync(tmp, { mode: 0o700 });
+  let dir = tmp;
+  try {
+    stageLock(resolve(tmp, token), io, payload);
+    const current = optionalStat(guard, io);
+    if (current) {
+      if (!current.isDirectory()) throw new LockError("unsafe");
+      const names = (io.readdirSync ?? fs.readdirSync)(guard);
+      if (names.length) {
+        if (names.length !== 1 || !/^[a-f0-9-]{36}$/.test(names[0]!)) throw new LockError("unsafe");
+        const marker = resolve(guard, names[0]!);
+        const status = checkLock(marker, { fs: io });
+        if (typeof status === "string") throw new LockError(status === "unknown" ? "unsafe" : "occupied");
+        io.unlinkSync(marker);
+      }
+    }
+    io.renameSync(tmp, guard);
+    dir = guard;
+    action();
+  } finally {
+    try { io.unlinkSync(resolve(dir, token)); } catch { /* crash recovery on next attempt */ }
+    try { rmdir(dir); } catch { /* a successor may already own the name */ }
+  }
+}
+
 export function acquireLock(path: string, options: LockOptions = {}) {
   const io = options.fs ?? fs;
   checkParent(path, io);
   io.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  let fd: number, recovered = false;
-  try { fd = io.openSync(path, exclusive, 0o600); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    try {
+  const token = randomUUID(), temp = path + ".tmp-" + token, createdAt = new Date().toISOString();
+  const payload = JSON.stringify({ pid: process.pid, startTime: (options.ownFingerprint ?? getOwnProcessFingerprint)()?.startTime,
+    createdAt, version: 1, token, acquiredAt: createdAt }) + "\n";
+  const own = stageLock(temp, io, payload);
+  let recovered = false, released = false;
+  const publish = () => (io.linkSync ?? fs.linkSync)(temp, path);
+  try {
+    try { publish(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const stale = checkLock(path, options);
-      if (typeof stale !== "string") {
+      if (stale === "missing") publish();
+      else if (typeof stale === "string") throw new LockError(stale === "unknown" ? "unsafe" : "occupied");
+      else serialReclaim(path, options, token, payload, () => {
         const current = lockRead(path, io);
         if (!sameNode(current.stat, stale.stat) || !current.data.equals(stale.data) ||
-            !sameNode(current.stat, io.lstatSync(path))) throw new LockError("occupied");
+            current.stat.mtimeMs !== stale.stat.mtimeMs) throw new LockError("occupied");
+        if (current.stat.nlink === 2) io.unlinkSync(path + ".tmp-" + JSON.parse(current.data.toString()).token);
         io.unlinkSync(path);
+        publish();
         recovered = true;
-      } else if (stale !== "missing") throw new LockError(stale === "unknown" ? "unsafe" : "occupied");
-      fd = io.openSync(path, exclusive, 0o600);
-    } catch (e) {
-      if (e instanceof LockError) throw e;
-      throw new LockError((e as NodeJS.ErrnoException).code === "EEXIST" ? "occupied" : "unsafe");
+      });
     }
-  }
-  let own: Stats, payload: string, released = false;
-  try {
-    own = io.fstatSync(fd);
-    const createdAt = new Date().toISOString();
-    payload = typeof options.payload === "function" ? options.payload() : options.payload ??
-      JSON.stringify({ pid: process.pid, startTime: (options.ownFingerprint ?? getOwnProcessFingerprint)()?.startTime,
-        createdAt, version: 1, token: randomUUID(), acquiredAt: createdAt }) + "\n";
-    io.writeFileSync(fd, payload);
-    io.fsyncSync(fd);
   } catch (error) {
-    try { if (sameNode(io.fstatSync(fd), io.lstatSync(path))) io.unlinkSync(path); } catch { /* best effort */ }
-    throw error;
-  } finally { closeQuietly(fd, io); }
+    if (error instanceof LockError) throw error;
+    throw new LockError(["EEXIST", "ENOTEMPTY", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "") ? "occupied" : "unsafe");
+  } finally { io.unlinkSync(temp); }
   const verify = () => {
     const current = lockRead(path, io);
     if (released || !sameNode(own, current.stat) || current.data.toString() !== payload) throw new LockError("unsafe");

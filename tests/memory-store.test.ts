@@ -113,9 +113,9 @@ test("locks are exclusive 0600 metadata, live/malformed locks never TTL-stolen; 
     assert.equal(fs.readFileSync(h.lock, "utf8"), metadata); assert.equal(fs.existsSync(h.path), false); fs.unlinkSync(h.lock);
   }
   const original = fs.fsyncSync; let observed = false;
-  t.mock.method(fs, "fsyncSync", (fd: number) => { if (!observed) { observed = true; assert.equal(fs.statSync(h.lock).mode & 0o777, 0o600); assert.equal(JSON.parse(fs.readFileSync(h.lock, "utf8")).pid, process.pid); } return original(fd); });
+  t.mock.method(fs, "fsyncSync", (fd: number) => { if (!observed && fs.existsSync(h.lock)) { observed = true; assert.equal(fs.statSync(h.lock).mode & 0o777, 0o600); assert.equal(JSON.parse(fs.readFileSync(h.lock, "utf8")).pid, process.pid); } return original(fd); });
   syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  assert.equal(h.write({ expectedVersion: "missing", op: "add", text: "fact" }).kind, "ok"); assert.equal(fs.existsSync(h.lock), false);
+  assert.equal(h.write({ expectedVersion: "missing", op: "add", text: "fact" }).kind, "ok"); assert.equal(fs.existsSync(h.lock), false); assert.ok(observed);
 });
 for (const phase of ["fsync", "rename", "external-edit", "inode-replace", "parent-replace"]) test("atomic write fault/race cleans owned temp and leaves original or external update: " + phase, t => {
   const h = fixture(t); h.put("original"); const version = h.read().version;

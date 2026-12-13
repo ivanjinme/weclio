@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { acquireLock, inspectLock, LockError, optionalStat, type LockOptions, type LockStatus } from "../core/safe-fs.js";
 import { canonicalPath } from "../path-utils.js";
 
-export type InstanceLockDependencies = Omit<LockOptions, "payload">;
+export type InstanceLockDependencies = LockOptions;
 export type InstanceLockStatus = LockStatus;
 export type InstanceLock = ReturnType<typeof acquireLock>;
 export class InstanceLockError extends Error {
