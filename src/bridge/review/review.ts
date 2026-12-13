@@ -34,7 +34,22 @@ type Options = MemoryOptions & { historyArchiveEnabled?: boolean; agentBackend?:
 export type RunPrompt = (prompt: string, signal: AbortSignal) => Promise<string>;
 const error = (error: string): ReviewResult => ({ kind: "error", error });
 const failed = (e: unknown) => error(e instanceof LockError && e.reason === "occupied" ? "busy" : "state_invalid");
-const empty = (): State => ({ version: 1, pending: [] });
+// On the first write after upgrade, retain the last interactive timestamp and still-live
+// proposals. The old companion file is never rewritten or consulted once state is current.
+function schemaFor(dir: string, now: Date) {
+  const legacy = z.strictObject({ version: z.literal(1), files: z.record(z.string(), z.unknown()),
+    context: z.array(z.object({ ts: z.string().datetime({ offset: true }) })).max(2) });
+  return z.union([stateSchema, legacy.transform(old => {
+    const rows = z.object({ version: z.literal(1), proposals: z.array(z.object({
+      status: z.string(), expiresAt: z.string(), proposalId: z.string(), baseMemoryHash: z.string(),
+    }).passthrough()) });
+    const previous = new PrivateJsonStore(resolve(dir, "review-proposals.json"), rows, 8 * 1024 * 1024).read();
+    const ts = old.context.at(-1)?.ts;
+    return stateSchema.parse({ version: 1, lastReviewedTs: ts && new Date(ts).toISOString(),
+      pending: previous?.proposals.filter(p => p.status === "pending" && Date.parse(p.expiresAt) > now.getTime())
+        .map(p => ({ ...candidate.strip().parse(p), proposalId: p.proposalId.slice(0, 8), expectedVersion: p.baseMemoryHash })) ?? [] });
+  })]);
+}
 
 export class ReviewService {
   private readonly dir: string;
@@ -46,8 +61,8 @@ export class ReviewService {
     const path = resolve(this.dir, "review-state.json");
     if (within(canonicalPath(this.dir), canonicalPath(this.options.defaultCwd)) ||
         [path, resolve(this.dir, "review.lock")].includes(canonicalPath(this.options.stateFile))) throw new Error();
-    const store = new PrivateJsonStore<State>(path, stateSchema, 4 * 1024 * 1024);
-    return { store, state: store.read() ?? empty() };
+    const store = new PrivateJsonStore<State>(path, schemaFor(this.dir, this.now()), 4 * 1024 * 1024);
+    return { store, state: store.read() ?? { version: 1, pending: [] } as State };
   }
 
   list(): ReviewResult {
@@ -104,7 +119,7 @@ export class ReviewService {
       }
       const expired = [...targets].flatMap(([topic, value]) => findExpiredMemoryEntries(value.text, today, !!topic)
         .map(oldText => ({ topic, oldText })));
-      const stop = signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
+      const timeout = AbortSignal.timeout(120000), stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
       if (stop.aborted) return error("cancelled");
       const changes: z.infer<typeof candidate>[] = [];
       if (events.length) {
@@ -131,7 +146,8 @@ export class ReviewService {
       if (stop.aborted) return error("cancelled");
       const proposals: ReviewProposal[] = [];
       for (const { topic, oldText } of expired) {
-        const covered = [...changes, ...state.pending].some(p => (p.topic ?? "") === topic &&
+        const covered = [...changes, ...state.pending.filter(p => p.expectedVersion === targets.get(topic)?.version)]
+          .some(p => (p.topic ?? "") === topic &&
           (p.operation.op === "batch" ? p.operation.operations : [p.operation]).some(op => op.op !== "add" && op.oldText.includes(oldText.trimEnd())));
         if (!covered && changes.length < 8) changes.push({ operation: { op: "remove", oldText }, topic: topic || undefined,
           rationale: "Expired · until", uncertainty: "", sourceAnchors: [] });
@@ -168,7 +184,7 @@ export function autoReview(config: Pick<Config, "reviewAutoEnabled" | "historyAr
     if (count >= config.reviewAutoMaxRunsPerDay) return;
     job = service.run({ signal }).then(async result => {
       if (signal.aborted || (result.kind === "ok" ? result.noNew : result.error === "busy")) return;
-      count++;
+      if (result.kind === "error" || result.consumed) count++;
       if (result.kind === "error") log("review_run_failed");
       else if (result.proposals?.length) await deliver(result, signal);
     }).catch(() => log("review_run_failed")).finally(() => { job = undefined; });

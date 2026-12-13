@@ -27,3 +27,19 @@ for (const kind of ["link", "invalid", "duplicate"]) test("refuse unsafe state w
   assert.deepEqual(readFileSync(path), bytes);
   assert.equal(existsSync(resolve(f.state, "review.lock")), false);
 });
+
+test("old private state imports the last event and live proposals once without replay or mutating the old file", async t => {
+  const f = reviewFixture(t), path = resolve(f.state, "review-state.json"), old = resolve(f.state, "review-proposals.json");
+  f.archive([f.row("a")]);
+  writeFileSync(path, JSON.stringify({ version: 1, files: {}, context: [f.row("a")] }));
+  const pending = { ...f.candidate(["a"]), proposalId: "a".repeat(64), baseMemoryHash: "missing",
+    expiresAt: "2099-01-01T00:00:00Z", status: "pending" };
+  const bytes = JSON.stringify({ version: 1, proposals: [pending, { ...pending, status: "rejected" }] });
+  writeFileSync(old, bytes);
+  const review = f.service(async () => assert.fail("must not replay old events"));
+  assert.equal(ok(await review.run()).noNew, true);
+  assert.equal(ok(review.list()).proposals![0]!.proposalId, "aaaaaaaa");
+  ok(review.approve("aaaaaaaa"));
+  assert.equal(readFileSync(old, "utf8"), bytes);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { version: 1, pending: [], lastReviewedTs: f.row("a").ts });
+});

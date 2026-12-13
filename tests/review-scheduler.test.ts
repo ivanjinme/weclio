@@ -27,7 +27,7 @@ test("automatic review observes both switches, interval, busy guard, quota and s
   let runs = 0, busy = true;
   const make = (enabled: boolean, history: boolean) => autoReview({ reviewAutoEnabled: enabled, historyArchiveEnabled: history,
     reviewAutoIntervalMinutes: 15, reviewAutoMaxRunsPerDay: 1 }, {
-    run: async () => { runs++; return { kind: "ok", proposals: [] }; },
+    run: async () => { runs++; return { kind: "ok", consumed: 1, proposals: [] }; },
   }, async () => assert.fail("no delivery"), () => busy);
   const disabled = make(false, true), noHistory = make(true, false), active = make(true, true);
   disabled.start(); noHistory.start(); active.start(); active.start();

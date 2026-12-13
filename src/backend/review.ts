@@ -68,14 +68,14 @@ apps = false
   }
 }
 
-export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, create = client) {
+export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv) {
   return async (prompt: string, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (Buffer.byteLength(prompt) > 128 * 1024) throw new Error("review_input_too_large");
     const root = realpathSync(mkdtempSync(resolve(tmpdir(), "wanda-review-"))), cwd = resolve(root, "work");
     try {
       mkdirSync(cwd, { mode: 0o700 });
-      const backend = create(config, env, root, cwd);
+      const backend = client(config, env, root, cwd);
       const blocked = new AbortController(), stop = AbortSignal.any([signal, blocked.signal]);
       const deny = () => blocked.abort(new Error("review_tool_denied"));
       let id: string | undefined, output = "";
