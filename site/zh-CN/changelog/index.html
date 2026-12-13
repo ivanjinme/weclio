@@ -95,6 +95,7 @@
             <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
           </div>
           <div class="cl-jump" aria-label="快速跳转版本">
+            <a href="#v2.3.0">v2.3.0</a>
             <a href="#v2.2.1">v2.2.1</a>
             <a href="#v2.2.0">v2.2.0</a>
             <a href="#v2.1.0">v2.1.0</a>
@@ -114,11 +115,32 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v2.3.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.3.0"><span class="cl-hash">#</span>v2.3.0</a>
+                <span class="cl-badge cl-badge-latest">最新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>个人 Bot 定位架构大重构与全仓瘦身</h2>
+              <p class="cl-summary">围绕“极简、极快、自然顺手”的个人 Bot 定位完成全仓系统性重构：生产 TypeScript 代码净减 36.9%（减少 41 个文件、13,263 行代码），全量测试耗时缩短约 2.6 倍；完整保留四后端、共享大脑、知识库与自动化能力，同时进一步收紧人工审批、并发锁与老版本升级边界。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">统一安全 IO、原子锁与个人 Bot 护栏：</span>将分散的文件 IO 与 PID 指纹锁收敛为 <code>src/core/safe-fs.ts</code>，实现 <code>fsync</code> + 硬链接原子发布、串行化陈旧锁回收并放开用户可编辑文件硬链接读取；精简 Shell 词法与权限策略，补齐 Agent 自批拦截、受管技能写入门禁及常见包装器／输出目录防护；恢复本地脱敏真实诊断与 preflight <code>stderr</code>。</li>
+                <li><span class="cl-item-title">四后端共享传输底座与 Agy 彻底收口：</span>在 <code>agy</code>、<code>pi</code>、<code>claude</code>、<code>codex</code> 间共享 <code>JsonlProcess</code>（统一有界退出排空与发送前撤销）、<code>RpcChannel</code> 与版本注册表；将 Gemini API 回退、双通道切换与 <code>STALL_RECOVERY</code> 严格收口到 <code>src/backend/agy/</code>；Claude 会话归属收敛为单文件 <code>.claude-sessions.json</code> 并自动兼容迁移 v2.2 旧回执目录。</li>
+                <li><span class="cl-item-title">History 直写 SQLite WAL 与 Review 复用真实客户端：</span>移除 <code>worker_threads</code>、<code>fs.watch</code> 与内存全表 FTS 拷贝，改为月度明文 JSONL 直写同步 SQLite WAL/FTS5（读前释放写锁，索引不可用时幂等回退不丢明文）；删除 4 套独立 Review wire runner，改为复用真实后端客户端在隔离 <code>plan</code> 无工具模式下运行，并在锁内复核版本、自动合并同文件多操作为原子 <code>batch</code>。</li>
+                <li><span class="cl-item-title">短 ID 一键确认、Cron 极简模型与纯 Markdown 记忆：</span>Skills、Review、Cron 全面告别手抄 64 位 SHA-256 摘要，改用 8 位短 ID 与 Telegram 一键确认；Skills 改为内联快照回滚（<code>skill-history.json</code>）并移除机械 <code>skill-nudge</code>；Cron 5 套存储合一为 <code>cron-state.json</code>，新增 Bot 级同 provider <code>CRON_MODEL</code>／<code>CRON_EFFORT</code>（<code>/cron model</code>，固定走订阅客户端，审批绑定后端与规范化 preflight 目标路径），<code>/bg</code> 直接继承主会话设置；主题记忆（<code>memory/&lt;topic&gt;.md</code>）回归纯 Markdown + 首轮索引。</li>
+                <li><span class="cl-item-title">Session、Telegram、Paseo 与 CLI 全面减负：</span>实现 <code>LiveSession</code> 原子发布、按需启停 Watch、不阻塞 polling 且严格校验 <code>plan</code> 的 <code>/btw</code>、首发按钮卡片、<code>paseo-sync.ts</code> 精确接管 v2.2 旧配置、极薄 <code>paseo-wanda-brain</code> 插件及基于 <code>node:util</code> <code>parseArgs</code> 的直连 CLI——生产依赖依然严格只有 <code>grammy</code> 与 <code>zod</code>。</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v2.2.1">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v2.2.1"><span class="cl-hash">#</span>v2.2.1</a>
-                <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.1" target="_blank" rel="noopener">GitHub Release ↗</a>
