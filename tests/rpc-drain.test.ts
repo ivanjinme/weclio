@@ -22,18 +22,22 @@ process.stdin.on("data", data => {
     if (frame.id) console.log(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { protocolVersion: 1 } }));
   }
 });`;
-for (const action of ["abort", "timeout", "reset", "close", "cancel"] as const)
+for (const action of ["abort", "timeout", "reset", "close", "cancel", "stall-only", "stall-retry"] as const)
   test("Agy: queued prompt withdrawn under real pipe pressure: " + action, async t => {
     const trace = resolve(temp(t), "trace");
     const wire = new StdioTransport({ binary: process.execPath, args: ["-e", script, trace] });
-    const client = new AgyBackend(() => wire);
+    const stall = action.startsWith("stall"), notices: string[] = [];
+    const client = new AgyBackend(() => wire, 2000, undefined, {
+      stallRecoveryEnabled: stall, stallTimeoutMs: 25, stallBackoffBaseMs: 1, stallMaxRetries: action === "stall-only" ? 0 : 2,
+    });
+    client.onNotice((_, code) => notices.push(code));
     t.after(() => client.dispose());
     await client.ensureConnected();
     const blocked = wire.send({ jsonrpc: "2.0", method: "filler", params: { data: "x".repeat(4 * 1024 * 1024) } }).catch(() => {});
     await until(() => wire["proc"].child.stdin.writableNeedDrain);
     const controller = new AbortController();
     let sent = false;
-    const req = client.prompt("s", "must not arrive", { signal: controller.signal, onSent: () => { sent = true; },
+    const req = client.prompt("s", "must not arrive", { signal: stall ? undefined : controller.signal, onSent: () => { sent = true; },
       timeoutMs: action === "timeout" ? 20 : 2000 });
     const rejected = assert.rejects(req.promise, { sent: false, message: action === "reset" ? "backend_reset" :
       action === "timeout" ? "rpc_timeout" : "rpc_aborted" });
@@ -49,6 +53,10 @@ for (const action of ["abort", "timeout", "reset", "close", "cancel"] as const)
     }
     assert.doesNotMatch(readFileSync(trace, "utf8"), /session\/prompt/);
     assert.equal(sent, false);
+    if (stall) {
+      assert.match(readFileSync(trace, "utf8"), /session\/cancel/);
+      assert.deepEqual(notices, [action === "stall-only" ? "stallCancelOnly" : "stallRecovering", "stallAborted"]);
+    }
   });
 
 test("shared stdio: bounded exit drain accepts a tail frame and reclaims descendants holding stdout", { timeout: 8000 }, async t => {

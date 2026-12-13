@@ -136,11 +136,11 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     return { rpcId: request.rpcId, promise: request.promise.then(result => z.object({ stopReason: z.string(), usage: z.unknown().optional() }).parse(result)) };
   }
   cancel(sessionId: string, user?: boolean) {
-    this.rpc.withdrawQueued(sessionId);
     this.sessions.cancel(sessionId, user);
     return this.cancelWire(sessionId);
   }
   private async cancelWire(sessionId: string): Promise<void> {
+    this.rpc.withdrawQueued(sessionId);
     if (!this.transport?.usable) throw new Error("backend_unavailable");
     await this.transport.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
   }

@@ -1,3 +1,4 @@
+import { DeliveryError } from "../stdio-process.js";
 import { BackendRpcError, type BackendNotice, type PromptResult } from "../types.js";
 
 export interface RecoveryOptions {
@@ -85,6 +86,9 @@ export class Recovery {
     } catch (error) {
       if (this.cancelling || this.attempts) {
         this.report("stallAborted");
+        // A locally withdrawn first prompt never reached the backend. Preserve
+        // that delivery verdict; only a remote cancelled result can resume.
+        if (!this.attempts && error instanceof DeliveryError && !error.sent) throw error;
         const failure = error instanceof BackendRpcError ? error : new BackendRpcError(-32000);
         failure.interrupted = true; throw failure;
       }
