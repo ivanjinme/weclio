@@ -54,7 +54,7 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 
 ### 2. Refine Dedicated Skills with `/skills draft` and `/skills audit`
 
-- Whenever a live task uncovers a reusable multi-step workflow, hits a new pitfall, or corrects how a recurring task should be done, run `/skills draft` (or tap the post-turn suggestion button) while real execution context is still live in the session.
+- Whenever a live task uncovers a reusable multi-step workflow, hits a new pitfall, or corrects how a recurring task should be done, run `/skills draft` while real execution context is still live in the session.
 - The agent prioritizes patching the skill just used or a related existing skill in place—never stacking redundant patches or duplicating procedures in `MEMORY.md`—and submits a proposal for one-tap approval with automatic rollback ledger snapshots.
 - Periodically run local, read-only `/skills audit` (or `wanda skills audit`) to spot stale, unused, overlapping, or high-friction skills and keep your skill library lean.
 
