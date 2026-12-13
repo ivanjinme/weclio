@@ -12,7 +12,8 @@ export const MAX_SHELL_COMMAND_CHARS = 65_536;
 export interface ParseBudget { segments: number; overflow: boolean }
 
 const prefixes = new Set(["if", "elif", "then", "else", "while", "until", "do", "{", "!", "coproc"]);
-const wrappers = new Set(["exec", "env", "command", "builtin", "nohup", "time", "nice"]);
+const wrappers = new Set(["exec", "env", "command", "builtin", "nohup", "time", "nice", "timeout", "gtimeout"]);
+const duration = /^(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/;
 const assignment = /^[A-Za-z_]\w*=/;
 const ambiguous = { cmd: FAIL_CLOSED_CMD, args: [] };
 
@@ -31,7 +32,14 @@ export function unwrapCommand(words: string[], outputs?: string[]): { cmd: strin
       i++;
       if (flag === "--") break;
       // Never guess where a wrapper's option arguments end (especially env -S).
-      if (cmd === "env") {
+      if (cmd === "timeout" || cmd === "gtimeout") {
+        if (/^(?:-v|--verbose|--preserve-status|--foreground)$/.test(flag)) continue;
+        const option = /^(-[sk]|--signal|--kill-after)(.*)$/.exec(flag);
+        if (!option || (flag.startsWith("--") && option[2] && !option[2].startsWith("="))) return ambiguous;
+        const value = option[2] ? option[2].replace(/^=/, "") : words[i++];
+        const valid = option[1] === "-k" || option[1] === "--kill-after" ? duration : /^(?:[a-z]+|\d+)$/i;
+        if (!value || !valid.test(value)) return ambiguous;
+      } else if (cmd === "env") {
         if (/^(?:-u|-C|--unset|--chdir)$/.test(flag)) i++;
         else if (!/^(?:-[i0v]*|-[uC].+|--(?:ignore-environment|null|verbose)|--(?:unset|chdir)=.+)$/.test(flag)) return ambiguous;
       } else if (cmd === "exec") {
@@ -44,6 +52,9 @@ export function unwrapCommand(words: string[], outputs?: string[]): { cmd: strin
       } else if (cmd === "time" && /^(?:-f|--format)$/.test(flag)) i++;
       else if (cmd === "nice" && /^(?:-n|--adjustment)$/.test(flag)) i++;
       else if (!/^(?:-[pvV]+|-(?:n)?-?\d+|--adjustment=-?\d+)$/.test(flag)) return ambiguous;
+    }
+    if (cmd === "timeout" || cmd === "gtimeout") {
+      if (!duration.test(words[i++] ?? "") || !words[i] || words[i]!.startsWith("-")) return ambiguous;
     }
   }
 }

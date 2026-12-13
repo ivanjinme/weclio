@@ -506,9 +506,12 @@ test("four relaxed backends agree on once-only shell writes and read-only except
     "pushd shared/skills/foo; cp x scripts/run", "cd .agents && cd skills && bash -c 'echo x > SKILL.md'",
     "curl -o .agents/skills/foo/SKILL.md url", "curl -o=BOT.md url", "curl --output=shared/skills/x/y url",
     "wget -qOBOT.md url", "curl -fsSLo BOT.md url", "wget -O shared/skills/x/y url", "wget --output-document BOT.md url", "dd if=x of=BOT.md",
+    "timeout 5 rm -rf sample", "timeout 5 sudo ls", "echo x | timeout 5 sh",
+    "gtimeout -s TERM -k 1s --preserve-status --foreground -v 2m time --output BOT.md ls",
+    "timeout --signal=KILL --kill-after=1 5 rm -rf sample", "timeout --unknown 5 ls", "timeout 5",
     "time -o BOT.md ls", "time --output=shared/skills/out git status",
   ];
-  const ordinary = ["cd .agents/skills && ls", "cd shared/skills && cat demo/SKILL.md", "wanda skills propose",
+  const ordinary = ["timeout 5 git status", "gtimeout -sTERM -k1 -- 0.5s ls", "cd .agents/skills && ls", "cd shared/skills && cat demo/SKILL.md", "wanda skills propose",
     "cd .agents/skills && wanda skills propose", "curl -o report.txt url", "time -o stats git status"];
   for (const command of [...gated, ...ordinary]) {
     const once = gated.includes(command), cwd = process.cwd();
