@@ -45,7 +45,7 @@ export class JsonlProcess<T> {
     child.stdout.on("data", decode).once("end", () => decode());
     child.stderr.on("data", (chunk: Buffer) => options.stderr?.(chunk));
     child.on("error", () => this.fail("backend_spawn_failed"));
-    child.once("close", () => { this.closed.resolve(); this.fail("backend_closed"); });
+    child.once("close", () => { clearTimeout(this.drain); this.closed.resolve(); this.fail("backend_closed"); });
     // A descendant may keep stdout open indefinitely after the leader exits.
     child.once("exit", () => this.pipeError());
     child.stdin.on("error", () => this.pipeError());
@@ -56,7 +56,7 @@ export class JsonlProcess<T> {
     if (!this.closing) this.drain ??= setTimeout(() => {
       this.fail("backend_pipe_failed");
       void this.reclaim().catch(() => {});
-    }, this.options.drainMs ?? 1000);
+    }, this.options.drainMs ?? 1000).unref();
   }
   /** Bounded synchronous enqueue for protocols that must reply inside the frame callback. */
   enqueue(frame: object, sent?: () => void, before?: () => void) {
