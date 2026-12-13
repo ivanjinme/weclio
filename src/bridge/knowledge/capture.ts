@@ -151,7 +151,7 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
   if (!options.knowledgeRoot) return failure("unavailable", "Knowledge capture unavailable or disabled.");
   const args = schema.safeParse(input).data;
   if (!args) return failure("invalid_input", "Invalid knowledge capture arguments.");
-  if ([args.title, args.source, args.content, ...args.tags ?? []].some(s => s && containsHighRiskSecret(s)))
+  if ([args.title, args.source, args.content, ...(args.tags ?? [])].some(s => s && containsHighRiskSecret(s)))
     return failure("sensitive_content", "Capture rejected: remove credentials before saving.");
   try {
     const ctx = openKnowledgeContext(options), inbox = probeInbox(ctx, options.stateFile, options.knowledgeInbox);

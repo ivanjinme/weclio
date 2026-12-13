@@ -184,6 +184,21 @@ export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, 
   } catch (e) { return { kind: "skip", chargedBytes: e instanceof BinaryFileError ? e.bytesRead : chargedBytes }; }
 }
 
+/** A credential can be revealed by another line. Only emit lines that survive both passes.
+ * Links are in source order; redact each line once even when it contains many links. */
+export function visibleLines(raw: string) {
+  const lines = raw.split(/\r?\n/), safe = new Set(redactHistory(raw).split(/\r?\n/));
+  let last = 0, visible: string | undefined;
+  return (line: number) => {
+    if (last !== line) {
+      const text = redactHistory(lines[line - 1] ?? "");
+      visible = safe.has(text) ? text : undefined;
+      last = line;
+    }
+    return visible;
+  };
+}
+
 export function dateKeyFrom(text: string): number {
   let latest = 0;
   for (const m of text.matchAll(/(?:^|[^\d])((?:19|20)\d{2})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?(?=$|[^\d])/g)) {

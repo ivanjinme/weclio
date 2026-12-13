@@ -1,9 +1,8 @@
 import { basename, relative, resolve } from "node:path";
 import { z } from "zod";
-import { redactHistory } from "../../core/text-redaction.js";
 import { inspectFrontmatter, type FrontmatterIssueReason } from "./frontmatter-lint.js";
 import { buildLinkIndex, extractMarkdownLinks, formatUtcTimestamp, openKnowledgeContext, probeInbox,
-  readNote, resolveLinkTarget, scopeFields, truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
+  readNote, resolveLinkTarget, scopeFields, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export { inspectFrontmatter, type FrontmatterIssueReason };
 export interface KnowledgeBrokenLinkIssue {
@@ -146,7 +145,7 @@ export function knowledgeHealth(options: KnowledgeHealthOptions, input: unknown 
 
     // Only orphan detection needs the bodies of notes outside the requested scope.
     const candidates = orphans ? [...markdown, ...files.filter(p => !local(p) && /\.md$/i.test(p))] : markdown;
-    let budgetReached = vault.budgetReached, skipped = false, remaining = limits.readBytes;
+    let budgetReached = vault.budgetReached, skipped = false, remaining = limits.readBytes, brokenCount = 0;
     if (graph || issues.frontmatter) for (const path of candidates) {
       if (expired() || remaining <= 0) { budgetReached = true; break; }
       if (!stats.get(path)!.size) continue;
@@ -163,12 +162,13 @@ export function knowledgeHealth(options: KnowledgeHealthOptions, input: unknown 
       const parsed = extractMarkdownLinks(raw, expired);
       if (parsed.timedOut) { budgetReached = true; break; }
       const report = broken && local(path) && parsed.links.length;
-      const lines = report ? raw.split(/\r?\n/) : [], safe = report ? new Set(redactHistory(raw).split(/\r?\n/)) : undefined;
+      const visible = report ? visibleLines(raw) : undefined;
       for (const link of parsed.links) {
+        if (expired()) { budgetReached = true; break; }
         const target = resolveLinkTarget(path, link, index);
         if (target.exists && target.resolvedPath && target.resolvedPath !== path) {
           connected.add(path); connected.add(target.resolvedPath);
-        } else if (!target.exists && safe?.has(redactHistory(lines[link.line - 1]!))) {
+        } else if (!target.exists && visible?.(link.line) !== undefined && ++brokenCount <= limitPerCheck) {
           issues.broken_links!.push({ path, line: link.line, raw: clean(link.raw, 180) });
         }
       }
@@ -187,7 +187,8 @@ export function knowledgeHealth(options: KnowledgeHealthOptions, input: unknown 
     }
     for (const key of checks) {
       const rows = issues[key]!;
-      summary[key] = rows.length; truncated[key] = rows.length > limitPerCheck;
+      summary[key] = key === "broken_links" ? brokenCount : rows.length;
+      truncated[key] = summary[key] > limitPerCheck;
       rows.splice(limitPerCheck);
     }
     const scanned = { markdownFiles: markdown.length, allFiles: scoped.length, durationMs: Math.round(performance.now() - start),

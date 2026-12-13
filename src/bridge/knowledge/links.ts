@@ -1,9 +1,8 @@
 import { dirname, posix, resolve } from "node:path";
 import { z } from "zod";
-import { redactHistory } from "../../core/text-redaction.js";
 import { optionalStat } from "../../core/safe-fs.js";
 import { buildLinkIndex, extractMarkdownLinks, isValidRelativeKnowledgePath, openKnowledgeContext, readNote,
-  resolveLinkTarget, truncateResponse, walkVault, type KnowledgeBaseOptions, type ParsedLink } from "./fs.js";
+  resolveLinkTarget, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions, type ParsedLink } from "./fs.js";
 
 export type KnowledgeLinksOptions = KnowledgeBaseOptions;
 export type KnowledgeLinksDirection = "backlinks" | "outlinks" | "both";
@@ -124,12 +123,13 @@ export function knowledgeLinks(options: KnowledgeLinksOptions, input: unknown): 
       if (note.kind === "skip") { remaining -= note.chargedBytes; continue; }
       const { raw, bytesRead } = note.value;
       remaining -= bytesRead;
-      const safe = new Set(redactHistory(raw).split(/\r?\n/)), lines = raw.split(/\r?\n/);
+      const visible = visibleLines(raw);
       const parsed = extractMarkdownLinks(raw, vault.expired);
       if (parsed.timedOut) budgetReached = true;
       for (const link of parsed.links) {
-        const line = redactHistory(lines[link.line - 1]!);
-        if (!safe.has(line)) continue;
+        if (vault.expired()) { budgetReached = true; break; }
+        const line = visible(link.line);
+        if (line === undefined) continue;
         const target = resolveLinkTarget(rel, link, index);
         const item = { line: link.line, raw: clean(link.raw, 180), kind: link.kind };
         if (rel === path) {

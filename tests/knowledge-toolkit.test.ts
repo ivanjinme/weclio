@@ -179,6 +179,23 @@ for (const rgMode of ["default", "node"] as const) {
   });
 }
 
+test("link reports cap a dense line without losing counts or exposing credential context", t => {
+  const h = fixture(t);
+  const note = "[[Missing]] ".repeat(500) + "\npassword=hiddenReference42\n[[hiddenReference42]]";
+  writeNote(h.knowledgeRoot, "Dense.md", note);
+  const health = knowledgeHealth(h.options, { checks: ["broken_links"], limitPerCheck: 2 });
+  assert.equal(health.kind, "ok");
+  if (health.kind === "ok") {
+    assert.equal(health.summary.broken_links, 500);
+    assert.equal(health.issues.broken_links?.length, 2);
+    assert.equal(health.truncated.broken_links, true);
+  }
+  const result = knowledgeLinks(h.options, { path: "Dense.md", direction: "outlinks" });
+  assert.equal(result.kind, "ok");
+  if (result.kind === "ok") assert.equal(result.counts.outlinks, 500);
+  assert.doesNotMatch(JSON.stringify([health, result]), /hiddenReference42/);
+});
+
 test("extractMarkdownLinks stays linear O(n) on adversarial unclosed brackets/parens and honors deadline", () => {
   const pathological = "x" + "[a](".repeat(8000) + "\n" + "[".repeat(16_000) + "\nx " + "`".repeat(4000) + "\n[[RealTarget]]";
   const start = performance.now();
@@ -264,7 +281,7 @@ test("knowledge_capture creates inbox by default, serializes YAML tags safely, b
   writeFileSync(sharedLockFile, "held-by-default-profile\n", { mode: 0o600 });
   const contendedAppend = knowledgeCapture({ ...h.options, stateFile: lokiState, now: fixedNow }, {
     mode: "append",
-    content: "Should wait and time out on shared inbox lock",
+    content: "Should fail immediately on shared inbox lock",
   });
   assert.equal(contendedAppend.kind, "error");
   if (contendedAppend.kind === "error") assert.equal(contendedAppend.error, "lock_timeout");
