@@ -11,7 +11,7 @@ import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
 import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skills/usage.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
-import { CronScheduler, SchedulesStore, jobDigest } from "../src/bridge/cron/scheduler.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import type { IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
@@ -181,11 +181,10 @@ test("Cron reads schedules only from the Bot brain and executes implicit/explici
   t.after(() => scheduler.stop());
   const jobs = scheduler.listJobs().jobs;
   assert.deepEqual(jobs.map(j => j.cwd), [h.defaultCwd, h.project]);
-  for (const job of jobs) assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok");
+  for (const job of jobs) assert.ok(scheduler.setEnabled(job.id, true));
   scheduler.tick(); await until(() => starts.length === 2 && scheduler.listJobs().jobs.every(j => !j.running));
   assert.deepEqual(starts.map(j => j.cwd), [h.defaultCwd, h.project]);
-  const legacy = new SchedulesStore({ ...h.options, knowledgeRoot: undefined, allowedIds: new Set([1]) }).read();
-  assert.equal(legacy.kind, "ok"); if (legacy.kind === "ok") assert.equal(legacy.config.jobs[0]!.cwd, h.defaultCwd);
+  assert.equal(jobs[0]!.cwd, h.defaultCwd);
   assert.equal(tree(h.knowledgeRoot), before);
 });
 

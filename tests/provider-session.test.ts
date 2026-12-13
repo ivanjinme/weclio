@@ -157,12 +157,13 @@ test("provider switching clears persistent background guards, including collidin
 
 const chat = (cwd: string, fields: Partial<ChatState> = {}): ChatState => ({ defaultCwd: cwd, updatedAt: "2026-02-03", ...fields });
 
-test("side sessions follow API while Cron stays subscription, with colliding IDs and isolated approvals", async t => {
+test("switching to API during a subscription Cron run, with colliding IDs and isolated approvals", async t => {
   const h = fixture(t);
-  await h.manager.switchProvider("gemini_api");
-  h.api().fixedId = "same-id"; h.subscription.fixedId = "same-id";
-  h.manager.startBackgroundTask("1", "API background");
+  h.subscription.fixedId = "same-id";
   const cron = h.manager.runIsolatedTask({ id: "cron", name: "cron", prompt: "subscription cron", cwd: h.cwd, mode: "default", source: "manual", timeoutSeconds: 10 });
+  await h.manager.switchProvider("gemini_api");
+  h.api().fixedId = "same-id";
+  h.manager.startBackgroundTask("1", "API background");
   await until(() => h.api().requests.length === 1 && h.subscription.requests.length === 1);
   assert.equal(h.manager.activeProvider(), "gemini_api");
   h.api().chunk("same-id", "API result"); h.subscription.chunk("same-id", "Cron result");
@@ -355,12 +356,24 @@ test("API disposal detaches listeners and repeated switches create fresh instanc
   assert.equal(h.subscription.disposed, 0); assert.equal(h.subscription.updates.size, 1);
 });
 
-test("cron stays on subscription and same session IDs cannot mix messages, permissions, questions or disconnects", async t => {
+test("cron follows the selected API provider and retains it across a switch", async t => {
   const h = fixture(t); await h.manager.switchProvider("gemini_api");
-  const api = h.api(); api.fixedId = "collision"; h.subscription.fixedId = "collision";
-  await h.manager.prompt("1", "frontend");
+  const api = h.api();
+  const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
+  await until(() => api.requests.length === 1);
+  await h.manager.switchProvider("subscription"); assert.equal(api.disposed, 0);
+  api.chunk(api.last.sessionId, "on API"); api.last.resolve({ stopReason: "end_turn" });
+  assert.equal((await run).text, "on API"); assert.equal(h.subscription.requests.length, 0);
+  await until(() => api.disposed === 1);
+});
+
+test("provider switch during Cron: same session IDs cannot mix messages, permissions, questions or disconnects", async t => {
+  const h = fixture(t); h.subscription.fixedId = "collision";
   const run = h.manager.runIsolatedTask({ id: "daily", name: "Daily", prompt: "background", cwd: h.cwd, mode: "full", source: "scheduled", timeoutSeconds: 30 });
   await until(() => h.subscription.requests.length === 1);
+  await h.manager.switchProvider("gemini_api");
+  const api = h.api(); api.fixedId = "collision";
+  await h.manager.prompt("1", "frontend");
   assert.equal(api.requests.length, 1); assert.equal(h.subscription.last.sessionId, api.last.sessionId);
   h.subscription.chunk("collision", "cron only"); api.chunk("collision", "frontend only");
   assert.equal(h.manager.snapshot("1").turn!.currentSegmentText, "frontend only");

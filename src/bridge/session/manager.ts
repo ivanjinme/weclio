@@ -143,7 +143,7 @@ export class SessionManager {
       emit: event => this.emit(event),
     });
     this.isolatedRunner = new IsolatedRunner({
-      subscriptionClient, client: () => this.client, provider: () => this.provider,
+      client: () => this.client, provider: () => this.provider,
       preferences: key => this.runtimes.get(key) ?? { state: this.store.get(key), options: [] },
       retain: client => {
         const owner = this.clients.get(client)!;

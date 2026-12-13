@@ -16,7 +16,7 @@ const { parse: parseSupportedClaudeVersion, checkVersion: checkClaudeVersion } =
 import { CLAUDE_CAPABILITIES, type ElicitationRequest, type SessionUpdate } from "../src/backend/types.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { parseQuestionForm } from "../src/bridge/session/questions.js";
-import { CronScheduler, jobDigest } from "../src/bridge/cron/scheduler.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { buildCrossCwdSkillIndex } from "../src/bridge/skills/skills.js";
 import { loadConfig, loadBrainConfig } from "../src/config.js";
@@ -337,10 +337,10 @@ test("Claude /bg inherits auto, /btw and unapproved or stale cron force plan; on
   t.after(() => scheduler.stop());
   const view = scheduler.listJobs().jobs, full = view[0]!;
   assert.equal(view[2]?.mode, "plan");
-  assert.equal(scheduler.approveJob(full.id, jobDigest({ ...full, approvalScope: undefined })).kind, "digest_mismatch");
+  assert.equal(scheduler.setEnabled(full.id, true, "stale"), false);
   assert.equal(scheduler.triggerJob(full.id), "started"); await until(() => !scheduler.listJobs().jobs[0]?.running);
   for (const job of view) {
-    assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok"); assert.equal(scheduler.triggerJob(job.id), "started");
+    assert.ok(scheduler.setEnabled(job.id, true)); assert.equal(scheduler.triggerJob(job.id), "started");
     await until(() => !scheduler.listJobs().jobs.find(j => j.id === job.id)?.running);
   }
   assert.deepEqual(h.launches.slice(3).map(a => arg(a, "--permission-mode")), ["plan", "default", "plan", "plan"]);

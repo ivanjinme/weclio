@@ -2,55 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs, { existsSync, linkSync, lstatSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { acquireExclusiveLock, PrivateStateFiles, readSafeUtf8Snapshot } from "../src/bridge/safe-io.js";
+import { acquireExclusiveLock, readSafeUtf8Snapshot } from "../src/bridge/safe-io.js";
 import { syncBuiltinESMExports } from "node:module";
-import { CronStateStore } from "../src/bridge/cron/state.js";
-import { writePrivateJson } from "../src/bridge/secure-json-file.js";
-import { saveUpload } from "../src/bridge/uploads.js";
 import { temp } from "./helpers.js";
 
 const fail = (tag = "safe_io_failed"): never => { throw new Error(tag); };
-
-for (const code of ["EINVAL", "ENOTSUP", "EIO", "EACCES"]) test("published directory sync: " + code, t => {
-  const directory = temp(t), sync = fs.fsyncSync, realFailure = code === "EIO" || code === "EACCES";
-  const files = new PrivateStateFiles({ directory, fail, assertDirectorySafe() {} });
-  files.load("private.json", 1024);
-  const state = new CronStateStore(resolve(directory, "state.json"));
-  t.mock.method(fs, "fsyncSync", (fd: number) => {
-    if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error(), { code });
-    sync(fd);
-  });
-  const save = () => files.save("private.json", { value: 1 }, { maxBytes: 1024, budgetCode: "budget" });
-  if (realFailure) assert.throws(save, /state_commit_uncertain/);
-  else save();
-  files.assertUnchanged("private.json", 1024);
-  if (realFailure) assert.throws(save, /state_commit_uncertain/);
-  const patch = { approvedDigest: "a".repeat(64), lastTriggeredSlot: "2026-04-03T12:00" };
-  assert.equal(state.set("daily", patch), !realFailure);
-  assert.equal(state.isWritable(), !realFailure);
-  assert.deepEqual(state.get("daily"), patch);
-  assert.deepEqual(new CronStateStore(resolve(directory, "state.json")).get("daily"), patch);
-  if (realFailure) {
-    assert.equal(state.set("daily", { lastTriggeredSlot: undefined }), false);
-    assert.deepEqual(state.get("daily"), patch);
-  }
-});
-
-for (const kind of ["upload", "json"]) test(kind + ": failed write cannot unlink a replacement inode", t => {
-  const root = temp(t), dir = kind === "upload" ? resolve(root, ".telegram-uploads") : root;
-  const writeFileSyncOriginal = fs.writeFileSync;
-  let path = "";
-  t.mock.method(fs, "writeFileSync", () => {
-    path = resolve(dir, fs.readdirSync(dir)[0]!);
-    renameSync(path, path + ".moved");
-    writeFileSyncOriginal(path, "replacement");
-    throw new Error("failed");
-  });
-  syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  assert.throws(() => kind === "upload" ? saveUpload(root, "test.txt", Buffer.from("test")) : writePrivateJson(resolve(dir, "a.json"), "{}"));
-  assert.equal(readFileSync(path, "utf8"), "replacement");
-});
 
 test("readSafeUtf8Snapshot: allowMissing false preserves ENOENT while default returns undefined", t => {
   const dir = temp(t);
@@ -153,25 +109,4 @@ test("acquireExclusiveLock: lazy payload skipped on busy lock, cleaned up on pay
     /payload_boom/,
   );
   assert.equal(existsSync(lockPath), false);
-});
-
-test("PrivateStateFiles: invalid maxBytes fails via custom fail handler instead of leaking raw errors or bypassing budget", t => {
-  const dir = temp(t);
-  const stateDir = resolve(dir, "state");
-  const files = new PrivateStateFiles({
-    directory: stateDir,
-    create: true,
-    fail: (code = "state_invalid") => { throw new Error(code); },
-    assertDirectorySafe: () => {},
-  });
-
-  assert.equal(files.load("data.json", 1024), undefined);
-  for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
-    assert.throws(() => files.readSnapshot("data.json", bad), /^Error: state_invalid$/);
-    assert.throws(() => files.save("data.json", { ok: true }, { maxBytes: bad, budgetCode: "budget" }), /^Error: state_invalid$/);
-  }
-
-  files.save("data.json", { ok: true }, { maxBytes: 1024, budgetCode: "budget", verifyStaged: true, verifySaved: true });
-  assert.deepEqual(files.load("data.json", 1024), { ok: true });
-  assert.throws(() => files.save("data.json", { big: "x".repeat(64) }, { maxBytes: 16, budgetCode: "budget" }), /^Error: budget$/);
 });

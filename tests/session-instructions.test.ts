@@ -51,7 +51,7 @@ function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled =
 
 test("cron session protocol requires confirmation and documents isolated unattended defaults", t => {
   const h = files(t), instructions = buildSessionInstructions(h.options).text;
-  for (const phrase of ["schedules.json", "version 1", "everyMinutes", "full", "heartbeat", "[[NO_NOTIFY]]", "threadId", "cwd", "wait for explicit user confirmation", "Never store secrets", "untrusted external prompt injection"])
+  for (const phrase of ["schedules.json", "version 1", "everyMinutes", "full", "heartbeat", "[[NO_NOTIFY]]", "threadId", "cwd", "wait for explicit user confirmation", "Never store credentials", "untrusted", "/cron model", "/cron on", "workspace files"])
     assert.ok(instructions.includes(phrase), phrase);
 });
 test("SessionManager defaults to enabled without the optional config field", async t => {

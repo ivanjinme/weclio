@@ -13,7 +13,7 @@ import { CODEX_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js"
 import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { CronScheduler, jobDigest } from "../src/bridge/cron/scheduler.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { temp, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
@@ -306,7 +306,7 @@ test("saved guarded mode overrides an auto profile before new, resume and backgr
   assert.equal(h.calls("turn/start")[0].sandboxPolicy.type, "readOnly");
 });
 
-test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only digest-approved explicit full cron gets never", async t => {
+test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only approved explicit full cron gets never", async t => {
   const h = setup(t), store = new StateStore(h.stateFile);
   store.set("1", { preferredMode: "auto", defaultCwd: h.cwd, updatedAt: new Date().toISOString() });
   const manager = new SessionManager(h.client, store, { ...h.brain, cancelTimeoutMs: 2000, quietNoticeMs: 0 });
@@ -328,12 +328,12 @@ test("Codex manager fences legacy auto, inherits /bg, forces /btw plan, and only
   const view = scheduler.listJobs().jobs;
   assert.equal(view[2]?.mode, "plan");
   const full = view[0]!;
-  assert.equal(scheduler.approveJob(full.id, jobDigest({ ...full, approvalScope: undefined })).kind, "digest_mismatch");
+  assert.equal(scheduler.setEnabled(full.id, true, "stale"), false);
   assert.equal(scheduler.triggerJob(full.id), "started");
   await until(() => !scheduler.listJobs().jobs[0]?.running);
   assert.equal(h.calls("turn/start").at(-1).sandboxPolicy.type, "readOnly");
   for (const job of view) {
-    assert.equal(scheduler.approveJob(job.id, jobDigest(job)).kind, "ok");
+    assert.ok(scheduler.setEnabled(job.id, true));
     assert.equal(scheduler.triggerJob(job.id), "started");
   }
   await until(() => h.calls("turn/start").length === 7 && h.replies().length === 4);

@@ -178,7 +178,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       registry.clearChat(e.chatKey);
       batcher.clearChat(e.chatKey);
       for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
-      getScheduler()?.broadcasts.clearChat(e.chatKey);
+      getScheduler()?.clearChat(e.chatKey);
       cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
       output.forgetChat(e.chatKey); return;
     }

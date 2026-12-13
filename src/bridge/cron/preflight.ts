@@ -3,237 +3,81 @@ import { spawn } from "node:child_process";
 import { stopProcessGroup } from "../../backend/process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { accessSync, constants, lstatSync } from "node:fs";
-import { dirname, extname, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { validateCwd } from "../../config.js";
 import { canonicalPath, within } from "../../path-utils.js";
 import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
-import { parseCronKvPatch, type CronKvPatch } from "./kv.js";
+import { optionalStat } from "../../core/safe-fs.js";
+import { preflightSchema, type CronJob } from "./definition.js";
 
-export interface CronPreflightConfig {
-  command: string;
-  args?: string[];
-  timeoutSeconds: number;
-  noAgent: boolean;
-}
 export interface CronPreflightOptions {
-  config: CronPreflightConfig;
-  jobId: string;
-  cwd: string;
-  allowedRoots: string[];
-  stateFile: string;
-  source: "manual" | "scheduled";
-  time: string;
-  kv?: Record<string, unknown>;
-  upstreamContexts?: Array<{ id: string; finishedAt?: string; text?: string; truncated?: boolean }>;
-  signal?: AbortSignal;
+  config: NonNullable<CronJob["preflight"]>;
+  jobId: string; cwd: string; allowedRoots: string[]; stateFile: string;
+  source: "manual" | "scheduled"; time: string; signal?: AbortSignal;
 }
-export type CronPreflightResult =
-  | { outcome: "silent"; kvPatch?: CronKvPatch }
-  | { outcome: "ok"; text: string; kvPatch?: CronKvPatch }
-  | { outcome: "continue"; context: string; kvPatch?: CronKvPatch }
-  | { outcome: "timeout"; errorKind: "timeout"; errorCode: undefined; stderr?: string }
-  | { outcome: "cancelled" }
-  | { outcome: "error"; errorKind: "preflight"; errorCode?: number; stderr?: string };
+export type CronPreflightResult = { outcome: "cancelled" | "silent" } | { outcome: "ok"; text: string } |
+  { outcome: "continue"; context: string } | { outcome: "timeout" | "error"; errorKind: "preflight" | "timeout"; errorCode?: number; stderr?: string };
 
-const MAX_STDERR_BYTES = 4096;
-const MAX_STDOUT_BYTES = 64 * 1024;
-const MAX_UPSTREAM_BYTES = 24 * 1024;
-const TERMINATE_GRACE_MS = 500;
-const invalid = (): never => { throw new Error("invalid_preflight_command"); };
-const preflightError = (code?: number): CronPreflightResult => ({
-  outcome: "error", errorKind: "preflight", ...(code === undefined ? {} : { errorCode: code }),
-});
+export function validatePreflightCommand(command: string, cwd: string, roots: string[], stateFile: string) {
+  const fail = (): never => { throw new Error("invalid_preflight_command"); };
+  if (!command.trim() || /[\x00-\x1f\x7f]/.test(command)) fail();
+  const local = resolve(cwd, command);
+  const usePath = !command.includes("/") && !optionalStat(local);
+  const path = usePath ? (process.env.PATH ?? "").split(delimiter).filter(p => isAbsolute(p))
+    .map(p => resolve(p, command)).find(p => optionalStat(p)?.isFile() || optionalStat(p)?.isSymbolicLink()) ?? fail() : local;
+  const real = canonicalPath(path), states = protectedStatePaths(stateFile);
+  if (!usePath && (!roots.some(root => (within(path, resolve(root)) || within(path, canonicalPath(root))) && within(real, canonicalPath(root))) || lstatSync(path).isSymbolicLink())) fail();
+  for (const p of [path, real]) for (let dir = p; dir !== dirname(dir); dir = dirname(dir))
+    if (isSensitivePath(dir) || isProtectedStatePath(dir, states)) fail();
+  const stat = lstatSync(real);
+  if (!stat.isFile() || !usePath && stat.nlink !== 1) fail();
+  accessSync(real, !usePath && /\.m?js$/.test(real) && !(stat.mode & 0o111) ? constants.R_OK : constants.X_OK);
+  return real;
+}
 
-/** Resolve a file, never a PATH lookup or shell expression. All failures are closed labels. */
-export function validatePreflightCommand(command: string, jobCwd: string, allowedRoots: string[], stateFile: string): string {
+export async function runCronPreflight(o: CronPreflightOptions): Promise<CronPreflightResult> {
+  const { signal } = o;
+  if (signal?.aborted) return { outcome: "cancelled" };
   try {
-    if (typeof command !== "string" || !command.trim() || command.length > 1024 || /[\x00-\x1f\x7f]/.test(command)) invalid();
-    const path = resolve(jobCwd, command), canonical = canonicalPath(path);
-    const roots = allowedRoots.map(canonicalPath), lexicalRoots = [...allowedRoots.map(p => resolve(p)), ...roots];
-    if (!lexicalRoots.some(root => within(path, root)) || !roots.some(root => within(canonical, root))) invalid();
-    const states = protectedStatePaths(stateFile);
-    for (const name of [path, canonical]) for (let ancestor = name;; ancestor = dirname(ancestor)) {
-      if (isSensitivePath(ancestor) || isProtectedStatePath(ancestor, states)) invalid();
-      if (dirname(ancestor) === ancestor) break;
-    }
-    const before = lstatSync(path), after = lstatSync(canonical);
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 ||
-      !after.isFile() || after.isSymbolicLink() || after.nlink !== 1 || before.dev !== after.dev || before.ino !== after.ino) invalid();
-    // Only these two script formats may use our own Node executable without execute permission.
-    if (!isNodeScript(canonical, after.mode)) accessSync(canonical, constants.X_OK);
-    else accessSync(canonical, constants.R_OK);
-    if (canonicalPath(path) !== canonical) invalid();
-    return canonical;
-  } catch { return invalid(); }
-}
-function isNodeScript(path: string, mode: number): boolean {
-  return (extname(path) === ".js" || extname(path) === ".mjs") && (mode & 0o111) === 0;
-}
-
-function environment(options: CronPreflightOptions): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = Object.create(null);
-  // Node otherwise copies this variable even when spawn receives an explicit environment.
-  // An own undefined value suppresses that implicit inheritance without sending the variable.
-  env.NODE_V8_COVERAGE = undefined;
-  for (const key of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR"] as const) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
-  env.WANDA_CRON_JOB_ID = options.jobId;
-  env.WANDA_CRON_SOURCE = options.source;
-  env.WANDA_CRON_TIME = options.time;
-  env.WANDA_CRON_KV = JSON.stringify(options.kv ?? {});
-  if (options.upstreamContexts?.length) {
-    env.WANDA_CRON_UPSTREAM = boundedUpstream(options.upstreamContexts);
-  }
-  return env;
-}
-
-/** Share the budget across texts, preserving metadata and Unicode code points (including emoji). */
-function boundedUpstream(contexts: NonNullable<CronPreflightOptions["upstreamContexts"]>): string {
-  const full = JSON.stringify(contexts);
-  if (Buffer.byteLength(full) <= MAX_UPSTREAM_BYTES) return full;
-  const render = (maxChars: number) => JSON.stringify(contexts.map(context => {
-    if (context.text === undefined || context.text.length <= maxChars) return context;
-    let end = maxChars;
-    // Do not split a UTF-16 surrogate pair; JSON.stringify then accounts for actual escaped UTF-8 bytes.
-    if (end > 0 && /[\uD800-\uDBFF]/.test(context.text[end - 1]!) && /[\uDC00-\uDFFF]/.test(context.text[end]!)) end--;
-    return { ...context, text: context.text.slice(0, end), truncated: true };
-  }));
-  let low = 0, high = Math.max(...contexts.map(context => context.text?.length ?? 0)), best = render(0);
-  // Metadata alone cannot be discarded: fail closed for inputs impossible to represent within the cap.
-  if (Buffer.byteLength(best) > MAX_UPSTREAM_BYTES) invalid();
-  while (low <= high) {
-    const middle = Math.floor((low + high) / 2), candidate = render(middle);
-    if (Buffer.byteLength(candidate) <= MAX_UPSTREAM_BYTES) { best = candidate; low = middle + 1; }
-    else high = middle - 1;
-  }
-  return best;
-}
-
-function interpretOutput(output: string, noAgent: boolean): CronPreflightResult {
-  const text = output.trim();
-  if (!text || text === "[[NO_NOTIFY]]") return { outcome: "silent" };
-  if (text.startsWith("{")) {
-    try {
-      const value: unknown = JSON.parse(text);
-      if (value && typeof value === "object" && !Array.isArray(value)) {
-        const obj = value as Record<string, unknown>;
-        const keys = Object.keys(obj);
-        const kvPatch = Object.hasOwn(obj, "kvPatch") ? parseCronKvPatch(obj.kvPatch) : undefined;
-        if (keys.every(key => ["skip", "notify", "context", "kvPatch"].includes(key)) &&
-          (!Object.hasOwn(obj, "skip") || typeof obj.skip === "boolean") &&
-          (!Object.hasOwn(obj, "notify") || typeof obj.notify === "string") &&
-          (!Object.hasOwn(obj, "context") || typeof obj.context === "string") &&
-          (!Object.hasOwn(obj, "kvPatch") || kvPatch !== undefined)) {
-          const patch = kvPatch === undefined ? {} : { kvPatch };
-          if (obj.skip === true) return { outcome: "silent", ...patch };
-          if (!noAgent) return { outcome: "continue", context: (obj.context as string | undefined) ?? "", ...patch };
-          const notification = (obj.notify as string | undefined)?.trim() || (obj.context as string | undefined)?.trim();
-          return notification ? { outcome: "ok", text: notification, ...patch } : { outcome: "silent", ...patch };
-        }
-      }
-    } catch { /* Non-protocol JSON is ordinary text, never a partial patch. */ }
-  }
-  return noAgent ? { outcome: "ok", text } : { outcome: "continue", context: text };
-}
-
-/** No persistence and no raw diagnostics: callers own state and closed-set lifecycle logging. */
-export async function runCronPreflight(options: CronPreflightOptions): Promise<CronPreflightResult> {
-  if (options.signal?.aborted) return { outcome: "cancelled" };
-  try {
-    const timeout = options.config.timeoutSeconds ?? 30;
-    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 120 || typeof options.config.noAgent !== "boolean" ||
-      (options.config.args !== undefined && (!Array.isArray(options.config.args) || options.config.args.length > 32 ||
-        !options.config.args.every(arg => typeof arg === "string" && arg.length <= 1024 && !arg.includes("\0"))))) return preflightError();
-    // Schedules approve a canonical cwd. A queued run must not follow a replacement
-    // symlink into a different workspace, a sensitive directory or the private state tree.
-    const cwd = validateCwd(options.cwd, options.allowedRoots, options.stateFile);
-    if (cwd !== resolve(options.cwd)) invalid();
-    const env = environment(options);
-    const command = validatePreflightCommand(options.config.command, cwd, options.allowedRoots, options.stateFile);
-    const nodeScript = isNodeScript(command, lstatSync(command).mode);
-    const args = [...(nodeScript ? [command] : []), ...(options.config.args ?? [])];
-    if (options.signal?.aborted) return { outcome: "cancelled" };
-    if (validateCwd(cwd, options.allowedRoots, options.stateFile) !== cwd) invalid();
-    const child = spawn(nodeScript ? process.execPath : command, args, {
-      cwd, env, shell: false, detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const config = preflightSchema.parse(o.config);
+    const cwd = validateCwd(o.cwd, o.allowedRoots, o.stateFile);
+    if (cwd !== resolve(o.cwd)) throw new Error("cwd_changed");
+    const file = validatePreflightCommand(config.command, cwd, o.allowedRoots, o.stateFile);
+    const node = /\.m?js$/.test(file) && !(lstatSync(file).mode & 0o111);
+    const env: NodeJS.ProcessEnv = { WANDA_CRON_JOB_ID: o.jobId, WANDA_CRON_SOURCE: o.source, WANDA_CRON_TIME: o.time };
+    for (const key of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR"]) env[key] = process.env[key];
+    const child = spawn(node ? process.execPath : file, [...(node ? [file] : []), ...config.args ?? []],
+      { cwd, env, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
     return await new Promise<CronPreflightResult>(done => {
+      let stderr: Buffer = Buffer.alloc(0), bytes = 0, cleanup: Promise<void> | undefined;
       const chunks: Buffer[] = [];
-      let stderr: Buffer = Buffer.alloc(0);
-      const closePipes = () => { child.stdout.destroy(); child.stderr.destroy(); };
-      let bytes = 0, exited = false, closed = false, cleaning = false, cleaned = false, settled = false;
-      let drainTimer: ReturnType<typeof setTimeout> | undefined;
-      let code: number | null = null, forced: CronPreflightResult | undefined;
-      const deadline = setTimeout(() => stop({ outcome: "timeout", errorKind: "timeout", errorCode: undefined }), timeout * 1000);
-      const finish = () => {
-        if (settled || !cleaned || (!closed && !forced)) return;
-        settled = true;
-        clearTimeout(deadline); clearTimeout(drainTimer);
-        options.signal?.removeEventListener("abort", abort);
-        const result = forced ?? (code === 2 ? { outcome: "silent" } : code === 0
-          ? interpretOutput(Buffer.concat(chunks, bytes).toString("utf8"), options.config.noAgent)
-          : preflightError(code ?? undefined));
-        if (result.outcome === "error" || result.outcome === "timeout") {
-          const safe = Buffer.from(redactDiagnostics(stderr.toString("utf8")).trim());
-          const tail = safe.subarray(-MAX_STDERR_BYTES).toString("utf8").replace(/^\uFFFD+/, "");
-          if (tail) result.stderr = tail;
-        }
-        done(result);
-      };
-      const cleanup = () => {
-        if (cleaning) return;
-        cleaning = true;
-        clearTimeout(deadline);
-        // Also clean up on successful exit, even if only orphan workers remain.
-        // Use the same identity guard for TERM, KILL and permission retries.
-        void stopProcessGroup(child.pid, {
-          graceMs: TERMINATE_GRACE_MS, expectedStartTime,
-          ...(process.platform === "win32" ? { kill: (_pid: number, signal: NodeJS.Signals | 0) => {
-            if (exited || !child.pid) throw Object.assign(new Error(), { code: "ESRCH" });
-            if (signal === 0) process.kill(child.pid, 0);
-            else child.kill(signal);
-          } } : {}),
-        }).catch(() => { forced ??= preflightError(); }).finally(() => {
-          cleaned = true;
-          // A refused identity check must not leave a cancelled job waiting forever
-          // for a process we deliberately will not signal. Release our pipes/handle.
-          if (!exited) child.unref();
-          if (forced) closePipes();
-          else if (!closed) {
-            // exit can precede the last stdout data. Drain normal output first, but
-            // bound the wait if an unsignalled orphan keeps the inherited pipe open.
-            drainTimer = setTimeout(() => { closePipes(); closed = true; finish(); }, TERMINATE_GRACE_MS);
-          }
-          finish();
-        });
-      };
-      const stop = (result: CronPreflightResult) => {
+      const stop = () => cleanup ??= stopProcessGroup(child.pid, { expectedStartTime, graceMs: 500 }).catch(() => {});
+      const finish = async (code: number | null, forced?: "cancelled" | "timeout" | "error") => {
         if (settled) return;
-        forced ??= result;
-        cleanup();
+        settled = true; clearTimeout(timer); signal?.removeEventListener("abort", abort);
+        await stop();
+        child.stdout.destroy(); child.stderr.destroy(); child.unref();
+        if (forced === "cancelled" || signal?.aborted) return done({ outcome: "cancelled" });
+        if (forced || code !== 0 && code !== 2) {
+          const tail = Buffer.from(redactDiagnostics(stderr.toString()).trim()).subarray(-4096).toString().replace(/^\uFFFD+/, "");
+          return done({ outcome: forced ?? "error", errorKind: forced === "timeout" ? "timeout" : "preflight",
+            ...(code != null ? { errorCode: code } : {}), ...(tail ? { stderr: tail } : {}) });
+        }
+        const text = Buffer.concat(chunks).toString().trim();
+        if (code === 2 || !text || text === "[[NO_NOTIFY]]") return done({ outcome: "silent" });
+        done(config.noAgent ? { outcome: "ok", text } : { outcome: "continue", context: text });
       };
-      const abort = () => stop({ outcome: "cancelled" });
-      options.signal?.addEventListener("abort", abort, { once: true });
-      child.stderr.on("data", (chunk: Buffer) => {
-        // Keep overlap so secrets split across pipe chunks or the displayed tail are redacted together.
-        stderr = Buffer.concat([stderr, chunk.subarray(-2 * MAX_STDERR_BYTES)]).subarray(-2 * MAX_STDERR_BYTES);
-      });
-      child.stderr.on("error", () => stop(preflightError()));
-      child.stdout.on("data", (chunk: Buffer) => {
-        if (forced) return;
-        if (bytes + chunk.length > MAX_STDOUT_BYTES) { stop(preflightError()); return; }
-        bytes += chunk.length; chunks.push(chunk);
-      });
-      child.stdout.on("error", () => stop(preflightError()));
-      child.on("error", () => { exited = true; stop(preflightError()); });
-      child.on("exit", exitCode => { exited = true; code = exitCode; cleanup(); finish(); });
-      child.on("close", () => { closed = true; finish(); });
-      // Covers cancellation between the last pre-spawn check and listener registration.
-      if (options.signal?.aborted) abort();
+      let settled = false;
+      const abort = () => void finish(null, "cancelled"), error = () => void finish(null, "error");
+      const timer = setTimeout(() => void finish(null, "timeout"), (config.timeoutSeconds ?? 30) * 1000);
+      signal?.addEventListener("abort", abort, { once: true });
+      child.stdout.on("data", (b: Buffer) => { if ((bytes += b.length) > 65536) error(); else chunks.push(b); });
+      child.stderr.on("data", (b: Buffer) => { stderr = Buffer.concat([stderr, b]).subarray(-8192); });
+      child.once("error", error).once("exit", stop).once("close", code => void finish(code));
+      child.stderr.once("error", error); child.stdout.once("error", error);
+      if (signal?.aborted) abort();
     });
-  } catch { return preflightError(); }
+  } catch { return { outcome: "error", errorKind: "preflight" }; }
 }

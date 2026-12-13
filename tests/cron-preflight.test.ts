@@ -40,7 +40,7 @@ test("command paths resolve relative to cwd; lexical and canonical roots must bo
   assert.throws(() => validate(file, [resolve(h.root, "job")]));
   assert.throws(() => validate("../outside.mjs"));
   assert.throws(() => validate(file, []));
-  for (const command of ["", " ", "check.mjs\n", "check.mjs\0", "node", "check.mjs --arg"]) assert.throws(() => validate(command));
+  for (const command of ["", " ", "check.mjs\n", "check.mjs\0", "check.mjs --arg"]) assert.throws(() => validate(command));
   const external = mkdtempSync(resolve(tmpdir(), "wanda-preflight-outside-"));
   t.after(() => rmSync(external, { recursive: true, force: true }));
   writeFileSync(resolve(external, "x.mjs"), "");
@@ -120,59 +120,12 @@ test("non-executable .js/.mjs use Node; executable files spawn directly without 
   }
 });
 
-test("environment is allowlisted, explicit cron JSON replaces inherited values, and credentials are absent", async t => {
-  const h = fixture(t);
-  const injected = { WANDA_CRON_JOB_ID: "wrong", WANDA_CRON_UPSTREAM: "wrong", SECRET_TOKEN: "secret-marker", TELEGRAM_BOT_TOKEN: "secret-marker", NODE_OPTIONS: "--require=/not/a/module", npm_config_token: "secret-marker", NODE_V8_COVERAGE: resolve(h.root, "coverage-leak") };
-  const previous = Object.fromEntries(Object.keys(injected).map(key => [key, process.env[key]]));
-  Object.assign(process.env, injected);
-  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
-  const kv = { count: 4, active: true }, upstreamContexts = [{ id: "upstream", text: "上下文", truncated: true }];
-  const result = await h.run("console.log(JSON.stringify(process.env))", { kv, upstreamContexts, source: "manual" });
-  assert.equal(result.outcome, "ok"); if (result.outcome !== "ok") return;
-  const env = JSON.parse(result.text);
-  const expected: Record<string, string> = {};
-  for (const key of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR"]) if (process.env[key] !== undefined) expected[key] = process.env[key]!;
-  Object.assign(expected, { WANDA_CRON_JOB_ID: "daily", WANDA_CRON_SOURCE: "manual", WANDA_CRON_TIME: h.options.time,
-    WANDA_CRON_KV: JSON.stringify(kv), WANDA_CRON_UPSTREAM: JSON.stringify(upstreamContexts) });
-  // CoreFoundation adds this on macOS during Node startup, even when spawn receives a clean env.
-  if (process.platform === "darwin") delete env.__CF_USER_TEXT_ENCODING;
-  assert.deepEqual(env, expected);
-  assert.equal(existsSync(resolve(h.root, "coverage-leak")), false);
-  const without = await h.run("console.log(JSON.stringify(process.env))", { upstreamContexts: [] });
-  assert.equal(without.outcome, "ok"); if (without.outcome !== "ok") return;
-  const minimal = JSON.parse(without.text);
-  assert.equal(minimal.WANDA_CRON_UPSTREAM, undefined); assert.equal(minimal.WANDA_CRON_KV, "{}");
+test("bare PATH command, literal arguments and no inherited secrets", async t => {
+  const { options } = fixture(t);
+  const result = await runCronPreflight({ ...options, config: { ...options.config, command: "node",
+    args: ["-e", "console.log(JSON.stringify([process.argv[1],process.env.WANDA_CRON_JOB_ID,process.env.TELEGRAM_BOT_TOKEN]))", "$(echo bad)"] } });
+  assert.deepEqual(result, { outcome: "ok", text: '["$(echo bad)","daily",null]' });
 });
-
-test("upstream UTF-8 JSON has a 24 KiB limit, truncates five 16 KiB texts, and preserves metadata", async t => {
-  const h = fixture(t), prefix = Buffer.byteLength(JSON.stringify([{ id: "up", text: "" }]));
-  const text = "a".repeat(24 * 1024 - prefix);
-  assert.deepEqual(await h.run("console.log(Buffer.byteLength(process.env.WANDA_CRON_UPSTREAM))", { upstreamContexts: [{ id: "up", text }] }), { outcome: "ok", text: "24576" });
-  for (const upstreamContexts of [
-    [{ id: "up", text: text + "中" }],
-    Array.from({ length: 5 }, (_, i) => ({ id: `up-${i}`, finishedAt: h.options.time, text: "😀".repeat(4096) })),
-    [{ id: "short", text: "short", truncated: true }, { id: "metadata", finishedAt: h.options.time },
-      { id: "escaped", text: '\\"\n'.repeat(16384) }],
-  ]) {
-    const original = structuredClone(upstreamContexts);
-    const result = await h.run("console.log(process.env.WANDA_CRON_UPSTREAM)", { upstreamContexts });
-    assert.equal(result.outcome, "ok"); if (result.outcome !== "ok") continue;
-    assert.ok(Buffer.byteLength(result.text) <= 24 * 1024);
-    const parsed = JSON.parse(result.text) as NonNullable<CronPreflightOptions["upstreamContexts"]>;
-    assert.equal(parsed.length, original.length);
-    for (let i = 0; i < original.length; i++) {
-      const before = original[i]!, after = parsed[i]!;
-      assert.equal(after.id, before.id);
-      assert.equal(after.finishedAt, "finishedAt" in before ? before.finishedAt : undefined);
-      if (before.text === undefined) { assert.equal(after.text, undefined); continue; }
-      assert.ok(before.text.startsWith(after.text!));
-      assert.ok(after.text!.isWellFormed()); assert.ok(after.text!.length > 0);
-      if (after.text !== before.text) assert.equal(after.truncated, true);
-    }
-    assert.deepEqual(upstreamContexts, original); // Do not mutate the scheduler's cached contexts.
-  }
-});
-
 for (const noAgent of [true, false]) {
   test(`plain output, silent sentinels and exit codes (noAgent=${noAgent})`, async t => {
     const h = fixture(t), config = { ...h.options.config, noAgent };
@@ -186,21 +139,7 @@ for (const noAgent of [true, false]) {
     assert.deepEqual(await h.run("console.log('ignored'); process.exitCode = 2", { config }), { outcome: "silent" });
     assert.deepEqual(await h.run("console.log('ignored'); process.exitCode = 7", { config }), { ...error, errorCode: 7 });
   });
-  test(`strict protocol JSON carries valid patches without leaking notify into context (noAgent=${noAgent})`, async t => {
-    const h = fixture(t), config = { ...h.options.config, noAgent }, kvPatch = { set: { counter: 1 }, del: ["old"] };
-    const cases: Array<[object, CronPreflightResult]> = [
-      [{ skip: true, notify: "ignored", context: "ignored", kvPatch }, { outcome: "silent", kvPatch }],
-      [{ notify: " news ", context: " context ", kvPatch }, noAgent ? { outcome: "ok", text: "news", kvPatch } : { outcome: "continue", context: " context ", kvPatch }],
-      [{ notify: "  ", context: " fallback ", kvPatch }, noAgent ? { outcome: "ok", text: "fallback", kvPatch } : { outcome: "continue", context: " fallback ", kvPatch }],
-      [{ notify: "news", kvPatch }, noAgent ? { outcome: "ok", text: "news", kvPatch } : { outcome: "continue", context: "", kvPatch }],
-      [{ kvPatch }, noAgent ? { outcome: "silent", kvPatch } : { outcome: "continue", context: "", kvPatch }],
-      [{}, noAgent ? { outcome: "silent" } : { outcome: "continue", context: "" }],
-      [{ skip: false, context: "" }, noAgent ? { outcome: "silent" } : { outcome: "continue", context: "" }],
-    ];
-    for (const [output, expected] of cases) assert.deepEqual(await h.run(`console.log(${JSON.stringify(JSON.stringify(output))})`, { config }), expected);
-  });
 }
-
 test("stdout limit is byte-based, inclusive at 64 KiB, and never returns partial output or patches", async t => {
   const h = fixture(t);
   const exact = await h.run("process.stdout.write('x'.repeat(64 * 1024))");
@@ -289,7 +228,7 @@ for (const mode of ["timeout", "abort", "early-exit-pipe", "early-exit-no-pipe",
     assert.ok(alive(pids!.descendant));
     if (mode === "abort") controller.abort();
     if (mode === "early-exit-abort") { await until(() => !alive(pids!.leader)); controller.abort(); }
-    const expected = mode === "timeout" ? { outcome: "timeout", errorKind: "timeout", errorCode: undefined }
+    const expected = mode === "timeout" ? { outcome: "timeout", errorKind: "timeout" }
       : mode === "abort" || mode === "early-exit-abort" ? { outcome: "cancelled" } : { outcome: "silent" };
     assert.deepEqual(await result, expected);
     assert.ok(Date.now() - started < 4000);

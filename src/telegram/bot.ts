@@ -22,7 +22,7 @@ import { createCwdUi } from "./cwd-ui.js";
 import { createBusyUi } from "./busy-ui.js";
 import { createReviewUi } from "./review-ui.js";
 import { createSkillsUi } from "./skills-ui.js";
-import { createCronUi, cronReferenceBlock, MAX_CRON_MIRROR_CONTEXT_BYTES, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
+import { createCronUi, cronReferenceBlock, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
 import { createBotEventHandler } from "./bot-events.js";
 import { SLASH_COMMAND } from "../bridge/slash-command.js";
 import { registerBotCommands } from "./bot-commands.js";
@@ -30,7 +30,7 @@ import { createRetryUi } from "./retry-ui.js";
 import { registerBotCallbacks } from "./bot-callbacks.js";
 
 export { MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES } from "./ui-host.js";
-export { MAX_CRON_MIRROR_CONTEXT_BYTES, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
+export { MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
 
 export function isAuthorized(chat: { type: string } | undefined, from: { id: number } | undefined, allowedIds: Set<number>): boolean {
   return chat?.type === "private" && !!from && allowedIds.has(from.id);
@@ -248,7 +248,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     catch (error) { deliveryError(error); }
   };
 
-  interface InboundItem extends InboundEntry { text: string; source?: AttachmentSource; replyCronRunId?: string }
+  interface InboundItem extends InboundEntry { text: string; source?: AttachmentSource }
   const inboundJobs = new Map<string, Promise<void>>();
   let stopping = false;
   const inboundOrdered = (chatKey: string, action: () => Promise<void>): Promise<void> => {
@@ -303,16 +303,6 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     }
     if (cancelled()) return;
     if (!batch.images.length && !batch.documents.length && !batch.text) return;
-    // Only ordinary input reaches this path; command handlers and text answers do not
-    // consume briefings. Recheck a question that may have appeared during batching/download.
-    if (!manager.hasPendingTextQuestion(chatKey)) {
-      const repliedRuns = new Set(items.flatMap(item => item.replyCronRunId ? [item.replyCronRunId] : []));
-      const mirrors = (scheduler?.broadcasts.consumeMirrors(chatKey, repliedRuns.values().next().value) ?? [])
-        .filter(entry => !repliedRuns.has(entry.runId));
-      if (mirrors.length) batch.text = cronReferenceBlock("Recent Scheduled Briefings",
-        mirrors.map(({ jobId, jobName, deliveredAt, summary }) => ({ jobId, jobName, deliveredAt, summary })),
-        MAX_CRON_MIRROR_CONTEXT_BYTES) + "\n\n" + (batch.text ?? "");
-    }
     // Keep the original public single-message entry points and byte-for-byte prompt contract.
     if (items.length === 1 && !items[0]!.mediaGroupId) {
       if (batch.documents.length === 1) {
@@ -387,7 +377,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       // Active /skills draft and /skills use persist locale only after validation succeeds.
       const busyRead = ctx.callbackQuery?.data === "qu:l" || !hasForwardOrigin(ctx.message ?? {}) &&
         (ctx.hasCommand("queue") || ctx.hasCommand("bg")) && /^(?:list)?$/.test(argument(ctx));
-      const localRead = busyRead || /^(?:fr|cwd|sp|sh):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[arsx]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
+      const localRead = busyRead || /^(?:fr|cwd|sp|sh):/.test(ctx.callbackQuery?.data ?? "") || /^ca:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:[arsx]:[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("footer") || ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
       // An entity may cover only the first segment of a path (e.g. /help/index).
@@ -403,14 +393,14 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     const chatKey = key(ctx), message = ctx.message!;
     manager.userInput(chatKey);
     const original = extractMessageContext(message, { locale: manager.locale(chatKey), botId: bot.isInited() ? bot.botInfo.id : undefined });
-    const broadcast = message.reply_to_message && scheduler?.broadcasts.lookupReply(chatKey, message.reply_to_message.message_id);
+    const broadcast = message.reply_to_message && scheduler?.lookupReply(chatKey, message.reply_to_message.message_id);
     const reference = broadcast ? cronReferenceBlock("Scheduled Broadcast Reply", {
-      jobId: broadcast.jobId, jobName: broadcast.jobName, runId: broadcast.runId,
-      deliveredAt: broadcast.deliveredAt, cwd: broadcast.cwd, summary: broadcast.summary,
+      jobId: broadcast.jobId, jobName: broadcast.jobName,
+      deliveredAt: broadcast.deliveredAt, summary: broadcast.summary,
     }, MAX_CRON_REPLY_CONTEXT_BYTES) : undefined;
     const text = applyMessageContext(message.text ?? message.caption ?? "", [original, reference].filter(Boolean).join("\n\n") || undefined);
     return batcher.enqueue(chatKey, { messageId: message.message_id, mediaGroupId: message.media_group_id,
-      textLength: text.length, text, source, replyCronRunId: broadcast?.runId });
+      textLength: text.length, text, source });
   };
 
   const { summary, buildMenuCommands, resolveSkillCommand } = registerBotCommands({

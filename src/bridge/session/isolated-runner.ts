@@ -54,7 +54,6 @@ interface SideRun {
 }
 
 export interface IsolatedRunnerHost {
-  subscriptionClient: AgentBackend;
   client(): AgentBackend;
   provider(): FrontendProvider;
   preferences(key: string): { state?: ChatState; options: AcpConfigOption[] };
@@ -200,10 +199,10 @@ export class IsolatedRunner {
     side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo; context?: string }): Promise<IsolatedTaskResult> {
     if (this.host.isStopping() || options.signal?.aborted)
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
-    const client = side ? this.host.client() : this.host.subscriptionClient, caps = capabilitiesFor(client.capabilities);
+    const client = this.host.client(), caps = capabilitiesFor(client.capabilities);
     const { state, options: live } = options.chatKey ? this.host.preferences(options.chatKey) : { state: undefined, options: [] };
-    const api = side && this.host.provider() === "gemini_api", cfg = this.host.config();
-    const current = (id: string) => client === this.host.client() ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
+    const api = this.host.provider() === "gemini_api", cfg = this.host.config();
+    const current = (id: string) => live.find(o => o.id === id)?.currentValue || undefined;
     const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel : state?.preferredModel);
     const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort : state?.preferredEffort);
     const model = options.cronModel || mainModel, effort = options.cronEffort || mainEffort;
@@ -297,8 +296,9 @@ export class IsolatedRunner {
         // Pi model IDs are provider-scoped, not display labels.
         const snapshot = () => client.getModelSnapshot?.(session.sessionId);
         const provider = caps.kind === "pi" ? (mainModel?.includes("/") ? mainModel.split("/")[0] : snapshot()?.current?.provider) : undefined;
-        const selected = provider && model && !model.includes("/") ? provider + "/" + model : model;
-        if (caps.kind === "pi" && (!provider || selected && !selected.startsWith(provider + "/")))
+        const selected = provider && model && snapshot()?.available.some(m => m.provider === provider && m.id === model)
+          ? provider + "/" + model : model;
+        if (caps.kind === "pi" && (!provider || provider.includes("/") || selected && !selected.startsWith(provider + "/")))
           throw new OptionError("provider_unavailable");
         // Model changes may replace the effort menu. Check the updated options after each RPC.
         for (const [id, value, strict] of [["model", selected, options.cronModel],
