@@ -368,7 +368,10 @@ export class PrivateStateFiles {
       this.snapshots.set(name, { data: expected, stat: own });
       this.uncertain = true;
       syncPublishedDirectory(dir);
-      if (options.verifySaved) this.assertUnchanged(name, options.maxBytes);
+      // Keep the no-follow post-publication read even for callers that skip byte comparison.
+      const saved = this.readSnapshot(name, options.maxBytes);
+      if (!saved.stat || !sameNode(saved.stat, own) || (options.verifySaved && !saved.data?.equals(expected))) this.fail();
+      this.snapshots.set(name, saved);
       this.uncertain = false;
     } finally {
       if (!renamed && own) { try { verifyTemp(); fs.unlinkSync(temp); } catch { /* Never unlink a replacement. */ } }

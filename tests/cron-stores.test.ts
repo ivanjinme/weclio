@@ -223,7 +223,10 @@ for (const spec of [...cases, deliveryCase]) {
     });
     assert.equal(h.write(), false);
     assert.equal(h.store.isWritable(), false);
-    assert.ok(h.read());
+    const published = h.read();
+    assert.ok(published);
+    if (spec.name === "kv") assert.deepEqual(published, { x: 1 });
+    if (spec.name === "delivery") assert.deepEqual(published, disk(h.store.file).deliveries.daily);
     assert.equal(h.write(), false);
   });
   for (const race of ["replace", "corrupt", "same-size-restored-mtime", "create", "delete", "symlink", "hardlink"] as const) {

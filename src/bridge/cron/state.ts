@@ -119,7 +119,10 @@ export class CronStateStore {
     const incident = this.get(id).incident;
     if (!incident || !this.writable) return false;
     const previous = this.jobs;
-    if (!this.set(id, { incident: { ...incident, acked: true } })) { if (!this.uncertain) this.jobs = previous; return false; }
+    if (!this.set(id, { incident: { ...incident, acked: true } })) {
+      if (!this.uncertain) this.jobs = previous;
+      return false;
+    }
     log("cron_incident_acked"); return true;
   }
   prune(activeIds: Set<string>, nowMs: number): void {
@@ -138,7 +141,7 @@ export class CronStateStore {
   }
   set(id: string, patch: CronJobState): boolean {
     if (this.uncertain || (this.activeIds && !this.activeIds.has(id))) return false;
-    // Authorization is transactional: failed persistence must never grant even in-memory approval.
+    // A published but uncertain digest remains visible; scheduler authorization also requires isWritable().
     if (patch.approvedDigest !== undefined && !this.writable) return false;
     const previous = this.jobs;
     try {
