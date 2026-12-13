@@ -502,7 +502,7 @@ test("auth.json and mcp-auth.json reads require one-off approval, never session 
 
 test("four relaxed backends agree on once-only shell writes and read-only exceptions", async () => {
   const gated = [
-    "cd .agents/skills/foo && echo x > SKILL.md", "cd shared/skills && tee foo/references/a",
+    "cd .agents/skills/foo && echo x > SKILL.md", "cd shared/tmp && curl -o ../skills/x/SKILL.md url", "cd shared/skills && tee foo/references/a",
     "pushd shared/skills/foo; cp x scripts/run", "cd .agents && cd skills && bash -c 'echo x > SKILL.md'",
     "curl -o .agents/skills/foo/SKILL.md url", "curl -o=BOT.md url", "curl --output=shared/skills/x/y url",
     "wget -qOBOT.md url", "curl -fsSLo BOT.md url", "wget -O shared/skills/x/y url", "wget --output-document BOT.md url", "dd if=x of=BOT.md",

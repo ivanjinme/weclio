@@ -1,5 +1,4 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
-import { posix } from "node:path";
 import { isSensitivePath } from "../sensitive-paths.js";
 import { FAIL_CLOSED_CMD, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
 
@@ -77,13 +76,23 @@ function outputRisk(cmd: string, args: string[], sensitive: WriteCheck) {
   return false;
 }
 
+// Lexical only: the Pi extension must load without Node built-ins.
+function shellPath(cwd: string, path: string) {
+  const parts: string[] = [];
+  for (const part of (path.startsWith("/") ? path : cwd + "/" + path).split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return "/" + parts.join("/");
+}
+
 function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }): boolean {
   // A cd in a conditional may not run. Once a protected directory is possible,
   // keep gating relative writes, without turning directory reads into writes.
   let { cwd, guarded } = parent ?? { cwd: ".", guarded: false };
   return parseShellSegments(command).some(part => {
     const sensitive = (path?: string) => isSensitiveWritePath(path) || !!path &&
-      (isSensitiveWritePath(posix.resolve("/", cwd, path)) || guarded && !posix.isAbsolute(path));
+      (isSensitiveWritePath(shellPath(cwd, path)) || guarded && !path.startsWith("/"));
     const outputs: string[] = [];
     const exec = unwrapCommand(part.words, outputs);
     if (part.outputRedirects.some(sensitive) || outputs.some(sensitive) ||
@@ -92,7 +101,7 @@ function shellRisk(command: string, parent?: { cwd: string; guarded: boolean }):
       const target = exec.args.at(-1);
       if (!target || target.startsWith("-") || target.includes("$")) guarded = true;
       else {
-        cwd = posix.resolve("/", cwd, target);
+        cwd = shellPath(cwd, target);
         guarded ||= isSensitiveWritePath(cwd);
       }
     }
