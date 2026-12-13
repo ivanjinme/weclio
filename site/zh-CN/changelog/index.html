@@ -150,7 +150,7 @@
                 <li><span class="cl-item-title">零运行时循环依赖与架构门禁：</span>拆分 <code>history-archive.ts</code> 彻底消除全仓唯一运行时环，下沉共享原语至 <code>src/core/</code> 与 <code>src/backend/framing.ts</code>，新增静态跨层依赖与 CLI 冷启动门禁测试。</li>
                 <li><span class="cl-item-title">ExecutionTarget 与 ClientLease 执行所有权：</span>淘汰 <code>sub:</code>/<code>api:</code> 二元客户端假设，实现引用计数租约与 <code>(clientKey, sessionId)</code> 路由；<code>/bg</code> 同后端保留前台权限模式、跨后端保守降为 <code>plan</code>；显式模型与 effort 约束严格 fail-closed，保留结构化 <code>authentication_required</code> 错误。</li>
                 <li><span class="cl-item-title">Cron 单一规范化定义与 Pi 原生身份核验：</span><code>normalizeCronExecution</code> 统一驱动 <code>/cron show</code>、SHA-256 审批摘要、执行与归因；配额退避按 <code>backend:provider</code> 隔离；<code>PiRpcClient.getModelSnapshot()</code> 在发 prompt 前直接核验原生结构化 <code>(provider, id)</code> 字段。</li>
-                <li><span class="cl-item-title">StateStore 安全加固与纯只读快照：</span>升级为有界 <code>O_NOFOLLOW</code> 安全读、完整父目录链与硬链接校验、只读构造（不隐式改权限）及 <code>not_committed</code> / <code>committed</code> / <code>uncertain</code> 三态提交；分离 Cron/Review/Skills 纯只读快照并引入 <code>AttentionSource</code> 契约。</li>
+                <li><span class="cl-item-title">StateStore 安全加固与纯只读快照：</span>升级为有界 <code>O_NOFOLLOW</code> 安全读、完整父目录链与硬链接校验、只读构造（不隐式改权限）及 <code>not_committed</code> / <code>committed</code> / <code>uncertain</code> 三态提交；分离 Cron/Review/Skills 纯只读快照并引入待处理事项快照接口。</li>
               </ul>
               <details class="cl-details">
                 <summary>查看全部变更细节</summary>
