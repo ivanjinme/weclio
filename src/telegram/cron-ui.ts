@@ -100,13 +100,14 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
           (_, value) => typeof value === "string" ? redactDiagnostics(value) : value, 2));
         if (job.preflight) lines.push(host.ct(ctx, "cronPreflightApprovalHint"));
       }
-      const token = job && (!job.approved || !job.enabled) ? cards.reserveToken() : undefined;
+      const draft = cards.draft(key);
+      const token = job && (!job.approved || !job.enabled) ? draft.add({ id: job.id, expected: jobHash(job.definition) }) : undefined;
       const keyboard = token ? new InlineKeyboard().text(host.ct(ctx, "cronApproveButton"), "ca:" + token) : undefined;
       const flight = new AbortController(); flights.set(flight, key);
       try {
         const signal = AbortSignal.any([flight.signal, host.shutdownSignal]);
         const messageId = await host.sendPlainChunks(key, lines.join("\n\n"), keyboard, signal);
-        if (token && job && !signal.aborted) cards.remember(token, { chatKey: key, messageId, id: job.id, expected: jobHash(job.definition) });
+        if (token && !signal.aborted) draft.bind(messageId);
       } finally { flights.delete(flight); }
     } catch { await host.reply(ctx, host.ct(ctx, "cronInvalid")); }
   }));

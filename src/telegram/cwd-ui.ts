@@ -4,7 +4,6 @@ import { MAX_CWD_BOOKMARKS, type CwdBookmark } from "../config.js";
 import { resolveLocale, t, type Locale } from "../i18n.js";
 import { redact } from "../logger.js";
 import { CardActionStore, clearCardButtons, type BoundCardAction } from "./action-store.js";
-import { parseChatKey } from "./topics.js";
 import { MENU_TTL, type TelegramUiHost } from "./ui-host.js";
 
 interface CwdAction extends BoundCardAction { rawPath: string; path: string }
@@ -26,7 +25,7 @@ function buttonLabels(bookmarks: CwdBookmark[], current: string, locale: Locale)
 }
 
 export function createCwdUi(host: TelegramUiHost) {
-  const { bot, config, manager, shutdownSignal, isTopicDeleted, ct, key, reply, deliveryError } = host;
+  const { config, manager, shutdownSignal, isTopicDeleted, ct, key, reply, deliveryError } = host;
   const actions = new CardActionStore<CwdAction>(256, MENU_TTL);
   // Identity survives token consumption, so superseding a card also cancels pending sends and queued clicks.
   const cards = new Map<string, CwdCard>();
@@ -83,7 +82,7 @@ export function createCwdUi(host: TelegramUiHost) {
       });
       const messageId = await reply(ctx, renderCwdView(ctx), keyboard);
       if (live(chatKey, card)) { card.messageId = messageId; draft.bind(messageId); }
-      else if ( !shutdownSignal.aborted && !isTopicDeleted(chatKey)) await clearCardButtons(host, chatKey, messageId);
+      else if (!shutdownSignal.aborted && !isTopicDeleted(chatKey)) await clearCardButtons(host, chatKey, messageId);
     } catch (error) {
       if (cards.get(chatKey) === card) clearChat(chatKey, false);
       throw error;

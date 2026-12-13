@@ -8,12 +8,12 @@ import { loadLongTermMemory, MAX_MEMORY_BYTES } from "../bridge/memory/memory.js
 import { parseOutboundRequest } from "../bridge/outbound-files.js";
 import { historyCards } from "./history-ui.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
-import { backendMessageKeys, t, commands, help, resolveLocale, type Locale, type MessageKey } from "../i18n.js";
+import { backendMessageKeys, t, commands, help, type Locale, type MessageKey } from "../i18n.js";
 import { log, redact, redactSecrets } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
-import { formatContextUsage, renderTables, splitText, sendFormatted, type telegramRetry as retryFn } from "./formatter.js";
+import { formatContextUsage, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
 import { parseProviderArgument } from "./provider-actions.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";

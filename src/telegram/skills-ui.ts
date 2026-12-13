@@ -1,7 +1,7 @@
 import { InlineKeyboard, type Context } from "grammy";
 import { resolve } from "node:path";
 import { SkillProposalService, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult } from "../bridge/skills/store.js";
-import { changeId, summary, details, type Change } from "../bridge/skills/format.js";
+import { changeId, summary, details } from "../bridge/skills/format.js";
 import { auditBotSkills, formatSkillAuditReport } from "../bridge/skills/audit.js";
 import { readSkillUsage } from "../bridge/skills/usage.js";
 import { listBotSkills, readBotSkill, skillDescription } from "../bridge/skills/skills.js";
