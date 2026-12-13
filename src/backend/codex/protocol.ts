@@ -1,9 +1,8 @@
 import { dirname } from "node:path";
 import { z } from "zod";
-import { listBotSkills } from "../../bridge/skills/skills.js";
+import { listBotSkills, verifiedSkillRoot } from "../../bridge/skills/skills.js";
 import { redact } from "../../logger.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
-import { verifiedSkillRoot } from "../skill-tree.js";
 import type { AccountRateLimits, AcpConfigOption, PromptContentBlock } from "../types.js";
 import { modes, type Mode } from "./approvals.js";
 import { object, type CodexServer, type Fields } from "./transport.js";
