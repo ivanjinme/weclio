@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-L73LSS6JJ1"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-L73LSS6JJ1', {
+      linker: { domains: ['wandabot.app', 'fankai.me', 'fankaishuo.ai', 'aitimeline.news', 'topwriters.me', 'projects.fankai.me'] }
+    });
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>更新日志 — Wanda</title>
+  <meta name="description" content="Wanda 完整版本更新日志：记录每一次版本发布、新增 Agent 后端、长期记忆与知识库原语、以及安全与架构重构演进。">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="/favicon.svg?v=20261212" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261212">
+  <link rel="canonical" href="https://wandabot.app/zh-CN/changelog/">
+  <link rel="alternate" hreflang="en" href="https://wandabot.app/changelog/">
+  <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/changelog/">
+  <link rel="alternate" hreflang="x-default" href="https://wandabot.app/changelog/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wanda">
+  <meta property="og:url" content="https://wandabot.app/zh-CN/changelog/">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:title" content="更新日志 — Wanda">
+  <meta property="og:description" content="Wanda 完整版本更新日志：记录每一次版本发布与核心演进。">
+  <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@fankaishuoai">
+  <meta name="twitter:title" content="更新日志 — Wanda">
+  <meta name="twitter:description" content="Wanda 完整版本更新日志。">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <script>
+    (function(){
+      var saved=null;
+      try{saved=localStorage.getItem("wanda-theme");}catch(e){}
+      var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+      document.documentElement.dataset.theme=theme;
+      document.documentElement.style.colorScheme=theme;
+      var m=document.querySelector('meta[name="theme-color"]');
+      if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css?v=20261213">
+  <script src="/app.js?v=20261212" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/zh-CN/">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
+        <span>Wanda</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="/zh-CN/#highlights">三大卖点</a>
+        <a href="/zh-CN/#architecture">三层架构</a>
+        <a href="/zh-CN/#features">核心能力</a>
+        <a href="/zh-CN/#philosophy">设计哲学</a>
+        <a href="/zh-CN/#quickstart">快速开始</a>
+        <a href="/zh-CN/#faq">常见问题</a>
+        <a href="/zh-CN/changelog/" aria-current="page">更新日志</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="pill-btn lang" href="/changelog/" lang="en">EN</a>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换白天 / 黑夜模式">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="pill-btn" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="cl-hero">
+      <div class="container">
+        <div class="cl-hero-inner">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>版本演进 · 每次发布透明可查</div>
+          <h1>更新日志</h1>
+          <p class="cl-hero-sub">完整记录 Wanda 的每一次发版变化——新接入的 Agent CLI 后端、分层记忆与知识库原语、安全边界加固与系统性架构演进。</p>
+          <div class="cl-hero-bar">
+            <div class="install-cmd">
+              <span class="prompt">$</span>
+              <code>wanda update</code>
+              <button class="copy-btn" type="button" data-copy="wanda update" data-label="复制" data-done="已复制">复制</button>
+            </div>
+            <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+          </div>
+          <div class="cl-jump" aria-label="快速跳转版本">
+            <a href="#v2.2.0">v2.2.0</a>
+            <a href="#v2.1.0">v2.1.0</a>
+            <a href="#v2.0.0">v2.0.0</a>
+            <a href="#v1.4.0">v1.4.0</a>
+            <a href="#v1.3.0">v1.3.0</a>
+            <a href="#v1.2.0">v1.2.0</a>
+            <a href="#v1.1.0">v1.1.x</a>
+            <a href="#v1.0.0">v1.0.0</a>
+            <a href="#v0.x">v0.x</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cl-main">
+      <div class="container">
+        <div class="cl-list">
+
+          <article class="cl-entry" id="v2.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0</a>
+                <span class="cl-badge cl-badge-latest">最新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>完成了一次 totally 的重构与执行边界全面加固</h2>
+              <p class="cl-summary">在不新增任何生产依赖（依然严守 <code>grammy</code> + <code>zod</code>）的前提下，围绕依赖边界、多后端执行权、安全持久化与纯只读快照，完成了 5 个阶段的系统性代码重构与多轮独立审查，全量 3,630 项自动化测试全部通过。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">零运行时循环依赖与架构门禁：</span>拆分 <code>history-archive.ts</code> 彻底消除全仓唯一运行时环，下沉共享原语至 <code>src/core/</code> 与 <code>src/backend/framing.ts</code>，新增静态跨层依赖与 CLI 冷启动门禁测试。</li>
+                <li><span class="cl-item-title">ExecutionTarget 与 ClientLease 执行所有权：</span>淘汰 <code>sub:</code>/<code>api:</code> 二元客户端假设，实现引用计数租约与 <code>(clientKey, sessionId)</code> 路由；<code>/bg</code> 同后端保留前台权限模式、跨后端保守降为 <code>plan</code>；显式模型与 effort 约束严格 fail-closed，保留结构化 <code>authentication_required</code> 错误。</li>
+                <li><span class="cl-item-title">Cron 单一规范化定义与 Pi 原生身份核验：</span><code>normalizeCronExecution</code> 统一驱动 <code>/cron show</code>、SHA-256 审批摘要、执行与归因；配额退避按 <code>backend:provider</code> 隔离；<code>PiRpcClient.getModelSnapshot()</code> 在发 prompt 前直接核验原生结构化 <code>(provider, id)</code> 字段。</li>
+                <li><span class="cl-item-title">StateStore 安全加固与纯只读快照：</span>升级为有界 <code>O_NOFOLLOW</code> 安全读、完整父目录链与硬链接校验、只读构造（不隐式改权限）及 <code>not_committed</code> / <code>committed</code> / <code>uncertain</code> 三态提交；分离 Cron/Review/Skills 纯只读快照并引入 <code>AttentionSource</code> 契约。</li>
+              </ul>
+              <details class="cl-details">
+                <summary>查看全部变更细节</summary>
+                <div class="cl-details-body">
+                  <div class="cl-group">
+                    <h3>架构与构建保障</h3>
+                    <ul>
+                      <li><code>pnpm build</code> 改为先清理旧 <code>dist/</code> 再编译，配套离线发布入口冒烟测试（<code>tests/dist-smoke.test.ts</code>）与旧版审批/状态黄金兼容样本（<code>tests/compatibility.test.ts</code>）。</li>
+                      <li>精准拆解 <code>src/bridge/cron/</code>、<code>src/bridge/skills/</code>、<code>src/bridge/knowledge/</code>、<code>src/commands/{paseo,service,cli}/</code> 及 <code>src/telegram/{output-queue,ui-registry}.ts</code>，并守住 Pi extension 4 文件零 Node 依赖红线。</li>
+                    </ul>
+                  </div>
+                  <div class="cl-group">
+                    <h3>会话并发与四后端协议正确性</h3>
+                    <ul>
+                      <li>新增 <code>deferEffort</code>，确保 Codex 与 Claude 无人值守任务切换模型后，按最新模型菜单重新应用审批绑定的默认 effort。</li>
+                      <li>修复 Claude 配置阶段认证失败触发断连微任务覆盖 <code>authentication_required</code> 的竞态。</li>
+                      <li>修复 <code>SessionLifecycle.adopt()</code> 并发覆盖 <code>locale</code> 竞态，抽离 <code>ChatControl</code>、<code>reapIdleSessions</code> 与 <code>switchForegroundProvider</code>。</li>
+                    </ul>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.1.0"><span class="cl-hash">#</span>v2.1.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.1.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Telegram 移动端微交互打磨与多 Bot 隔离增强</h2>
+              <p class="cl-summary">聚焦手机端日常聊天顺滑度，同时修复多 Bot 路由传播、工作区越界自检与会话关闭超时隔离，并补齐升级文档。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">出站多图相册自动聚合：</span>Agent 连续发送的多张图片自动合并为原生 Telegram Media Group 相册，不再刷屏。</li>
+                <li><span class="cl-item-title">可选 <code>/footer</code> 与 <code>/cwd</code> 书签按钮：</span>按会话切换紧凑回复元数据底栏，移动端一键点击内联按钮切换常用工作目录。</li>
+                <li><span class="cl-item-title">一次性失败恢复与移动端技能卡片：</span>带重放风险守卫的一键失败恢复按钮，以及更适合单手浏览的 <code>/skills</code> 提案与历史卡片。</li>
+                <li><span class="cl-item-title">多 Bot 运行态加固：</span>修复跨进程 Bot 路由透传、花名册截断时保留 <code>(current)</code>、<code>wanda doctor --all</code> 新增跨 Bot <code>STATE_FILE</code> 包含检测，并隔离 <code>/new</code> / <code>/resume</code> 关闭超时。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.0.0"><span class="cl-hash">#</span>v2.0.0</a>
+                <span class="cl-badge">大版本</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">2026 年 12 月 12 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.0.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>四大原生 Agent CLI 全覆盖，共享同一颗本地大脑</h2>
+              <p class="cl-summary">完成四大主流本机 Agent 运行时的原生桥接——<code>agy</code>、<code>pi</code>、<code>codex</code>（实验性）与 <code>claude</code>（实验性），在零 LLM SDK 依赖下统一服务 Telegram 与 Paseo。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">原生 Claude Code 后端（<code>AGENT_BACKEND=claude</code>）：</span>支持按会话独立 <code>stream-json</code> 进程池、<code>permissions.ask</code> 审批路由、stdio <code>wanda-brain</code> MCP 挂载、无工具隔离复盘与 Paseo 钩子接入。</li>
+                <li><span class="cl-item-title">多角色自由混搭：</span>按 Bot profile 自由选配 <code>agy</code> / <code>pi</code> / <code>codex</code> / <code>claude</code>，共享 <code>USER.md</code>、技能与本地知识库。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.4.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.4.0"><span class="cl-hash">#</span>v1.4.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">2026 年 12 月 12 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>OpenAI Codex 后端与私有 SQLite FTS5 历史检索</h2>
+              <p class="cl-summary">新增原生 Codex CLI 支持、可随时从明文 JSONL 重建的私有 SQLite FTS5 毫秒检索缓存，以及统一的 <code>versions.json</code> 版本清单。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">原生 Codex CLI 后端（<code>AGENT_BACKEND=codex</code>）：</span>直连 <code>codex app-server --stdio</code>，支持受保护审批、账号限额查询、隔离复盘与完整大脑共享。</li>
+                <li><span class="cl-item-title">私有可重建 SQLite FTS5 缓存：</span>对话历史仍以明文月度 JSONL 为唯一事实源，后台维护 FTS5 缓存带来毫秒级检索与紧凑 Telegram <code>/history</code> 问答卡片。</li>
+                <li><span class="cl-item-title"><code>versions.json</code> 版本清单：</span>在 CLI、<code>wanda doctor</code>、Telegram <code>/status</code> 与日志中统一展示版本与最低 CLI 要求。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.3.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.3.0"><span class="cl-hash">#</span>v1.3.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">2026 年 12 月 12 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>一键多 Bot 同步接入 Paseo 桌面工作台</h2>
+              <p class="cl-summary">推出 <code>wanda paseo</code> 同步命令与引擎无关的 <code>paseo-wanda-brain</code> 插件，让桌面端与移动端真正共享同一颗大脑。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title"><code>wanda paseo status|sync|unlink</code>：</span>自动发现所有 Bot 分身并检测配置漂移，一键同步到 Paseo 无需手改 JSON。</li>
+                <li><span class="cl-item-title"><code>paseo-wanda-brain</code> 插件：</span>在桌面会话中自动注入人设、分层记忆、技能、<code>wanda-brain</code> MCP 工具与脱敏历史归档。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.2.0"><span class="cl-hash">#</span>v1.2.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">2026 年 12 月 11 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>安全 I/O 原语收敛与防御性加固</h2>
+              <p class="cl-summary">收敛安全文件原语、记忆原子提交流程、内联卡片令牌存储与会话生命周期辅助组件，进一步收紧安全边界。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">统一安全文件与原子提交：</span>整合目录链校验、有界读取与防锁替换回归保护。</li>
+                <li><span class="cl-item-title">会话与 Telegram 卡片整理：</span>抽离任务队列与生命周期辅助模块，统一内联按钮令牌管理与清理。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.1.0"><span class="cl-hash">#</span>v1.1.0 &amp; v1.1.1</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">2026 年 12 月 11 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.1.1" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>L0 / L1 / L2 三层渐进披露长期记忆</h2>
+              <p class="cl-summary">正式推出纯明文、零向量数据库的分层渐进记忆架构，并配套防熵增 <code>/review</code> 话题路由与改前原子轻备份。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">L0 / L1 / L2 分层按需加载：</span>L0 常驻冻结（<code>shared/USER.md</code>、<code>BOT.md</code>、16 KiB <code>MEMORY.md</code>）稳稳命中 Prompt Cache，L1 极简主题索引，L2 按目录与话题按需展开 <code>memory/&lt;topic&gt;.md</code>。</li>
+                <li><span class="cl-item-title">防熵增 <code>/review</code> 话题闭环（v1.1.1）：</span>打通主题记忆文件的增改删审批闭环，配备改前纯文本轻备份与严格操作白名单。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.0.0"><span class="cl-hash">#</span>v1.0.0</a>
+                <span class="cl-badge">里程碑</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">2026 年 12 月 11 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.0.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>1.0 正式里程碑与原生个人知识库五原语</h2>
+              <p class="cl-summary">Wanda 首个大版本里程碑：零 LLM SDK 依赖、<code>agy</code> + <code>pi</code> 双后端、Telegram + Paseo 双入口共享大脑、多 profile 进程隔离与原生个人知识库工具集全面成型。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">五大本地知识库 MCP 原语：</span>配置 <code>KNOWLEDGE_ROOT</code> 后自动挂载 <code>knowledge_search</code>（<code>rg</code> 毫秒检索）、<code>knowledge_overview</code>、<code>knowledge_links</code>、<code>knowledge_health</code> 与 <code>knowledge_capture</code>。</li>
+                <li><span class="cl-item-title">零 Token <code>/note</code> 速记与 Starter 技能模板：</span>不消耗大模型 Token 直接写入收件箱笔记，配套可选场景技能模板。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v0.x">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v0.x"><span class="cl-hash">#</span>v0.2 – v0.7</a>
+                <span class="cl-badge">早期演进</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-05">2026 年 12 月 5 日 – 9 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">查看全部版本 ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>底座成型：独立中枢、多角色分身与 Pi 后端</h2>
+              <p class="cl-summary">早期迭代奠定了 Wanda 的独立安装器、进程隔离多 Bot 架构、解耦 Cron 投递与可插拔后端抽象。</p>
+              <div class="cl-archive-grid">
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.7.3" target="_blank" rel="noopener">v0.7.0 – v0.7.3</a><span>12 月 9 日</span></div>
+                  <p>引入可插拔 <code>AgentBackend</code> 抽象、原生 Pi RPC 运行时与 MCP 审批扩展、脱敏工具进度轨迹与 Telegram UI 模块化。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a><span>12 月 9 日</span></div>
+                  <p>多 profile 独立进程隔离（<code>~/.wanda/bots/&lt;name&gt;</code>）、按分身挂载 <code>KNOWLEDGE_SKILLS</code> 子集与服务管理加固。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a><span>12 月 9 日</span></div>
+                  <p>Telegram 前台 Gemini API 回退、实时 <code>/provider</code> 切换与每周额度探针。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.4.0" target="_blank" rel="noopener">v0.4.0</a><span>12 月 8 日</span></div>
+                  <p>支持 Telegram <code>/&lt;技能名&gt;</code> 直达调用 Bot 与知识库技能，同时保持默认工作区与知识库物理隔离。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.3.0" target="_blank" rel="noopener">v0.3.0</a><span>12 月 6 日</span></div>
+                  <p>Cron 执行与 Telegram 投递解耦（带有限重投缓冲），新增会话内 <code>/skills draft</code>、<code>/skills use</code> 与技能变更提示。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a><span>12 月 5 日</span></div>
+                  <p>正式更名 Wanda，推出 <code>~/.wanda</code> 独立安装器、<code>wanda</code> CLI 与面向 Paseo 的共享大脑 <code>acp-proxy</code>。</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/zh-CN/">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-ftr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-ftr)"/></svg></span>
+            <span>Wanda</span>
+          </a>
+          <p>极致简洁、极快速度、极其易用的本地优先 Personal AI Bot 中枢。拥有自己的 AI 大脑，把个人数据资产永远留在手里。</p>
+        </div>
+        <div class="footer-col">
+          <h4>页面导航</h4>
+          <ul class="footer-links">
+            <li><a href="/zh-CN/#highlights">三大卖点</a></li>
+            <li><a href="/zh-CN/#architecture">三层架构</a></li>
+            <li><a href="/zh-CN/#features">核心能力</a></li>
+            <li><a href="/zh-CN/#philosophy">设计哲学</a></li>
+            <li><a href="/zh-CN/#quickstart">快速开始</a></li>
+            <li><a href="/zh-CN/#faq">常见问题</a></li>
+            <li><a href="/zh-CN/changelog/">更新日志</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>文档与资源</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub 仓库</a></li>
+            <li><a href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">全部发布版本</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">产品设计哲学</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/paseo.zh-CN.md" target="_blank" rel="noopener">Paseo 接入指南</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.zh-CN.md" target="_blank" rel="noopener">完整参考手册</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT 开源协议</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>更多项目</h4>
+          <ul class="footer-links">
+            <li><a href="https://aitimeline.news/" target="_blank" rel="noopener">AI Timeline</a></li>
+            <li><a href="https://topwriters.me/" target="_blank" rel="noopener">TopWriters</a></li>
+            <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">AI 教程</a></li>
+            <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">项目集</a></li>
+            <li><a href="https://fankai.me/" target="_blank" rel="noopener">个人主站</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>关注与订阅</h4>
+          <ul class="footer-links">
+            <li><a href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener">邮件订阅</a></li>
+            <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
+            <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
+            <li><a href="/changelog/" lang="en">English</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>wandabot.app · <a href="https://fankai.me/" target="_blank" rel="noopener">范凯说AI</a> 出品 · MIT 开源协议</span>
+        <div class="social-icons">
+          <a class="social-icon" href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener" title="免费订阅范凯的个人文章" aria-label="邮件订阅">
+            <svg viewBox="0 0 24 24"><path d="M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z"/></svg>
+          </a>
+          <a class="social-icon" href="https://x.com/fankaishuoai" target="_blank" rel="noopener" title="X (@fankaishuoai)" aria-label="X">
+            <svg viewBox="0 0 448 512"><path d="M357.2 48h70.6L273.6 224.2 455 464H313L201.7 318.6 74.5 464H3.8l164.9-188.5L-5.2 48h145.6l100.5 132.9zm-24.8 373.8h39.1L119.1 88h-42z"/></svg>
+          </a>
+          <a class="social-icon" href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener" title="YouTube (@fankaishuoai)" aria-label="YouTube">
+            <svg viewBox="0 0 576 512"><path d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+          </a>
+          <a class="social-icon" href="https://github.com/robbin/wanda" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+            <svg viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

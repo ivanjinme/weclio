@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-L73LSS6JJ1"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-L73LSS6JJ1', {
+      linker: { domains: ['wandabot.app', 'fankai.me', 'fankaishuo.ai', 'aitimeline.news', 'topwriters.me', 'projects.fankai.me'] }
+    });
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Changelog — Wanda</title>
+  <meta name="description" content="Release history and changelog for Wanda — every milestone, architectural refinement, backend addition, and hardening improvement.">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="/favicon.svg?v=20261212" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261212">
+  <link rel="canonical" href="https://wandabot.app/changelog/">
+  <link rel="alternate" hreflang="en" href="https://wandabot.app/changelog/">
+  <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/changelog/">
+  <link rel="alternate" hreflang="x-default" href="https://wandabot.app/changelog/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wanda">
+  <meta property="og:url" content="https://wandabot.app/changelog/">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:title" content="Changelog — Wanda">
+  <meta property="og:description" content="Release history and changelog for Wanda — every milestone, backend addition, and architectural refinement.">
+  <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@fankaishuoai">
+  <meta name="twitter:title" content="Changelog — Wanda">
+  <meta name="twitter:description" content="Release history and changelog for Wanda.">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <script>
+    (function(){
+      var saved=null;
+      try{saved=localStorage.getItem("wanda-theme");}catch(e){}
+      var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+      document.documentElement.dataset.theme=theme;
+      document.documentElement.style.colorScheme=theme;
+      var m=document.querySelector('meta[name="theme-color"]');
+      if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css?v=20261213">
+  <script src="/app.js?v=20261212" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
+        <span>Wanda</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="/#highlights">Why Wanda</a>
+        <a href="/#architecture">Architecture</a>
+        <a href="/#features">Features</a>
+        <a href="/#philosophy">Philosophy</a>
+        <a href="/#quickstart">Quick Start</a>
+        <a href="/#faq">FAQ</a>
+        <a href="/changelog/" aria-current="page">Changelog</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="pill-btn lang" href="/zh-CN/changelog/" lang="zh-CN">中文</a>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Switch light / dark theme">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="pill-btn" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="cl-hero">
+      <div class="container">
+        <div class="cl-hero-inner">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>Release History · Every Milestone Tracked</div>
+          <h1>Changelog</h1>
+          <p class="cl-hero-sub">Every Wanda release in one clean timeline—new agent backends, memory and knowledge primitives, security hardening, and architectural refinements.</p>
+          <div class="cl-hero-bar">
+            <div class="install-cmd">
+              <span class="prompt">$</span>
+              <code>wanda update</code>
+              <button class="copy-btn" type="button" data-copy="wanda update" data-label="Copy" data-done="Copied">Copy</button>
+            </div>
+            <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+          </div>
+          <div class="cl-jump" aria-label="Jump to version">
+            <a href="#v2.2.0">v2.2.0</a>
+            <a href="#v2.1.0">v2.1.0</a>
+            <a href="#v2.0.0">v2.0.0</a>
+            <a href="#v1.4.0">v1.4.0</a>
+            <a href="#v1.3.0">v1.3.0</a>
+            <a href="#v1.2.0">v1.2.0</a>
+            <a href="#v1.1.0">v1.1.x</a>
+            <a href="#v1.0.0">v1.0.0</a>
+            <a href="#v0.x">v0.x</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cl-main">
+      <div class="container">
+        <div class="cl-list">
+
+          <article class="cl-entry" id="v2.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0</a>
+                <span class="cl-badge cl-badge-latest">Latest</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">December 13, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Total Architectural Refactoring &amp; Execution Boundary Hardening</h2>
+              <p class="cl-summary">Completed a total end-to-end architectural refactoring across the entire codebase without adding a single new production dependency (still strictly <code>grammy</code> + <code>zod</code>)—locking down dependency boundaries, multi-backend execution ownership, secure persistence, and read-only snapshots across 3,630 verified tests.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Zero runtime cycles &amp; automated architecture gates:</span> Split <code>history-archive.ts</code> from FTS5 index readers to eliminate the final runtime cycle, extracted shared primitives into <code>src/core/</code> and <code>src/backend/framing.ts</code>, and added static boundary &amp; CLI cold-start gates.</li>
+                <li><span class="cl-item-title">ExecutionTarget &amp; ClientLease ownership:</span> Replaced the legacy binary <code>sub:</code>/<code>api:</code> assumption with reference-counted client leases, strict <code>/bg</code> permission inheritance (same-backend preserved, cross-backend conservatively downgraded to <code>plan</code>), fail-closed model/effort constraints, and structured <code>authentication_required</code> propagation.</li>
+                <li><span class="cl-item-title">Unified Cron normalization &amp; native Pi identity:</span> <code>normalizeCronExecution</code> drives <code>/cron show</code>, SHA-256 digests, execution, and attribution from one source of truth; quota backoff is isolated per <code>backend:provider</code>; <code>PiRpcClient.getModelSnapshot()</code> verifies native structured <code>(provider, id)</code> pairs before prompts.</li>
+                <li><span class="cl-item-title">StateStore hardening &amp; pure read-only snapshots:</span> Upgraded <code>StateStore</code> to bounded <code>O_NOFOLLOW</code> reads, full parent directory chain verification, read-only construction, and explicit <code>not_committed</code> / <code>committed</code> / <code>uncertain</code> commit semantics; separated pure read-only snapshots and <code>AttentionSource</code> for future <code>/inbox</code>.</li>
+              </ul>
+              <details class="cl-details">
+                <summary>Show all changes</summary>
+                <div class="cl-details-body">
+                  <div class="cl-group">
+                    <h3>Architecture &amp; Build</h3>
+                    <ul>
+                      <li>Clean <code>dist/</code> builds via native <code>rmSync</code> prior to TypeScript compilation, backed by offline entry-point smoke tests (<code>tests/dist-smoke.test.ts</code>) and legacy consent golden samples (<code>tests/compatibility.test.ts</code>).</li>
+                      <li>Decomposed oversized modules across <code>src/bridge/cron/</code>, <code>src/bridge/skills/</code>, <code>src/bridge/knowledge/</code>, <code>src/commands/{paseo,service,cli}/</code>, and <code>src/telegram/{output-queue,ui-registry}.ts</code> while keeping Pi extension at 4 local files with zero Node dependencies.</li>
+                    </ul>
+                  </div>
+                  <div class="cl-group">
+                    <h3>Session, Backend &amp; Cron Correctness</h3>
+                    <ul>
+                      <li>Added <code>deferEffort</code> so unattended Codex and Claude runs replay reviewed default effort against the final selected model instead of silently resetting.</li>
+                      <li>Fixed Claude <code>setConfigOption</code> disconnect race so authentication errors are no longer overwritten by generic <code>unknown</code> disconnect status.</li>
+                      <li>Fixed concurrent <code>locale</code> adoption race during session creation in <code>SessionLifecycle.adopt()</code> and extracted <code>ChatControl</code>, <code>reapIdleSessions</code>, and <code>switchForegroundProvider</code>.</li>
+                    </ul>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.1.0"><span class="cl-hash">#</span>v2.1.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">December 13, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.1.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Telegram Mobile Polish &amp; Multi-Bot Isolation Fixes</h2>
+              <p class="cl-summary">Focused on smoother everyday phone-side interactions in Telegram alongside stronger multi-bot routing, workspace containment diagnostics, and upgrade guides.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Outbound Media Group albums:</span> Consecutive photos sent by agents automatically batch into native Telegram Media Group albums instead of flooding the chat.</li>
+                <li><span class="cl-item-title">Optional <code>/footer</code> &amp; <code>/cwd</code> bookmark buttons:</span> Toggle compact reply metadata bars per chat and jump between frequently used directories with one tap on mobile.</li>
+                <li><span class="cl-item-title">One-shot recovery &amp; mobile skill cards:</span> Safer one-tap failure recovery buttons with replay risk guard, plus streamlined <code>/skills</code> proposal and history cards.</li>
+                <li><span class="cl-item-title">Multi-bot reliability:</span> Fixed runtime bot routing propagation, preserved <code>(current)</code> when the active bots roster truncates, added cross-bot <code>STATE_FILE</code> containment checks to <code>wanda doctor --all</code>, and isolated <code>/new</code> / <code>/resume</code> close timeouts.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.0.0"><span class="cl-hash">#</span>v2.0.0</a>
+                <span class="cl-badge">Major</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">December 12, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.0.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Four Native Agent CLI Backends Behind One Local Brain</h2>
+              <p class="cl-summary">Completed native coverage across all four mainstream local agent runtimes—<code>agy</code>, <code>pi</code>, <code>codex</code> (Experimental), and <code>claude</code> (Experimental)—behind one zero-LLM-SDK local hub for Telegram and Paseo.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Native Claude Code backend (<code>AGENT_BACKEND=claude</code>):</span> Per-session <code>stream-json</code> process pool with <code>permissions.ask</code> approval routing, stdio <code>wanda-brain</code> MCP mounting, isolated no-tools review, and Paseo hook integration.</li>
+                <li><span class="cl-item-title">Unified four-backend matrix:</span> Freely assign <code>agy</code>, <code>pi</code>, <code>codex</code>, or <code>claude</code> per bot profile while sharing <code>USER.md</code>, skills, and local knowledge vaults.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.4.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.4.0"><span class="cl-hash">#</span>v1.4.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">December 12, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>OpenAI Codex Backend &amp; SQLite FTS5 History Index</h2>
+              <p class="cl-summary">Introduced native OpenAI Codex CLI support alongside a private, rebuildable SQLite FTS5 history cache and structured version manifests.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Native Codex CLI backend (<code>AGENT_BACKEND=codex</code>):</span> Direct <code>codex app-server --stdio</code> integration with guarded approvals, account rate limits, isolated review, and shared brain parity.</li>
+                <li><span class="cl-item-title">Private rebuildable SQLite FTS5 cache:</span> Instant full-text recall over plain monthly JSONL history files with compact Telegram <code>/history</code> Q&amp;A cards.</li>
+                <li><span class="cl-item-title"><code>versions.json</code> release manifest:</span> Unified version and minimum CLI requirement checks across CLI, <code>wanda doctor</code>, Telegram <code>/status</code>, and logs.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.3.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.3.0"><span class="cl-hash">#</span>v1.3.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">December 12, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>One-Command Multi-Bot Paseo Integration</h2>
+              <p class="cl-summary">Connected multi-bot Wanda profiles directly into Paseo desktop as dedicated providers with full shared-brain parity via a single command.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title"><code>wanda paseo status|sync|unlink</code>:</span> Inspect drift and sync all discovered Wanda bots into Paseo automatically without hand-editing JSON configs.</li>
+                <li><span class="cl-item-title">Engine-agnostic <code>paseo-wanda-brain</code> plugin:</span> Injects persona, three-tier memory, skills, <code>wanda-brain</code> MCP tools, and redacted history archiving across desktop sessions.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.2.0"><span class="cl-hash">#</span>v1.2.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">December 11, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Safe I/O Unification &amp; Defensive Hardening</h2>
+              <p class="cl-summary">Consolidated safe file primitives, atomic memory commits, inline card action stores, and session lifecycle helpers with expanded regression tests.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Unified safe I/O &amp; atomic memory commits:</span> Consolidated directory chain verification, bounded reads, and lock-replacement protection.</li>
+                <li><span class="cl-item-title">Session &amp; Telegram card cleanup:</span> Extracted task queue/lifecycle helpers and unified inline card action token stores.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.1.0"><span class="cl-hash">#</span>v1.1.0 &amp; v1.1.1</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">December 11, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.1.1" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Three-Tier Progressive Disclosure Memory (L0 → L1 → L2)</h2>
+              <p class="cl-summary">Launched Wanda's plain-text, zero-vector-database layered memory architecture along with topic-aware <code>/review</code> lifecycle routing and pre-write backups.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">L0 / L1 / L2 layered memory:</span> Always-on frozen L0 context (<code>shared/USER.md</code>, <code>BOT.md</code>, 16 KiB <code>MEMORY.md</code>) for Prompt Cache hits, L1 topic index, and on-demand L2 <code>memory/&lt;topic&gt;.md</code> expansion.</li>
+                <li><span class="cl-item-title">Anti-entropy <code>/review</code> &amp; topic routing (v1.1.1):</span> Closed the write/update/delete approval loop for unlocked topic memory files with atomic pre-write backups and strict operation whitelisting.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.0.0"><span class="cl-hash">#</span>v1.0.0</a>
+                <span class="cl-badge">Milestone</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">December 11, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.0.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>First Major Milestone &amp; Personal Knowledge Vault Toolkit</h2>
+              <p class="cl-summary">Marked Wanda's first major release: dual-backend local runtimes (<code>agy</code> + <code>pi</code>), Telegram + Paseo shared brain, multi-profile process isolation, and native knowledge-vault MCP primitives.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Five local knowledge MCP primitives:</span> <code>knowledge_search</code> (ripgrep-accelerated), <code>knowledge_overview</code>, <code>knowledge_links</code>, <code>knowledge_health</code>, and <code>knowledge_capture</code> mounted when <code>KNOWLEDGE_ROOT</code> is configured.</li>
+                <li><span class="cl-item-title">Zero-token <code>/note</code> quick capture &amp; starter skills:</span> Capture notes straight into your vault inbox without invoking an LLM, paired with optional Starter skill templates.</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v0.x">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v0.x"><span class="cl-hash">#</span>v0.2 – v0.7</a>
+                <span class="cl-badge">Early Series</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-05">Dec 5 – Dec 9, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">All Releases ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Foundations: Standalone Hub, Multi-Profile &amp; Pi Backend</h2>
+              <p class="cl-summary">Early iterations that established Wanda's standalone CLI, process-isolated multi-bot layout, decoupled Cron scheduling, and pluggable agent backend layer.</p>
+              <div class="cl-archive-grid">
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.7.3" target="_blank" rel="noopener">v0.7.0 – v0.7.3</a><span>Dec 9</span></div>
+                  <p>Pluggable <code>AgentBackend</code> abstraction, native Pi RPC runtime &amp; MCP approval extension, redacted tool progress trails, and Telegram UI modularization.</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a><span>Dec 9</span></div>
+                  <p>Multi-profile bot isolation (<code>~/.wanda/bots/&lt;name&gt;</code>), per-profile <code>KNOWLEDGE_SKILLS</code> subsets, and launchd/systemd orchestration resilience.</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a><span>Dec 9</span></div>
+                  <p>Telegram frontend Gemini API fallback and live <code>/provider</code> switching with weekly quota probing.</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.4.0" target="_blank" rel="noopener">v0.4.0</a><span>Dec 8</span></div>
+                  <p>Direct Telegram <code>/&lt;skill&gt;</code> slash invocation for bot and knowledge skills while keeping <code>DEFAULT_CWD</code> isolated from <code>KNOWLEDGE_ROOT</code>.</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.3.0" target="_blank" rel="noopener">v0.3.0</a><span>Dec 6</span></div>
+                  <p>Decoupled Cron execution and Telegram delivery with bounded redelivery buffer, plus <code>/skills draft</code>, <code>/skills use</code>, and live skill delta notices.</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a><span>Dec 5</span></div>
+                  <p>Renamed to Wanda with standalone <code>~/.wanda</code> installer, <code>wanda</code> CLI, and shared-brain stdio <code>acp-proxy</code> for Paseo and generic ACP hosts.</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-ftr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-ftr)"/></svg></span>
+            <span>Wanda</span>
+          </a>
+          <p>Radically simple, blazing fast, effortlessly intuitive local-first Personal AI Bot hub. Own your AI brain and keep your personal data assets forever.</p>
+        </div>
+        <div class="footer-col">
+          <h4>Navigation</h4>
+          <ul class="footer-links">
+            <li><a href="/#highlights">Why Wanda</a></li>
+            <li><a href="/#architecture">Architecture</a></li>
+            <li><a href="/#features">Features</a></li>
+            <li><a href="/#philosophy">Philosophy</a></li>
+            <li><a href="/#quickstart">Quick Start</a></li>
+            <li><a href="/#faq">FAQ</a></li>
+            <li><a href="/changelog/">Changelog</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Resources</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub</a></li>
+            <li><a href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">Releases</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Design Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/paseo.md" target="_blank" rel="noopener">Paseo Setup</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.md" target="_blank" rel="noopener">Reference</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>More Projects</h4>
+          <ul class="footer-links">
+            <li><a href="https://aitimeline.news/" target="_blank" rel="noopener">AI Timeline</a></li>
+            <li><a href="https://topwriters.me/" target="_blank" rel="noopener">TopWriters</a></li>
+            <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">Tutorials</a></li>
+            <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">Projects</a></li>
+            <li><a href="https://fankai.me/" target="_blank" rel="noopener">Blog</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>Connect</h4>
+          <ul class="footer-links">
+            <li><a href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener">Newsletter</a></li>
+            <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
+            <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
+            <li><a href="/zh-CN/changelog/" lang="zh-CN">简体中文</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>wandabot.app · By <a href="https://fankai.me/" target="_blank" rel="noopener">范凯说AI</a> · MIT License</span>
+        <div class="social-icons">
+          <a class="social-icon" href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener" title="Newsletter" aria-label="Newsletter">
+            <svg viewBox="0 0 24 24"><path d="M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z"/></svg>
+          </a>
+          <a class="social-icon" href="https://x.com/fankaishuoai" target="_blank" rel="noopener" title="X" aria-label="X">
+            <svg viewBox="0 0 448 512"><path d="M357.2 48h70.6L273.6 224.2 455 464H313L201.7 318.6 74.5 464H3.8l164.9-188.5L-5.2 48h145.6l100.5 132.9zm-24.8 373.8h39.1L119.1 88h-42z"/></svg>
+          </a>
+          <a class="social-icon" href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener" title="YouTube" aria-label="YouTube">
+            <svg viewBox="0 0 576 512"><path d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+          </a>
+          <a class="social-icon" href="https://github.com/robbin/wanda" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+            <svg viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

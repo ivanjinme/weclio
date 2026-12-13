@@ -13,4 +13,16 @@
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://wandabot.app/"/>
   </url>
+  <url>
+    <loc>https://wandabot.app/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://wandabot.app/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://wandabot.app/changelog/"/>
+  </url>
+  <url>
+    <loc>https://wandabot.app/zh-CN/changelog/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://wandabot.app/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/changelog/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://wandabot.app/changelog/"/>
+  </url>
 </urlset>
