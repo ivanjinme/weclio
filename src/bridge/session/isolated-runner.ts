@@ -306,7 +306,7 @@ export class IsolatedRunner {
           ["thought_level", effort, options.cronEffort], ["mode", approvalMode, false]] as const) {
           if (!value) continue;
           const option = configOptions.find(o => o.id === id);
-          const desired = side?.kind === "btw" && id === "mode" && option && !option.options.some(o => o.value === "plan") ? "default" : value;
+          const desired = value;
           const pi = id === "model" && caps.kind === "pi" ? snapshot() : undefined;
           const available = pi ? pi.available.some(m => m.provider === provider && m.provider + "/" + m.id === desired)
             : option?.options.some(o => o.value === desired);
@@ -314,12 +314,13 @@ export class IsolatedRunner {
           if (actual === desired) continue;
           if (!available) {
             if (strict) throw new OptionError(id === "model" ? "unsupported_model" : "unsupported_effort");
-            if (side?.kind === "btw" && id === "mode" && option) throw new Error("readonly_mode_unavailable");
+            if (side?.kind === "btw" && id === "mode") throw new Error("readonly_mode_unavailable");
             continue;
           }
           configOptions = await client.setConfigOption(sessionId, id, desired, rpcOptions); check();
         }
         const final = (id: string) => configOptions.find(o => o.id === id)?.currentValue;
+        if (side?.kind === "btw" && final("mode") !== "plan") throw new Error("readonly_mode_unavailable");
         if (side?.kind === "bg" && approvalMode === "plan" && final("mode") !== "plan") throw new Error("background_mode_unavailable");
         const observed = caps.kind === "pi" ? snapshot()?.current : undefined;
         if (caps.kind === "pi" && observed?.provider !== provider) throw new OptionError("provider_unavailable");

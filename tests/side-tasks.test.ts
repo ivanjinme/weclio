@@ -170,3 +170,13 @@ for (const kind of ["agy", "pi"] as const) {
     await until(() => !h.manager.listBackgroundTasks("2").length);
   });
 }
+
+for (const failure of ["missing", "unsupported", "ignored"]) test("btw fails closed before prompt: " + failure, async t => {
+  const h = busySetup(t);
+  const configOptions = failure === "missing" ? [] : [{ id: "mode", name: "Mode", type: "select" as const,
+    currentValue: "default", options: [{ name: "mode", value: failure === "ignored" ? "plan" : "default" }] }];
+  t.mock.method(h.client, "newSession", async () => ({ sessionId: "side", configOptions }));
+  t.mock.method(h.client, "setConfigOption", async () => configOptions);
+  const result = await h.manager.runSideQuestion("1", "question");
+  assert.equal(result.status, "error"); assert.equal(h.prompts.length, 0); assert.deepEqual(h.closed, ["side"]);
+});

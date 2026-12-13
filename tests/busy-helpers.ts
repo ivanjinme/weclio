@@ -18,7 +18,8 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
   const client: AgentBackend = {
     capabilities,
     ensureConnected: async () => {}, newSession: async (_cwd, options) => {
-      const id = `s${sessions.length + 1}`; sessions.push({ id, options }); return { sessionId: id, configOptions: [] };
+      const id = `s${sessions.length + 1}`; sessions.push({ id, options }); return { sessionId: id,
+        configOptions: options?.approvalMode === "plan" ? [{ id: "mode", name: "Mode", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] }] : [] };
     }, resumeSession: async id => ({ sessionId: id, configOptions: [] }),
     closeSession: async id => { closed.push(id); }, listSessions: async () => [], setConfigOption: async () => [],
     prompt: (id, content, options) => {
