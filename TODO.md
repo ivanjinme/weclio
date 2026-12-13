@@ -8,18 +8,15 @@ Design principle: rely on native local agent CLIs as the underlying runtime to r
 
 ## P0: High-Frequency Daily UX & Core Scheduling
 
-Focusing on zero-friction everyday reminders, knowledge vault ergonomics, and per-job backend/model overrides.
+Focusing on zero-friction everyday reminders and knowledge vault ergonomics.
 
 - [ ] Zero-friction channel for lightweight reminders
   - Distinguish plain-text scheduled reminders (no tool calls, no agent startup, zero external side effects—just delivering reminder text on time) from isolated Cron jobs with execution privileges.
   - Generate a one-tap confirmation card from natural conversation (showing fire time, timezone, delivery target, and reminder text) so lightweight reminders take effect with a single tap instead of editing `schedules.json`.
-  - Keep existing security boundaries intact: any scheduled job involving agent execution, tool calls, or `preflight` scripts still requires the full 64-char SHA-256 digest approval flow.
+  - Keep existing security boundaries intact: any scheduled job involving agent execution, tool calls, or `preflight` scripts still requires explicit `/cron show` inspection and human confirmation bound to the backend and resolved preflight target.
 - [ ] Knowledge vault ergonomics (multimodal quick capture & batch-cleanup undo safety net)
   - Multimodal `/note` & `knowledge_capture`: preserve the zero-token capture path while accepting images, PDFs, and common attachments from Telegram, storing them under the inbox `assets/` subdirectory and writing a linked Markdown note card with source metadata.
   - Lightweight undo safety net for batch vault cleanup: when `<KNOWLEDGE_ROOT>` is a Git repository, offer lightweight pre-cleanup snapshot reminders or quick restore hooks before large renames or inbox triage, with zero intrusion on non-Git vaults.
-- [ ] Per-job backend, provider & model override for background/scheduled tasks
-  - Allow individual `schedules.json` jobs and background tasks (`/bg`) to explicitly override the agent backend (e.g., main bot on `agy`, lightweight scheduled tasks on `pi`), provider/model (e.g., DeepSeek or other lightweight models), and reasoning effort so routine checks do not burn primary model quota.
-  - Preserve the zero-LLM-SDK principle: execute in isolation via native local agent CLIs on demand with no silent mid-session cross-engine fallback; bind `backend`, `provider`, and `model` fields into `/cron show` and the 64-char SHA-256 approval digest.
 
 ## P1: Attention Consolidation
 
@@ -55,7 +52,7 @@ Re-evaluate based on real usage; not currently scheduled:
 
 - [ ] Knowledge-vault skill catalog & safe install workflow (Wanda Skill Catalog)
   - Build on the five directory-agnostic L1 knowledge primitives (`knowledge_search`, `knowledge_overview`, `knowledge_links`, `knowledge_health`, `knowledge_capture`) and L2 starter templates to offer a lightweight, zero-backend Git-curated skill catalog (`catalog.json` + website showcase) covering common personal-vault workflows (reading notes, weekly reviews, travel planning, personal CRM, habit logs, etc.); keep early starter templates inside the main repo's `templates/skills/` and split out a dedicated curated repo (e.g. `wanda-skills`) only once the catalog scales or opens to external PRs.
-  - Add local `wanda skills templates` browsing and `wanda skills install <name>` targeting either profile-private skills or the shared `~/.wanda/shared/skills/` layer; route every install through the existing digest-bound proposal and rollback ledger (`propose -> show -> approve -> rollback`), never silently overwriting existing skills or auto-updating, with explicit risk warnings for bundled `scripts/`.
+  - Add local `wanda skills templates` browsing and `wanda skills install <name>` targeting either profile-private skills or the shared `~/.wanda/shared/skills/` layer; route every install through the existing short-ID proposal and inline rollback workflow (`propose -> show -> approve -> rollback`), never silently overwriting existing skills or auto-updating, with explicit risk warnings for bundled `scripts/`.
   - Keep community submissions PR-curated with automated CI checks (frontmatter validity, secret/PII lint, `<KNOWLEDGE_ROOT>/AGENTS.md` precedence rule, and script risk audit) while staying standard Markdown compatible with other native agent CLIs.
 - [ ] Controlled external event trigger entry (Event / Webhook Trigger): local event entry (`wanda trigger` CLI, loopback HTTP webhook, or Unix socket) with trusted sender allowlists, isolated per-event sessions, read-only default with no silent egress, `untrusted` tainting, and never exposed to the public internet; deferred due to low personal frequency and prompt-injection complexity.
 
@@ -64,7 +61,7 @@ Re-evaluate based on real usage; not currently scheduled:
 To preserve Wanda's lightweight, controllable, zero-bloat single-user focus, the following are explicitly out of scope:
 
 - Inbound voice transcription and optional voice replies: native mobile dictation is already fast and accurate; no extra ASR/TTS pipeline in the bot.
-- Generic LLM API gateway and cross-upstream automatic failover: Wanda embeds no LLM SDKs, takes over no OAuth/API proxying, and never silently falls back across engines mid-session; multi-model choice comes naturally via explicit per-profile or per-task native agent CLI bindings (`agy`/`pi`/`codex`/`claude`).
+- Generic LLM API gateway, silent mid-session failover, and per-job cross-backend scheduling: Wanda embeds no LLM SDKs, takes over no OAuth/API proxying, and never silently falls back across engines mid-session; multi-model choice comes from per-profile native agent CLI bindings (`agy`/`pi`/`codex`/`claude`) plus optional bot-level same-provider `CRON_MODEL` / `CRON_EFFORT`.
 - Heavy system diagnostics, cross-process disconnect watchdogs, and built-in backup/migration frameworks: rely on `~/.wanda` simplicity and `wanda status --all` instead of building a cross-process watchdog; occasional backup or migration can be handled directly via an agent session.
 - Built-in embedding/rerank vector search for the knowledge vault: keep the zero-dependency lexical search core and let the LLM issue separate synonym/bilingual follow-up queries rather than embedding vector stores or extra retrieval services.
 - Automated Telegram ↔ Paseo cross-client session handoff: both clients share the same brain while staying decoupled; when moving a task from mobile to desktop, asking the bot to summarize a handoff prompt to copy over is simpler and cleaner than building automated cross-client orchestration.

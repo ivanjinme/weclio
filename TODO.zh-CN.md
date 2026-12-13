@@ -8,18 +8,15 @@
 
 ## P0：高频日常体验与核心调度
 
-聚焦低摩擦日常提醒、知识库进阶体验与后台异构模型调度。
+聚焦低摩擦日常提醒与知识库进阶体验。
 
 - [ ] 日常轻量提醒的零摩擦通道
   - 区分“纯文本定时提醒”（无工具调用、不启动 Agent、零外部副作用、到点仅推送提醒文案）与具备执行权限的隔离 Cron 任务。
   - 支持自然语言对话一步生成轻量提醒的待确认卡片（展示触发时间、时区、投递目标与提醒文案），点击一次按钮即可生效，省去手改 `schedules.json` 与两步命令审阅的摩擦。
-  - 严格守住原有安全红线：凡涉及 Agent 执行、工具调用或 `preflight` 脚本的定时任务，仍强制走完整 64 位 SHA-256 摘要审阅审批流程。
+  - 严格守住原有安全红线：凡涉及 Agent 执行、工具调用或 `preflight` 脚本的定时任务，仍强制经过 `/cron show` 审阅与绑定后端和解析路径的人工确认。
 - [ ] 知识库进阶体验（非纯文字速记投喂与批量整理“后悔药”）
   - `/note` 与 `knowledge_capture` 非纯文字投喂：保持零 Token 速记链路，支持接收 Telegram 发送的图片、PDF 等常见附件，自动存入收件箱 `assets/` 子目录并生成附带相对链接与来源信息的 Markdown 卡片。
   - 知识库批量整理轻量安全网：针对 Git 管理的 `<KNOWLEDGE_ROOT>`，在执行大范围整理、重命名或收件箱分拣前提供轻量快照提示或便捷还原入口，对非 Git 知识库保持零侵入。
-- [ ] 后台／定时任务独立指定后端与模型（Per-job Backend / Provider / Model）
-  - 允许在 `schedules.json` 的单个定时任务及后台任务（`/bg`）中显式覆盖执行后端（如主 Bot 跑 `agy`，轻量后台任务切到 `pi`）、对应 provider／模型（如 DeepSeek 等轻量模型）与思考强度，避免简单巡检或常规后台任务消耗主模型额度。
-  - 保持零 LLM SDK 原则：复用本机已安装的原生 Agent CLI 按需隔离执行，不做单会话内跨引擎静默回退；`backend`／`provider`／`model` 等字段完整纳入 `/cron show` 展示与 64 位 SHA-256 摘要审批绑定。
 
 ## P1：注意力收口
 
@@ -55,7 +52,7 @@
 
 - [ ] 知识库技能市场与安全安装流（Wanda Skill Catalog & Safe Install）
   - 基于 L1 通用知识库五原语（`knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`）与 L2 Starter 模板演进，面向普通用户提供零重后端、基于 Git 静态清单（`catalog.json`）与官网画廊的知识库场景技能目录（如读书笔记、周复盘、旅行规划、个人 CRM、习惯追踪等）；前期继续随主仓 `templates/skills/` 维护，待数量增长或开放社区 PR 投稿时再拆出独立精选目录仓（如 `wanda-skills`）。
-  - 提供本地 `wanda skills templates` 浏览与 `wanda skills install <name>` 安全安装流，对接 `~/.wanda/shared/skills/` 多 profile 公共技能层；安装一律复用到位的待审提案与 64 位 SHA-256 摘要审批闭环（`propose -> show -> approve -> rollback`），绝不静默覆盖既有技能、绝不自动更新，并显式标出附带 `scripts/` 的代码风险告警。
+  - 提供本地 `wanda skills templates` 浏览与 `wanda skills install <name>` 安全安装流，对接 `~/.wanda/shared/skills/` 多 profile 公共技能层；安装一律复用到位的待审提案与短 ID 审批／内联回滚闭环（`propose -> show -> approve -> rollback`），绝不静默覆盖既有技能、绝不自动更新，并显式标出附带 `scripts/` 的代码风险告警。
   - 社区投稿坚持 PR 人工精选与 CI 自动门禁（frontmatter 合法性、隐私与密钥扫描、`<KNOWLEDGE_ROOT>/AGENTS.md` 优先避让声明、脚本风险审计），保持纯 Markdown 标准兼容其他原生 Agent CLI。
 - [ ] 受控的外部事件触发入口（Event / Webhook Trigger）：提供受控的本地事件入口（如 `wanda trigger` CLI、loopback HTTP webhook 或 Unix socket）对接外部事件，严格约束受信来源白名单、独立隔离会话、默认只读不静默外发、`untrusted` 污点标记与不暴露公网；因个人使用频率低且需谨慎防范提示词注入，暂放远期观察。
 
@@ -64,7 +61,7 @@
 为守住 Wanda 轻量、可控、零冗余依赖的单人定位，以下能力明确不做：
 
 - 语音消息入站转写与可选语音回复：移动端系统自带语音输入法已足够高效准确，不在 Bot 侧引入额外的音频转写或语音合成链路。
-- 通用 LLM API 路由网关与跨上游自动故障切换：Wanda 不内置模型 SDK、不接管 OAuth 凭据或 API 转发，也不做单会话内跨引擎静默回退；多模型生态通过按 profile 或按任务显式绑定本机原生 Agent CLI（`agy`／`pi`／`codex`／`claude`）自然获得。
+- 通用 LLM API 路由网关、跨上游自动故障切换与单任务跨后端调度：Wanda 不内置模型 SDK、不接管 OAuth 凭据或 API 转发，也不做单会话内跨引擎静默回退；多模型生态通过按 profile 显式绑定本机原生 Agent CLI（`agy`／`pi`／`codex`／`claude`）及可选 Bot 级同 provider `CRON_MODEL`／`CRON_EFFORT` 自然获得。
 - 重型系统体检、多进程断连哨兵与内置一键备份迁移工具：依赖极简目录结构（`~/.wanda`）与 `wanda status --all` 的清晰性，不做跨进程断连看门狗；偶发备份迁移直接通过与 Agent 对话打包即可，不额外构建重型诊断或迁移框架。
 - 知识库内置 Embedding／Rerank 向量检索：坚持零依赖词法检索底座，跨语言或同义词查漏由模型自行拆词补检解决，不内置向量数据库或额外检索服务。
 - Telegram 与 Paseo 自动跨端接力：两端共享大脑但保持解耦，确需从手机端切到桌面端继续时直接让 Bot 总结交接提示词复制即可，不做跨端自动化会话编排。
