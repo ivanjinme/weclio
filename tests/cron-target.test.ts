@@ -98,7 +98,7 @@ for (const backend of AGENT_BACKENDS) test(`legacy ${backend}: only provably sco
   const h = fixture(t); h.put({ ...daily, mode: "full" });
   const first = h.create(backend), legacy = legacyJobDigest(first.view()); await first.scheduler.stop();
   assert.ok(new CronStateStore(h.stateFile).set("daily", { approvedDigest: legacy }));
-  const current = h.create(backend), guarded = capabilitiesFor(backend).guardedApproval;
+  const current = h.create(backend), guarded = capabilitiesFor(backend).approval === "guarded";
   assert.equal(current.view().approved, guarded);
   await current.tick(); assert.equal(h.starts.length, guarded ? 1 : 0);
   if (guarded) assert.equal(h.starts[0]?.approvedFull, true);

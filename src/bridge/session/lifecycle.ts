@@ -123,7 +123,7 @@ export class SessionLifecycle {
     r.loaded = false; this.host.adjustOpeningSessions(1);
     try {
       // Scoped modes must be in effect at thread creation, before preference replay.
-      const initial = this.host.backendCapabilities().guardedApproval && r.state.preferredMode
+      const initial = this.host.backendCapabilities().approval === "guarded" && r.state.preferredMode
         ? { approvalMode: r.state.preferredMode } : undefined;
       const session = sessionId
         ? await client.resumeSession(sessionId, cwd, assertLive ? { ...initial, requireExisting: true } : initial)
@@ -333,7 +333,7 @@ export class SessionLifecycle {
     } else if (id === "mode") {
       r.state.preferredMode = value;
       const caps = this.host.backendCapabilities();
-      if (caps.guardedApproval) r.state.preferredModeBackend = caps.kind;
+      if (caps.approval === "guarded") r.state.preferredModeBackend = caps.kind;
       else delete r.state.preferredModeBackend;
       r.modeRevision++;
       this.host.invalidateApprovals(chatKey, { code: "cancelled" });

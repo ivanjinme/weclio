@@ -125,7 +125,7 @@ test("same native IDs on four clients route text, approval, disconnect and cance
   await until(() => h.fresh.every(c => c.calls.includes("prompt")));
   for (const c of h.fresh) {
     c.send(c.client.capabilities.kind); c.ask();
-    const guarded = c.client.capabilities.guardedApproval;
+    const guarded = c.client.capabilities.approval === "guarded";
     assert.equal(c.opens[0]?.approvalMode, guarded ? "plan" : "auto");
     assert.equal(c.replies[0]?.outcome, guarded ? "cancelled" : "selected");
   }

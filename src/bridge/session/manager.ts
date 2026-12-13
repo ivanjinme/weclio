@@ -544,7 +544,7 @@ export class SessionManager {
       }
       // A legacy auto preference is not permission to grant a different backend full access.
       const caps = this.backendCapabilities();
-      if ((caps.guardedApproval || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
+      if ((caps.approval === "guarded" || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
         delete state.preferredMode; delete state.preferredModeBackend;
       }
       r = { state, taskQueue: [], queuePaused: false, guard: new ToolLoopGuard(), archiveTurn: true, idleMs: 0, inputRevision: ++this.nextInputRevision, loaded: false, options: [], version: 0, sessionEpoch: 0, archiveOrigin: "interactive", contextWarnTier: 0, availableCommands: new Map(), commandsReady: false, commandsWaiters: new Set(), modeRevision: 0, tracker: new TurnTracker((turn, start) => {

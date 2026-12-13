@@ -76,34 +76,30 @@ export interface BackendCapabilities {
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
   listSessionsScope: "cwd" | "all";
-  autoApproveIsolatedAutoMode: boolean;
-  guardedApproval: boolean;
+  /** Guarded backends require explicit full approval; only native auto admits unattended auto. */
+  approval: "explicit" | "native_auto" | "guarded";
 }
 export const AGY_CAPABILITIES = Object.freeze({
   kind: "agy", steer: true, usageQuery: "quota",
   cancelResetScope: "transport", listSessionsScope: "cwd",
-  autoApproveIsolatedAutoMode: false,
-  guardedApproval: false,
+  approval: "explicit",
 } satisfies BackendCapabilities);
 export const PI_CAPABILITIES = Object.freeze({
   kind: "pi", steer: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "all",
-  autoApproveIsolatedAutoMode: true,
-  guardedApproval: false,
+  approval: "native_auto",
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
   kind: "codex", steer: true, usageQuery: "rate_limits",
   cancelResetScope: "transport", listSessionsScope: "all",
-  autoApproveIsolatedAutoMode: true,
-  guardedApproval: true,
+  approval: "guarded",
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
   kind: "claude", steer: false, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "cwd",
-  autoApproveIsolatedAutoMode: true,
-  guardedApproval: true,
+  approval: "guarded",
 } satisfies BackendCapabilities);
 
 const capabilitiesByKind = {

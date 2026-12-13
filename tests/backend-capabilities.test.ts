@@ -80,7 +80,7 @@ test("unrelated backends do not inherit ACP relaxed classification or the denial
 
 for (const auto of [false, true]) test(`isolated auto approval follows the matrix, not kind (auto=${auto})`, async t => {
   const caps = auto ? AGY_CAPABILITIES : PI_CAPABILITIES;
-  const h = busySetup(t, { ...caps, autoApproveIsolatedAutoMode: auto });
+  const h = busySetup(t, { ...caps, approval: auto ? "native_auto" : "explicit" });
   const task = h.manager.runIsolatedTask({ id: "job", name: "Job", prompt: "task", mode: "auto", cwd: h.cwd, timeoutSeconds: 10, source: "manual" });
   await until(() => h.prompts.length === 1);
   const prompt = h.prompts[0]!;

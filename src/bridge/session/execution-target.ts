@@ -54,7 +54,7 @@ export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readon
   input: ExecutionSelection & { mode?: ExecutionMode; approvedFull?: boolean; backendDefaults?: { effort?: string } }, permissionPolicy: PermissionPolicy,
   side?: { model?: string; effort?: string }): ExecutionTarget {
   if (caps.kind !== identity.backend) throw new TargetError("backend_unavailable");
-  const guarded = !side && caps.guardedApproval;
+  const guarded = !side && caps.approval === "guarded";
   const approvedFull = !side && input.mode === "full" && (!guarded || input.approvedFull === true);
   const approvalMode = approvedFull ? "auto" : guarded ? "plan" : input.mode;
   const model = identity.model ?? side?.model;
@@ -65,5 +65,5 @@ export function resolveExecutionTarget(identity: ExecutionIdentity, caps: Readon
   return Object.freeze({ ...identity, provider, model, effort,
     explicitModel: input.model !== undefined, explicitEffort: input.effort !== undefined,
     permissionPolicy, approvalMode, approvedFull,
-    autoApprovePermissions: approvedFull || (!side && !guarded && caps.autoApproveIsolatedAutoMode && approvalMode === "auto") });
+    autoApprovePermissions: approvedFull || (!side && caps.approval === "native_auto" && approvalMode === "auto") });
 }

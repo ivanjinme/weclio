@@ -282,7 +282,7 @@ export class IsolatedRunner {
     const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     const rpcController = new AbortController();
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
-    const guardedCron = !side && caps.guardedApproval;
+    const guardedCron = !side && caps.approval === "guarded";
     const run: IsolatedRun = { active: true, lease, target, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
       readOnly: side?.kind === "btw", approvalMode, guard: new ToolLoopGuard(), hint: action => {
       if (!sessionId || !run.active || !caps.steer) return;
