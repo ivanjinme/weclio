@@ -1,11 +1,6 @@
-// Dependency-free permission classification and redline rules shared by the Pi
-// extension (loaded directly by Pi) and Wanda's ACP permission forwarding layer.
-// This is a convenience and footgun-prevention guardrail, NOT an OS sandbox.
+// Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
 import { isSensitivePath } from "../sensitive-paths.js";
-import {
-  FAIL_CLOSED_CMD, MAX_SHELL_COMMAND_CHARS, parseShellSegments, unwrapCommand,
-  type LexedSegment, type ParseBudget,
-} from "./shell-lexer.js";
+import { FAIL_CLOSED_CMD, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
 
 export const PERMISSION_POLICIES = ["relaxed", "strict"] as const;
 export type PermissionPolicy = (typeof PERMISSION_POLICIES)[number];
@@ -18,169 +13,85 @@ export function isPermissionPolicy(value: unknown): value is PermissionPolicy {
   return typeof value === "string" && PERMISSION_POLICIES.some(policy => policy === value);
 }
 
-// Bot core files, protected Wanda state, and system/shell startup files:
-// writes/edits/deletes require manual once-only approval; ordinary reads are allowed.
-const SENSITIVE_WRITE_ONLY_PATH_PATTERN = new RegExp([
-  String.raw`(?:^|/)(?:private/)?etc(?:/|$)`,
-  String.raw`(?:^|/)(?:state|restart-guard|schedules|(?:cron|review|skill)-[^/]+)\.json$`,
-  String.raw`(?:^|/)state(?:/|$)`,
-  String.raw`(?:^|/)pi-sessions(?:/|$)`,
-  String.raw`(?:^|/)wanda\.lock(?:[./-]|$)`,
-  String.raw`(?:^|/)(?:MEMORY|BOT)\.md$`,
-  String.raw`(?:^|/)\.(?:zshrc|zprofile|zshenv|bashrc|bash_profile|profile)$`,
-].join("|"), "i");
+const protectedWrites = new RegExp([
+  /(?:^|\/)(?:etc|state|pi-sessions|memory-backups|gemini-api-profile)(?:\/|$)/,
+  /(?:^|\/)(?:state|restart-guard|schedules|(?:cron|review|skill)-[^/]+)\.json(?:[./-]|$)/,
+  /(?:^|\/)(?:wanda|skills?|skill-usage|memory|review)\.lock(?:[./-]|$)/,
+  /(?:^|\/)(?:MEMORY|BOT)\.md$/,
+  /(?:^|\/)\.(?:zshrc|zprofile|zshenv|zlogin|bashrc|bash_profile|bash_login|profile)$/,
+].map(pattern => pattern.source).join("|"), "i");
 
-const PIPED_SHELL_EXECUTORS = new Set(["sh", "bash", "zsh", "dash", "ksh", "eval"]);
-
-function normalizePath(value: string): string {
-  return value.trim().replace(/\\/g, "/");
+export function isSensitiveCredentialPath(value?: string): boolean {
+  return !!value && isSensitivePath(value.trim());
+}
+export const isSensitiveReadPath = isSensitiveCredentialPath;
+export function isSensitiveWritePath(value?: string): boolean {
+  return !value?.trim() || isSensitiveCredentialPath(value) || protectedWrites.test(value.trim().replace(/\\/g, "/"));
 }
 
-function isWriteOnlyProtectedPath(value: string | undefined): boolean {
-  if (!value || !value.trim()) return false;
-  return SENSITIVE_WRITE_ONLY_PATH_PATTERN.test(normalizePath(value));
-}
+const dangerous = new Set([
+  FAIL_CLOSED_CMD, "rmdir", "shred", "unlink", "truncate", "dd", "sudo", "doas", "su",
+  "launchctl", "systemctl", "service", "shutdown", "reboot", "halt", "poweroff",
+]);
+const dangerousArgs = new Map([
+  ["rm", /^-(?:[a-z]*[rf][a-z]*|-(?:recursive|force))$/i],
+  ["diskutil", /^erase/i], ["find", /^-delete$/], ["security", /^find-.*-password$/i],
+]);
+const shells = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+const mutators = new Set(["tee", "rm", "mv", "chmod", "chown", "chgrp", "touch"]);
 
-function extractTargetDirectoriesAndPositionals(args: string[]): { targetDirs: string[]; positionals: string[] } {
-  const targetDirs: string[] = [];
-  const positionals: string[] = [];
-  let endOfOpts = false;
+function protectedDestination(args: string[], destinationOnly: boolean): boolean {
+  let options = true, targeted = false, last: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (endOfOpts) { positionals.push(arg); continue; }
-    if (arg === "--") { endOfOpts = true; continue; }
-    if (arg === "-t" || arg === "--target-directory") {
-      if (args[i + 1]) targetDirs.push(args[++i]!);
-      continue;
+    if (options && arg === "--") { options = false; continue; }
+    if (options && arg.startsWith("-")) {
+      const target = /^(?:-t|--target-directory=?)(.*)$/.exec(arg);
+      if (target) {
+        targeted = true;
+        if (isSensitiveWritePath(target[1] || args[++i])) return true;
+      }
+    } else {
+      if (!destinationOnly && isSensitiveWritePath(arg)) return true;
+      last = arg;
     }
-    if (arg.startsWith("--target-directory=")) { targetDirs.push(arg.slice("--target-directory=".length)); continue; }
-    if (arg.startsWith("-t") && arg.length > 2) { targetDirs.push(arg.slice(2)); continue; }
-    if (arg.startsWith("-")) continue;
-    positionals.push(arg);
   }
-  return { targetDirs, positionals };
+  return destinationOnly && !targeted && isSensitiveWritePath(last);
 }
 
-function segmentTouchesCredentialPath(lexed: LexedSegment): boolean {
-  const unwrapped = unwrapCommand(lexed.words);
-  const candidates = [
-    ...lexed.words,
-    ...(unwrapped ? [unwrapped.cmd, ...unwrapped.args] : []),
-    ...lexed.outputRedirects,
-    ...lexed.inputRedirects,
-  ];
-  for (const raw of candidates) {
-    const cleaned = raw.replace(/[,;:]+$/, "");
-    if (isSensitiveCredentialPath(cleaned)) return true;
-    const eq = cleaned.indexOf("=");
-    if (eq > 0 && eq < cleaned.length - 1 && isSensitiveCredentialPath(cleaned.slice(eq + 1))) return true;
+function segmentRisk(part: LexedSegment, nested = false): boolean {
+  for (const word of [...part.words, ...part.inputRedirects, ...part.outputRedirects]) {
+    const path = word.replace(/[,;:]+$/, "");
+    if (isSensitiveCredentialPath(path) || isSensitiveCredentialPath(path.slice(path.indexOf("=") + 1))) return true;
   }
-  return false;
+  if (part.outputRedirects.some(isSensitiveWritePath)) return true;
+  const exec = unwrapCommand(part.words);
+  if (!exec) return false;
+  const { cmd, args } = exec;
+  if (dangerous.has(cmd) || cmd.startsWith("mkfs") || args.some(arg => dangerousArgs.get(cmd)?.test(arg))) return true;
+  if (shells.has(cmd)) {
+    if (part.pipedIn) return true;
+    // Codex commonly wraps a simple command in /bin/zsh -lc. Never descend past one script.
+    const flag = args.findIndex(a => /^-[a-z]*c[a-z]*$/i.test(a));
+    if (flag < 0) return false;
+    const script = args[flag + 1];
+    return nested || !script?.trim() || parseShellSegments(script).some(child => segmentRisk(child, true));
+  }
+  if (["cp", "ln", "install"].includes(cmd)) return protectedDestination(args, true);
+  const inPlace = ["sed", "perl"].includes(cmd) && args.some(a => /^-(?:[a-z]*i|-in-place)/i.test(a));
+  return (inPlace || mutators.has(cmd)) && protectedDestination(args, false);
 }
 
-function segmentHasHighRiskCommand(lexed: LexedSegment, pipedIn: boolean): boolean {
-  const unwrapped = unwrapCommand(lexed.words);
-  if (!unwrapped) return false;
-  const { cmd, args } = unwrapped;
-  if (cmd === FAIL_CLOSED_CMD) return true;
-  if (pipedIn && PIPED_SHELL_EXECUTORS.has(cmd)) return true;
-  if (cmd === "rm") return args.some(a => /^-(?:[a-z]*[rf][a-z]*|-(?:recursive|force))$/i.test(a));
-  if (cmd === "rmdir" || cmd === "shred" || cmd === "unlink" || cmd === "truncate" || /^mkfs(?:\.\w+)?$/i.test(cmd)) return true;
-  if (cmd === "dd") return args.some(a => a.toLowerCase().startsWith("if="));
-  if (cmd === "diskutil") return args.some(a => /^erase\w*$/i.test(a));
-  if (cmd === "find") return args.includes("-delete");
-  if (["sudo", "doas", "su", "launchctl", "systemctl", "service", "shutdown", "reboot", "halt", "poweroff"].includes(cmd)) return true;
-  if (cmd === "security") return args.some(a => /^find-(?:generic|internet)-password$/i.test(a));
-  return false;
-}
-
-function segmentMutatesProtectedPath(lexed: LexedSegment): boolean {
-  if (lexed.outputRedirects.some(target => isWriteOnlyProtectedPath(target))) return true;
-  const unwrapped = unwrapCommand(lexed.words);
-  if (!unwrapped) return false;
-  const { cmd, args } = unwrapped;
-
-  if (cmd === "tee" || cmd === "rm" || cmd === "chmod" || cmd === "chown" || cmd === "chgrp" || cmd === "truncate") {
-    return extractTargetDirectoriesAndPositionals(args).positionals.some(arg => isWriteOnlyProtectedPath(arg));
-  }
-  if (cmd === "mv") {
-    const { targetDirs, positionals } = extractTargetDirectoriesAndPositionals(args);
-    return targetDirs.some(dir => isWriteOnlyProtectedPath(dir)) || positionals.some(arg => isWriteOnlyProtectedPath(arg));
-  }
-  if (cmd === "cp" || cmd === "ln" || cmd === "install") {
-    const { targetDirs, positionals } = extractTargetDirectoriesAndPositionals(args);
-    if (targetDirs.some(dir => isWriteOnlyProtectedPath(dir))) return true;
-    if (targetDirs.length > 0) return false;
-    return isWriteOnlyProtectedPath(positionals.at(-1));
-  }
-  if (cmd === "sed" || cmd === "perl") {
-    if (!args.some(a => /^-(?:[a-z]*i.*|-in-place(?:=.*)?)$/i.test(a))) return false;
-    return extractTargetDirectoriesAndPositionals(args).positionals.some(arg => isWriteOnlyProtectedPath(arg));
-  }
-  if (cmd === "dd") {
-    return args.some(a => a.toLowerCase().startsWith("of=") && isWriteOnlyProtectedPath(a.slice(3)));
-  }
-  return false;
-}
-
-export function isSensitiveCredentialPath(value: string | undefined): boolean {
-  if (!value || !value.trim()) return false;
-  return isSensitivePath(normalizePath(value));
-}
-
-export function isSensitiveReadPath(value: string | undefined): boolean {
-  return isSensitiveCredentialPath(value);
-}
-
-export function isSensitiveWritePath(value: string | undefined): boolean {
-  if (!value || !value.trim()) return true; // Fail closed when target path is missing.
-  const normalized = normalizePath(value);
-  return isSensitivePath(normalized) || SENSITIVE_WRITE_ONLY_PATH_PATTERN.test(normalized);
-}
-
-export function isSensitiveCommand(value: string | undefined): boolean {
-  if (!value || !value.trim()) return true; // Fail closed when command text is missing.
-  if (value.length > MAX_SHELL_COMMAND_CHARS) return true; // Fail closed on oversized commands.
-  const budget: ParseBudget = { segments: 0, overflow: false };
-  const segments = parseShellSegments(value, 0, budget);
-  if (budget.overflow) return true; // Fail closed on deep nesting, ambiguity, or segment overflow.
-  for (const lexed of segments) {
-    if (segmentHasHighRiskCommand(lexed, lexed.pipedIn)) return true;
-    if (segmentTouchesCredentialPath(lexed)) return true;
-    if (segmentMutatesProtectedPath(lexed)) return true;
-  }
-  return false;
+export function isSensitiveCommand(value?: string): boolean {
+  return !value?.trim() || parseShellSegments(value).some(segment => segmentRisk(segment));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function ownStringValues(input: Record<string, unknown>, keys: readonly string[]): string[] {
-  const out: string[] = [];
-  for (const [key, value] of Object.entries(input)) {
-    if (typeof value === "string" && keys.includes(key.toLowerCase())) out.push(value);
-  }
-  return out;
-}
-
-function deepEqualJson(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== typeof b || a === null || b === null) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => deepEqualJson(item, b[index]));
-  }
-  if (isRecord(a) && isRecord(b)) {
-    const keysA = Object.keys(a), keysB = Object.keys(b);
-    if (keysA.length !== keysB.length) return false;
-    return keysA.every(k => Object.prototype.hasOwnProperty.call(b, k) && deepEqualJson(a[k], b[k]));
-  }
-  return false;
-}
-
-const COMMAND_KEYS = ["command", "commandline", "cmd"] as const;
-const PATH_KEYS = ["path", "file_path", "filepath", "targetfile", "target_file", "absolutepath", "destination", "dest", "source", "src", "from", "to"] as const;
+const COMMAND_KEYS = ["command", "commandline", "cmd"];
+const PATH_KEYS = ["path", "file_path", "filepath", "targetfile", "target_file", "absolutepath", "destination", "dest", "source", "src", "from", "to"];
 
 const SHELL_TOOL_NAMES = new Set(["run_command", "bash", "powershell", "shell", "exec", "terminal"]);
 const WRITE_TOOL_NAMES = new Set([
@@ -195,144 +106,70 @@ const READ_TOOL_NAMES = new Set([
 ]);
 
 export interface ToolPermissionClassification {
-  /** High-risk redline or malformed tool call: always requires manual once-only approval. */
   sensitive: boolean;
-  /** Whether safe to auto-approve under `relaxed` policy (outside `plan` mode). */
   relaxedAutoApprove: boolean;
-  /** Whether safe to auto-approve even in `plan` mode under `relaxed` policy (pure non-credential read). */
   readOnlySafe: boolean;
-  /** Stable session-grant key for non-sensitive interactive approvals. */
   sessionKey?: string;
-  /** Short classification label for diagnostics and tests. */
   reason: string;
 }
+const gate = (reason: string): ToolPermissionClassification =>
+  ({ sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason });
+const ordinary = (reason: string, sessionKey?: string): ToolPermissionClassification =>
+  ({ sensitive: false, relaxedAutoApprove: true, readOnlySafe: reason === "ordinary_read", reason, sessionKey });
+const brainReads = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
+const mcpShaped = (value: unknown) => isRecord(value) && ("ServerName" in value || "ToolName" in value);
+const identifier = (v: unknown): v is string => typeof v === "string" && !!v && v.trim() === v;
 
-function normalizedName(toolCall: Record<string, unknown>): string {
-  const name = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
-  if (name) return name;
-  return typeof toolCall.title === "string" ? toolCall.title.trim() : "";
+function classifyMcp(call: Record<string, unknown>): ToolPermissionClassification {
+  const { name, kind, title, rawInput, args } = call;
+  if (name !== "call_mcp_tool" || kind !== "execute" || !isRecord(rawInput)) return gate("malformed_mcp");
+  const { ServerName: server, ToolName: tool, Arguments: input } = rawInput;
+  if (!identifier(server) || !identifier(tool) || (input !== undefined && !isRecord(input))) return gate("malformed_mcp");
+  if (title !== "MCP Tool " + tool) return gate("mismatched_mcp_title");
+  if (args !== undefined) {
+    // Both representations come from JSON. Even ambiguous key ordering can safely prompt.
+    try {
+      if (!isRecord(args) || args.ServerName !== server || args.ToolName !== tool ||
+          JSON.stringify(args.Arguments) !== JSON.stringify(input)) return gate("mismatched_mcp_args");
+    } catch { return gate("mismatched_mcp_args"); }
+  }
+  if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool", "mcp:" + server + ":" + tool);
+  if (server !== "wanda-brain") return gate("spoofed_brain_server");
+  if (brainReads.has(tool)) return { ...gate("brain_read_gated"), sensitive: false };
+  if (tool === "memory_write" || tool === "knowledge_capture") return ordinary("brain_" + tool);
+  return gate("unknown_brain_tool");
 }
 
-/**
- * Classifies an ACP `session/request_permission` toolCall payload for Wanda's
- * permission forwarding layer (`agy` backend). Malformed or ambiguous payloads
- * fail closed (`sensitive: true`, `relaxedAutoApprove: false`).
- */
-export function classifyAcpPermissionToolCall(toolCall: Record<string, unknown>): ToolPermissionClassification {
-  const rawName = typeof toolCall.name === "string" ? toolCall.name.trim() : "";
-  const lowerName = rawName.toLowerCase();
-  const kind = typeof toolCall.kind === "string" ? toolCall.kind.trim().toLowerCase() : "";
-  const title = typeof toolCall.title === "string" ? toolCall.title : "";
-  const rawInput = toolCall.rawInput;
-  const args = toolCall.args;
-  const inputRecord = isRecord(rawInput) ? rawInput : undefined;
+const lower = (v: unknown) => typeof v === "string" ? v.trim().toLowerCase() : "";
+export function classifyAcpPermissionToolCall(call: Record<string, unknown>): ToolPermissionClassification {
+  const name = lower(call.name), kind = lower(call.kind), title = lower(call.title);
+  const label = name || title;
+  const matches = (set: Set<string>) => set.has(name) || set.has(title);
+  if (name === "call_mcp_tool" || title.startsWith("mcp tool ") || mcpShaped(call.rawInput) || mcpShaped(call.args))
+    return classifyMcp(call);
+  if (kind === "delete" || matches(DELETE_TOOL_NAMES) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool");
 
-  // 1. Detect ANY MCP-shaped payload first so malformed/spoofed MCP calls never fall through.
-  const looksLikeMcp = lowerName === "call_mcp_tool"
-    || title.startsWith("MCP Tool ")
-    || (inputRecord !== undefined && ("ServerName" in inputRecord || "ToolName" in inputRecord))
-    || (isRecord(args) && ("ServerName" in args || "ToolName" in args));
-
-  if (looksLikeMcp) {
-    if (lowerName !== "call_mcp_tool" || kind !== "execute" || !inputRecord) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "malformed_mcp" };
+  const commands: string[] = [], paths: string[] = [];
+  for (const source of [call.rawInput, call.args]) {
+    if (source === undefined) continue;
+    if (!isRecord(source)) return gate("malformed_input");
+    for (const [key, value] of Object.entries(source)) {
+      const field = key.toLowerCase();
+      const target = COMMAND_KEYS.includes(field) ? commands : PATH_KEYS.includes(field) ? paths : undefined;
+      if (!target) continue;
+      if (typeof value !== "string" || !value.trim()) return gate("malformed_input");
+      target.push(value);
     }
-    const { ServerName, ToolName, Arguments } = inputRecord;
-    if (typeof ServerName !== "string" || !ServerName.trim() || typeof ToolName !== "string" || !ToolName.trim()) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "malformed_mcp" };
-    }
-    if (ServerName !== ServerName.trim() || ToolName !== ToolName.trim()) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "malformed_mcp" };
-    }
-    if (Arguments !== undefined && !isRecord(Arguments)) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "malformed_mcp" };
-    }
-    if (title !== `MCP Tool ${ToolName}`) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "mismatched_mcp_title" };
-    }
-    if (args !== undefined) {
-      if (!isRecord(args) || args.ServerName !== ServerName || args.ToolName !== ToolName) {
-        return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "mismatched_mcp_args" };
-      }
-      if (args.Arguments !== undefined && !isRecord(args.Arguments)) {
-        return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "mismatched_mcp_args" };
-      }
-      if (!deepEqualJson(args.Arguments, Arguments)) {
-        return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "mismatched_mcp_args" };
-      }
-    }
-    if (ServerName.toLowerCase() === "wanda-brain" && ServerName !== "wanda-brain") {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "spoofed_brain_server" };
-    }
-    if (ServerName === "wanda-brain") {
-      if (ToolName === "memory_read" || ToolName === "session_search" || ToolName === "knowledge_search"
-        || ToolName === "knowledge_overview" || ToolName === "knowledge_links" || ToolName === "knowledge_health") {
-        return { sensitive: false, relaxedAutoApprove: false, readOnlySafe: false, reason: "brain_read_gated" };
-      }
-      if (ToolName === "memory_write") {
-        return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, reason: "brain_memory_write" };
-      }
-      if (ToolName === "knowledge_capture") {
-        return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, reason: "brain_knowledge_capture" };
-      }
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "unknown_brain_tool" };
-    }
-    return {
-      sensitive: false,
-      relaxedAutoApprove: true,
-      readOnlySafe: false,
-      sessionKey: `mcp:${ServerName}:${ToolName}`,
-      reason: "mcp_tool",
-    };
   }
-
-  // 2. Delete tools
-  if (kind === "delete" || DELETE_TOOL_NAMES.has(lowerName) || /\b(?:delete|remove)_file\b/i.test(lowerName)) {
-    return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "delete_tool" };
-  }
-
-  const commands = inputRecord ? ownStringValues(inputRecord, COMMAND_KEYS) : [];
-  const paths = inputRecord ? ownStringValues(inputRecord, PATH_KEYS) : [];
-
-  // 3. Shell / execute tools
-  const lowerTitle = title.trim().toLowerCase();
-  const isShell = kind === "execute" || SHELL_TOOL_NAMES.has(lowerName) || SHELL_TOOL_NAMES.has(lowerTitle) || commands.length > 0;
-  if (isShell) {
-    if (commands.length === 0 || commands.some(cmd => isSensitiveCommand(cmd))) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_command" };
-    }
-    const keyName = lowerName || lowerTitle || "execute";
-    return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, sessionKey: `tool:${keyName}`, reason: "ordinary_command" };
-  }
-
-  // 4. Write / edit / move tools
-  const isWrite = kind === "edit" || kind === "move" || WRITE_TOOL_NAMES.has(lowerName) || WRITE_TOOL_NAMES.has(lowerTitle);
-  if (isWrite) {
-    if (paths.length === 0 || paths.some(path => isSensitiveWritePath(path))) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_write" };
-    }
-    const keyName = lowerName || lowerTitle || "edit";
-    return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, sessionKey: `tool:${keyName}`, reason: "ordinary_write" };
-  }
-
-  // 5. Read / search / fetch / think tools
-  const isRead = kind === "read" || kind === "search" || kind === "fetch" || kind === "think"
-    || READ_TOOL_NAMES.has(lowerName) || READ_TOOL_NAMES.has(lowerTitle);
-  if (isRead) {
-    if (paths.some(path => isSensitiveReadPath(path))) {
-      return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_read" };
-    }
-    const keyName = lowerName || lowerTitle || "read";
-    return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: true, sessionKey: `tool:${keyName}`, reason: "ordinary_read" };
-  }
-
-  // 6. Other tools: fail closed if rawInput touches sensitive paths; otherwise allow in relaxed.
-  if (paths.some(path => isSensitiveWritePath(path))) {
-    return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "sensitive_path_other" };
-  }
-  const label = normalizedName(toolCall).toLowerCase();
-  if (!label) {
-    return { sensitive: true, relaxedAutoApprove: false, readOnlySafe: false, reason: "unknown_unnamed" };
-  }
-  return { sensitive: false, relaxedAutoApprove: true, readOnlySafe: false, sessionKey: `tool:${label.slice(0, 120)}`, reason: "other_tool" };
+  const write = ["edit", "move"].includes(kind) || matches(WRITE_TOOL_NAMES);
+  const shell = kind === "execute" || matches(SHELL_TOOL_NAMES) || commands.length > 0;
+  if (shell && (!commands.length || commands.some(isSensitiveCommand))) return gate("sensitive_command");
+  if (write && (!paths.length || paths.some(isSensitiveWritePath))) return gate("sensitive_write");
+  if (paths.some(isSensitiveReadPath)) return gate("sensitive_read");
+  if (shell) return ordinary("ordinary_command", "tool:" + (label || "execute"));
+  if (write) return ordinary("ordinary_write", "tool:" + (label || "edit"));
+  if (["read", "search", "fetch", "think"].includes(kind) || matches(READ_TOOL_NAMES))
+    return ordinary("ordinary_read", "tool:" + (label || "read"));
+  if (paths.some(isSensitiveWritePath)) return gate("sensitive_path_other");
+  return label ? ordinary("other_tool", "tool:" + label.slice(0, 120)) : gate("unknown_unnamed");
 }
