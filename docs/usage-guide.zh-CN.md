@@ -64,7 +64,6 @@
 
 - 配置 `KNOWLEDGE_ROOT` 后，无需切 `cwd` 即可在任意会话用 `knowledge_overview`、`knowledge_search`、`knowledge_links` 查阅目录与双向链接；手机端随手灵感可直接发 `/note`（零 Token 本地直写收件箱）或让 Agent 调用 `knowledge_capture`。
 - 可在 `schedules.json` 配一条每周只读巡检任务调用 `knowledge_health` 并开启 `heartbeat: true`（详见 [完整参考手册](./reference.zh-CN.md#定时任务与主动触达cron--heartbeat)），无断链、损坏 frontmatter 或同步冲突时返回 `[[NO_NOTIFY]]` 保持静默，有异常才推送摘要。
-- 若尚未建立自己的待办规划、联系人管理、收件箱整理与对话存档，或日常倾听减压工作流，可按需从仓库 `templates/skills/` 选用 `knowledge-tasks`、`knowledge-contacts`、`knowledge-inbox-triage`、`relax` 四份模板（默认不自动注入，避免与已有知识库技能冲突）。
 
 ## 推荐的日常闭环节奏
 

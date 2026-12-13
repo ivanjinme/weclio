@@ -62,7 +62,6 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 
 - With `KNOWLEDGE_ROOT` configured, any session can inspect vault layout, search notes, and check backlinks across working directories via `knowledge_overview`, `knowledge_search`, and `knowledge_links`; on mobile, `/note` saves quick captures directly to the inbox at zero token cost (alongside `knowledge_capture`).
 - Add an optional weekly `heartbeat: true` Cron job calling `knowledge_health` (see the [full reference](./reference.md#scheduled-tasks-and-heartbeat)) to stay silent with `[[NO_NOTIFY]]` when clean and notify only when broken links, malformed frontmatter, or sync conflicts appear.
-- If you have not built your own task planning, contact management, inbox-triage / conversation-save, or calm decompression workflows yet, opt-in starter skill templates are provided under `templates/skills/` (`knowledge-tasks`, `knowledge-contacts`, `knowledge-inbox-triage`, `relax`); they are never auto-injected and defer to your vault's `AGENTS.md` and existing skills.
 
 ## Recommended Daily Loop
 

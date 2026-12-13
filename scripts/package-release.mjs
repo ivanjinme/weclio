@@ -167,10 +167,6 @@ function stageRuntime(stageDir, tag) {
     const src = join(repoRoot, file);
     if (existsSync(src)) cpSync(src, join(stageDir, file));
   }
-  const templatesSkillsDir = join(repoRoot, "templates", "skills");
-  if (existsSync(templatesSkillsDir)) {
-    cpSync(templatesSkillsDir, join(stageDir, "templates", "skills"), { recursive: true });
-  }
   for (const rel of ["paseo-providers.json.example", "paseo.config.providers.example.json"]) {
     const src = join(repoRoot, "templates", "paseo", rel);
     const dest = join(stageDir, "templates", "paseo", rel);

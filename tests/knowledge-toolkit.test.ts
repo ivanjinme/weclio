@@ -940,24 +940,6 @@ test("knowledge_health marks orphans and broken_links incomplete on budget/skipp
   assert.equal(knowledgeHealth(h.options, { scope: "SymDir" }).kind, "error");
 });
 
-test("L2 starter skill templates are valid, self-deferring to vault conventions, and included in release staging", () => {
-  const names = ["knowledge-tasks", "knowledge-contacts", "knowledge-inbox-triage", "relax"] as const;
-  for (const name of names) {
-    assert.match(name, SKILL_NAME_PATTERN);
-    const file = resolve("templates/skills", name, "SKILL.md");
-    assert.equal(existsSync(file), true, `missing template ${file}`);
-    const raw = readFileSync(file, "utf8");
-    assert.ok(Buffer.byteLength(raw, "utf8") <= MAX_SKILL_BYTES);
-    assert.equal(inspectFrontmatter(raw), undefined, `invalid frontmatter in ${name}`);
-    assert.match(raw, new RegExp(`^---\\r?\\nname: ${name}\\r?\\ndescription: .+\\r?\\n---`), `frontmatter header in ${name}`);
-    assert.match(raw, /AGENTS\.md/, `${name} must state AGENTS.md precedence`);
-    assert.match(raw, /MEMORY\.md/, `${name} must state MEMORY.md boundary`);
-    assert.doesNotMatch(raw, /LifeOS|Wealth\/|pipeline\.md|个人哲学|商业战略/, `${name} must not leak private vault paths`);
-  }
-  const releaseScript = readFileSync(resolve("scripts/package-release.mjs"), "utf8");
-  assert.match(releaseScript, /templates",\s*"skills"/);
-});
-
 test("frontmatter keeps hashes inside quotes and accepts indentless sequences under keys", () => {
   for (const line of ['title: "Wanda #1" # comment', "title: 'Draft #2'", 'tags: ["one # tag", two]',
     "tags:\n- a\n- b", "authors: # list\n- name: Rob\n  team: Wanda"]) {
