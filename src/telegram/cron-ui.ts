@@ -85,7 +85,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       if (id && op !== "show") {
         const status = op === "cancel" ? scheduler.cancelJob(id) ? "cronCancelled" : "cronNotRunning"
           : op === "run" ? scheduler.triggerJob(id, key) === "started" ? "cronStarted" : "cronBusy"
-          : scheduler.setEnabled(id, op === "on") ? op === "on" ? "cronOn" : "cronOff" : "cronMissing";
+          : scheduler.setEnabled(id, op === "on") ? op === "on" ? "cronOn" : "cronOff" : "cronInvalid";
         return host.reply(ctx, host.ct(ctx, status, { id }));
       }
       const entry = (j: typeof jobs[number]) => host.ct(ctx, "cronEntry", { id: j.id, name: redactDiagnostics(j.name),
@@ -96,12 +96,12 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       if (!job) lines.push(...(jobs.length ? jobs.map(entry) : [host.ct(ctx, "cronEmpty")]), host.ct(ctx, "cronUsage"));
       else {
         const args = job.preflight?.args?.map((v, i, a) => i && /--?\S*(token|password|secret|key|auth|cookie)/i.test(a[i - 1]!) ? "[redacted]" : v);
-        lines.push(entry(job), JSON.stringify({ ...job.definition, preflight: job.preflight && { ...job.preflight, args, resolved: scheduler.preflightTarget(job.definition) } },
+        lines.push(entry(job), JSON.stringify({ ...job.definition, preflight: job.preflight && { ...job.preflight, args, resolved: job.preflightTarget ?? null } },
           (_, value) => typeof value === "string" ? redactDiagnostics(value) : value, 2));
-        if (job.preflight) lines.push(host.ct(ctx, "cronPreflightApprovalHint"));
+        if (job.preflight) lines.push(host.ct(ctx, job.preflightTarget ? "cronPreflightApprovalHint" : "cronInvalid"));
       }
       const draft = cards.draft(key);
-      const token = job && (!job.approved || !job.enabled) ? draft.add({ id: job.id, expected: job.approvalKey }) : undefined;
+      const token = job?.approvalKey && (!job.approved || !job.enabled) ? draft.add({ id: job.id, expected: job.approvalKey }) : undefined;
       const keyboard = token ? new InlineKeyboard().text(host.ct(ctx, "cronApproveButton"), "ca:" + token) : undefined;
       const flight = new AbortController(); flights.set(flight, key);
       try {

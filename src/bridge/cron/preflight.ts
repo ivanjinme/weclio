@@ -13,6 +13,7 @@ import { preflightSchema, type CronJob } from "./definition.js";
 
 export interface CronPreflightOptions {
   config: NonNullable<CronJob["preflight"]>;
+  expectedTarget?: string | null;
   jobId: string; cwd: string; allowedRoots: string[]; stateFile: string;
   source: "manual" | "scheduled"; time: string; signal?: AbortSignal;
 }
@@ -44,6 +45,7 @@ export async function runCronPreflight(o: CronPreflightOptions): Promise<CronPre
     const cwd = validateCwd(o.cwd, o.allowedRoots, o.stateFile);
     if (cwd !== resolve(o.cwd)) throw new Error("cwd_changed");
     const file = validatePreflightCommand(config.command, cwd, o.allowedRoots, o.stateFile);
+    if (o.expectedTarget !== undefined && file !== o.expectedTarget) return { outcome: "error", errorKind: "preflight" };
     const node = /\.m?js$/.test(file) && !(lstatSync(file).mode & 0o111);
     const env: NodeJS.ProcessEnv = { WANDA_CRON_JOB_ID: o.jobId, WANDA_CRON_SOURCE: o.source, WANDA_CRON_TIME: o.time };
     for (const key of ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR"]) env[key] = process.env[key];

@@ -41,7 +41,11 @@ export class CronScheduler {
     const state = this.state.read(), ids = new Set(defs.jobs.map(j => j.id));
     const removed = Object.keys(state.jobs).filter(id => !ids.has(id));
     if (removed.length) this.state.update(s => { for (const id of removed) delete s.jobs[id]; });
-    return { ...defs, state, hash: (job: CronJob) => jobHash(job, agentBackend) };
+    const identity = (job: CronJob) => {
+      const target = this.preflightTarget(job);
+      return { target, valid: !job.preflight || !!target, key: jobHash(job, agentBackend, target) };
+    };
+    return { ...defs, state, agentBackend, identity };
   }
   model(): CronModel {
     return this.state.read().modelOverride ?? { model: this.config.cronModel || undefined, effort: this.config.cronEffort || undefined };
@@ -78,30 +82,33 @@ export class CronScheduler {
     catch { return; }
   }
   listJobs() {
-    const { jobs, state, hash } = this.definitions(), now = this.now();
+    const { jobs, state, identity } = this.definitions(), now = this.now();
     return { enabled: this.config.cronEnabled, jobs: jobs.map(job => {
-      const last = state.jobs[job.id] ?? {}, approvalKey = hash(job), approved = last.approvedHash === approvalKey;
+      const last = state.jobs[job.id] ?? {}, { target, valid, key } = identity(job);
+      const approvalKey = valid ? key : undefined, approved = valid && last.approvedHash === key;
       const completed = !!job.at && last.atCompletedValue === job.at, expired = !!job.at && !completed && +now - Date.parse(job.at) > grace;
       const next = job.enabled && approved && this.config.cronEnabled && !completed && !expired ? job.cron
         ? nextCronRun(parseCronExpression(job.cron), now, job.timezone) : new Date(Math.max(+now, job.at ? Date.parse(job.at) : this.interval(job, last))) : undefined;
-      return { ...last, ...job, definition: job, approvalKey, approved, completed, expired, nextRunAt: next?.toISOString(),
+      return { ...last, ...job, definition: job, preflightTarget: target, approvalKey, approved, completed, expired, nextRunAt: next?.toISOString(),
         running: this.active.has(job.id), queued: this.queue.some(r => r.job.id === job.id) };
     }) };
   }
   setEnabled(id: string, enabled: boolean, expected?: string) {
     const defs = this.definitions(), job = defs.jobs.find(j => j.id === id);
-    if (!job || expected && expected !== defs.hash(job)) return false;
+    if (!job) return false;
+    const { target, valid, key } = defs.identity(job);
+    if (enabled && !valid || expected !== undefined && expected !== key) return false;
     defs.enable(job, enabled);
-    this.state.patch(id, { approvedHash: enabled ? defs.hash(job) : undefined });
+    this.state.patch(id, { approvedHash: enabled ? jobHash(job, defs.agentBackend, target) : undefined });
     return true;
   }
   private busy(id: string) { return this.active.has(id) || this.queue.some(r => r.job.id === id); }
   triggerJob(id: string, sourceChatKey?: string) {
-    const { jobs, hash } = this.definitions(), job = jobs.find(j => j.id === id);
+    const { jobs, identity } = this.definitions(), job = jobs.find(j => j.id === id);
     if (this.stopped) return "stopped";
     if (!job) return "missing";
     if (this.busy(id)) return "busy";
-    this.queue.push({ job, expected: hash(job), source: "manual", sourceChatKey }); this.pump(); return "started";
+    this.queue.push({ job, expected: identity(job).key, source: "manual", sourceChatKey }); this.pump(); return "started";
   }
   cancelJob(id: string) {
     if (!this.busy(id)) return false;
@@ -110,16 +117,18 @@ export class CronScheduler {
   tick() {
     if (!this.config.cronEnabled || this.stopped) return;
     try {
-      const { jobs, state, hash } = this.definitions(), now = this.now();
+      const { jobs, state, identity } = this.definitions(), now = this.now();
       for (const job of jobs) {
         const last = state.jobs[job.id];
-        if (!job.enabled || last?.approvedHash !== hash(job) || this.busy(job.id) || !job.preflight?.noAgent && +now < this.backoff) continue;
+        if (!job.enabled || !last?.approvedHash || this.busy(job.id) || !job.preflight?.noAgent && +now < this.backoff) continue;
+        const { key, valid } = identity(job);
+        if (!valid || last.approvedHash !== key) continue;
         const slot = job.cron ? slotKeyAt(now, job.timezone) : undefined;
         // Local wall time is monotone per rule, including the repeated DST hour.
         const due = job.cron ? (!last.lastTriggeredSlot || slot! > last.lastTriggeredSlot) && matchesCron(parseCronExpression(job.cron), now, job.timezone)
           : job.at ? last.atCompletedValue !== job.at && +now >= Date.parse(job.at) && +now - Date.parse(job.at) <= grace
           : +now >= this.interval(job, last);
-        if (due) this.queue.push({ job, expected: hash(job), source: "scheduled", slot });
+        if (due) this.queue.push({ job, expected: key, source: "scheduled", slot });
       }
       this.pump();
     } catch { log("cron_config_invalid"); }
@@ -134,9 +143,11 @@ export class CronScheduler {
   }
   private async execute({ job, expected, source, sourceChatKey, slot }: Run, signal: AbortSignal) {
     const { id, cwd, threadId } = job, chatKey = encodeChatKey(job.chatId, threadId), now = this.now(), time = now.toISOString();
-    const { jobs, state, hash } = this.definitions(), current = jobs.find(j => j.id === id), last = state.jobs[id] ?? {};
-    if (signal.aborted || !current || hash(current) !== expected) return;
-    const approvedFull = last.approvedHash === expected;
+    const { jobs, state, identity } = this.definitions(), current = jobs.find(j => j.id === id), last = state.jobs[id] ?? {};
+    if (signal.aborted || !current) return;
+    const { target, valid, key } = identity(current);
+    if (key !== expected) return;
+    const approvedFull = valid && last.approvedHash === expected;
     if (source === "scheduled") {
       if (job.at && (+now < Date.parse(job.at) || +now - Date.parse(job.at) > grace)) return;
       if (!approvedFull || !job.enabled || !job.preflight?.noAgent && +now < this.backoff) return;
@@ -145,7 +156,7 @@ export class CronScheduler {
     const base = { cwd, durationMs: 0, text: "" };
     let result: IsolatedTaskResult;
     try {
-      const pre = job.preflight && await runCronPreflight({ config: job.preflight, cwd, jobId: id, source, time, signal,
+      const pre = job.preflight && await runCronPreflight({ config: job.preflight, expectedTarget: target ?? null, cwd, jobId: id, source, time, signal,
         allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile });
       if (pre && pre.outcome !== "continue") {
         result = { ...base, status: pre.outcome, text: "text" in pre ? pre.text : "stderr" in pre ? pre.stderr ?? "" : "",

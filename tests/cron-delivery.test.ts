@@ -62,7 +62,8 @@ for (const noAgent of [true, false]) test("preflight routes raw output: noAgent=
   const sent: string[] = [];
   const h = fixture(t, async (_, r) => { sent.push(r.text); return "ok"; }, { preflight: { command: "./check.mjs", noAgent } });
   const file = resolve(h.cwd, "check.mjs");
-  writeFileSync(file, "console.log('output')"); await h.tick(0);
+  assert.equal(h.scheduler.setEnabled("job", true), false);
+  writeFileSync(file, "console.log('output')"); assert.ok(h.scheduler.setEnabled("job", true)); await h.tick(0);
   assert.deepEqual(sent, [noAgent ? "output" : "answer"]);
   assert.equal(h.calls.length, noAgent ? 0 : 1);
   if (!noAgent) assert.equal(h.calls[0]?.preflightContext, "output");
@@ -94,6 +95,7 @@ test("preflight timeout retains the timeout kind and redacted diagnostics", asyn
   let sent: IsolatedTaskResult | undefined;
   const h = fixture(t, async (_, result) => { sent = result; return "ok"; }, { preflight: { command: "./slow.mjs", timeoutSeconds: 1 } });
   writeFileSync(resolve(h.cwd, "slow.mjs"), "console.error('token=private-value slow'); setInterval(()=>{}, 1000)");
+  assert.ok(h.scheduler.setEnabled("job", true));
   await h.tick(0); assert.equal(sent?.errorKind, "timeout");
   assert.match(sent.text, /slow/); assert.doesNotMatch(sent.text, /private-value/);
 });

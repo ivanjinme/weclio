@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter, resolve } from "node:path";
 import { CronScheduler } from "../src/bridge/cron/scheduler.js";
+import { until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
 const last = (h: ReturnType<typeof mockTelegram>) => String(sends(h).at(-1)?.payload.text);
@@ -42,4 +43,39 @@ for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation an
   await h.message("/cron");
   assert.match(last(h), /daily.*backend.*contextFrom/); assert.doesNotMatch(last(h), /private-value/);
   assert.equal(h.launches(), 0);
+});
+
+test("preflight approval, pending card and dequeued run all bind the resolved PATH target", async t => {
+  const h = mockTelegram(t), old = process.env.PATH;
+  const first = resolve(h.cwd, "first"), bin = resolve(h.cwd, "bin");
+  mkdirSync(first); mkdirSync(bin);
+  process.env.PATH = [first, bin, old].join(delimiter);
+  t.after(() => { if (old === undefined) delete process.env.PATH; else process.env.PATH = old; });
+  const install = (dir: string) => writeFileSync(resolve(dir, "report-check"), "#!/bin/sh\necho ran > marker\n", { mode: 0o700 });
+  writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [
+    { id: "daily", cron: "* * * * *", preflight: { command: "report-check", noAgent: true } },
+  ] }));
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: true, cronMaxConcurrency: 1 },
+    h.manager, h.ui.deliverScheduledResult);
+  h.ui.setCronScheduler(scheduler); t.after(() => scheduler.stop());
+  const job = () => scheduler.listJobs().jobs[0]!;
+  await h.message("/cron show daily"); assert.equal(cronCard(h).token, "");
+  await h.message("/cron on daily"); assert.equal(job().approved, false);
+  install(bin);
+  await h.message("/cron show daily"); assert.match(last(h), /\/bin\/report-check/);
+  const stale = cronCard(h); assert.ok(stale.token);
+  assert.ok(scheduler.setEnabled("daily", true));
+  unlinkSync(resolve(bin, "report-check")); assert.equal(job().approved, false);
+  install(bin); assert.equal(job().approved, true); // replacement at same path
+  scheduler.tick(); assert.ok(job().running);
+  install(first); // after tick, before the queued execution microtask
+  assert.equal(job().approved, false);
+  await until(() => !job().running);
+  await h.callback(stale.token, stale.id);
+  assert.equal(job().approved, false); assert.equal(job().lastRunAt, undefined);
+  scheduler.tick(); assert.equal(job().running, false);
+  assert.equal(existsSync(resolve(h.cwd, "marker")), false);
+  await h.message("/cron show daily"); assert.match(last(h), /\/first\/report-check/);
+  const fresh = cronCard(h); await h.callback(fresh.token, fresh.id); assert.ok(job().approved);
+  scheduler.tick(); await until(() => !job().running); assert.ok(existsSync(resolve(h.cwd, "marker")));
 });

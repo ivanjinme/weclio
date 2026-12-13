@@ -308,9 +308,9 @@ wanda skills rollback <entryId>
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
 - `/cron` 列出任务。用 `/cron show <id>` 核对目标、执行权限、提示词和脚本，点击“启用并确认”，或直接 `/cron on <id>`。新建或修改的定义在确认前不会自动执行。确认绑定当前定义，不需要复制摘要。`/cron off <id>` 停用，`/cron run <id>` 仅手动试跑，不授予自动执行权限；`/cron cancel <id>` 取消正在运行或排队的任务。
 - 定时任务使用 Bot 后端的订阅客户端，不跟随前台 Gemini API 切换，临时会话不占主对话。`/cron model` 查看全局配置，`/cron model hydrogen low` 设置模型及可选思考强度，`/cron model default` 移除 Telegram 覆写，恢复 `CRON_MODEL`、`CRON_EFFORT`；未设置的项跟随目标聊天。切换 provider 不迁移已开始的任务。`/bg` 同样继承对话设置，不解析模型参数。
-- 迁移时先移除旧的单任务 `backend`、`provider`、`model`、`effort`、`approvalScope`、`backendDefaults` 和串联／镜像字段，否则整份配置无效。旧审批不沿用。用工作区文件传递进度；旧 KV 和未送达结果不会自动迁移或重发。
+- 迁移时先移除旧的单任务 `backend`、`provider`、`model`、`effort`、`approvalScope`、`backendDefaults` 和串联／镜像字段，否则整份配置无效。裸 preflight 命令名现在仅按 `PATH` 解析，工作区脚本请显式使用 `./` 相对路径。旧审批不沿用。用工作区文件传递进度；旧 KV 和未送达结果不会自动迁移或重发。
 - agy 和 Pi 默认 `mode: "full"`，允许无人值守操作。Claude 和 Codex 默认只读，只有明确写出 `full` 并确认当前定义才开放全权限。`timeoutSeconds` 为 30–3600 秒，默认 300。`heartbeat: true` 时只返回 `[[NO_NOTIFY]]` 且无附件可静默。
-- 可选 `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` 在 Agent 前运行工作区脚本或 PATH 命令，不经 shell。裸命令名仅查 PATH，工作区脚本请写 `./check.mjs`；`/cron show` 在可用时展示解析路径。更换后端需重新确认，仅换模型无需重新确认。不可执行的 `.js` / `.mjs` 脚本用 Node。超时 1–120 秒，stdout 上限 64 KiB；退出码 2、空输出或单独的 `[[NO_NOTIFY]]` 跳过。否则 stdout 作为非可信上下文，`noAgent: true` 时直接推送。错误附脱敏 stderr 末尾最多 4 KiB。手动执行也会启动本机代码，脚本内容不在任务定义内，请另行核对。
+- 可选 `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` 在 Agent 前运行工作区脚本或 PATH 命令，不经 shell。裸命令名仅查 PATH，工作区脚本请写 `./check.mjs`；`/cron show` 在可用时展示解析路径。更换后端或命令解析路径需重新确认，仅换模型或在原路径升级工具无需重新确认。无法解析命令时不能批准。不可执行的 `.js` / `.mjs` 脚本用 Node。超时 1–120 秒，stdout 上限 64 KiB；退出码 2、空输出或单独的 `[[NO_NOTIFY]]` 跳过。否则 stdout 作为非可信上下文，`noAgent: true` 时直接推送。错误附脱敏 stderr 末尾最多 4 KiB。手动执行也会启动本机代码，脚本内容不在任务定义内，请另行核对。
 - `CRON_ENABLED=false` 只暂停自动执行。并发上限 `CRON_MAX_CONCURRENCY` 为 1–3，默认 1，同一 ID 不重复排队。每 15 秒检查当前分钟，不补历史积压；`at` 宽限 5 分钟。连续失败的自动通知冷却 6 小时，Agent 限流或过载时自动任务在内存中依次退避 5、15、30、60 分钟，本地直推不受影响。
 - `dirname(STATE_FILE)/cron-state.json` 保存确认、执行摘要、模型覆写及最近 30 条播报。直接回复播报可在原聊天或话题续聊，不主动注入其他对话。投递失败后分别等待 5 秒、20 秒重试，不重新执行任务；部分成功可能导致重复消息。开启归档时即使最终未送达也会记录结果正文。
 
