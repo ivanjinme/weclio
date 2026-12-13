@@ -36,7 +36,7 @@ const dangerous = new Set([
 ]);
 const dangerousArgs = new Map([
   ["rm", /^-(?:[a-z]*[rf][a-z]*|-(?:recursive|force))$/i],
-  ["diskutil", /^erase/i], ["find", /^-delete$/], ["security", /^find-.*-password$/i],
+  ["diskutil", /^erase/i], ["find", /^-(?:delete|exec(?:dir)?|ok(?:dir)?)$/], ["security", /^find-.*-password$/i],
 ]);
 const shells = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const mutators = new Set(["tee", "rm", "mv", "chmod", "chown", "chgrp", "touch"]);
@@ -79,6 +79,8 @@ function segmentRisk(part: LexedSegment, nested = false): boolean {
   }
   const risk = dangerousArgs.get(cmd);
   if (dangerous.has(cmd) || cmd.startsWith("mkfs") || (risk && args.some(arg => risk.test(arg)))) return true;
+  // xargs constructs argv from untrusted input. Only allow a fixed display-only target.
+  if (cmd === "xargs") return !/^(?:-0 )?(?:echo|wc(?: -l)?)$/.test(args.join(" "));
   if (shells.has(cmd)) {
     if (part.pipedIn) return true;
     // Codex commonly wraps a simple command in /bin/zsh -lc. Never descend past one script.

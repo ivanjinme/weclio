@@ -12,7 +12,7 @@ export const MAX_SHELL_COMMAND_CHARS = 65_536;
 export interface ParseBudget { segments: number; overflow: boolean }
 
 const prefixes = new Set(["if", "elif", "then", "else", "while", "until", "do", "{", "!", "coproc"]);
-const wrappers = new Set(["env", "command", "builtin", "nohup", "time", "nice"]);
+const wrappers = new Set(["exec", "env", "command", "builtin", "nohup", "time", "nice"]);
 const assignment = /^[A-Za-z_]\w*=/;
 const ambiguous = { cmd: FAIL_CLOSED_CMD, args: [] };
 
@@ -34,7 +34,11 @@ export function unwrapCommand(words: string[]): { cmd: string; args: string[] } 
       if (cmd === "env") {
         if (/^(?:-u|-C|--unset|--chdir)$/.test(flag)) i++;
         else if (!/^(?:-[i0v]*|-[uC].+|--(?:ignore-environment|null|verbose)|--(?:unset|chdir)=.+)$/.test(flag)) return ambiguous;
-      } else if (cmd === "nice" && /^(?:-n|--adjustment)$/.test(flag)) i++;
+      } else if (cmd === "exec") {
+        if (/^-[cl]*a$/.test(flag)) i++;
+        else if (!/^-[cl]+$/.test(flag)) return ambiguous;
+      } else if (cmd === "time" && /^(?:-f|-o|--format|--output)$/.test(flag)) i++;
+      else if (cmd === "nice" && /^(?:-n|--adjustment)$/.test(flag)) i++;
       else if (!/^(?:-[pvV]+|-(?:n)?-?\d+|--adjustment=-?\d+)$/.test(flag)) return ambiguous;
     }
   }
