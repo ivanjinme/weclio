@@ -29,7 +29,9 @@ test("Pi handshake, image prompt, model provider split, thinking and sanitized c
   assert.deepEqual(session.configOptions[0]!.options[0], { value: "provider-a/model/one", name: "Model One (provider-a)" });
   assert.ok(h.launches[0]!.detached); assert.ok(!h.launches[0]!.args.includes("--approve"));
   const commands = h.updates.find(e => e.update.sessionUpdate === "available_commands_update")!.update.availableCommands;
-  assert.deepEqual(commands, [{ name: "good-command", description: "[sensitive field hidden] help" }], "filter model, note, footer and Pi-native compact");
+  assert.ok(Array.isArray(commands));
+  assert.deepEqual(commands.find(c => c.name === "good-command"), { name: "good-command", description: "[sensitive field hidden] help" });
+  assert.ok(commands?.some(c => c.name === "model"), "the session layer owns reserved names");
   await h.client.prompt(session.sessionId, "env").promise;
   const envText = h.updates.map(e => e.update.content).find(c => (c as { text?: string })?.text?.startsWith('{"args"')) as { text: string };
   const env = JSON.parse(envText.text);

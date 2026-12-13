@@ -281,7 +281,7 @@ test("cancelled session opens unsubscribe the late native id without adopting it
   const opening = h.client.newSession(h.cwd, { ephemeral: true, signal: controller.signal, resetOnTimeout: false,
     onLateResult: result => closed.resolve(h.client.closeSession((result as { sessionId: string }).sessionId)) });
   await until(() => h.calls("thread/start").length);
-  controller.abort(); await assert.rejects(opening, /codex_cancelled/);
+  controller.abort(); await assert.rejects(opening, /rpc_aborted/);
   writeFileSync(resolve(h.root, "trace.release"), "");
   await closed.promise;
   assert.deepEqual(h.calls("thread/unsubscribe"), [{ threadId: "thread-1" }]);

@@ -774,7 +774,7 @@ export class SessionManager {
       for (const command of update.availableCommands) {
         if (!command || typeof command !== "object") continue;
         const { name, description } = command as { name?: unknown; description?: unknown };
-        if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(name) || commands.has(name.toLowerCase())) continue;
+        if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(name) || name.toLowerCase() === "compact" || RESERVED_COMMANDS.has(name.toLowerCase()) || commands.has(name.toLowerCase())) continue;
         // Redact before truncation too: cutting a quoted credential could otherwise expose its prefix.
         const clean = typeof description === "string"
           ? redact(description.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim()).slice(0, 120) : "";

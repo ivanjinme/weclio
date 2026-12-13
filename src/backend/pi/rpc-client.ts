@@ -1,9 +1,11 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { spawn } from "node:child_process";
+import { JsonlProcess, DeliveryError } from "../stdio-process.js";
+import { RpcChannel, BackendEvents } from "../rpc-channel.js";
 import { z } from "zod";
 import type { AcpConfigOption, ElicitationRequest, ElicitationResult, PermissionOutcome, PermissionRequest,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
-import { stopProcessGroup, type GroupStopOptions } from "../process-group.js";
-import { captureProcessFingerprint, type ProcessFingerprint } from "../../core/process-fingerprint.js";
+import { type GroupStopOptions } from "../process-group.js";
+import { type ProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { piExtensionPath, piSkillPaths } from "./resources.js";
@@ -25,7 +27,6 @@ const statsSchema = z.object({ sessionFile: z.string().optional(), sessionId: z.
   tokens: z.object({ input: number, output: number, cacheRead: number, cacheWrite: number, total: number }), cost: number,
   contextUsage: z.object({ tokens: number.nullable(), contextWindow: number, percent: number.nullable() }).optional(),
 });
-const RESERVED = new Set(["help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "footer", "skills", "cron", "review", "compact", "queue", "btw", "bg"]);
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const singleLine = (value: string, max: number): string => {
   const cleaned = redact(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
@@ -70,21 +71,14 @@ export function formatPiToolTitle(toolName: string, args: unknown): string {
   }
   return toolName;
 }
-class DeliveryError extends Error {
-  constructor(readonly sent: boolean, reason: string) { super(reason); }
-}
-interface Pending {
-  sent: boolean; resolve(value: unknown): void; reject(error: Error): void; cleanup(): void;
-  accept?: (data: unknown) => void; mapError?: (error: string) => unknown;
-}
 interface Turn {
   rpcId: number; promise: Promise<PromptResult>; resolve(result: PromptResult): void; reject(error: Error): void;
   failure?: BackendRpcError; retryFailure?: BackendRpcError; aborted?: boolean; usage?: unknown; cleanup(): void;
   buffered: boolean; updates: SessionUpdate[]; bytes: number;
 }
 interface ProcessSession {
-  child: ChildProcessWithoutNullStreams; fingerprint?: ProcessFingerprint; sessionId?: string;
-  alive: boolean; closing?: Promise<void>; pending: Map<string, Pending>; writes: Promise<void>;
+  proc: JsonlProcess<PiFrame>; rpc: RpcChannel; sessionId?: string;
+  alive: boolean; closing?: Promise<void>;
   state?: z.infer<typeof stateSchema>; models: z.infer<typeof modelSchema>[]; levels: string[];
   turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
@@ -99,7 +93,7 @@ export interface PiRpcClientOptions {
   captureFingerprint?: (pid: number | undefined) => ProcessFingerprint | undefined;
   stopGroup?: (pid: number | undefined, options: GroupStopOptions) => Promise<void>;
 }
-export class PiRpcClient implements AgentBackend {
+export class PiRpcClient extends BackendEvents implements AgentBackend {
   readonly capabilities = PI_CAPABILITIES;
   readonly pid = undefined; // A pool has no single authoritative process ID.
   readonly sessionDir: string;
@@ -110,13 +104,10 @@ export class PiRpcClient implements AgentBackend {
   private nextId = 1;
   private brain?: BrainMcpOptions;
   private uiRequests = new Map<string, { process: ProcessSession; dialog: PiDialog; timer?: ReturnType<typeof setTimeout> }>();
-  private permissions = new Set<(request: PermissionRequest) => void>();
-  private elicitations = new Set<(request: ElicitationRequest) => void>();
   configureBrain(options: BrainMcpOptions): void { this.brain = { ...options, allowedCwdRoots: [...options.allowedCwdRoots] }; }
-  private updates = new Set<(id: string, update: SessionUpdate) => void>();
-  private disconnects = new Set<(reason: string, sessionId?: string) => void>();
   get connected(): boolean { return !this.disposed; }
   constructor(private options: PiRpcClientOptions) {
+    super();
     this.sessionDir = piSessionDirectory(options.stateFile);
     if (!Number.isInteger(options.maxSessions ?? 32) || (options.maxSessions ?? 32) < 1 || (options.maxSessions ?? 32) > 32)
       throw new Error("invalid_pool_limit");
@@ -160,52 +151,21 @@ export class PiRpcClient implements AgentBackend {
     const brain = this.brain && buildBrainMcp(this.brain);
     if (brain) env.WANDA_PI_BRAIN_MCP = JSON.stringify({ command: brain.command, args: brain.args,
       env: Object.fromEntries(brain.env.map(({ name, value }) => [name, value])) });
-    const child = (this.options.spawn ?? spawn)(this.options.binary ?? "pi", args, {
-      cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"],
-    }) as ChildProcessWithoutNullStreams;
-    const fingerprint = (this.options.captureFingerprint ?? captureProcessFingerprint)(child.pid);
-    const p: ProcessSession = { child, fingerprint, sessionId, alive: true, pending: new Map(), writes: Promise.resolve(), models: [], levels: [], tools: new Map(), approvalMode, isolated };
+    const proc = new JsonlProcess<PiFrame>({ ...this.options, binary: this.options.binary ?? "pi", cwd, env, args,
+      decoder: emit => new PiJsonlDecoder(emit), frame: frame => this.receive(p, frame), fail: reason => this.fail(p, reason) });
+    const rpc = new RpcChannel(reason => this.fail(p, reason));
+    const p: ProcessSession = { proc, rpc, sessionId, alive: true, models: [], levels: [], tools: new Map(), approvalMode, isolated };
     this.processes.add(p);
-    const decoder = new PiJsonlDecoder(frame => this.receive(p, frame));
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (!p.alive) return;
-      try { decoder.push(chunk); } catch { this.fail(p, "invalid_protocol"); }
-    });
-    child.stdout.on("end", () => {
-      if (!p.alive) return;
-      try { decoder.end(); } catch { this.fail(p, "invalid_protocol"); }
-      this.fail(p, "backend_eof");
-    });
-    child.stderr.resume(); // Drain, never log or retain arbitrary stderr.
-    child.on("error", () => this.fail(p, "backend_spawn_failed"));
-    child.on("close", () => this.fail(p, "backend_closed"));
-    for (const stream of [child.stdin, child.stdout, child.stderr]) stream.on("error", () => this.fail(p, "backend_pipe_failed"));
     return p;
   }
   private shutdown(p: ProcessSession): Promise<void> {
     if (p.closing) return p.closing;
     p.alive = false;
     if (p.sessionId && this.sessions.get(p.sessionId) === p) this.sessions.delete(p.sessionId);
-    for (const pending of p.pending.values()) { pending.cleanup(); pending.reject(new DeliveryError(pending.sent, "backend_closed")); }
-    p.pending.clear();
+    p.rpc.rejectAll("backend_closed");
     this.clearUi(p, false);
     p.turn?.cleanup(); p.turn?.reject(new Error("backend_closed")); p.turn = undefined; p.tools.clear();
-    p.closing = (async () => {
-      const child = p.child;
-      try {
-        await new Promise<void>(resolve => {
-          const done = () => { clearTimeout(timer); child.off("close", done); resolve(); };
-          const timer = setTimeout(done, this.options.gracefulExitMs ?? 100);
-          child.once("close", done);
-          if (!child.stdin.destroyed) child.stdin.end();
-          if (child.exitCode !== null || child.signalCode !== null) done();
-        });
-        await (this.options.stopGroup ?? stopProcessGroup)(child.pid, { expectedStartTime: p.fingerprint?.startTime });
-      } finally {
-        child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy(); this.processes.delete(p);
-      }
-    })();
-    return p.closing;
+    return p.closing = p.proc.reclaim().finally(() => { this.processes.delete(p); });
   }
   private fail(p: ProcessSession, reason: string): void {
     if (!p.alive) return;
@@ -215,75 +175,21 @@ export class PiRpcClient implements AgentBackend {
     // A failed handshake is reported to its caller, not as a loaded-session disconnect.
     if (id) for (const handler of this.disconnects) { try { handler(reason, id); } catch { /* Isolated failure. */ } }
   }
-  private write(p: ProcessSession, frame: Record<string, unknown>, beforeWrite?: () => boolean, onSent?: () => void): Promise<void> {
-    let data: string;
-    try { data = JSON.stringify(frame) + "\n"; } catch { return Promise.reject(new DeliveryError(false, "invalid_request")); }
-    if (Buffer.byteLength(data) > MAX_FRAME_BYTES) return Promise.reject(new DeliveryError(false, "frame_too_large"));
-    const job = p.writes.then(() => new Promise<void>((resolve, reject) => {
-      if (!p.alive || p.child.stdin.destroyed || !p.child.stdin.writable) { reject(new DeliveryError(false, "backend_unavailable")); return; }
-      if (beforeWrite && !beforeWrite()) { resolve(); return; }
-      const stream = p.child.stdin;
-      let callbackDone = false, drained = false, finished = false;
-      const cleanup = () => { stream.off("error", failed); stream.off("close", failed); stream.off("drain", drain); };
-      const done = () => {
-        if (!finished && callbackDone && drained) {
-          finished = true; cleanup(); try { onSent?.(); } catch { /* Acknowledgement observers are advisory. */ } resolve();
-        }
-      };
-      const failed = () => { if (!finished) { finished = true; cleanup(); reject(new DeliveryError(true, "backend_pipe_failed")); } };
-      const drain = () => { drained = true; done(); };
-      stream.once("error", failed); stream.once("close", failed);
-      try {
-        const ok = stream.write(data, error => { if (error) failed(); else { callbackDone = true; done(); } });
-        if (ok) { drained = true; done(); } else if (!finished) stream.once("drain", drain);
-      } catch { failed(); }
-    }));
-    p.writes = job.catch(() => {}); return job;
-  }
-  private request(p: ProcessSession, type: string, body: Record<string, unknown> = {}, options: AcpCallOptions = {}, accept?: Pending["accept"], rpcId = this.nextId++, mapError?: Pending["mapError"]) {
-    const id = String(rpcId);
-    const promise = new Promise<unknown>((resolve, reject) => {
-      if (options.signal?.aborted) { reject(new DeliveryError(false, "rpc_aborted")); return; }
-      if (!p.alive || p.pending.size >= 256) { reject(new DeliveryError(false, "backend_unavailable")); return; }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const pending: Pending = { sent: false, resolve, reject, accept, mapError,
-        cleanup: () => { clearTimeout(timer); options.signal?.removeEventListener("abort", abort); } };
-      const abandon = (reason: string) => {
-        if (!p.pending.delete(id)) return;
-        pending.cleanup(); reject(new DeliveryError(pending.sent, reason));
-        if (pending.sent && options.resetOnTimeout !== false) this.fail(p, reason);
-      };
-      const abort = () => abandon("rpc_aborted");
-      p.pending.set(id, pending); options.signal?.addEventListener("abort", abort, { once: true });
-      const timeout = options.timeoutMs ?? this.options.startupTimeoutMs ?? 90000;
-      if (timeout > 0) { timer = setTimeout(() => abandon("rpc_timeout"), timeout); timer.unref(); }
-      // Always defer the pipe write so prompt callers can register the returned rpcId.
-      void this.write(p, { id, type, ...body }, () => {
-        if (!p.pending.has(id)) return false;
-        pending.sent = true; return true;
-      }, options.onSent).catch(error => {
-        if (p.pending.delete(id)) { pending.cleanup(); reject(error); }
-        if (error instanceof DeliveryError && error.sent) this.fail(p, "backend_pipe_failed");
-      });
-    });
-    return { rpcId, promise };
+  private request(p: ProcessSession, type: string, body: Record<string, unknown> = {}, options: AcpCallOptions = {},
+      accept?: (data: unknown) => void, id = this.nextId++, mapError?: (error: string) => unknown) {
+    return p.rpc.request((rpcId, mark) => p.proc.send({ id: String(rpcId), type, ...body }, mark, options.onSent),
+      { ...options, id, accept, mapError, unref: true, resetOnAbort: options.resetOnTimeout !== false,
+        timeoutMs: options.timeoutMs ?? this.options.startupTimeoutMs ?? 90000 });
   }
   private receive(p: ProcessSession, frame: PiFrame): void {
     if (!p.alive) return;
     if (frame.type === "response") {
-      const id = String(frame.id), pending = p.pending.get(id);
-      if (!pending) return;
+      const id = Number(frame.id);
+      if (String(id) !== String(frame.id) || !p.rpc.pending.has(id)) return;
       if (typeof frame.success !== "boolean") throw new Error("invalid_response");
-      p.pending.delete(id); pending.cleanup();
-      if (!frame.success) {
-        const raw = typeof frame.error === "string" ? frame.error : "";
-        const mapped = pending.mapError?.(raw);
-        if (mapped !== undefined) { pending.resolve(mapped); return; }
-        pending.reject(BackendRpcError.from(-32000, raw));
-        return;
-      }
-      try { pending.accept?.(frame.data); pending.resolve(frame.data); }
-      catch { pending.reject(new DeliveryError(true, "invalid_protocol")); this.fail(p, "invalid_protocol"); }
+      const raw = typeof frame.error === "string" ? frame.error : "";
+      if (frame.success) p.rpc.accept(id, frame.data);
+      else p.rpc.accept(id, undefined, BackendRpcError.from(-32000, raw), raw);
       return;
     }
     if (frame.type === "extension_ui_request") { this.routeUi(p, frame); return; }
@@ -339,13 +245,13 @@ export class PiRpcClient implements AgentBackend {
   private routeUi(p: ProcessSession, frame: PiFrame): void {
     if (["notify", "setStatus", "setWidget", "setTitle", "set_editor_text"].includes(String(frame.method))) return;
     if (typeof frame.id !== "string" || !frame.id || frame.id.length > 200) { this.fail(p, "invalid_protocol"); return; }
-    const cancel = () => { void this.write(p, { type: "extension_ui_response", id: frame.id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed")); };
+    const cancel = () => { void p.proc.send({ type: "extension_ui_response", id: frame.id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed")); };
     // IDs are global UUIDs in Pi. Never let a malformed peer replace another session's request.
     if (this.uiRequests.has(frame.id)) { this.fail(p, "duplicate_ui_request"); return; }
     const dialog = p.sessionId && !p.isolated && this.sessions.get(p.sessionId) === p ? decodePiDialog(frame, p.sessionId) : undefined;
     if (!dialog || this.uiRequests.size >= 1024 ||
       (frame.timeout !== undefined && (typeof frame.timeout !== "number" || !Number.isFinite(frame.timeout) || frame.timeout < 0)) ||
-      (dialog.kind === "permission" ? !this.permissions.size : !this.elicitations.size)) { cancel(); return; }
+      (dialog.kind === "permission" ? !this.permissions.size : !this.questions.size)) { cancel(); return; }
     const id = frame.id;
     const timer = typeof frame.timeout === "number" ? setTimeout(() => {
       if (this.uiRequests.delete(id)) cancel();
@@ -354,14 +260,14 @@ export class PiRpcClient implements AgentBackend {
     this.uiRequests.set(id, { process: p, dialog, timer });
     try {
       if (dialog.kind === "permission") for (const handler of this.permissions) handler(dialog.request);
-      else for (const handler of this.elicitations) handler(dialog.request);
+      else for (const handler of this.questions) handler(dialog.request);
     } catch { if (this.uiRequests.delete(frame.id)) { clearTimeout(timer); cancel(); } }
   }
   private clearUi(p: ProcessSession, respond: boolean, onlyPermissions = false): void {
     for (const [id, pending] of this.uiRequests) {
       if (pending.process !== p || onlyPermissions && pending.dialog.kind !== "permission") continue;
       this.uiRequests.delete(id); clearTimeout(pending.timer);
-      if (respond) void this.write(p, { type: "extension_ui_response", id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed"));
+      if (respond) void p.proc.send({ type: "extension_ui_response", id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed"));
     }
   }
   private closeTools(p: ProcessSession): void {
@@ -413,19 +319,22 @@ export class PiRpcClient implements AgentBackend {
     // Ephemeral storage is independent of unattended approval policy: /bg has a human.
     const p = this.launch(cwd, args, mode as ApprovalMode, options.ephemeral === true && options.interactive !== true, sessionId);
     try {
-      p.state = stateSchema.parse(await this.request(p, "get_state", {}, options).promise);
+      const [state, models, levels, menu] = await Promise.all(
+        ["get_state", "get_available_models", "get_available_thinking_levels", "get_commands"]
+          .map(type => this.request(p, type, {}, options).promise));
+      p.state = stateSchema.parse(state);
       if (sessionId && p.state.sessionId !== sessionId) throw new Error("pi_session_mismatch");
       if (this.sessions.has(p.state.sessionId)) throw new Error("pi_session_in_use");
       p.sessionId = p.state.sessionId;
-      p.models = z.object({ models: z.array(modelSchema).max(4096) }).parse(await this.request(p, "get_available_models", {}, options).promise).models;
-      p.levels = levelsSchema.parse(await this.request(p, "get_available_thinking_levels", {}, options).promise).levels;
+      p.models = z.object({ models: z.array(modelSchema).max(4096) }).parse(models).models;
+      p.levels = levelsSchema.parse(levels).levels;
       const commands = z.object({ commands: z.array(z.object({ name: z.string(), description: z.string().optional() })).max(4096) })
-        .parse(await this.request(p, "get_commands", {}, options).promise).commands;
+        .parse(menu).commands;
       if (!commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
       if (!p.alive || this.disposed || options.signal?.aborted) throw new Error("backend_unavailable");
       this.sessions.set(p.sessionId, p);
       this.emit(p, { sessionUpdate: "available_commands_update", availableCommands: commands
-        .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && !RESERVED.has(c.name.toLowerCase()) && c.name !== INTERNAL_MODE_COMMAND)
+        .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && c.name !== INTERNAL_MODE_COMMAND)
         .map(c => ({ name: c.name, ...(c.description ? { description: redact(c.description).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 120) } : {}) })) });
       return { sessionId: p.sessionId, configOptions: this.config(p) };
     } catch (error) {
@@ -548,19 +457,15 @@ export class PiRpcClient implements AgentBackend {
     this.uiRequests.delete(id); clearTimeout(pending.timer);
     const result = outcome.outcome === "selected" && pending.dialog.choices.includes(outcome.optionId)
       ? { value: outcome.optionId } : { cancelled: true };
-    await this.write(pending.process, { type: "extension_ui_response", id, ...result });
+    await pending.process.proc.send({ type: "extension_ui_response", id, ...result });
   }
   async respondElicitation(id: RpcId, result: ElicitationResult): Promise<void> {
     if (typeof id !== "string") return;
     const pending = this.uiRequests.get(id);
     if (!pending || pending.dialog.kind !== "elicitation") return;
     this.uiRequests.delete(id); clearTimeout(pending.timer);
-    await this.write(pending.process, { type: "extension_ui_response", id, ...encodePiAnswer(pending.dialog, result) });
+    await pending.process.proc.send({ type: "extension_ui_response", id, ...encodePiAnswer(pending.dialog, result) });
   }
-  onPermissionRequest(handler: (req: PermissionRequest) => void): () => void { this.permissions.add(handler); return () => this.permissions.delete(handler); }
-  onElicitationRequest(handler: (req: ElicitationRequest) => void): () => void { this.elicitations.add(handler); return () => this.elicitations.delete(handler); }
-  onSessionUpdate(handler: (id: string, update: SessionUpdate) => void): () => void { this.updates.add(handler); return () => this.updates.delete(handler); }
-  onDisconnect(handler: (reason: string, sessionId?: string) => void): () => void { this.disconnects.add(handler); return () => this.disconnects.delete(handler); }
   async forceReset(reason: string): Promise<void> {
     const closing = [...this.processes].map(p => this.shutdown(p));
     for (const handler of this.disconnects) { try { handler(reason); } catch { /* Observer only. */ } }

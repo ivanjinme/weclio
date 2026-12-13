@@ -1,10 +1,11 @@
+import { BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import type { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import { CONSECUTIVE_DENY_LIMIT, type PermissionPolicy } from "../permission-policy.js";
+import { type PermissionPolicy } from "../permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationRequest, type ElicitationResult, type PermissionOutcome, type PermissionRequest,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionOpenOptions, type SessionUpdate, type SteerResult } from "../types.js";
@@ -20,16 +21,15 @@ interface Session extends Settings {
   id: string; cwd: string; unattended: boolean; brain?: BrainMcpOptions; turn?: Turn; used?: number;
 }
 interface Turn {
-  id?: string; cancelled: boolean; compact: boolean; denies: number; onPermissionAbort?: () => void; patches: PatchIndex;
+  id?: string; cancelled: boolean; compact: boolean; denies: DenyCircuitBreaker; onPermissionAbort?: () => void; patches: PatchIndex;
   streamed: Set<string>; done: ReturnType<typeof Promise.withResolvers<PromptResult>>;
 }
 interface Callback { server: CodexServer; session: Session; turn: Turn; method: string; id: RpcId; form: boolean; itemId?: string }
-const listen = <T>(set: Set<T>, fn: T) => { set.add(fn); return () => { set.delete(fn); }; };
 const toolNames = new Set(["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "webSearch", "imageView", "imageGeneration"]);
 const invalid = () => new Error("codex_invalid_response");
 
 /** One app-server for all threads, with local, non-reusable callback IDs across reconnects. */
-export class CodexAppServerClient implements AgentBackend {
+export class CodexAppServerClient extends BackendEvents implements AgentBackend {
   readonly capabilities = CODEX_CAPABILITIES;
   private server?: CodexServer;
   private connecting?: Promise<void>;
@@ -41,18 +41,10 @@ export class CodexAppServerClient implements AgentBackend {
   private sessions = new Map<string, Session>();
   private callbacks = new Map<RpcId, Callback>();
   private sequence = 0;
-  private updates = new Set<(id: string, update: SessionUpdate) => void>();
-  private permissions = new Set<(req: PermissionRequest) => void>();
-  private questions = new Set<(req: ElicitationRequest) => void>();
-  private disconnects = new Set<(reason: string, id?: string) => void>();
-  constructor(private options: Options = {}) {}
+  constructor(private options: Options = {}) { super();}
   get pid() { return this.server?.pid; }
   get connected() { return this.server?.alive ?? false; }
   configureBrain(options: BrainMcpOptions) { this.brain = options; }
-  onSessionUpdate(fn: (id: string, update: SessionUpdate) => void) { return listen(this.updates, fn); }
-  onPermissionRequest(fn: (req: PermissionRequest) => void) { return listen(this.permissions, fn); }
-  onElicitationRequest(fn: (req: ElicitationRequest) => void) { return listen(this.questions, fn); }
-  onDisconnect(fn: (reason: string, id?: string) => void) { return listen(this.disconnects, fn); }
   private emit(id: string, update: SessionUpdate) { for (const fn of this.updates) fn(id, update); }
   async ensureConnected() {
     if (this.disposed) throw new Error("codex_disposed");
@@ -178,7 +170,7 @@ export class CodexAppServerClient implements AgentBackend {
   }
   private begin(s: Session, compact: boolean): Turn {
     if (s.turn) throw new Error("codex_busy");
-    const turn: Turn = { compact, cancelled: false, denies: 0, patches: new PatchIndex(), streamed: new Set(), done: Promise.withResolvers() };
+    const turn: Turn = { compact, cancelled: false, denies: new DenyCircuitBreaker(), patches: new PatchIndex(), streamed: new Set(), done: Promise.withResolvers() };
     void turn.done.promise.catch(() => {});
     return s.turn = turn;
   }
@@ -207,7 +199,7 @@ export class CodexAppServerClient implements AgentBackend {
     try {
       const reply = await this.server!.call("turn/steer", { threadId: id, expectedTurnId: turn.id, input: inputBlocks(content) }, { ...options, resetOnTimeout: false });
       if (object(reply) && reply.turnId === turn.id) {
-        turn.denies = 0;
+        turn.denies.reset();
         return { status: "delivered", disposition: "queued" };
       }
     } catch (error) { if (error instanceof BackendRpcError) return { status: "not_delivered", reason: "rejected" }; }
@@ -325,10 +317,10 @@ export class CodexAppServerClient implements AgentBackend {
     if (!cb || cb.form || cb.session.turn !== cb.turn || cb.turn.cancelled) return;
     this.callbacks.delete(rpcId);
     const allow = outcome.outcome === "selected" && outcome.optionId === "allow";
-    const trip = !allow && outcome.outcome === "selected" && ++cb.turn.denies >= CONSECUTIVE_DENY_LIMIT;
+    const trip = !allow && outcome.outcome === "selected" && cb.turn.denies.deny();
     if (trip) cb.turn.onPermissionAbort?.();
     cb.server.send({ id: cb.id, result: decision(cb.method, allow) });
-    if (allow) cb.turn.denies = 0;
+    if (allow) cb.turn.denies.reset();
     else if (trip) await this.cancel(cb.session.id);
   }
   async respondElicitation(rpcId: RpcId, result: ElicitationResult) {

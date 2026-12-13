@@ -1,13 +1,12 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { spawn } from "node:child_process";
+import { RpcChannel } from "../rpc-channel.js";
+import { JsonlProcess } from "../stdio-process.js";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { MAX_FRAME_BYTES } from "../jsonl.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { JsonlDecoder } from "../jsonl.js";
-import { stopProcessGroup } from "../process-group.js";
 import { BackendRpcError, type AcpCallOptions } from "../types.js";
 import { deniedInPlan, nativeMode, readTools, tools, type Mode } from "./approvals.js";
 import { frameSchema, invalid, type Frame } from "./protocol.js";
@@ -27,21 +26,14 @@ export class ClaudeDecoder extends JsonlDecoder {
   }
 }
 const disconnected = () => new Error("claude_disconnected");
-interface Pending { resolve(value: unknown): void; reject(error: Error): void }
 
-/** One process is one generation. No request, buffered write or reply can migrate. */
 export class ClaudeProcess {
-  private child: ChildProcessWithoutNullStreams;
+  private proc: JsonlProcess<Frame>;
   private root?: string;
-  private startTime?: string;
-  private closed: Promise<void>;
+  private rpc = new RpcChannel(() => this.fail(), 64);
   private closing?: Promise<void>;
-  private drain?: NodeJS.Timeout;
-  private pending = new Map<string, Pending>();
-  private sequence = 0;
-  private abandoned = new Set<string>();
-  get pid() { return this.child.pid; }
-  get alive() { return !this.closing && this.child.exitCode === null && !this.child.signalCode; }
+  get pid() { return this.proc.pid; }
+  get alive() { return !this.closing && this.proc.child.exitCode === null && !this.proc.child.signalCode; }
   constructor(private options: Options) {
     const plan = options.mode === "plan";
     const args = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
@@ -61,34 +53,16 @@ export class ClaudeProcess {
           { flag: "wx", mode: 0o600 });
         args.push("--mcp-config", file);
       }
-      this.child = (options.spawn ?? spawn)(options.binary, args, { cwd: options.cwd, env: options.env,
-        detached: true, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
-    } catch {
-      this.removeConfig(); throw disconnected();
-    }
-    const child = this.child;
-    this.startTime = captureProcessFingerprint(child.pid)?.startTime;
-    const decoder = new ClaudeDecoder(f => {
-      if (this.closing) return;
-      if (f.type !== "control_response") return options.frame(f);
-      const r = f.response, p = this.pending.get(r.request_id);
-      if (!p && this.abandoned.delete(r.request_id)) return;
-      if (!p) throw invalid();
-      if (r.subtype === "error") p.reject(BackendRpcError.from(-1, r.error));
-      else p.resolve(r.response);
-    });
-    const fail = () => this.fail();
-    this.closed = new Promise(resolve => child.once("close", () => { resolve(); fail(); }));
-    for (const stream of [child, child.stdout, child.stderr]) stream.on("error", fail);
-    child.stdin.on("error", () => this.waitForDrain());
-    child.stderr.resume();
-    child.stdout.on("data", (data: Buffer) => { try { decoder.push(data); } catch { fail(); } });
-    child.stdout.once("end", () => { try { decoder.end(); } catch { /* incomplete frame */ } fail(); });
-    // exit (including code 1 after interrupt) can precede the last stdout data.
-    child.once("exit", () => this.waitForDrain());
-  }
-  private waitForDrain() {
-    if (!this.closing) this.drain ??= setTimeout(() => this.fail(), 1000);
+      this.proc = new JsonlProcess({ ...options, args, gracefulExitMs: 250, drainMs: 1000, waitForClose: true,
+        decoder: emit => new ClaudeDecoder(emit), fail: () => this.fail(),
+        frame: f => {
+          if (f.type !== "control_response") return options.frame(f);
+          const r = f.response, id = Number(r.request_id);
+          if (String(id) !== r.request_id || !this.rpc.accept(id, r.subtype === "success" ? r.response : undefined,
+              r.subtype === "error" ? BackendRpcError.from(-1, r.error) : undefined)) throw invalid();
+        },
+      });
+    } catch { this.removeConfig(); throw disconnected(); }
   }
   private fail() {
     if (this.closing) return;
@@ -96,52 +70,17 @@ export class ClaudeProcess {
   }
   send(frame: object, onSent?: () => void, beforeWrite?: () => void) {
     if (!this.alive) throw disconnected();
-    const line = JSON.stringify(frame) + "\n", size = Buffer.byteLength(line);
-    if (size > MAX_FRAME_BYTES) throw new Error("frame_too_large");
-    const input = this.child.stdin;
-    if (!input.writable || input.writableLength + size > MAX_FRAME_BYTES) { this.fail(); throw disconnected(); }
-    beforeWrite?.();
-    input.write(line, error => {
-      if (error) this.waitForDrain();
-      else try { onSent?.(); } catch { /* advisory */ }
-    });
+    this.proc.enqueue(frame, onSent, beforeWrite);
   }
-  call(subtype: string, fields: object = {}, options: AcpCallOptions = {}): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      if (!this.alive || this.pending.size >= 64 || options.signal?.aborted) return reject(disconnected());
-      const id = String(++this.sequence);
-      const clear = () => { clearTimeout(timer); this.pending.delete(id); options.signal?.removeEventListener("abort", abort); };
-      const abandon = (code: string) => {
-        clear(); reject(new Error(code));
-        // An abandoned read-only query must not kill an unrelated active turn.
-        // Consume at most one late reply and never reuse the ID.
-        if ((subtype === "get_usage" || subtype === "get_context_usage") && this.abandoned.size < 128) this.abandoned.add(id);
-        else this.fail();
-      };
-      const abort = () => abandon("claude_cancelled");
-      const timer = setTimeout(() => abandon("claude_timeout"), options.timeoutMs ?? 30000);
-      this.pending.set(id, { resolve: v => { clear(); resolve(v); }, reject: e => { clear(); reject(e); } });
-      options.signal?.addEventListener("abort", abort, { once: true });
-      try { this.send({ type: "control_request", request_id: id, request: { subtype, ...fields } }); }
-      catch (error) { clear(); reject(error); }
-    });
+  call(subtype: string, fields: object = {}, options: AcpCallOptions = {}) {
+    const query = subtype === "get_usage" || subtype === "get_context_usage";
+    return this.rpc.request((id, mark) => {
+      if (mark()) this.send({ type: "control_request", request_id: String(id), request: { subtype, ...fields } });
+    }, { ...options, resetOnAbort: !query, resetOnTimeout: !query, onLateResult: query ? () => {} : undefined }).promise;
   }
-  close() { return this.closing ??= this.reclaim(); }
   private removeConfig() { if (this.root) rmSync(this.root, { recursive: true, force: true }); }
-  private async reclaim() {
-    clearTimeout(this.drain);
-    for (const p of this.pending.values()) p.reject(disconnected());
-    const wait = async (ms: number) => {
-      const timer = new AbortController();
-      try { return await Promise.race([this.closed.then(() => true), delay(ms, false, { signal: timer.signal })]); }
-      finally { timer.abort(); }
-    };
-    try {
-      this.child.stdin.end(); await wait(250);
-      await stopProcessGroup(this.pid, { expectedStartTime: this.startTime, graceMs: 300 });
-      if (!await wait(1000)) throw new Error("claude_cleanup_failed");
-    } finally {
-      this.child.stdin.destroy(); this.child.stdout.destroy(); this.child.stderr.destroy(); this.removeConfig();
-    }
+  close() {
+    this.rpc.rejectAll("claude_disconnected");
+    return this.closing ??= this.proc.reclaim().finally(() => this.removeConfig());
   }
 }

@@ -81,7 +81,7 @@ test("synchronous write callback still waits for drain when write returns false"
   const transport = new StdioTransport({ binary: process.execPath, args: [fixture, "blocked-pipe"] });
   t.after(() => transport.close());
   // White-box injection is needed: real Node streams normally defer write callbacks.
-  const stream = transport["child"].stdin;
+  const stream = transport["proc"].child.stdin;
   t.mock.method(stream, "write", (...args: unknown[]) => {
     const callback = args.at(-1) as (error?: Error) => void;
     callback(); return false;
@@ -98,7 +98,7 @@ test("synchronous write callback still waits for drain when write returns false"
 test("synchronous write callback with no backpressure leaves no drain listener", async t => {
   const transport = new StdioTransport({ binary: process.execPath, args: [fixture, "blocked-pipe"] });
   t.after(() => transport.close());
-  const stream = transport["child"].stdin;
+  const stream = transport["proc"].child.stdin;
   t.mock.method(stream, "write", (...args: unknown[]) => {
     assert.equal(stream.listenerCount("drain"), 0);
     (args.at(-1) as () => void)(); return true;

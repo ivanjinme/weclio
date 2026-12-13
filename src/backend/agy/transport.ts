@@ -1,9 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { JsonlProcess } from "../stdio-process.js";
 import { StringDecoder } from "node:string_decoder";
 import { MAX_FRAME_BYTES } from "../jsonl.js";
 import { rpcSchema, type JsonRpcMessage } from "../types.js";
-import { stopProcessGroup } from "../process-group.js";
-import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { registerSecret } from "../../logger.js";
 
@@ -67,53 +65,32 @@ export interface SpawnTransportOptions {
   geminiApiKey?: string;
 }
 export class StdioTransport implements OwnedTransport {
-  private child: ChildProcessWithoutNullStreams;
-  private readonly expectedStartTime?: string;
+  private proc: JsonlProcess<JsonRpcMessage>;
   private messages = new Set<(frame: JsonRpcMessage) => void>();
   private errors = new Set<(reason: string) => void>();
   private alive = true;
-  private closing?: Promise<void>;
-  private writes: Promise<void> = Promise.resolve();
-  get pid(): number | undefined { return this.child.pid; }
-  get usable(): boolean { return this.alive; }
+  get pid() { return this.proc.pid; }
+  get usable() { return this.alive; }
   constructor(options: SpawnTransportOptions) {
-    // Do not expose the bridge's Telegram token to the agent/tool subprocesses.
     const env = buildBackendChildEnv(options.env, options.runtimeRouting);
     if (options.geminiApiKey) {
       registerSecret(options.geminiApiKey);
       env.GEMINI_API_KEY = options.geminiApiKey;
     }
-    this.child = spawn(options.binary, options.args ?? ["acp", "--disable-telemetry", "--process-per-session"], {
-      cwd: options.cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"],
-    });
-    this.expectedStartTime = captureProcessFingerprint(this.child.pid)?.startTime;
-    const decoder = new NdjsonDecoder(frame => { for (const handler of this.messages) handler(frame); });
-    this.child.stdout.on("data", (chunk: Buffer) => {
-      if (!this.alive) return;
-      try { decoder.push(chunk); } catch (error) { this.fail(this.safeReason(error)); }
-    });
-    this.child.stdout.on("end", () => {
-      if (!this.alive) return;
-      try { decoder.end(); } catch (error) { this.fail(this.safeReason(error)); }
-      this.fail("backend_eof");
-    });
-    // Consume stderr without logging it; keep only a bounded window for auth detection.
-    const stderrDecoder = new StringDecoder("utf8");
+    const stderr = new StringDecoder("utf8");
     let tail = "";
-    this.child.stderr.on("data", (chunk: Buffer) => {
-      const text = tail + stderrDecoder.write(chunk);
-      if (hasLoginUrl(text)) this.fail("authentication_required");
-      tail = text.slice(-4096);
+    this.proc = new JsonlProcess({
+      binary: options.binary, cwd: options.cwd, env,
+      args: options.args ?? ["acp", "--disable-telemetry", "--process-per-session"],
+      decoder: emit => new NdjsonDecoder(emit),
+      frame: frame => { for (const handler of this.messages) handler(frame); },
+      stderr: chunk => {
+        const text = tail + stderr.write(chunk);
+        if (hasLoginUrl(text)) this.fail("authentication_required");
+        tail = text.slice(-4096);
+      },
+      fail: reason => this.fail(reason),
     });
-    this.child.on("error", () => this.fail("backend_spawn_failed"));
-    this.child.on("close", () => this.fail("backend_closed"));
-    this.child.stdin.on("error", () => this.fail("backend_pipe_failed"));
-    this.child.stdout.on("error", () => this.fail("backend_pipe_failed"));
-    this.child.stderr.on("error", () => this.fail("backend_pipe_failed"));
-  }
-  private safeReason(error: unknown): string {
-    const code = error instanceof Error ? error.message : "";
-    return ["authentication_required", "frame_too_large", "invalid_frame"].includes(code) ? code : "invalid_frame";
   }
   private fail(reason: string): void {
     if (!this.alive) return;
@@ -123,37 +100,6 @@ export class StdioTransport implements OwnedTransport {
   }
   onMessage(handler: (frame: JsonRpcMessage) => void): () => void { this.messages.add(handler); return () => this.messages.delete(handler); }
   onError(handler: (reason: string) => void): () => void { this.errors.add(handler); return () => this.errors.delete(handler); }
-  send(frame: JsonRpcMessage): Promise<void> {
-    const job = this.writes.then(async () => {
-      if (!this.alive) throw new Error("backend_unavailable");
-      const data = JSON.stringify(frame) + "\n";
-      if (Buffer.byteLength(data) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
-      await new Promise<void>((resolve, reject) => {
-        const stream = this.child.stdin;
-        let callbackDone = false, drained = false, settled = false;
-        const cleanup = () => { stream.off("drain", onDrain); stream.off("error", onError); stream.off("close", onClose); };
-        const finish = () => { if (!settled && callbackDone && drained) { settled = true; cleanup(); resolve(); } };
-        const onError = () => { if (!settled) { settled = true; cleanup(); reject(new Error("backend_pipe_failed")); } };
-        const onClose = () => onError();
-        const onDrain = () => { drained = true; finish(); };
-        stream.once("error", onError); stream.once("close", onClose);
-        try {
-          const ok = stream.write(data, error => { if (error) onError(); else { callbackDone = true; finish(); } });
-          if (ok) { drained = true; finish(); }
-          else if (!settled) stream.once("drain", onDrain);
-        } catch { onError(); }
-      });
-    });
-    this.writes = job.catch(() => {});
-    return job;
-  }
-  close(): Promise<void> {
-    this.closing ??= (async () => {
-      this.alive = false;
-      this.child.stdin.destroy();
-      await stopProcessGroup(this.child.pid, { expectedStartTime: this.expectedStartTime });
-      this.child.stdout.destroy(); this.child.stderr.destroy();
-    })();
-    return this.closing;
-  }
+  send(frame: JsonRpcMessage) { return this.proc.send(frame); }
+  close() { this.alive = false; return this.proc.reclaim(); }
 }
