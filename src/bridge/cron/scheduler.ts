@@ -138,6 +138,7 @@ export class CronScheduler {
     if (signal.aborted || !current || hash(current) !== expected) return;
     const approvedFull = last.approvedHash === expected;
     if (source === "scheduled") {
+      if (job.at && (+now < Date.parse(job.at) || +now - Date.parse(job.at) > grace)) return;
       if (!approvedFull || !job.enabled || !job.preflight?.noAgent && +now < this.backoff) return;
       this.state.patch(id, { lastRunAt: time, lastTriggeredSlot: slot, atCompletedValue: job.at });
     }

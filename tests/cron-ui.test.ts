@@ -37,5 +37,9 @@ for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation an
   await h.message("/cron model"); assert.match(last(h), /env.*low/);
   await h.message("/cron model hydrogen high"); assert.deepEqual(scheduler.model(), { model: "hydrogen", effort: "high" });
   await h.message("/cron model default"); assert.deepEqual(scheduler.model(), { model: "env", effort: "low" });
+  writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [
+    { id: "daily", prompt: "private-value", cron: "* * * * *", backend: "private-value", contextFrom: "private-value" }] }));
+  await h.message("/cron");
+  assert.match(last(h), /daily.*backend.*contextFrom/); assert.doesNotMatch(last(h), /private-value/);
   assert.equal(h.launches(), 0);
 });

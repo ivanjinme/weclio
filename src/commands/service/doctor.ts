@@ -1,3 +1,4 @@
+import { schedules, ScheduleError, SCHEDULES_FILENAME } from "../../bridge/cron/definition.js";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { type Config } from "../../config.js";
@@ -131,6 +132,10 @@ export async function runDoctor(context: DoctorContext): Promise<void> {
   }
   if (c) {
     inspectGuard(c);
+    if (deps.fs.existsSync(resolve(c.defaultCwd, SCHEDULES_FILENAME))) {
+      try { schedules({ ...c, allowedRoots: c.allowedCwdRoots }); }
+      catch (error) { report("FAIL", error instanceof ScheduleError ? error.message : "Unsafe or unreadable schedules.json"); }
+    }
     const lock = inspectInstanceLock(c.stateFile, { fs: deps.fs });
     if (lock === "stale") report("WARN", "Stale wanda.lock; next startup will reclaim it.");
     if (lock === "unknown") report("WARN", "Unsafe or unreadable wanda.lock; inspect it before restarting.");

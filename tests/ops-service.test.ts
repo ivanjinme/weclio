@@ -885,3 +885,13 @@ test("doctor accepts a system alias above the dotenv directory, not a linked con
   fs.symlinkSync(h.repo, linked);
   assert.match((await doctor(resolve(linked, ".env"))).output, /\[FAIL\] \.env readable/);
 });
+
+test("doctor identifies obsolete schedule fields without disclosing values", async t => {
+  const h = fixture(t), cwd = resolve(h.home, ".wanda/workspace");
+  fs.mkdirSync(cwd, { recursive: true });
+  fs.writeFileSync(resolve(cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [
+    { id: "daily", prompt: "private body", model: "private model", everyMinutes: 1 }] }));
+  const result = await h.call("doctor", "--dry-run");
+  assert.equal(result.exitCode, 1); assert.match(result.output, /schedules.json:.*daily.*obsolete fields model/);
+  assert.doesNotMatch(result.output, /private body|private model/);
+});

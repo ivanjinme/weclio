@@ -1,3 +1,4 @@
+import { ScheduleError } from "../bridge/cron/definition.js";
 import { InlineKeyboard, type Context } from "grammy";
 import type { CronScheduler, CronDelivery } from "../bridge/cron/scheduler.js";
 import { redactDiagnostics } from "../core/diagnostics.js";
@@ -108,7 +109,9 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         const messageId = await host.sendPlainChunks(key, lines.join("\n\n"), keyboard, signal);
         if (token && !signal.aborted) draft.bind(messageId);
       } finally { flights.delete(flight); }
-    } catch { await host.reply(ctx, host.ct(ctx, "cronInvalid")); }
+    } catch (error) {
+      await host.reply(ctx, host.ct(ctx, "cronInvalid") + (error instanceof ScheduleError ? "\n" + error.message : ""));
+    }
   }));
   function handleCallback(ctx: Context, data: string, key: string, ack: (text: string) => Promise<unknown>) {
     const match = /^ca:([a-f0-9]{16})$/.exec(data);

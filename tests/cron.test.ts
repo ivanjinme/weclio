@@ -291,3 +291,15 @@ for (const backend of ["claude", "codex"] as const) for (const mode of [undefine
     assert.equal(next.setEnabled("daily", true), true);
     assert.equal(next.listJobs().jobs[0]!.approved, true);
   });
+
+test("queued at expires while waiting; manual run remains available", async t => {
+  const h = scheduling(t);
+  h.put([basic, { id: "once", at: "2026-01-01T00:00:00Z", prompt: "once" }]);
+  h.approveAll(); h.scheduler.tick(); await until(() => h.starts.length === 1);
+  assert.ok(h.scheduler.listJobs().jobs[1]!.queued);
+  h.setTime("2026-01-01T00:05:01Z"); h.finishes.shift()!();
+  await until(() => !h.scheduler.listJobs().jobs.some(j => j.queued || j.running));
+  assert.equal(h.starts.length, 1);
+  assert.equal(h.scheduler.listJobs().jobs[1]!.atCompletedValue, undefined);
+  assert.equal(h.scheduler.triggerJob("once"), "started"); await until(() => h.starts.length === 2);
+});
