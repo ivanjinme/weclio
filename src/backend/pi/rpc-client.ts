@@ -25,7 +25,7 @@ const statsSchema = z.object({ sessionFile: z.string().optional(), sessionId: z.
   tokens: z.object({ input: number, output: number, cacheRead: number, cacheWrite: number, total: number }), cost: number,
   contextUsage: z.object({ tokens: number.nullable(), contextWindow: number, percent: number.nullable() }).optional(),
 });
-const RESERVED = new Set(["help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "skills", "cron", "review", "compact", "queue", "btw", "bg"]);
+const RESERVED = new Set(["help", "new", "cancel", "cwd", "status", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "footer", "skills", "cron", "review", "compact", "queue", "btw", "bg"]);
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const singleLine = (value: string, max: number): string => {
   const cleaned = redact(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();

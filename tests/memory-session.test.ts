@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { busySetup } from "./busy-helpers.js";
 import { setup, until } from "./helpers.js";
 import { emitUpdate } from "./telegram-helpers.js";
 import { imagePrompt } from "../src/telegram/attachments.js";
@@ -10,7 +11,7 @@ import { continuationPrompt } from "../src/bridge/session/recovery.js";
 import type { BridgeEvent } from "../src/bridge/session/manager.js";
 
 type Harness = ReturnType<typeof setup>;
-function records(h: Harness) {
+function records(h: Pick<Harness, "cwd">) {
   const dir = resolve(h.cwd, "history");
   return existsSync(dir) ? readdirSync(dir).sort().flatMap(file => readFileSync(resolve(dir, file), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line))) : [];
 }
@@ -47,6 +48,27 @@ test("archive image, file and mixed batch use human-readable markers, never base
   assert.deepEqual(users.map(r => r.text), ["[image]\nlook here", "[image]", "[file: report.txt]\nread it", "review these\n[2 images]\n[file: another.txt]"]);
   assert.ok(!JSON.stringify(users).includes(data.toString("base64"))); assert.ok(!JSON.stringify(users).includes(".telegram-uploads"));
 });
+test("plain paths archive on start and steer; steered images use the same markers and suppress stock captions", async t => {
+  const h = busySetup(t, "pi"), image = { type: "image" as const, mimeType: "image/png", data: "YQ==" };
+  await h.manager.prompt("1", "/etc/hosts");
+  await h.manager.prompt("1", "/Users/robbin/a.txt 帮我看看");
+  await h.manager.prompt("1", imagePrompt(Buffer.from("a"), "image/png"));
+  await h.manager.prompt("1", [image, image, { type: "text", text: "look" }]);
+  assert.equal(h.steers.length, 3);
+  assert.deepEqual(records(h).filter(r => r.role === "user").map(r => r.text),
+    ["/etc/hosts", "/Users/robbin/a.txt 帮我看看", "[image]", "[2 images]\nlook"]);
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+});
+
+test("single and batched document MIME types drop control, format and line separators", async t => {
+  const h = setup(t), data = Buffer.from("file"), mimeType = "text/\u0085\u202e\u2028\u2029plain";
+  await h.manager.document("1", data, "a.txt", mimeType); await idle(h);
+  await h.manager.submitBatch("1", { images: [], documents: [{ data, name: "b.txt", mimeType }] }); await idle(h);
+  const frames = h.sent.filter(f => f.method === "session/prompt");
+  assert.equal(frames.length, 2);
+  for (const frame of frames) assert.match(JSON.stringify(frame.params), /text\/plain/);
+});
+
 test("document captions beginning with a slash remain ordinary archived input", async t => {
   const h = setup(t);
   await h.manager.document("1", Buffer.from("data"), "report.txt", "text/plain", "/not-a-command caption"); await idle(h);

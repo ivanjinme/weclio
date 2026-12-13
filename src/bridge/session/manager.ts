@@ -5,6 +5,7 @@ import {
 import { ToolLoopGuard, toolLoopHint } from "./tool-loop-guard.js";
 export const MEMORY_FLUSH_PROMPT = "[Memory Flush] Before compaction, review this session for important settled facts, decisions or user preferences not yet saved to MEMORY.md. Save only these via memory_write (or give a brief proposal if approval is needed). If nothing needs saving, briefly say so. Do not start new tasks or repeat completed work.";
 import { basename } from "node:path";
+import { SLASH_COMMAND } from "../slash-command.js";
 import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
   capabilitiesFor, BackendRpcError as AcpRpcError,
@@ -52,6 +53,21 @@ const RESERVED_COMMANDS = new Set([
   "help", "new", "cancel", "cwd", "status", "footer", "model", "effort", "mode", "sessions", "resume", "usage", "provider", "send", "commands", "topic", "memory", "history", "note", "skills", "cron", "review", "queue", "btw", "bg",
 ]);
 export { isExecutorRateLimit };
+
+function cleanMime(mime: string): string {
+  return mime.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
+}
+
+function promptArchive(content: string | PromptContentBlock[], options?: { archive?: boolean; archiveText?: string }) {
+  const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
+  const originalText = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
+  const caption = images && [t("en", "imagePrompt"), t("zh", "imagePrompt")].includes(originalText) ? "" : originalText;
+  const archiveText = options?.archiveText ?? [images ? images === 1 ? "[image]" : `[${images} images]` : "", caption].filter(Boolean).join("\n");
+  const command = SLASH_COMMAND.test(originalText.trimStart());
+  const archive = options?.archive !== false && (options?.archiveText !== undefined || typeof content !== "string" || !command);
+  return { originalText, archiveText, archive, command };
+}
+
 export class SessionManager {
   private controls = new ChatControl({
     hasRuntime: key => this.runtimes.has(key),
@@ -884,12 +900,7 @@ export class SessionManager {
   private startPrompt(chatKey: string, r: Runtime, content: string | PromptContentBlock[], options?: { injectInstructions?: boolean; archive?: boolean; archiveText?: string; origin?: HistoryOrigin; explicitSkill?: string; excludeHandoffUserText?: string }): ActiveTurn {
     if (r.tracker.activeTurn?.canceling) throw new UiError(UiErrorCode.Canceling);
     if (r.tracker.activeTurn && !this.backendCapabilities().steer) throw new UiError(UiErrorCode.TurnBusy);
-    const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
-    const originalText = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-    const caption = images && [t("en", "imagePrompt"), t("zh", "imagePrompt")].includes(originalText) ? "" : originalText;
-    const archiveText = options?.archiveText ?? [images ? images === 1 ? "[image]" : `[${images} images]` : "", caption].filter(Boolean).join("\n");
-    const archive = options?.archive !== false && (options?.archiveText !== undefined ||
-      !(typeof content === "string" && /^\s*\//.test(content)));
+    const { originalText, archiveText, archive, command } = promptArchive(content, options);
     // Keep the original, not the session instructions, handoff or skill delta.
     const replayable = !r.tracker.activeTurn && archive && (options?.origin ?? "interactive") === "interactive";
     const inputContent = replayable ? (typeof content === "string" ? content : content.map(block => ({ ...block }))) : undefined;
@@ -904,7 +915,7 @@ export class SessionManager {
     // a contiguous chain of acknowledged writes may advance the committed baseline.
     const previousSkills = r.skillSnapshotPending ?? r.skillSnapshot, epoch = r.sessionEpoch;
     const checkSkills = this.sessionInstructionsEnabled && options?.injectInstructions !== false &&
-      !/^\s*(?:\/|\[System Auto-Recovery\])/.test(originalText);
+      !command && !/^\s*\[System Auto-Recovery\]/.test(originalText);
     const currentSkills = inject || checkSkills ? snapshotBotSkills(this.memoryOptions()) : undefined;
     const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
     const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
@@ -1007,12 +1018,8 @@ export class SessionManager {
     this.checkGeneration(chatKey, gen);
     if (result.status === "not_delivered") throw new UiError(UiErrorCode.SteerNotDelivered);
     if (result.status === "possibly_delivered") throw new UiError(UiErrorCode.SteerUncertain);
-    if (options?.archive !== false && !(typeof content === "string" && /^\s*\//.test(content))) {
-      const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
-      const text = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-      this.archive(chatKey, "user", "message", options?.archiveText ??
-        [images ? `[${images} image(s)]` : "", text].filter(Boolean).join("\n"));
-    }
+    const { archive, archiveText } = promptArchive(content, options);
+    if (archive) this.archive(chatKey, "user", "message", archiveText);
     if (result.disposition === "started") {
       if (!r.loaded || r.sessionEpoch !== epoch) throw new UiError(UiErrorCode.SteerUncertain);
       if (result.rpcId === undefined || !result.promise) throw new UiError(UiErrorCode.SteerUncertain);
@@ -1105,7 +1112,7 @@ export class SessionManager {
       if (r.tracker.activeTurn?.canceling) throw new UiError(UiErrorCode.Canceling);
       // Keep session acquisition, file placement and prompt registration in the same control transaction.
       const path = saveUpload(this.cwd(r.state.activeSessionCwd!), name, data);
-      const mime = mimeType.replace(/[\x00-\x1f]/g, "").slice(0, 100);
+      const mime = cleanMime(mimeType);
       await this.dispatchPrompt(chatKey, r, documentPrompt(this.locale(chatKey), path, mime, data.byteLength, caption), {
         archiveText: `[file: ${basename(name.replace(/\\/g, "/"))}]` + (caption ? "\n" + caption : ""),
       });
@@ -1123,7 +1130,7 @@ export class SessionManager {
       const locale = this.locale(chatKey), parts = batch.text ? [batch.text] : [];
       for (const doc of batch.documents) {
         const path = saveUpload(this.cwd(r.state.activeSessionCwd!), doc.name, doc.data);
-        const mime = doc.mimeType.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
+        const mime = cleanMime(doc.mimeType);
         parts.push(documentPrompt(locale, path, mime, doc.data.byteLength));
       }
       const finalText = parts.join("\n\n");

@@ -180,6 +180,17 @@ test("an approved high-risk request is evidence even without a subsequent tool u
   h.prompts[0]!.reject(new Error()); await flush(); assert.equal(last(h).retryOffer!.replayRisk, true);
 });
 
+test("ordinary absolute paths survive a failure and retry without command filtering", async t => {
+  const h = busySetup(t), path = "/Users/robbin/a.txt 帮我看看";
+  h.manager["sessionInstructionsEnabled"] = false;
+  await h.manager.prompt("1", path);
+  h.prompts[0]!.reject(new BackendRpcError(503, "overloaded")); await flush();
+  const offer = last(h).retryOffer; assert.ok(offer);
+  assert.equal(await h.manager.retryFailed("1", offer.failureId), "started");
+  assert.equal(h.prompts[1]!.text, path);
+  h.prompts[1]!.resolve({ stopReason: "end_turn" });
+});
+
 async function failed(t: TestContext) {
   const h = busySetup(t);
   await h.manager.prompt("1", "private original");

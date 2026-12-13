@@ -178,6 +178,20 @@ test("flush callback reentrancy cannot consume the next batch", t => {
   h.add(1); h.b.flush("1"); assert.ok(h.b.hasPending("1")); h.tick(100); assert.equal(count, 2);
 });
 
+test("slash paths reach ordinary inbound handling even with a leading command entity", async t => {
+  const h = mockTelegram(t, {}, "phase2", { locale: "en", messageBatchMs: 0 });
+  await h.message("/Users/robbin/a.txt 帮我看看");
+  await h.message("/etc/hosts");
+  await h.media({ text: "/help/index", entities: [{ type: "bot_command", offset: 0, length: 5 }] });
+  assert.deepEqual(prompts(h).map((_, i) => promptText(h, i)), ["/Users/robbin/a.txt 帮我看看", "/etc/hosts", "/help/index"]);
+  const count = h.calls.length;
+  await h.message("/help@OtherBot");
+  assert.equal(h.calls.length, count);
+  await h.message("/unknown");
+  assert.equal(h.calls.findLast(c => c.method === "sendMessage")?.payload.text, text("en", "unknownCommand"));
+  assert.equal(prompts(h).length, 3);
+});
+
 for (const locale of ["en", "zh"] as const) test("integration: reply/forward context and forwarded slash commands remain user text: " + locale, async t => {
   const h = mockTelegram(t, {}, "phase2", { languageCode: locale });
   await h.media({ text: "current", reply_to_message: { from: user, text: "old" } });

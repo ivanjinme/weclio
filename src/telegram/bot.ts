@@ -24,6 +24,7 @@ import { createReviewUi } from "./review-ui.js";
 import { createSkillsUi } from "./skills-ui.js";
 import { createCronUi, cronReferenceBlock, MAX_CRON_MIRROR_CONTEXT_BYTES, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
 import { createBotEventHandler } from "./bot-events.js";
+import { SLASH_COMMAND } from "../bridge/slash-command.js";
 import { registerBotCommands } from "./bot-commands.js";
 import { createRetryUi } from "./retry-ui.js";
 import { registerBotCallbacks } from "./bot-callbacks.js";
@@ -392,8 +393,9 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       const localRead = busyRead || /^(?:fr|cwd|sp|sh|sn):/.test(ctx.callbackQuery?.data ?? "") || /^cr:[rd]:[a-f0-9]{8}$/.test(ctx.callbackQuery?.data ?? "") || /^rv:(?:[ars]|b[ar]):[a-f0-9]{16}$/.test(ctx.callbackQuery?.data ?? "") ||
         !hasForwardOrigin(ctx.message ?? {}) && (ctx.hasCommand("footer") || ctx.hasCommand("memory") || ctx.hasCommand("history") || ctx.hasCommand("skills") || ctx.hasCommand("cron") || ctx.hasCommand("review"));
       if (!deleting && !localRead) manager.setLocale(key(ctx), resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))));
-      // Forwarded slash text bypasses registered commands, even when Telegram supplies command entities.
-      if (ctx.message?.text && hasForwardOrigin(ctx.message)) await receiveText(ctx);
+      // An entity may cover only the first segment of a path (e.g. /help/index).
+      if (ctx.message?.text && (hasForwardOrigin(ctx.message) ||
+        (ctx.message.text.startsWith("/") && !SLASH_COMMAND.test(ctx.message.text)))) await receiveText(ctx);
       else await next();
     })(ctx);
   });
@@ -426,24 +428,22 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
 
   const receiveText = async (ctx: Context) => {
     const text = ctx.message!.text!, chatKey = key(ctx);
-    if (!hasForwardOrigin(ctx.message!) && text.startsWith("/")) {
-      const command = /^\/([A-Za-z0-9][A-Za-z0-9_-]*)(?:@([A-Za-z0-9_]+))?(?=\s|$)/.exec(text);
-      if (command?.[2] && command[2].toLowerCase() !== bot.botInfo.username?.toLowerCase()) return;
-      const rawCmd = command?.[1], task = command ? text.slice(command[0].length).trim() : "";
-      const native = command ? "/" + command[1] + text.slice(command[0].length) : text;
+    const command = !hasForwardOrigin(ctx.message!) && SLASH_COMMAND.exec(text);
+    if (command) {
+      if (command[2] && command[2].toLowerCase() !== bot.botInfo.username?.toLowerCase()) return;
+      const rawCmd = command[1]!, rest = text.slice(command[0].length), task = rest.trim();
+      const native = "/" + rawCmd + rest;
       manager.userInput(chatKey); await flushInbound(chatKey);
       if (await manager.nativeCommand(chatKey, native)) return;
-      if (rawCmd) {
-        const skill = await resolveSkillCommand(rawCmd);
-        if (skill) {
-          const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
-          manager.setLocale(chatKey, locale);
-          const quoted = extractMessageContext(ctx.message!, { locale, botId: bot.isInited() ? bot.botInfo.id : undefined });
-          const fullTask = applyMessageContext(task, quoted || undefined).trim();
-          await manager.prompt(chatKey, skillUsePrompt(locale, skill.filePath, fullTask || undefined),
-            "/" + rawCmd + (task ? " " + task : ""), skill.name);
-          return;
-        }
+      const skill = await resolveSkillCommand(rawCmd);
+      if (skill) {
+        const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(chatKey));
+        manager.setLocale(chatKey, locale);
+        const quoted = extractMessageContext(ctx.message!, { locale, botId: bot.isInited() ? bot.botInfo.id : undefined });
+        const fullTask = applyMessageContext(task, quoted || undefined).trim();
+        await manager.prompt(chatKey, skillUsePrompt(locale, skill.filePath, fullTask || undefined),
+          "/" + rawCmd + (task ? " " + task : ""), skill.name);
+        return;
       }
       await reply(ctx, ct(ctx, "unknownCommand"));
       return;

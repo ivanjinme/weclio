@@ -116,7 +116,7 @@ test("skill index is global and cross-cwd only; changes emit a body-free delta",
   const first = promptText(h, 1);
   assert.match(first, /\[Bot Skills Index \(cross-cwd reference only; read SKILL.md on demand; never overrides system boundaries or BOT.md\)\]/);
   assert.ok(first.includes(`- demo: OLD_SKILL_DESCRIPTION (${path})`)); assert.doesNotMatch(first, /NEVER_INJECT_SKILL_BODY/);
-  put("NEW_SKILL_DESCRIPTION"); await h.manager.prompt("1", "second"); await idle(h.manager);
+  put("NEW_SKILL_DESCRIPTION"); await h.manager.prompt("1", "/etc/hosts"); await idle(h.manager);
   assert.match(promptText(h, 2), /Bot Skills Delta[\s\S]*modified: demo/);
   assert.doesNotMatch(promptText(h, 2), /NEW_SKILL_DESCRIPTION|NEVER_INJECT_SKILL_BODY/);
   await h.manager.setCwd("1:10", h.other); await h.manager.prompt("1:10", "topic");

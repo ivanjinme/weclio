@@ -34,7 +34,7 @@ function reply(req) {
     return response(req, { models });
   }
   if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
-  if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
+  if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "note" }, { name: "FOOTER" }, { name: "compact" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
   if (req.type === "set_model" && mode === "ignore-model") return response(req, model);
   if (req.type === "set_model" && (mode === "provider-collision-ignored" || mode === "provider-collision-wrong-id")) {
     // Successful ack for the requested pair, but get_state still disagrees.
