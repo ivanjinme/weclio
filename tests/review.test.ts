@@ -88,3 +88,39 @@ test("same-target additions merge evidence and approve in a single batch", async
   ok(service.approve(all[0]!.proposalId));
   assert.match(readFileSync(resolve(f.brain, "MEMORY.md"), "utf8"), /One\s+Two/);
 });
+
+for (const second of [
+  { op: "patch", oldText: "Beta", text: "Two" },
+  { op: "add", text: "Three\n" },
+  { op: "remove", oldText: "Beta\n" },
+]) test("one approval applies independent patch + " + second.op + " in order", async t => {
+  const f = reviewFixture(t), file = resolve(f.brain, "MEMORY.md");
+  f.archive([f.row("a"), f.row("b")]); writeFileSync(file, "Alpha\nBeta\n");
+  const first = { op: "patch", oldText: "Alpha", text: "One" };
+  const service = f.service(async () => ({ proposals: [
+    { ...f.candidate(["a"]), operation: first }, { ...f.candidate(["b"]), operation: second },
+  ] }));
+  const proposals = ok(await service.run()).proposals!;
+  assert.equal(proposals.length, 1);
+  assert.deepEqual(proposals[0]!.operation, { op: "batch", operations: [first, second] });
+  assert.deepEqual(proposals[0]!.sourceAnchors, ["a", "b"]);
+  ok(service.approve(proposals[0]!.proposalId));
+  assert.equal(readFileSync(file, "utf8"), second.op === "patch" ? "One\nTwo\n" :
+    second.op === "add" ? "One\nBeta\nThree\n" : "One\n");
+});
+
+test("overlapping edits and batches over 32 steps publish nothing and retain history", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a")]);
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "Alpha\n");
+  for (const [first, reason] of [
+    [{ op: "patch", oldText: "Alpha", text: "Alphabet" }, "conflict"],
+    [{ op: "batch", operations: Array(32).fill({ op: "add", text: "z" }) }, "invalid_response"],
+  ] as const) {
+    const service = f.service(async () => ({ proposals: [
+      { ...f.candidate(["a"]), operation: first },
+      { ...f.candidate(["a"]), operation: { op: "remove", oldText: "pha" } },
+    ] }));
+    err(await service.run(), reason); assert.deepEqual(ok(service.list()).proposals, []);
+  }
+  assert.equal(ok(await f.service().run()).consumed, 1);
+});

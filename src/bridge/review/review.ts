@@ -151,28 +151,31 @@ export class ReviewService {
         if (!covered && changes.length < 8) changes.push({ operation: { op: "remove", oldText }, topic: topic || undefined,
           rationale: "Expired · until", uncertainty: "", sourceAnchors: [] });
       }
-      // Independent additions to one version must be approved as one atomic write.
-      const grouped = new Map<string, typeof changes>();
-      for (const change of changes) {
-        const key = change.topic ?? "";
-        const group = grouped.get(key) ?? [];
-        group.push(change); grouped.set(key, group);
-      }
-      for (const group of grouped.values()) {
-        const adds = group.filter(c => c.operation.op === "add");
-        if (adds.length < 2) continue;
-        const first = adds[0]!;
-        first.operation = { op: "batch", operations: adds.map(c => single.parse(c.operation)) };
-        first.sourceAnchors = [...new Set(adds.flatMap(c => c.sourceAnchors))];
-        for (const key of ["rationale", "uncertainty"] as const)
-          first[key] = [...new Set(adds.map(c => c[key]).filter(Boolean))].join("\n");
-        if (!candidate.safeParse(first).success) return error("invalid_response");
-        for (const other of adds.slice(1)) changes.splice(changes.indexOf(other), 1);
-      }
-      for (const change of changes) {
-        const target = targets.get(change.topic ?? "");
+      // A file version can be consumed only once. Check independent proposals
+      // against that baseline, then preview the exact ordered batch we publish.
+      for (const [topic, group] of Map.groupBy(changes, c => c.topic ?? "")) {
+        const target = targets.get(topic);
         if (!target) return error("invalid_target");
         const expectedVersion = target.version;
+        const change = { ...group[0]! };
+        if (group.length > 1) {
+          const ranges: [number, number][] = [];
+          for (const { operation } of group) {
+            const trial = previewMemoryWrite(target.text, { ...operation, expectedVersion });
+            if (trial.kind === "error" || trial.text === target.text) return error("invalid_response");
+            if (operation.op === "patch" || operation.op === "remove") {
+              const start = target.text.indexOf(operation.oldText), end = start + operation.oldText.length;
+              if (ranges.some(([a, b]) => start < b && a < end)) return error("conflict");
+              ranges.push([start, end]);
+            }
+          }
+          const operations = group.flatMap(({ operation: op }) => op.op === "batch" ? op.operations : [op]);
+          change.operation = { op: "batch", operations };
+          change.sourceAnchors = [...new Set(group.flatMap(c => c.sourceAnchors))];
+          for (const key of ["rationale", "uncertainty"] as const)
+            change[key] = [...new Set(group.map(c => c[key]).filter(Boolean))].join("\n");
+          if (!candidate.safeParse(change).success) return error("invalid_response");
+        }
         const preview = previewMemoryWrite(target.text, { ...change.operation, expectedVersion });
         if (preview.kind === "error" || preview.text === target.text) return error("invalid_response");
         const proposalId = randomBytes(4).toString("hex");
