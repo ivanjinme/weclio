@@ -14,6 +14,7 @@ export function isPermissionPolicy(value: unknown): value is PermissionPolicy {
 }
 
 const protectedWrites = new RegExp([
+  /(?:^|\/)(?:\.agents|shared)\/(?:\.\/)*skills(?:\/|$)/,
   /(?:^|\/)(?:etc|state|pi-sessions|memory-backups|gemini-api-profile)(?:\/|$)/,
   /(?:^|\/)(?:state|restart-guard|schedules|(?:cron|review|skill)-[^/]+)\.json(?:[./-]|$)/,
   /(?:^|\/)(?:wanda|skills?|skill-usage|memory|review)\.lock(?:[./-]|$)/,
@@ -26,7 +27,7 @@ export function isSensitiveCredentialPath(value?: string): boolean {
 }
 export const isSensitiveReadPath = isSensitiveCredentialPath;
 export function isSensitiveWritePath(value?: string): boolean {
-  return !value?.trim() || isSensitiveCredentialPath(value) || protectedWrites.test(value.trim().replace(/\\/g, "/"));
+  return !value?.trim() || isSensitiveCredentialPath(value) || protectedWrites.test(value.trim().replace(/[\\/]+/g, "/"));
 }
 
 const dangerous = new Set([
@@ -69,6 +70,13 @@ function segmentRisk(part: LexedSegment, nested = false): boolean {
   const exec = unwrapCommand(part.words);
   if (!exec) return false;
   const { cmd, args } = exec;
+  // Selectors and dotenv options can precede the operation (including review --json approve).
+  if (/^wanda(?:\.cmd)?$/.test(cmd) || /^cli\.[cm]?[jt]s$/.test(cmd) ||
+      /^(?:node(?:js)?|tsx|bun|deno)$/.test(cmd) && args.some(a => /(?:^|\/)cli\.[cm]?[jt]s$/.test(a))) {
+    const words = new Set(args);
+    if ((words.has("skills") || words.has("review")) && (words.has("approve") || words.has("rollback")) ||
+        words.has("memory") && words.has("restore")) return true;
+  }
   const risk = dangerousArgs.get(cmd);
   if (dangerous.has(cmd) || cmd.startsWith("mkfs") || (risk && args.some(arg => risk.test(arg)))) return true;
   if (shells.has(cmd)) {

@@ -31,7 +31,7 @@ function setup(t: TestContext, scenario = "normal", options: ConstructorParamete
   const client = new ClaudeCodeClient({ ...options, env: { HOME: root, TELEGRAM_BOT_TOKEN: "private", GEMINI_API_KEY: "private",
     CLAUDECODE: "1", CLAUDE_CODE_PERMISSION_MODE: "auto", NODE_OPTIONS: "bad" },
     spawn: ((binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
-      assert.equal(binary, "claude"); assert.deepEqual(opts!.env, { HOME: root }); assert.ok(opts!.detached);
+      assert.equal(binary, "claude"); assert.deepEqual(opts!.env, { HOME: root, WANDA_AGENT_SUBPROCESS: "1" }); assert.ok(opts!.detached);
       launches.push(args); return spawn(process.execPath, [fixture, trace, scenario, ...args], opts!);
     }) as typeof spawn });
   t.after(() => client.dispose()); client.configureBrain(brain);
@@ -188,6 +188,8 @@ for (const policy of ["strict", "relaxed"] as const) for (const mode of modes) t
     const verdict = classify(name, input, mode, policy, h.cwd, h.brain);
     assert.equal(typeof verdict === "string" ? verdict : "card", plan ? "deny" : auto ? "allow" : "card");
   }
+  assert.notEqual(classify("Write", { file_path: "shared/skills/x/SKILL.md", content: "x" }, "default", "relaxed", h.cwd, h.brain), "allow");
+  assert.notEqual(classify("Bash", { command: "/opt/bin/wanda -b x memory restore backup --yes" }, "default", "relaxed", h.cwd, h.brain), "allow");
   const bash = (args: Record<string, unknown>) => classify("Bash", args, mode, policy, h.cwd, h.brain);
   assert.deepEqual(bash({ command: "pwd", extra: "future" }), bash({ command: "pwd" }));
   for (const [name, input] of [["Bash", { command: "pwd", dangerouslyDisableSandbox: true }], ["Bash", { command: 7 }], ["mcp__wanda_brain__memory_read", {}],

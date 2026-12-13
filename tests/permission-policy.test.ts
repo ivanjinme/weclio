@@ -225,6 +225,8 @@ test("agy relaxed mode auto-approves ordinary tools & external MCP with allow_on
   const redlines: Array<[string, Record<string, unknown>]> = [
     ["read-env", { name: "read_file", kind: "read", title: "Read .env", rawInput: { Path: "/work/.env" } }],
     ["write-bot", { name: "write_file", kind: "edit", title: "Write BOT.md", rawInput: { Path: "/work/BOT.md" } }],
+    ["skill-edit", { name: "edit_file", kind: "edit", rawInput: { Path: "/work/.agents/skills/x/SKILL.md" } }],
+    ["self-approve", { name: "run_command", kind: "execute", rawInput: { CommandLine: "wanda skills approve abcdef12" } }],
     ["write-memory", { name: "edit_file", kind: "edit", title: "Edit MEMORY.md", rawInput: { Path: "/work/MEMORY.md" } }],
     ["rm-rf", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "rm -rf /tmp/foo" } }],
     ["delete-tool", { name: "delete_file", kind: "delete", title: "Delete file", rawInput: { Path: "/work/a.txt" } }],
@@ -265,6 +267,13 @@ test("agy strict mode supports session temporary grants while still gating redli
   // Always replies allow_once to agy, never allow_always
   assert.deepEqual(replyFor(h, "bash-1")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
 
+  for (const command of ["wanda -p x review approve abcdef12", "node /app/dist/cli.js --bot=x skills rollback abcdef12"]) {
+    await sendPermission(h, sessionId, command, { name: "run_command", kind: "execute", rawInput: { CommandLine: command } });
+    await until(() => approvalFor(h, command));
+    const card = approvalFor(h, command)!;
+    assert.equal(card.onceOnly, true); assert.equal(card.sessionGrantKey, undefined);
+    assert.equal(await h.manager.approve("1", card.token, 1), true);
+  }
   // Second ordinary bash call auto-approves via session grant
   await sendPermission(h, sessionId, "bash-2", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "git status" } });
   await until(() => replyFor(h, "bash-2"));

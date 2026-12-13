@@ -134,12 +134,21 @@ export async function runHistoryCommand(args: string[], ctx: CliContext, help: b
   } catch { ctx.stderr("History configuration/read failed (details omitted)."); return 1; }
 }
 
+function refuseSelfApproval(ctx: CliContext, json = false) {
+  const error = "agent_approval_forbidden";
+  const message = "Use the Telegram confirmation card or run this command from the host terminal.";
+  if (json) ctx.stdout(JSON.stringify({ kind: "error", error, message }));
+  else ctx.stderr(error + ": " + message);
+  return 1;
+}
+
 export async function runMemoryCommand(args: string[], ctx: CliContext, help: boolean): Promise<number> {
   const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("../../bridge/memory/cli.js");
   if (help) { ctx.stdout(MEMORY_USAGE); return 0; }
   let parsed;
   try { parsed = parseMemoryArgs(args); }
   catch { ctx.stderr(MEMORY_USAGE); return 1; }
+  if (parsed.action === "restore" && parsed.yes && ctx.env.WANDA_AGENT_SUBPROCESS === "1") return refuseSelfApproval(ctx, parsed.json);
   try {
     const { options } = loadCliBrainConfig(ctx, parsed.envFile);
     const { memoryRead, memoryWrite, memoryRestore } = await import("../../bridge/memory/store.js");
@@ -166,6 +175,7 @@ export async function runSkillsCommand(args: string[], ctx: CliContext, help: bo
   if (help) { ctx.stdout(SKILLS_USAGE); return 0; }
   let parsed;
   try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
+  if ((parsed.action === "approve" || parsed.action === "rollback") && ctx.env.WANDA_AGENT_SUBPROCESS === "1") return refuseSelfApproval(ctx, parsed.json);
   try {
     const { env, options } = loadCliBrainConfig(ctx, parsed.envFile);
     if (parsed.action === "audit") {
@@ -190,6 +200,7 @@ export async function runReviewCommand(args: string[], ctx: CliContext, help: bo
   try { parsed = argumentsFor(args, brainFlags, true); } catch { return invalid(); }
   const { positionals: rest, values: { json, "env-file": file } } = parsed;
   const [action = "list", id = ""] = rest;
+  if (action === "approve" && ctx.env.WANDA_AGENT_SUBPROCESS === "1") return refuseSelfApproval(ctx, json);
   if (["approve", "reject", "show"].includes(action) ? rest.length !== 2 || !/^[a-f0-9]{8}$/.test(id)
     : rest.length > 1 || !["list", "run", "reject-all"].includes(action)) return invalid();
   try {

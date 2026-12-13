@@ -32,6 +32,7 @@ test("Pi handshake, image prompt, model provider split, thinking and sanitized c
   await h.client.prompt(session.sessionId, "env").promise;
   const envText = h.updates.map(e => e.update.content).find(c => (c as { text?: string })?.text?.startsWith('{"args"')) as { text: string };
   const env = JSON.parse(envText.text);
+  assert.equal(env.agent, "1");
   for (const key of ["telegram", "fallback", "gemini", "allowedIds"]) assert.equal(env[key], null);
   const result = await h.client.prompt(session.sessionId, [{ type: "text", text: "image" }, { type: "image", data: "AAAA", mimeType: "image/png" }]).promise;
   assert.equal(result.stopReason, "end_turn"); assert.ok(h.updates.some(e => (e.update.content as { text?: string })?.text === "reply:image:images=1"));

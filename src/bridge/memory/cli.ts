@@ -7,7 +7,7 @@ export const MEMORY_USAGE = `Usage: wanda memory read [--topic <slug>] [--json] 
        wanda memory write '<JSON>' [--topic <slug>] [--json] [--env-file <path>]
        wanda memory topics [--json] [--env-file <path>]
        wanda memory backups [--topic <slug>] [--json] [--env-file <path>]
-       wanda memory restore <backup-id> [--yes] [--json] [--env-file <path>]
+       wanda memory restore <backup-id> [--yes|--apply] [--json] [--env-file <path>]
 Write JSON: {"expectedVersion":"missing","op":"add","text":"A durable fact.\\n"}
 patch: oldText + text; remove: oldText; batch: operations array (add/patch/remove).
 Optional topic targets workspace/memory/<slug>.md (lowercase slug; plain Markdown, first line is its summary).
@@ -26,9 +26,9 @@ export function parseMemoryArgs(args: string[]): ParsedMemoryArgs {
   if (action !== "read" && action !== "write" && action !== "topics" && action !== "backups" && action !== "restore") {
     throw new Error("usage");
   }
-  const { values: v, positionals } = argumentsFor(args.slice(1), { ...brainFlags, yes: flag, topic: value }, true);
-  const { topic, "env-file": envFile } = v, json = !!v.json, yes = !!v.yes, positional = positionals[0];
-  if (yes && action !== "restore" || topic && (action === "restore" || action === "topics") ||
+  const { values: v, positionals } = argumentsFor(args.slice(1), { ...brainFlags, yes: flag, apply: flag, topic: value }, true);
+  const { topic, "env-file": envFile } = v, json = !!v.json, yes = !!(v.yes || v.apply), positional = positionals[0];
+  if (v.yes && v.apply || yes && action !== "restore" || topic && (action === "restore" || action === "topics") ||
       positionals.length > (action === "write" || action === "restore" ? 1 : 0)) throw new Error("usage");
   if (action === "read") return { action, ...(topic !== undefined ? { topic } : {}), json, envFile };
   if (action === "topics") return { action, json, envFile };

@@ -20,8 +20,8 @@ const external = { CODEX_HOME: "/codex", OPENAI_API_KEY: "mock-openai", ANTHROPI
 test("schema-based cleaning never mutates the caller, invents WANDA_HOME, or drops external configuration", () => {
   const env = Object.freeze({ ...Object.fromEntries([...WANDA_CONFIG_KEYS].map(k => [k, "old"])), ...external, ...stale,
     HOME: "/home/user", CLAUDE_CONFIG_DIR: "/config", GEMINI_API_KEY: "mock", GEMINI_OTHER_API_KEY: "mock", ACP_PROXY_SOURCE: "old" });
-  assert.deepEqual(buildBackendChildEnv(env), sanitizeChildEnv(env));
-  assert.deepEqual(buildBackendChildEnv(env, unresolved), { ...external, HOME: env.HOME, CLAUDE_CONFIG_DIR: "/config", WANDA_RUNTIME_ROUTE: encodeRuntimeRouting(unresolved) });
+  assert.deepEqual(buildBackendChildEnv(env), { ...sanitizeChildEnv(env), WANDA_AGENT_SUBPROCESS: "1" });
+  assert.deepEqual(buildBackendChildEnv(env, unresolved), { ...external, WANDA_AGENT_SUBPROCESS: "1", HOME: env.HOME, CLAUDE_CONFIG_DIR: "/config", WANDA_RUNTIME_ROUTE: encodeRuntimeRouting(unresolved) });
   assert.equal(env.WANDA_RUNTIME_ROUTE, "stale");
   assert.equal(buildBackendChildEnv({ ...env, WANDA_HOME: "~/install" }, unresolved).WANDA_HOME, "/home/user/install");
 });
@@ -40,7 +40,7 @@ for (const backend of ["claude", "codex"]) test(`${backend}: actual session spaw
   if (backend === "claude") await client.newSession(home, { ephemeral: true });
   else await client.ensureConnected();
   const allowed = backend === "claude" ? { PATH: external.PATH, HTTPS_PROXY: external.HTTPS_PROXY, ANTHROPIC_API_KEY: external.ANTHROPIC_API_KEY } : external;
-  assert.deepEqual(captured, { ...allowed, HOME: home, WANDA_HOME: resolve(home, "install"), WANDA_RUNTIME_ROUTE: encodeRuntimeRouting(unresolved) });
+  assert.deepEqual(captured, { ...allowed, WANDA_AGENT_SUBPROCESS: "1", HOME: home, WANDA_HOME: resolve(home, "install"), WANDA_RUNTIME_ROUTE: encodeRuntimeRouting(unresolved) });
 });
 
 for (const mode of ["agy", "gemini", "proxy"]) test(`${mode}: real child receives only routing and the dedicated fallback key when requested`, async t => {
@@ -52,7 +52,7 @@ import { renameSync, writeFileSync } from 'node:fs';
 const report = ${JSON.stringify(report)};
 const env = process.env, route = JSON.parse(env.WANDA_RUNTIME_ROUTE);
 writeFileSync(report + '.tmp', JSON.stringify({
-  kind: route.kind, file: route.envFile, fallback: env.GEMINI_API_KEY === 'explicit-test-only',
+  agent: env.WANDA_AGENT_SUBPROCESS, kind: route.kind, file: route.envFile, fallback: env.GEMINI_API_KEY === 'explicit-test-only',
   leaked: ['TELEGRAM_ALLOWED_USER_IDS','TELEGRAM_BOT_TOKEN','GEMINI_FALLBACK_API_KEY','AGY_BINARY','STATE_FILE','DEFAULT_CWD','ACP_PROXY_SOURCE','WANDA_ENV_FILE','WANDA_PROFILE','AGY_BOT_ENV_FILE'].some(k => k in env),
   external: !!env.WANDA_PASEO_PROVIDERS_FILE && !!env.OPENAI_API_KEY,
   inherited: env.GEMINI_API_KEY === 'old',
@@ -73,6 +73,6 @@ renameSync(report + '.tmp', report);\n`, { mode: 0o700 });
     t.after(() => transport.close());
     await until(() => existsSync(report));
   }
-  assert.deepEqual(JSON.parse(readFileSync(report, "utf8")), { kind: mode === "proxy" ? "env-file" : "unresolved",
+  assert.deepEqual(JSON.parse(readFileSync(report, "utf8")), { agent: "1", kind: mode === "proxy" ? "env-file" : "unresolved",
     ...(mode === "proxy" ? { file } : {}), fallback: mode === "gemini", leaked: false, external: true, inherited: false });
 });

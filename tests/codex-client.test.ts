@@ -188,6 +188,8 @@ test("relaxed permits ordinary shell and patches across configured roots but fen
     for (const dir of [cwd, knowledgeRoot, allowed, nested]) {
       assert.equal(patch(resolve(dir, "note.md")), "allow"); assert.equal(shell(dir), "allow");
     }
+    assert.notEqual(shell(cwd, "wanda review approve deadbeef"), "allow");
+    assert.notEqual(patch(resolve(cwd, ".agents/skills/x/SKILL.md")), "allow");
     assert.equal(patch(resolve(knowledgeRoot, "old"), resolve(nested, "new")), "allow");
     for (const dir of [outside, ssh, resolve(allowed, "link"), nested + "/.."]) assert.notEqual(shell(dir), "allow");
     for (const path of [file, "hard", resolve(allowed, "link/note"), resolve(allowed, "dangling/note"), nested + "/../escape", resolve(outside, "note"),
