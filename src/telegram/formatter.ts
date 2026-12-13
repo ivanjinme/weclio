@@ -1,6 +1,6 @@
 import type { ContextUsage } from "../backend/types.js";
 import { t, type Locale } from "../i18n.js";
-import { redact } from "../logger.js";
+import { redact, redactSecrets } from "../logger.js";
 import { openingFence, closingFence, escapeHtml, markdownToHtml, renderTables, type Fence } from "./markdown.js";
 export { renderTables };
 export function formatContextUsage(usage: ContextUsage | undefined, locale: Locale = "en"): string {
@@ -179,6 +179,31 @@ export async function telegramRetry<T>(operation: () => Promise<T>, sleep?: (ms:
   }
 }
 export interface FormattedChunk { plain: string; html?: string }
+export type CardBlock = string | { text: string; tag: "b" | "pre" | "blockquote expandable" };
+
+/** Split by visible text, then escape and reopen only the fixed tags on each Telegram message. */
+export function cardChunks(blocks: CardBlock[]): FormattedChunk[] {
+  const chunks: FormattedChunk[] = [];
+  for (const block of blocks) {
+    const tag = typeof block === "string" ? undefined : block.tag;
+    const body = redactSecrets(typeof block === "string" ? block : block.text);
+    for (const plain of splitPlainText(body)) {
+      const escaped = escapeHtml(plain);
+      const html = tag ? `<${tag}>${escaped}</${tag.split(" ")[0]}>` : escaped;
+      if (html.length > TELEGRAM_LIMIT) {
+        chunks.push({ plain });
+        continue;
+      }
+      const last = chunks.at(-1);
+      if (last?.html && last.html.length + 2 + html.length <= TELEGRAM_LIMIT &&
+          last.plain.length + 2 + plain.length <= TELEGRAM_LIMIT) {
+        last.plain += "\n\n" + plain;
+        last.html += "\n\n" + html;
+      } else chunks.push({ plain, html });
+    }
+  }
+  return chunks;
+}
 function formatChunk(plain: string, limit = Infinity): FormattedChunk {
   const html = toSafeHtml(plain);
   // Rule-only output must not become an empty Telegram message.

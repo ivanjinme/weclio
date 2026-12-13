@@ -64,6 +64,7 @@ export interface TelegramUiHost {
   reply: (ctx: Context, text: string, keyboard?: InlineKeyboard) => Promise<number>;
   send: (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => Promise<{ message_id: number }>;
   sendText: (chatKey: string, text: string, options?: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard }, extraSignal?: AbortSignal) => Promise<{ message_id: number }>;
+  deleteMessage: (chatKey: string, messageId: number, extraSignal?: AbortSignal) => Promise<boolean>;
   editText: (chatKey: string, messageId: number, text: string, options?: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard | { inline_keyboard: never[] } }, extraSignal?: AbortSignal) => Promise<unknown>;
   sendPlainChunks: (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => Promise<number>;
   sendFormatted: typeof formatted;

@@ -193,7 +193,11 @@ wanda mcp
 - 主题记忆：`<DEFAULT_CWD>/memory/<topic>.md` 是普通 Markdown，每份 16 KiB。新会话首轮注入首行摘要索引；明确提及 `memory/<topic>.md` 才自动带入正文。用日期和来源关键词配合 `session_search` 追溯。旧 YAML 只作正文，`locked` 不再阻止写入。每次替换非空内容前保存私有纯文本备份，每目标最近 10 份、总计 100 份。详见[分层记忆指南](./memory-architecture.zh-CN.md)。
 - 增量复盘（`wanda review` 和 Telegram `/review`）共用一个待审列表。`run` 读取上次时间戳之后最多 80 条交互消息，必要时调用所选后端的独立 `plan` 会话。复盘不挂载大脑工具，不自动写记忆；模型调用可能产生费用。`REVIEW_AUTO_ENABLED` 默认关闭，开启后按 `REVIEW_AUTO_INTERVAL_MINUTES` 定期检查，模型调用受 `REVIEW_AUTO_MAX_RUNS_PER_DAY` 限制。
 
-`review-state.json` 保存时间戳与待审提案。Telegram 详情卡片可批准或拒绝，列表的全部拒绝仅作用于卡片所列提案；CLI `reject-all` 拒绝当前全部待审提案。批准经 `memoryWrite` 检查目标版本和写入权限，并在覆盖非空文件前备份；版本冲突不会自动合并。过期扫描跳过围栏代码块，仅生成待审删除提案。拒绝后不保存回执，后续仍可能再次提示同一过期行。
+Telegram `/review` 只有一条待审提案时直接展示详情，多条时展示编号列表（最多 20 条）。手动和自动复盘结果也使用这套卡片。核对目标文件、理由、逐行差异和依据数量后，可在卡片上批准或拒绝。卡片会更新处理结果，有剩余提案时可点按钮查看下一条。“全部拒绝”只处理该列表显示的 ID，不影响后来新增的提案；CLI `reject-all` 拒绝当前全部待审提案。
+
+`/review run` 只在实际调用模型时显示进度，完成后用结果替换。没有新消息或只清理到期条目时，直接显示结果。用 `/review show <id>` 重开详情，或用 `wanda review show <id> --json` 查看原始来源锚点。
+
+`review-state.json` 保存时间戳与待审提案。批准经 `memoryWrite` 检查目标版本和写入权限，并在覆盖非空文件前备份；版本冲突不会自动合并。过期扫描跳过围栏代码块，仅生成待审删除提案。拒绝后不保存回执，后续仍可能再次提示同一过期行。
 
 完成回复后，上下文达到 `CONTEXT_WARN_PERCENT`（默认 75）会提醒先整理长期事实再 `/compact` 或 `/new`；首档低于 90 时，90% 再给一次强提醒。每档只提醒一次，使用率回落到首档减 10 个百分点或切换会话后重置；设为 `0` 完全关闭。内联「整理本次记忆」按钮有效期 30 分钟，绑定当前聊天/话题、会话与消息；仅在空闲时发起正常消耗 token 的 Agent 整理请求，不自动压缩或新建会话。`/status` 保持原样。
 
@@ -306,8 +310,10 @@ wanda skills rollback <entryId>
 - 严格 version 1 JSON，最多 50 项／128 KiB，不接受未知字段。ID 为唯一小写字母、数字、下划线或连字符，1–48 字符，首尾为字母或数字；除 `preflight.noAgent: true` 外，`prompt` 必填（提供时 trim 后 1–16000 字符），`name` 可选（1–80，默认 ID），`enabled` 默认 true。
 - 三选一：`cron`（分钟／小时／日／月／星期）、`everyMinutes`（整数 1–10080）或 `at`（必须带 Z 或 ±HH:MM 的 ISO-8601 时间戳）。Cron 支持列表、范围和步长，周日为 0 或 7；日与星期均受限时按 OR，含 `*/n` 或列表中的星号分量（如 `*/1,1`）的通配字段按 AND。规范化表达式最长 448 字符。可选 IANA `timezone`，缺省用宿主机本地时区。
 - `chatId` 默认取白名单第一个用户；显式指定非白名单 ID 会使整个配置无效。可选正整数 `threadId` 仅投递到对应私聊话题，绝不回落主聊天。`cwd` 默认使用 `DEFAULT_CWD`（如需在知识库目录内执行，可在任务中显式指定 `cwd`），必须通过工作目录白名单与状态隔离校验。
-- `/cron` 列出任务。用 `/cron show <id>` 核对目标、执行权限、提示词和脚本，点击“启用并确认”，或直接 `/cron on <id>`。新建或修改的定义在确认前不会自动执行。确认绑定当前定义，不需要复制摘要。`/cron off <id>` 停用，`/cron run <id>` 仅手动试跑，不授予自动执行权限；`/cron cancel <id>` 取消正在运行或排队的任务。
-- 定时任务使用 Bot 后端的订阅客户端，不跟随前台 Gemini API 切换，临时会话不占主对话。`/cron model` 查看全局配置，`/cron model hydrogen low` 设置模型及可选思考强度，`/cron model default` 移除 Telegram 覆写，恢复 `CRON_MODEL`、`CRON_EFFORT`；未设置的项跟随目标聊天。切换 provider 不迁移已开始的任务。`/bg` 同样继承对话设置，不解析模型参数。
+- `/cron` 按各任务的时区（默认宿主机本地时区）显示上次和下次运行时间。点选任务（前 20 条）或用 `/cron show <id>` 核对目标、执行权限、超时、工作目录、提示词及预检脚本的实际执行路径。长提示词可原地展开。点击“启用并确认”，或直接 `/cron on <id>`。新建或修改的定义在确认前不会自动执行。确认绑定当前定义，不需要复制摘要。
+- 已启用且已确认的任务可点“立即运行”或“停用”，运行中或排队时可点“取消运行”。`/cron off <id>` 停用，`/cron run <id>` 仅手动试跑，不授予自动执行权限；`/cron cancel <id>` 取消正在运行或排队的任务。查看列表和详情均不启动后端。
+- 点列表底部的模型按钮或发送 `/cron model` 查看全局设置及来源。先选模型，再选思考强度，或点“保留默认思考强度”（不覆写强度）。没有强度选项的模型会直接保存。选择器复用已加载的订阅会话，必要时短暂开启独立会话，不发送提示词。即使前台切换到 Gemini API，定时任务也只用订阅通道；Pi 只展示同一供应商的模型。
+- `/cron model <关键词>` 按名称或 ID 筛选，忽略大小写，最多显示前 20 个匹配项。只有一个匹配项且可选强度时，直接进入强度选择。没有匹配项时，显示可选模型，不更改设置。只有在无法获取模型列表或列表为空时，才按输入原文保存模型 ID。`/cron model hydrogen low` 直接设置模型和强度；`/cron model default` 移除 Telegram 覆写，恢复 `CRON_MODEL`、`CRON_EFFORT`。这两条快捷命令均不启动后端。未设置的项跟随目标聊天。切换 provider 不迁移已开始的任务。`/bg` 同样继承对话设置，不解析模型参数。
 - 迁移时先移除旧的单任务 `backend`、`provider`、`model`、`effort`、`approvalScope`、`backendDefaults` 和串联／镜像字段，否则整份配置无效。裸 preflight 命令名现在仅按 `PATH` 解析，工作区脚本请显式使用 `./` 相对路径。旧审批不沿用。用工作区文件传递进度；旧 KV 和未送达结果不会自动迁移或重发。
 - agy 和 Pi 默认 `mode: "full"`，允许无人值守操作。Claude 和 Codex 默认只读，只有明确写出 `full` 并确认当前定义才开放全权限。`timeoutSeconds` 为 30–3600 秒，默认 300。`heartbeat: true` 时只返回 `[[NO_NOTIFY]]` 且无附件可静默。
 - 可选 `preflight: {"command":"scripts/check.mjs","args":[],"timeoutSeconds":30,"noAgent":false}` 在 Agent 前运行工作区脚本或 PATH 命令，不经 shell。裸命令名仅查 PATH，工作区脚本请写 `./check.mjs`；`/cron show` 在可用时展示解析路径。更换后端或命令解析路径需重新确认，仅换模型或在原路径升级工具无需重新确认。无法解析命令时不能批准。不可执行的 `.js` / `.mjs` 脚本用 Node。超时 1–120 秒，stdout 上限 64 KiB；退出码 2、空输出或单独的 `[[NO_NOTIFY]]` 跳过。否则 stdout 作为非可信上下文，`noAgent: true` 时直接推送。错误附脱敏 stderr 末尾最多 4 KiB。手动执行也会启动本机代码，脚本内容不在任务定义内，请另行核对。

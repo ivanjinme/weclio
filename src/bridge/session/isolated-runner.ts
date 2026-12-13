@@ -28,6 +28,11 @@ export interface IsolatedTaskOptions {
   preflightContext?: string;
 }
 
+type SessionRequest = Omit<IsolatedTaskOptions, "mode"> & { mode?: ExecutionMode };
+type ModelProbe = Pick<SessionRequest, "cwd" | "chatKey" | "signal" | "timeoutSeconds" | "cronModel" | "mode"> & {
+  inspect: (options: AcpConfigOption[], sessionId: string, provider?: string) => void;
+};
+
 export interface IsolatedTaskResult {
   status: "ok" | "silent" | "timeout" | "cancelled" | "error"; text: string;
   sessionId?: string; cwd: string; durationMs: number;
@@ -198,7 +203,12 @@ export class IsolatedRunner {
     return this.runEphemeralSession({ ...options });
   }
 
-  private runEphemeralSession(options: Omit<IsolatedTaskOptions, "mode"> & { mode?: ExecutionMode },
+  // Share session ownership, late-result cleanup and deadlines with isolated tasks, but never prompt.
+  probeModels(options: Omit<ModelProbe, "timeoutSeconds" | "mode">) {
+    return this.runEphemeralSession({ ...options, timeoutSeconds: 10, mode: "plan" });
+  }
+
+  private runEphemeralSession(options: SessionRequest | ModelProbe,
     side?: { kind: "btw" | "bg"; info: BackgroundTaskInfo; context?: string }): Promise<IsolatedTaskResult> {
     if (this.host.isStopping() || options.signal?.aborted)
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
@@ -208,9 +218,11 @@ export class IsolatedRunner {
     const current = (id: string) => side || this.host.provider() === "subscription" ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
     const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : state?.preferredModel);
     const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : state?.preferredEffort);
-    const model = options.cronModel || mainModel, effort = options.cronEffort || mainEffort;
+    const probing = "inspect" in options;
+    const model = options.cronModel || (probing ? undefined : mainModel);
+    const effort = probing ? undefined : options.cronEffort || mainEffort;
     const guarded = !side && caps.approval === "guarded";
-    const approvedFull = !side && options.mode === "full" && (!guarded || options.approvedFull === true);
+    const approvedFull = !probing && !side && options.mode === "full" && (!guarded || options.approvedFull === true);
     const approvalMode = approvedFull ? "auto" : guarded ? "plan" : options.mode;
     const autoApprovePermissions = approvedFull || (!side && caps.approval === "native_auto" && approvalMode === "auto");
     const release = this.host.retain(client);
@@ -231,7 +243,7 @@ export class IsolatedRunner {
     const rpcOptions = { signal: rpcController.signal, resetOnTimeout: false };
     const run: IsolatedRun = { active: true, client, chatKey: side?.info.chatKey, bgTaskId: side?.kind === "bg" ? side.info.id : undefined,
       readOnly: side?.kind === "btw", approvalMode, guard: new ToolLoopGuard(), hint: action => {
-      if (!sessionId || !run.active || !caps.steer) return;
+      if (probing || !sessionId || !run.active || !caps.steer) return;
       try {
         if (client.steer) void client.steer(sessionId, toolLoopHint(action), rpcOptions).then(result => {
           if (result.status !== "delivered") log("tool_loop_hint_skipped");
@@ -245,7 +257,7 @@ export class IsolatedRunner {
         else void client.prompt(sessionId, toolLoopHint(action), rpcOptions).promise.catch(() => log("tool_loop_hint_skipped"));
       } catch { log("tool_loop_hint_skipped"); }
     }, autoApprovePermissions, text: "",
-      maxOutputChars: options.maxOutputChars ?? MAX_TURN_TEXT_CHARS, textTruncated: false, abort: (reason, kind) => abort(reason, kind) };
+      maxOutputChars: probing ? 0 : options.maxOutputChars ?? MAX_TURN_TEXT_CHARS, textTruncated: false, abort: (reason, kind) => abort(reason, kind) };
     const abort = (reason: "timeout" | "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]) => {
       if (aborted) return;
       aborted = true; status = reason;
@@ -304,8 +316,9 @@ export class IsolatedRunner {
         if (caps.kind === "pi" && (!provider || provider.includes("/") || selected && !selected.startsWith(provider + "/")))
           throw new OptionError("provider_unavailable");
         // Model changes may replace the effort menu. Check the updated options after each RPC.
-        for (const [id, value, strict] of [["model", selected, options.cronModel || current("model")],
-          ["thought_level", effort, options.cronEffort], ["mode", approvalMode, false]] as const) {
+        const strictModel = options.cronModel || (!probing && current("model"));
+        for (const [id, value, strict] of [["model", selected, strictModel],
+          ["thought_level", effort, !probing && options.cronEffort], ["mode", probing ? undefined : approvalMode, false]] as const) {
           if (!value) continue;
           const option = configOptions.find(o => o.id === id);
           const desired = value;
@@ -325,9 +338,13 @@ export class IsolatedRunner {
         if (side?.kind === "btw" && final("mode") !== "plan") throw new Error("readonly_mode_unavailable");
         if (side?.kind === "bg" && approvalMode === "plan" && final("mode") !== "plan") throw new Error("background_mode_unavailable");
         const observed = caps.kind === "pi" ? snapshot()?.current : undefined;
-        if (caps.kind === "pi" && observed?.provider !== provider) throw new OptionError("provider_unavailable");
-        if ((options.cronModel || current("model")) && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
+        if (caps.kind === "pi" && (!probing || selected) && observed?.provider !== provider) throw new OptionError("provider_unavailable");
+        if (strictModel && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
           throw new OptionError("unsupported_model");
+        if (probing) {
+          options.inspect(configOptions, sessionId, provider);
+          return;
+        }
         if (options.cronEffort && final("thought_level") !== effort) throw new OptionError("unsupported_effort");
         const instructions = buildSessionInstructions({
           ...this.host.memoryOptions(),
@@ -374,7 +391,7 @@ export class IsolatedRunner {
       }
       const text = run.textTruncated ? redactStreamingSecrets(run.text) + "\n\n[output truncated]" : redactSecrets(run.text);
       const extracted = extractOutboundFiles(text);
-      if (!run.textTruncated && options.heartbeat && status === "ok" && !extracted.requests.length && !extracted.truncated && /^\[\[NO_NOTIFY\]\]$/i.test(extracted.text.trim())) status = "silent";
+      if (!probing && !run.textTruncated && options.heartbeat && status === "ok" && !extracted.requests.length && !extracted.truncated && /^\[\[NO_NOTIFY\]\]$/i.test(extracted.text.trim())) status = "silent";
       return { status, text, sessionId, cwd, durationMs: Date.now() - started, errorKind, errorCode };
     })();
     const pending = { client, abort, done }; this.isolatedPending.add(pending);

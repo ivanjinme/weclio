@@ -62,7 +62,9 @@ test("CLI defaults to list, rejects digests, approves or rejects by eight charac
     cwd: f.root, home: f.root, env: {}, stdout: m => output.push(m), stderr: m => output.push(m) });
   const p = ok(await f.service().run()).proposals![0]!;
   assert.equal(await cli("--json"), 0); assert.equal(JSON.parse(output.pop()!).proposals[0].proposalId, p.proposalId);
-  assert.equal(await cli("show", p.proposalId), 0); assert.match(output.pop()!, /plain text/);
+  assert.equal(await cli("show", p.proposalId), 0); assert.match(output.pop()!, /plain text[\s\S]*archived event.*--json/);
+  assert.equal(await cli("show", p.proposalId, "--json"), 0);
+  assert.deepEqual(JSON.parse(output.pop()!).proposal.sourceAnchors, p.sourceAnchors);
   assert.equal(await cli("approve", p.proposalId, "digest"), 1);
   assert.equal(await cli("approve", p.proposalId), 0);
   assert.equal(await cli("reject-all"), 0);

@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { parseChatKey, isThreadNotFoundError } from "./topics.js";
+import type { InlineKeyboard } from "grammy";
+import type { FormattedChunk } from "./formatter.js";
 import type { TelegramUiHost } from "./ui-host.js";
 
 export interface BoundCardAction {
@@ -143,6 +145,18 @@ export class CardActionStore<T extends BoundCardAction> {
   }
 
   clear(): void { this.items.clear(); }
+}
+
+/** Buttons live only on the final message, including on a plain-text fallback. */
+export async function sendCard(host: TelegramUiHost, key: string, chunks: FormattedChunk[], keyboard?: InlineKeyboard, signal?: AbortSignal) {
+  let messageId = 0;
+  for (const chunk of chunks) {
+    const reply_markup = chunk === chunks.at(-1) ? keyboard : undefined;
+    const sent = await host.sendFormatted(chunk, (body, parse_mode) =>
+      host.sendText(key, body, { parse_mode, reply_markup }, signal), undefined, signal);
+    messageId = sent.message_id;
+  }
+  return messageId;
 }
 
 /** Clear inline keyboard buttons on a bound Telegram card without throwing on delivery failures. */

@@ -97,7 +97,10 @@ export class ReviewService {
     finally { lock?.release(); }
   }
 
-  async run({ signal }: { signal?: AbortSignal } = {}): Promise<ReviewResult> {
+  async run({ signal, onProgress }: {
+    signal?: AbortSignal;
+    onProgress?: (info: { stage: "analyzing"; events: number; expired: number }) => void;
+  } = {}): Promise<ReviewResult> {
     if (this.options.historyArchiveEnabled === false) return error("disabled");
     let lock, memoryLock;
     try {
@@ -133,6 +136,7 @@ export class ReviewService {
         }
         if (!events.length) return error("history_budget");
         try {
+          onProgress?.({ stage: "analyzing", events: events.length, expired: expired.length });
           const raw = await this.runPrompt(prompt, stop);
           if (Buffer.byteLength(raw) > 128 * 1024) return error("invalid_response");
           const output = z.strictObject({ proposals: z.array(candidate).max(8) }).parse(JSON.parse(raw));

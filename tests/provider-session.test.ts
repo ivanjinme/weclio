@@ -127,6 +127,51 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
 }
 
+test("Cron discovery deadline and manager shutdown release a stalled probe without affecting foreground", async t => {
+  const h = fixture(t), sub = h.subscription;
+  await h.manager.ensureSession("1");
+  const before = h.manager.snapshot("1");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const gate = deferred<void>();
+  t.mock.method(sub, "setConfigOption", async () => { await gate.promise; return configOptions(false); });
+  const pending = h.manager.listSubscriptionModelOptions("1", { model: "sub-preferred" });
+  await until(() => sub.sessions.size === 2);
+  t.mock.timers.tick(10000); assert.equal(await pending, undefined);
+  assert.deepEqual(sub.closed, ["sub-2"]); assert.deepEqual(h.manager.snapshot("1"), before);
+  const stopping = h.manager.listSubscriptionModelOptions("1", { model: "sub-preferred" });
+  await until(() => sub.sessions.size === 3);
+  await h.manager.dispose(); assert.equal(await stopping, undefined);
+  assert.ok(sub.closed.includes("sub-3")); assert.equal(sub.disposed, 1);
+  gate.resolve(); t.mock.timers.reset();
+});
+
+test("Cron discovery reuses active options, probes only subscription and closes late sessions", async t => {
+  const h = fixture(t), sub = h.subscription;
+  await h.manager.ensureSession("1");
+  const before = h.manager.snapshot("1");
+  for (const key of ["1", "2"]) {
+    const options = await h.manager.listSubscriptionModelOptions(key, { model: "sub-default" });
+    assert.equal(options?.currentModel, "sub-default");
+  }
+  assert.equal(sub.newCalls.length, 1); assert.equal(sub.configs.length, 0);
+  const other = await h.manager.listSubscriptionModelOptions("1", { model: "sub-preferred" });
+  assert.equal(other?.currentModel, "sub-preferred");
+  assert.deepEqual(sub.configs, [["sub-2", "model", "sub-preferred"]]);
+  assert.deepEqual(sub.closed, ["sub-2"]); assert.deepEqual(h.manager.snapshot("1"), before);
+  await h.manager.switchProvider("gemini_api"); await h.manager.ensureSession("1");
+  const api = h.api(), foreground = h.manager.snapshot("1");
+  const menu = await h.manager.listSubscriptionModelOptions("1");
+  assert.deepEqual(menu?.models.map(m => m.value), ["sub-default", "sub-preferred"]);
+  assert.equal(api.newCalls.length, 1); assert.deepEqual(api.closed, []);
+  assert.deepEqual(h.manager.snapshot("1"), foreground); assert.ok(sub.closed.includes("sub-3"));
+  const gate = deferred<void>(), abort = new AbortController(); sub.newGate = gate.promise;
+  const pending = h.manager.listSubscriptionModelOptions("1", { signal: abort.signal });
+  await until(() => sub.newCalls.length === 4); abort.abort();
+  assert.equal(await pending, undefined); gate.resolve();
+  await until(() => sub.closed.includes("sub-4"));
+  assert.equal(sub.requests.length + api.requests.length, 0);
+});
+
 for (const provider of ["subscription", "gemini_api"] as const) for (const fault of [
   "⚠ agent executor error: 429 quota exceeded", "⚠ failed to construct executor: unavailable",
 ]) test(`agy ${provider} end_turn failures settle independently of fallback UI`, async t => {

@@ -47,9 +47,12 @@ export class CronScheduler {
     };
     return { ...defs, state, agentBackend, identity };
   }
-  model(): CronModel {
-    return this.state.read().modelOverride ?? { model: this.config.cronModel || undefined, effort: this.config.cronEffort || undefined };
+  modelSettings() {
+    const override = this.state.read().modelOverride;
+    const defaults = { model: this.config.cronModel || undefined, effort: this.config.cronEffort || undefined };
+    return { effective: override ?? defaults, overridden: !!override, hasDefaults: !!(defaults.model || defaults.effort) };
   }
+  model(): CronModel { return this.modelSettings().effective; }
   setModel(value?: CronModel) { this.state.update(s => { s.modelOverride = value && modelSchema.parse(value); }); }
   lookupReply(chatKey: string, messageId: number) {
     try { return this.state.read().recentBroadcasts.findLast(b => b.chatKey === chatKey && b.messageIds.includes(messageId)); }
@@ -103,12 +106,14 @@ export class CronScheduler {
     return true;
   }
   private busy(id: string) { return this.active.has(id) || this.queue.some(r => r.job.id === id); }
-  triggerJob(id: string, sourceChatKey?: string) {
-    const { jobs, identity } = this.definitions(), job = jobs.find(j => j.id === id);
+  triggerJob(id: string, sourceChatKey?: string, expected?: string) {
+    const { jobs, identity, state } = this.definitions(), job = jobs.find(j => j.id === id);
     if (this.stopped) return "stopped";
     if (!job) return "missing";
     if (this.busy(id)) return "busy";
-    this.queue.push({ job, expected: identity(job).key, source: "manual", sourceChatKey }); this.pump(); return "started";
+    const { key, valid } = identity(job);
+    if (expected !== undefined && (!valid || key !== expected || !job.enabled || state.jobs[id]?.approvedHash !== key)) return "stale";
+    this.queue.push({ job, expected: key, source: "manual", sourceChatKey }); this.pump(); return "started";
   }
   cancelJob(id: string) {
     if (!this.busy(id)) return false;

@@ -7,6 +7,7 @@ import type { Update } from "grammy/types";
 import { PI_CAPABILITIES, type AgentBackend, type SessionUsageStats } from "../src/backend/types.js";
 import type { AcpConfigOption, ElicitationRequest, PermissionRequest, PromptResult, RpcId, SessionUpdate } from "../src/backend/types.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
+import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { createTelegramBot, type BotServices } from "../src/telegram/bot.js";
 import { ReviewService } from "../src/bridge/review/review.js";
@@ -205,6 +206,21 @@ for (const locale of ["en", "zh"] as const) {
     assert.deepEqual(h.answers.at(-1), { id: "deny", outcome: { outcome: "selected", optionId: "deny" } });
   });
 }
+
+test("Pi /cron model rejects a cross-provider keyword and offers only same-provider choices", async t => {
+  const h = piSetup(t), { ui, message, lastText, buttons } = telegram(t, h.manager, "zh");
+  const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: false, cronMaxConcurrency: 1 },
+    h.manager, ui.deliverScheduledResult);
+  ui.setCronScheduler(scheduler);
+  t.after(() => scheduler.stop());
+  const before = scheduler.model();
+  await message("/cron model provider-b/two"); // Real fixture model, but not on the active provider.
+  assert.ok(lastText().startsWith(text("zh", "noMatch")));
+  assert.deepEqual(buttons().map(b => b.text), ["✓ Model One (provider-a)"]);
+  assert.deepEqual(scheduler.model(), before);
+  assert.equal(scheduler.modelSettings().overridden, false);
+  assert.equal(h.sent().some(r => r.type === "set_model" || r.type === "prompt"), false);
+});
 
 test("Pi /usage uses the real RPC adapter with only the offline process fixture", async t => {
   const h = piSetup(t), ui = telegram(t, h.manager, "en");

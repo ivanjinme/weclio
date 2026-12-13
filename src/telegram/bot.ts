@@ -327,7 +327,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     bot, config, manager,
     shutdownSignal, isTopicDeleted, markTopicDeleted: output.markTopicDeleted,
     pendingDeliveries: output.pendingDeliveries, getFinalJob: output.getFinalJob,
-    key, tr, ct, argument, safe, reply, send, sendText, editText, sendPlainChunks,
+    key, tr, ct, argument, safe, reply, send, sendText, editText, deleteMessage, sendPlainChunks,
     sendFormatted, sendFiles, ordered, deliver, withShutdownSignal, assertTopicOpen,
     deliveryError, removeProviderButtons, flushInbound,
     hasPendingInbound: chatKey => batcher.hasPending(chatKey) || inboundJobs.has(chatKey),

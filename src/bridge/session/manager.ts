@@ -5,7 +5,7 @@ import { SLASH_COMMAND } from "../slash-command.js";
 import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
   capabilitiesFor, BackendRpcError,
-  type AgentBackendKind, type CompactResult, type AgentBackend,
+  type AgentBackendKind, type CompactResult, type AgentBackend, type AcpConfigOption,
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
 } from "../../backend/types.js";
@@ -687,6 +687,54 @@ export class SessionManager {
       contextUsage: r.session?.contextUsage ? { ...r.session?.contextUsage } : undefined, lastTurnUsage: r.session?.lastTurnUsage,
       availableCommands: new Set([...r.session?.availableCommands.values() ?? []].map(command => command.name)),
       availableCommandList: [...r.session?.availableCommands.values() ?? []].map(command => ({ ...command })) };
+  }
+  async listSubscriptionModelOptions(chatKey: string, { model, signal }: { model?: string; signal?: AbortSignal } = {}) {
+    if (this.stopping || signal?.aborted) return;
+    const client = this.subscriptionClient, pi = this.backendKind() === "pi";
+    const local = this.runtimes.get(chatKey);
+    const loaded = (r?: Runtime) => this.provider === "subscription" && r?.session?.options.length && this.ownsSession(r);
+    const main = loaded(local) ? local : undefined;
+    const state = local?.state ?? this.store.get(chatKey);
+    const current = (id: string) => main?.session?.options.find(o => o.id === id)?.currentValue;
+    const inheritedModel = current("model") || state?.preferredModel;
+    const inheritedEffort = current("thought_level") || state?.preferredEffort;
+    const read = (options: AcpConfigOption[], id: string, provider?: string) => {
+      const entry = options.find(o => o.id === "model");
+      if (!entry) return;
+      let models = entry.options;
+      if (pi) {
+        const snapshot = client.getModelSnapshot?.(id);
+        provider ??= snapshot?.current?.provider;
+        if (!snapshot || !provider || provider.includes("/")) return;
+        const allowed = new Set(snapshot.available.filter(m => m.provider === provider).map(m => m.provider + "/" + m.id));
+        models = models.filter(m => allowed.has(m.value));
+      }
+      const effort = options.find(o => o.id === "thought_level");
+      return { models, efforts: effort?.options ?? [], currentModel: entry.currentValue, provider,
+        inheritedModel: inheritedModel || entry.currentValue, inheritedEffort: inheritedEffort || effort?.currentValue };
+    };
+    try {
+      if (this.provider === "subscription") {
+        const reuse = (r: Runtime) => {
+          if (!loaded(r) || !r.state.activeSessionId) return;
+          const result = read(r.session!.options, r.state.activeSessionId);
+          if (!result || model && model !== result.currentModel) return;
+          if (pi && inheritedModel?.includes("/") && !inheritedModel.startsWith(result.provider + "/")) return;
+          return result;
+        };
+        const match = main && reuse(main);
+        if (match) return match;
+        for (const r of this.runtimes.values()) {
+          if (r === main) continue;
+          const other = reuse(r);
+          if (other) return other;
+        }
+      }
+      let inspected: ReturnType<typeof read>;
+      const result = await this.isolatedRunner.probeModels({ chatKey, cwd: this.cwd(this.config.defaultCwd), signal,
+        cronModel: model, inspect: (options, id, provider) => { inspected = read(options, id, provider); } });
+      if (result.status === "ok" && !signal?.aborted && !this.stopping) return inspected;
+    } catch { /* Discovery is optional; exact IDs and reset still work offline. */ }
   }
   async getRateLimits(options?: { signal?: AbortSignal }) {
     const client = this.subscriptionClient;

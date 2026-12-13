@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
-import { splitText, toSafeHtml, sendFormatted, telegramRetry, renderTables } from "../src/telegram/formatter.js";
+import { cardChunks, TELEGRAM_LIMIT, splitText, toSafeHtml, sendFormatted, telegramRetry, renderTables } from "../src/telegram/formatter.js";
 import { displayWidth } from "../src/telegram/markdown.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
@@ -10,6 +10,19 @@ import { redact, log } from "../src/logger.js";
 import { setup, sleep, until } from "./helpers.js";
 import type { Update } from "grammy/types";
 import type { Bot } from "grammy";
+
+test("card chunks bound escaped HTML and tags without losing the plain fallback", () => {
+  const heavy = "<>&".repeat(400);
+  const chunks = cardChunks(["before", { tag: "pre", text: heavy }, "after"]);
+  assert.deepEqual(chunks, [{ plain: "before", html: "before" }, { plain: heavy }, { plain: "after", html: "after" }]);
+  const half = "&".repeat(410);
+  const separate = cardChunks([half, half]);
+  assert.equal(separate.length, 2);
+  assert.ok(separate.every(c => c.plain === half && c.html === "&amp;".repeat(410)));
+  const fits = "a".repeat(TELEGRAM_LIMIT - "<b></b>".length);
+  assert.equal(cardChunks([{ tag: "b", text: fits }])[0]!.html?.length, TELEGRAM_LIMIT);
+  assert.equal(cardChunks([{ tag: "b", text: fits + "a" }])[0]!.html, undefined);
+});
 
 test("long fenced code splits <=4096, closes and reopens language fences", () => {
   const text = "Intro\n\n```typescript\n" + "const value = '中文🙂';\n".repeat(600) + "```\n\nEnd";
