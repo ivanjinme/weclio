@@ -67,13 +67,13 @@ test("strict argument whitelist, bounded query/terms/scope/limit and sanitized e
   assert.equal(knowledgeSearch({ ...h.options, knowledgeRoot: undefined }, { query: "x" }).kind, "error");
 });
 
-test("scoped search rejects symlinks, hardlinks, sensitive/protected roots and revalidates each call", t => {
+test("scoped search accepts hardlinked notes but rejects symlinks and sensitive/protected roots and revalidates each call", t => {
   const h = fixture(t), target = h.put("project/note.md"), outside = resolve(h.root, "outside"); mkdirSync(outside);
   writeFileSync(resolve(outside, "secret.md"), "needle OUTSIDE_PRIVATE");
   symlinkSync(outside, resolve(h.knowledgeRoot, "escape")); symlinkSync(dirname(target), resolve(h.knowledgeRoot, "alias"));
   symlinkSync(target, resolve(h.knowledgeRoot, "linked.md")); linkSync(resolve(outside, "secret.md"), resolve(h.knowledgeRoot, "hard.md"));
   h.put(".env", "needle ENV_PRIVATE"); h.put(".ssh/key.md", "needle SSH_PRIVATE"); h.put("private.pem", "needle PEM_PRIVATE");
-  assert.deepEqual(paths(h.search({ query: "needle" })), ["project/note.md"]);
+  assert.deepEqual(paths(h.search({ query: "needle" })).sort(), ["hard.md", "project/note.md"]);
   const scoped = ok(h.search({ query: "needle", scope: "project/." }));
   assert.equal(scoped.scope, "project"); assert.equal(scoped.results[0]!.path, "project/note.md");
   for (const scope of ["escape", "alias", "missing", "project/note.md", ".ssh"]) assert.equal(h.search({ query: "needle", scope }).kind, "error");

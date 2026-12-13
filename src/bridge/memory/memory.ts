@@ -68,9 +68,9 @@ export function memoryLocation(options: MemoryOptions, topic?: string) {
   return path;
 }
 export interface RawMemory { data: Buffer; text: string; version: string; exists: boolean; stat?: Stats }
-export function readMemoryFile(path: string): RawMemory {
+export function readMemoryFile(path: string, singleLink = false): RawMemory {
   if (!optionalStat(path)) return { data: Buffer.alloc(0), text: "", version: "missing", exists: false };
-  const { data, stat, canonical } = readBoundedFile(path, MAX_MEMORY_FILE_BYTES, { noFollow: true, singleLink: true, rejectBinary: true });
+  const { data, stat, canonical } = readBoundedFile(path, MAX_MEMORY_FILE_BYTES, { noFollow: true, singleLink, rejectBinary: true });
   if (!(stat.mode & 0o444) || canonical !== path) throw new Error("memory_unavailable");
   return { data, stat, text: new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(data), version: hash(data), exists: true };
 }

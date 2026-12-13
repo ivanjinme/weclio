@@ -58,7 +58,7 @@ export function readMemoryBackup(options: MemoryOptions, id: string) {
   const entry = parse(id, 0);
   if (!entry) return failure("invalid_input");
   try {
-    const raw = readMemoryFile(resolve(directory(options), id));
+    const raw = readMemoryFile(resolve(directory(options), id), true);
     if (!raw.exists) return failure("missing");
     if (raw.stat!.mode & 0o077) return failure("unavailable");
     if (!raw.data.length || !raw.version.startsWith(entry.versionPrefix)) return failure("corrupt_backup");

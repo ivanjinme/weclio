@@ -86,7 +86,7 @@ export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: re
     const real = realpathSync(path);
     if (real !== path || blocked(real) || relative(root, directory ? path : dirname(path)).split(sep).some(excludedDirectory)) knowledgeUnsafe();
     const stat = lstatSync(path);
-    if (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1) knowledgeUnsafe();
+    if (directory ? !stat.isDirectory() : !stat.isFile()) knowledgeUnsafe();
     return stat;
   }
   check(root, true);
@@ -177,7 +177,7 @@ export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, 
       try { data = Buffer.alloc(maxBytes); data = data.subarray(0, readSync(fd, data)); }
       finally { closeSync(fd); }
       if (data.includes(0)) return { kind: "skip", chargedBytes: data.length };
-    } else data = readBoundedFile(path, maxBytes, { allowedRoots: [ctx.root], noFollow: true, singleLink: true, rejectBinary: true }).data;
+    } else data = readBoundedFile(path, maxBytes, { allowedRoots: [ctx.root], noFollow: true, rejectBinary: true }).data;
     chargedBytes = data.length;
     const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, { stream: head && stat.size > maxBytes });
     return { kind: "ok", value: { raw, stat, bytesRead: data.length } };

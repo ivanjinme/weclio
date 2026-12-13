@@ -83,10 +83,9 @@ test("oversize memory may strictly shrink while still over limit, never grow or 
   assert.equal(h.write({ op: "add", text: "中", expectedVersion: v }).kind, "error");
   assert.equal(h.write({ op: "add", text: "a", expectedVersion: v }).kind, "ok"); assert.equal(h.disk().length, MAX_MEMORY_BYTES);
 });
-for (const kind of ["symlink", "hardlink", "directory", "fifo", "permission", "binary", "invalid-utf8", "oversize", "outside", "parent-symlink", "state"]) test("unsafe memory fails closed on read AND write: " + kind, t => {
+for (const kind of ["symlink", "directory", "fifo", "permission", "binary", "invalid-utf8", "oversize", "outside", "parent-symlink", "state"]) test("unsafe memory fails closed on read AND write: " + kind, t => {
   const h = fixture(t); h.put("original");
   if (kind === "symlink") { fs.renameSync(h.path, h.path + ".target"); fs.symlinkSync(h.path + ".target", h.path); }
-  if (kind === "hardlink") fs.linkSync(h.path, h.path + ".target");
   if (["directory", "fifo"].includes(kind)) { fs.unlinkSync(h.path); if (kind === "directory") fs.mkdirSync(h.path); else execFileSync("mkfifo", [h.path]); }
   if (kind === "permission") fs.chmodSync(h.path, 0);
   if (kind === "binary") h.put(Buffer.from([0]));
@@ -203,4 +202,15 @@ test("exclusive temp file is verified before any write, including hardlink races
   assert.equal(h.write({ expectedVersion: version, op: "add", text: "private new text" }).kind, "error");
   assert.equal(h.disk().toString(), "original"); assert.equal(fs.readFileSync(alias).length, 0);
   assert.equal(fs.existsSync(h.lock), false);
+});
+
+test("user-authored Memory and topic hardlinks can be read but not replaced", t => {
+  const h = fixture(t); h.put("shared"); fs.mkdirSync(resolve(h.cwd, "memory"));
+  fs.linkSync(h.path, resolve(h.cwd, "memory/note.md"));
+  for (const topic of [undefined, "note"]) {
+    const read = memoryRead(h.options, topic);
+    assert.equal(read.kind, "ok"); assert.equal(read.text, "shared");
+    assert.equal(h.write({ topic, expectedVersion: read.version, op: "add", text: "edit" }).kind, "error");
+  }
+  assert.equal(h.disk().toString(), "shared");
 });

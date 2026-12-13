@@ -111,7 +111,7 @@ export async function runProfiles(args: string[], ctx: CliContext): Promise<numb
     }
     try {
       const us = fs.lstatSync(sharedUserPath);
-      if (us.isSymbolicLink() || !us.isFile() || us.nlink !== 1) throw new ProfileError("Unsafe shared USER.md path (must be a regular unlinked file).");
+      if (us.isSymbolicLink() || !us.isFile()) throw new ProfileError("Unsafe shared USER.md path (must be a regular file).");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }

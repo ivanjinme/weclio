@@ -818,6 +818,8 @@ test("bot create preflights unsafe shared paths before creating bot dir, allowin
   assert.equal(fs.existsSync(h.layout("news").profileDir), false);
 
   fs.unlinkSync(resolve(h.wandaHome, "shared", "skills"));
+  fs.writeFileSync(resolve(h.home, "user.md"), "shared");
+  fs.linkSync(resolve(h.home, "user.md"), resolve(h.wandaHome, "shared/USER.md"));
   res = await h.cli(["bot", "create", "news", "-y"]);
   assert.equal(res.code, 0, res.text);
   assert.equal(fs.existsSync(resolve(h.layout("news").workspace, "BOT.md")), true);

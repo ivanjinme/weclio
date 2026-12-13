@@ -86,7 +86,7 @@ function replace(options: MemoryOptions, topic: string | undefined, prepare: (ra
     const path = memoryLocation(options, topic), dir = dirname(resolve(options.stateFile));
     if (within(canonicalPath(dir), canonicalPath(options.defaultCwd))) throw new Error("invalid_state");
     lock = acquireLock(resolve(dir, "memory.lock"));
-    const raw = readMemoryFile(path), preview = prepare(raw);
+    const raw = readMemoryFile(path, true), preview = prepare(raw);
     if (preview.kind === "error") return { ...preview, version: raw.version };
     const data = Buffer.from(preview.text);
     const backupId = raw.data.length > 0 && !raw.data.equals(data) ? createMemoryBackup(options, topic, raw) : undefined;
@@ -126,7 +126,7 @@ export function memoryRestore(options: MemoryOptions, id: string, apply = false)
       const saved = replace(options, topic, check);
       return saved.kind === "error" ? saved : { ...saved, target, targetPath, restoredFrom: id, dryRun: false };
     }
-    const raw = readMemoryFile(targetPath), preview = check(raw);
+    const raw = readMemoryFile(targetPath, true), preview = check(raw);
     return { kind: "ok", dryRun: true, topic, target, targetPath, backup: backup.entry, backupVersion: backup.version,
       currentExists: raw.exists, currentVersion: raw.version, currentBytes: raw.data.length, canRestore: preview.kind === "ok",
       ...(preview.kind === "error" ? { blockedReason: preview.error } : {}) };
