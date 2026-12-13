@@ -48,14 +48,16 @@ for (const mode of ["agy", "gemini", "proxy"]) test(`${mode}: real child receive
   mkdirSync(cwd);
   // Report only presence/equality flags, never subprocess environment values or credentials.
   writeFileSync(binary, `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
+const report = ${JSON.stringify(report)};
 const env = process.env, route = JSON.parse(env.WANDA_RUNTIME_ROUTE);
-writeFileSync(${JSON.stringify(report)}, JSON.stringify({
+writeFileSync(report + '.tmp', JSON.stringify({
   kind: route.kind, file: route.envFile, fallback: env.GEMINI_API_KEY === 'explicit-test-only',
   leaked: ['TELEGRAM_ALLOWED_USER_IDS','TELEGRAM_BOT_TOKEN','GEMINI_FALLBACK_API_KEY','AGY_BINARY','STATE_FILE','DEFAULT_CWD','ACP_PROXY_SOURCE','WANDA_ENV_FILE','WANDA_PROFILE','AGY_BOT_ENV_FILE'].some(k => k in env),
   external: !!env.WANDA_PASEO_PROVIDERS_FILE && !!env.OPENAI_API_KEY,
   inherited: env.GEMINI_API_KEY === 'old',
-}));\n`, { mode: 0o700 });
+}));
+renameSync(report + '.tmp', report);\n`, { mode: 0o700 });
   const env = { ...external, ...stale, HOME: home, DEFAULT_CWD: cwd, STATE_FILE: resolve(home, "state/state.json"),
     TELEGRAM_BOT_TOKEN: "mock", TELEGRAM_ALLOWED_USER_IDS: "123", AGY_BINARY: binary, GEMINI_API_KEY: "old", GEMINI_FALLBACK_API_KEY: "explicit-test-only", ACP_PROXY_SOURCE: "old" };
   const file = resolve(home, "proxy.env");

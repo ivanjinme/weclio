@@ -20,7 +20,8 @@ function fixture(t: TestContext, scenario: string) {
   const run = (timeoutMs?: number) => runCodexReviewModel(binary, "synthetic", controller.signal, {
     env, model: "large", effort: "high", timeoutMs, evidence: e => { evidence = e; },
   });
-  const rows = () => existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  // The child appends NDJSON; only a terminating newline publishes a record.
+  const rows = () => existsSync(trace) ? readFileSync(trace, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
   const verify = () => {
     assert.ok(evidence?.cleanup); assert.equal(readFileSync(auth, "utf8"), "{}");
     for (const s of rows().filter(r => r.startup)) {
