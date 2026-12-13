@@ -30,6 +30,21 @@ test("approval targets are resolved from the tool cwd without normalizing away l
   }
 });
 
+test("a symlinked cwd resolves .. against its physical parent before checking targets", t => {
+  const root = temp(t), parent = resolve(root, "actual"), cwd = resolve(parent, "work"), alias = resolve(root, "alias");
+  mkdirSync(cwd, { recursive: true });
+  symlinkSync(cwd, alias);
+  const state = resolve(parent, "runtime.db");
+  writeFileSync(state, "state");
+  symlinkSync(resolve(parent, ".env"), resolve(parent, "public"));
+  writeFileSync(resolve(parent, ".env"), "private");
+  assert.equal(safePath("../runtime.db", alias, "read", [state]), false);
+  assert.equal(safePath("../public", alias, "read", []), false);
+  assert.equal(safePath("../ordinary", alias, "read", []), true);
+  assert.equal(safePath("../work/note", alias, "write", []), true);
+  assert.equal(safePath("../alias/note", alias, "write", []), false);
+});
+
 test("existing write targets must be ordinary files, not FIFOs or sockets", async t => {
   const cwd = temp(t);
   execFileSync("mkfifo", ["pipe"], { cwd });

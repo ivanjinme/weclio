@@ -13,6 +13,19 @@ import { temp } from "./helpers.js";
 import type { AgentBackend, UploadDirName } from "../src/core-runtime.js";
 import { AGY_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js";
 
+test("headless frontends share mode defaults and safe wire indices with Telegram", () => {
+  assert.equal(core.configuredApprovalMode({ piApprovalMode: "plan" }, "pi"), "plan");
+  assert.equal(core.configuredApprovalMode({ piApprovalMode: "auto" }, "agy"), "default");
+  const request = { sessionId: "s", rpcId: 1, toolCall: { rawInput: {} }, options: [
+    { optionId: "always", name: "Always", kind: "allow_always" },
+    { optionId: "once", name: "Once", kind: "allow_once" },
+    { optionId: "no", name: "Deny", kind: "reject_once" },
+  ] };
+  assert.deepEqual(core.singleCardOptions(request).map(choice => choice.index), [1, 2]);
+  request.options[1]!.optionId = "always";
+  assert.deepEqual(core.singleCardOptions(request), []);
+});
+
 test("loadCoreRuntimeConfig validates without Telegram credentials, enforces isolation, and works with backendCli", t => {
   const home = temp(t);
   const workspace = resolve(home, "workspace");

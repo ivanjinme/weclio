@@ -14,11 +14,17 @@ Use `/mode` to switch and `/status` to check the effective mode, even before a s
 
 The table applies to tools the backend exposes. Protocol and identity checks still apply in `auto`. Use `default` for everyday work; you do not need full access to edit code. Switching modes expires outstanding approvals. Approval cards offer only one-time decisions, not persistent grants.
 
+## Upgrading from earlier versions
+
+- Remove `PERMISSION_POLICY=strict` from `.env`. It no longer prompts for ordinary edits, commands or MCP calls in `default`. High-risk actions still require confirmation. Choose `/mode plan` for read-only work.
+- The old `accept-edits` setting and saved session preferences map to `default`. No manual state editing is needed.
+- Cron `auto` now grants full access. Review each existing job with `/cron show <id>` and approve it again for the current backend. Existing `full` approvals remain valid.
+
 ## Filesystem and backend boundaries
 
 Claude and Codex check canonical write targets against the working directory, `KNOWLEDGE_ROOT` and `ALLOWED_CWD_ROOTS`. Existing targets must be regular files. Normal parent navigation and in-scope links work; dangling links, ambiguous link/parent traversal and escapes do not qualify for silent approval. Reads may reach outside those roots, but sensitive and protected state targets are checked. These checks cannot inspect every indirect access inside a command.
 
-- agy checks the paths and commands forwarded over ACP, not the resolved filesystem. Only a unique one-time allow option can be selected automatically in interactive use. An unsupported native mode is reset to `default` and verified; a failed reset blocks further prompts.
+- agy checks the paths and commands forwarded over ACP, not the resolved filesystem. In `plan`, it blocks web fetches and web searches. Only a unique one-time allow option can be selected automatically in interactive use. An unsupported native mode is reset to `default` and verified; a failed reset blocks further prompts.
 - Pi checks tool calls and string paths through a dependency-free extension. Nested tool calls are checked individually. Unknown tools require confirmation in `default`. Neither Pi nor agy provides a Wanda filesystem sandbox.
 
 ## Claude Code approval boundaries

@@ -15,8 +15,6 @@ export function migrateApprovalMode(value: unknown): { mode: ApprovalMode; depre
 }
 
 export const CONSECUTIVE_DENY_LIMIT = 3;
-export const CONSECUTIVE_DENY_STOP_REASON =
-  "Denied by user (3 consecutive denials in this session). Stop attempting tool calls and ask the user how to proceed.";
 
 const protectedWrites = new RegExp([
   /(?:^|\/)(?:\.agents|shared)\/(?:\.\/)*skills(?:\/|$)/,
@@ -183,8 +181,9 @@ const WRITE_TOOL_NAMES = new Set([
 ]);
 const DELETE_TOOL_NAMES = new Set(["delete_file", "remove_file", "rm_file", "unlink_file"]);
 const FILE_READ_TOOL_NAMES = new Set(["read_file", "view_file", "view_file_outline", "view_code_item", "read"]);
-const READ_TOOL_NAMES = new Set(["list_dir", "find_by_name", "grep_search", "search_web", "grep", "find", "ls",
+const READ_TOOL_NAMES = new Set(["list_dir", "find_by_name", "grep_search", "grep", "find", "ls",
   "read_resource", "list_resources"]);
+const NETWORK_TOOL_NAMES = new Set(["fetch", "search_web"]);
 
 const brainReads = ["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"] as const;
 export type BrainToolName = typeof brainReads[number] | "memory_write" | "knowledge_capture";
@@ -227,20 +226,34 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   if (kind === "delete" || matches(DELETE_TOOL_NAMES) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool");
 
   const commands: string[] = [], paths: string[] = [];
+  if (call.locations != null) {
+    if (!Array.isArray(call.locations)) return gate("malformed_locations");
+    for (const location of call.locations) {
+      if (!isRecord(location) || typeof location.path !== "string" || !location.path.trim()) return gate("malformed_locations");
+      paths.push(location.path);
+    }
+  }
+  const write = ["edit", "move"].includes(kind) || matches(WRITE_TOOL_NAMES);
   for (const source of [call.rawInput, call.args]) {
     if (source === undefined) continue;
     if (!isRecord(source)) return gate("malformed_input");
     for (const [key, value] of Object.entries(source)) {
       const field = key.toLowerCase();
       const target = COMMAND_KEYS.includes(field) ? commands : PATH_KEYS.includes(field) ? paths : undefined;
-      if (!target) continue;
+      if (!target) {
+        // Extra ACP fields can veto a decision, but FileContent, FileType, etc.
+        // must not substitute for a file tool's required target.
+        if (/path|dir|file/i.test(key) && typeof value === "string" && value.trim() &&
+            (write ? isSensitiveWritePath(value) : isSensitiveReadPath(value))) return gate("sensitive_path");
+        continue;
+      }
       if (typeof value !== "string" || !value.trim()) return gate("malformed_input");
       // Supplemental args can veto approval, but cannot supply missing primary targets.
       if (source !== call.rawInput && !target.length) return gate("ambiguous_input");
       target.push(value);
     }
   }
-  const write = ["edit", "move"].includes(kind) || matches(WRITE_TOOL_NAMES);
+
   const shell = kind === "execute" || matches(SHELL_TOOL_NAMES) || commands.length > 0;
   if (shell && (!commands.length || commands.some(command => isSensitiveCommand(command)))) return gate("sensitive_command");
   if (write && (!paths.length || paths.some(isSensitiveWritePath))) return gate("sensitive_write");
@@ -249,7 +262,8 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
   if (write) return ordinary("ordinary_write");
   const fileRead = matches(FILE_READ_TOOL_NAMES);
   if (fileRead && !paths.length) return gate("missing_read_path");
-  if (fileRead || ["read", "search", "fetch", "think"].includes(kind) || matches(READ_TOOL_NAMES))
+  if (kind === "fetch" || matches(NETWORK_TOOL_NAMES)) return ordinary("network");
+  if (fileRead || ["read", "search", "think"].includes(kind) || matches(READ_TOOL_NAMES))
     return ordinary("ordinary_read", true);
   if (paths.some(isSensitiveWritePath)) return gate("sensitive_path_other");
   return label ? ordinary("other_tool") : gate("unknown_unnamed");

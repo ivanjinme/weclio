@@ -242,6 +242,25 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
   }
 });
 
+test("ACP location metadata and alternate path keys cannot hide credential access", () => {
+  for (const call of [
+    { name: "grep_search", rawInput: { SearchPath: "~/.ssh" } },
+    { name: "list_dir", rawInput: { DirectoryPath: "~/.aws" } },
+    { name: "find_by_name", rawInput: { SearchDirectory: "/home/test/.ssh/" } },
+    { kind: "search", rawInput: { Path: "docs" }, args: { inputFile: ".env" } },
+    { name: "read_file", rawInput: { path: "README" }, locations: [{ path: "README" }, { path: ".env" }] },
+    { name: "list_dir", locations: [{ path: 123 }] },
+    { name: "edit_file", rawInput: { path: "notes" }, locations: [{ path: "BOT.md" }] },
+    { name: "read_file", rawInput: { FileType: "markdown" } },
+  ]) {
+    const rule = classifyAcpPermissionToolCall(call);
+    assert.equal(rule.allowInPlan, false, JSON.stringify(call));
+    assert.equal(rule.allowInDefault, false, JSON.stringify(call));
+  }
+  assert.ok(classifyAcpPermissionToolCall({ name: "read_file", locations: [{ path: "README" }] }).allowInPlan);
+  assert.ok(classifyAcpPermissionToolCall({ name: "grep_search", rawInput: { SearchPath: "docs" } }).allowInPlan);
+});
+
 test("conflicting or incomplete ACP tool inputs fail closed", () => {
   for (const call of [
     ...["read", "read_file", "view_file", "view_file_outline", "view_code_item"].map(name => ({ name, rawInput: {} })),
@@ -335,7 +354,14 @@ test("agy plan mode never auto-approves writes or commands", async t => {
   await until(() => replyFor(h, "plan-read"));
   assert.equal(approvalFor(h, "plan-read"), undefined);
 
-  // Write and shell must NOT auto-approve in plan mode
+  for (const call of [{ name: "search_web", kind: "search" }, { name: "read_url_content", kind: "fetch" },
+    { name: "fetch", kind: "read" }]) {
+    assert.ok(classifyAcpPermissionToolCall(call).allowInDefault);
+    await sendPermission(h, sessionId, call.name, { ...call, rawInput: {} });
+    await until(() => replyFor(h, call.name));
+    assert.deepEqual(replyFor(h, call.name)!.result, { outcome: { outcome: "cancelled" } });
+  }
+  // Writes must NOT auto-approve in plan mode
   await sendPermission(h, sessionId, "plan-write", { name: "write_file", kind: "edit", title: "Write file", rawInput: { Path: "/work/a.ts" } });
   await until(() => replyFor(h, "plan-write"));
   assert.deepEqual(replyFor(h, "plan-write")!.result, { outcome: { outcome: "cancelled" } });
@@ -403,31 +429,16 @@ test("Telegram UI shows only one-shot options and reports the initial mode in /s
   await h.manager.cancel("1");
 });
 
-test("redline unconditionally hides and rejects allow_always even when allow_once is absent", async t => {
-  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN" });
-  await h.message("hold");
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
+test("redline with no usable allow_once is cancelled without a deny-only card", async t => {
+  const h = setup(t);
+  await h.manager.prompt("1", "hold");
   const sessionId = h.manager.snapshot("1").state.activeSessionId!;
-
-  const alwaysOnlyOptions = [
-    { optionId: "always", name: "Always Allow", kind: "allow_always" },
-    { optionId: "deny", name: "Deny", kind: "reject_once" },
-  ];
-  await sendPermission(h, sessionId, "redline-always-only",
-    { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "rm -rf /tmp/only-always" } },
-    alwaysOnlyOptions);
-  await until(() => approvalFor(h, "redline-always-only")?.messageId);
-  const card = approvalFor(h, "redline-always-only")!;
-  const markup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("only-always"))?.payload.reply_markup);
-  assert.doesNotMatch(markup, /Always Allow/);
-  assert.match(markup, /Deny/);
-  // Direct manager approve for allow_always must fail closed.
-  assert.equal(await h.manager.approve("1", card.token, 0), false);
-  assert.equal(replyFor(h, "redline-always-only"), undefined);
-  // Reject option still works.
-  assert.equal(await h.manager.approve("1", card.token, 1), true);
-  await until(() => replyFor(h, "redline-always-only"));
-  assert.deepEqual(replyFor(h, "redline-always-only")!.result, { outcome: { outcome: "selected", optionId: "deny" } });
+  await sendPermission(h, sessionId, "deny-only", { name: "bash", rawInput: { command: "sudo test" } },
+    [STD_OPTIONS[0]!, STD_OPTIONS[2]!]);
+  await until(() => replyFor(h, "deny-only"));
+  assert.deepEqual(replyFor(h, "deny-only")!.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(approvalFor(h, "deny-only"), undefined);
+  assert.equal(h.manager.snapshot("1").turn?.pendingApprovals.size, 0);
   await h.manager.cancel("1");
 });
 
@@ -536,21 +547,28 @@ test("duplicate optionId shared between allow_once and allow_always fails closed
   await sendPermission(h, sessionId, "dup-opt-id",
     { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "git status" } },
     collidingOptions);
-  await until(() => approvalFor(h, "dup-opt-id")?.messageId);
-  assert.equal(replyFor(h, "dup-opt-id"), undefined);
-  const card = approvalFor(h, "dup-opt-id")!;
+  await until(() => replyFor(h, "dup-opt-id"));
+  assert.deepEqual(replyFor(h, "dup-opt-id")!.result, { outcome: { outcome: "cancelled" } });
+  assert.equal(approvalFor(h, "dup-opt-id"), undefined);
 
-  // Telegram keyboard hides colliding options, keeping only unambiguous Deny.
+  await sendPermission(h, sessionId, "other-choice",
+    { name: "bash", rawInput: { command: "git status" } },
+    [...collidingOptions, { optionId: "safe", name: "This call only", kind: "allow_once" }]);
+  await until(() => approvalFor(h, "other-choice")?.messageId);
+  const card = approvalFor(h, "other-choice")!;
+
+  // Telegram keyboard hides colliding options, keeping both unambiguous options.
   const markup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("git status"))?.payload.reply_markup);
   assert.doesNotMatch(markup, /Always Allow/);
   assert.doesNotMatch(markup, /Allow Once/);
   assert.match(markup, /Deny/);
+  assert.match(markup, /This call only/);
 
   // Direct manager approve on either colliding index must fail closed; unambiguous Deny succeeds.
   assert.equal(await h.manager.approve("1", card.token, 0), false);
   assert.equal(await h.manager.approve("1", card.token, 1), false);
   assert.equal(await h.manager.approve("1", card.token, 2), true);
-  await until(() => replyFor(h, "dup-opt-id"));
-  assert.deepEqual(replyFor(h, "dup-opt-id")!.result, { outcome: { outcome: "selected", optionId: "deny" } });
+  await until(() => replyFor(h, "other-choice"));
+  assert.deepEqual(replyFor(h, "other-choice")!.result, { outcome: { outcome: "selected", optionId: "deny" } });
   await h.manager.cancel("1");
 });

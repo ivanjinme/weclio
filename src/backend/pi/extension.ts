@@ -93,29 +93,41 @@ function stripUrlSecrets(value: string) {
   });
 }
 
+function maskCommandArguments(command: string): string {
+  // Scope short flags to each command, not an entire pipeline. Quoted and
+  // escaped separators belong to the argument. Hide ambiguous quoting.
+  const segment = /(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^"'\\;|&])+|[;|&]+/gy;
+  const network = /(?:^|[\s/("'\\])(?:curl|wget2?|https?|xh|httpie)(?:\.exe)?(?=[\s"']|$)/i;
+  const flag = /(^|[\s;|&("'<>])(--(?:data[\w-]*|body|header|password|user)(?=[=\s"']|$)|-(?!-)[^\s"'\\;|&=]*?[uHd])=?/g;
+  const word = /\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s"'\\;|&])+/y;
+  let safe = "";
+  while (segment.lastIndex < command.length) {
+    const part = segment.exec(command)?.[0];
+    if (!part) return REDACTED;
+    const maskShort = network.test(part);
+    let start = 0;
+    for (let match; (match = flag.exec(part));) {
+      if (!maskShort && !match[2]!.startsWith("--")) continue;
+      if (/["']/.test(match[1]!) && /["']/.test(part[flag.lastIndex] ?? "")) return REDACTED;
+      word.lastIndex = flag.lastIndex;
+      if (!word.test(part) || /['"\\]/.test(part[word.lastIndex] ?? "")) return REDACTED;
+      safe += part.slice(start, match.index) + match[1] + match[2] + " " + REDACTED;
+      start = flag.lastIndex = word.lastIndex;
+    }
+    safe += part.slice(start);
+  }
+  return safe;
+}
+
 function summarizeField(value: string, field: string): string {
   let inspected: string;
   // Strip raw URLs first: decoding %20 must not split a credential or query.
   try { inspected = decodeURIComponent(stripUrlSecrets(value)); } catch { return REDACTED; }
   inspected = inspected.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ");
-  if (field === "command") {
-    // Consume one complete shell word, including attached and clustered short
-    // options. If quoting is ambiguous, never show a partial credential.
-    const flag = /(^|[\s;|&("'<>])(--(?:data[\w-]*|body|header|password|user)(?=[=\s"']|$)|-(?!-)[^\s"'\\;|&=]*?[uHd])(?:=|\s*)/g;
-    const word = /(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s"'\\;|&])+/y;
-    let safe = "", start = 0;
-    for (let match; (match = flag.exec(inspected));) {
-      if (/["']/.test(match[1]!) && /["']/.test(inspected[flag.lastIndex] ?? "")) return REDACTED;
-      word.lastIndex = flag.lastIndex;
-      if (!word.test(inspected) || /['"\\]/.test(inspected[word.lastIndex] ?? "")) return REDACTED;
-      safe += inspected.slice(start, match.index) + match[1] + match[2] + " " + REDACTED;
-      start = flag.lastIndex = word.lastIndex;
-    }
-    inspected = safe + inspected.slice(start);
-  }
+  if (field === "command") inspected = maskCommandArguments(inspected);
   const safe = stripUrlSecrets(inspected);
   if (/(?:api[-_ ]?key|token|secret|passw(?:or)?d(?! \[REDACTED\])|authorization|bearer|cookie|credential|private[-_ ]?key|\bsk[-_]|\bgh[pousr]_|github_pat_|\bAIza|\bAKIA|\bASIA|\beyJ|\b\d{6,}:[a-z\d_-]+)/i.test(safe)
-    || /(?:^|[\s=])(?=[\w+/-]*\d)[\w+-]{32,}={0,2}(?=\s|$)/.test(safe)) return REDACTED;
+    || /(?:^|[\s=:"'])(?=[\w+/-]*\d)[\w+-]{32,}={0,2}(?=[\s:"']|$)/.test(safe)) return REDACTED;
   return safe.length > 500 ? safe.slice(0, 499) + "…" : safe;
 }
 

@@ -108,7 +108,7 @@ test("lifecycle, user, loop and permission stops are not upstream failures", asy
   await h.manager.prompt("2", "denied");
   for (let i = 0; i < 3; i++) {
     h.permission({ sessionId, rpcId: i, toolCall: { name: "run_command", rawInput: { CommandLine: "sudo test" } },
-      options: [{ name: "Deny", optionId: "deny", kind: "reject_once" }] });
+      options: [{ name: "Deny", optionId: "deny", kind: "reject_once" }, { name: "Allow", optionId: "once", kind: "allow_once" }] });
     await h.manager.approve("2", h.events.filter(e => e.kind === "approval").at(-1)!.approval.token, 0);
   }
   await flush();

@@ -16,13 +16,15 @@ export function safePath(path: string, base: string, kind: "read" | "write" | "c
     // resolve() would silently collapse a link/.. pair before the filesystem sees it.
     const parts = path.split("/");
     const last = parts.lastIndexOf("..");
-    let prefix = isAbsolute(path) ? "/" : base;
+    // A leading .. also traverses the physical parent of a symlinked cwd.
+    const origin = last >= 0 && !isAbsolute(path) ? realpathSync.native(base) : base;
+    let prefix = isAbsolute(path) ? "/" : origin;
     for (let i = 0; i < last; i++) {
       prefix = resolve(prefix, parts[i]!);
       const stat = lstatSync(prefix, { throwIfNoEntry: false });
       if (stat && !stat.isDirectory()) return false;
     }
-    const absolute = resolve(base, path);
+    const absolute = resolve(origin, path);
     let canonical: string;
     // Only ENOENT permits a new target. An existing link must resolve, even
     // when it is an intermediate component of a not-yet-created path.

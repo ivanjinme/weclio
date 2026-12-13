@@ -177,7 +177,7 @@ for (const tool of ["memory_read", "knowledge_search"]) test(`${tool}: missing o
   for (const [label, options] of optionCases) {
     const rpcId = "perm-opt-" + label;
     await sendPermission(h, sessionId, rpcId, mcpToolCall("wanda-brain", tool, {}), options);
-    if (label === "missing-kind") {
+    if (label !== "duplicate-allow-once") {
       await until(() => replyFor(h, rpcId));
       assert.deepEqual(replyFor(h, rpcId)!.result, { outcome: { outcome: "cancelled" } });
       assert.equal(approvalFor(h, rpcId), undefined);
@@ -186,7 +186,7 @@ for (const tool of ["memory_read", "knowledge_search"]) test(`${tool}: missing o
     await until(() => approvalFor(h, rpcId));
     assert.equal(replyFor(h, rpcId), undefined, `option case ${label} must not auto-approve`);
     const card = approvalFor(h, rpcId)!;
-    assert.equal(await h.manager.approve("1", card.token, label === "only-allow-always" ? 1 : 0), true);
+    assert.equal(await h.manager.approve("1", card.token, 0), true);
   }
   await h.manager.cancel("1");
 });

@@ -1,5 +1,5 @@
 // Generic headless runtime surface for external frontends built on Wanda.
-export { loadCoreRuntimeConfig, type CoreRuntimeConfig } from "./config.js";
+export { configuredApprovalMode, loadCoreRuntimeConfig, type CoreRuntimeConfig } from "./config.js";
 export { normalizeLaunchEnv } from "./env-file.js";
 export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 export { expandPath, canonicalPath, within } from "./path-utils.js";
@@ -21,6 +21,7 @@ export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./backend/per
 export { backendCli } from "./backend/registry.js";
 export { createSessionClient } from "./backend/factory.js";
 
+export { singleCardOptions } from "./bridge/session/interactions.js";
 export { StateStore, type ChatState, type FrontendProvider } from "./bridge/state-store.js";
 export {
   SessionManager, MEMORY_FLUSH_PROMPT,

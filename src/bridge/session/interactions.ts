@@ -27,15 +27,16 @@ function brainToolAllowed(tool: BrainToolName, cfg: InteractionHost["config"]) {
 export function singleCardOptions(req: PermissionRequest) {
   const counts = new Map<string, number>();
   for (const o of req.options) counts.set(o.optionId, (counts.get(o.optionId) ?? 0) + 1);
-  return req.options.flatMap((option, index) =>
+  const choices = req.options.flatMap((option, index) =>
     (option.kind === "allow_once" || option.kind === "reject_once") && option.optionId.trim() && counts.get(option.optionId) === 1
       ? [{ option, index }] : []);
+  return choices.some(({ option }) => option.kind === "allow_once") ? choices : [];
 }
 
 export interface PendingApproval {
   token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
   text: string; status?: CardStatus; bgTaskId?: string;
-  sessionEpoch?: number; modeRevision?: number; turnId?: string; inputRevision?: number;
+  sessionEpoch?: number; modeRevision?: number; turnId?: string;
 }
 
 export interface InteractionHost {
@@ -221,7 +222,7 @@ export class InteractionCoordinator {
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
     const approval: PendingApproval = {
       token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
-      ...(r ? { sessionEpoch: r.sessionEpoch, modeRevision: r.modeRevision, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
+      ...(r ? { sessionEpoch: r.sessionEpoch, modeRevision: r.modeRevision, turnId: r.tracker.activeTurn?.turnId } : {}),
       text: formatApprovalText(req.toolCall),
     };
     this.approvalOwners.set(approval, client);

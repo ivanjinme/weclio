@@ -19,7 +19,7 @@ function cronCard(h: ReturnType<typeof mockTelegram>) {
 for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation and Bot model settings: " + locale, async t => {
   const h = mockTelegram(t, {}, "normal", { locale, languageCode: locale });
   const put = (prompt: string) => writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1,
-    jobs: [{ id: "daily", enabled: false, prompt, cron: "* * * * *", preflight: { command: "echo", args: ["--token", "private-value"] } }] }));
+    jobs: [{ id: "daily", mode: locale === "en" ? "full" : "auto", enabled: false, prompt, cron: "* * * * *", preflight: { command: "echo", args: ["--token", "private-value"] } }] }));
   put("Check");
   const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: false, cronMaxConcurrency: 1,
     cronModel: "env", cronEffort: "low" }, h.manager, h.ui.deliverScheduledResult);
@@ -42,6 +42,7 @@ for (const locale of ["en", "zh"] as const) test("bound one-shot confirmation an
   await h.message("/cron off daily"); await h.callback(b.token, b.id, 1, undefined, 10);
   assert.equal(scheduler.listJobs().jobs[0]?.enabled, false);
   await h.message("/cron on daily"); assert.equal(scheduler.listJobs().jobs[0]?.approved, true);
+  assert.equal(last(h), text(locale, "cronFullApproved", { id: "daily" }));
   await h.message("/cron model hydrogen high"); assert.deepEqual(scheduler.model(), { model: "hydrogen", effort: "high" });
   await h.message("/cron model default"); assert.deepEqual(scheduler.model(), { model: "env", effort: "low" }); assert.match(last(h), /env.*low/);
   writeFileSync(resolve(h.cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [

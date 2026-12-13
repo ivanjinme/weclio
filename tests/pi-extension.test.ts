@@ -357,6 +357,32 @@ test("command summaries hide combined and attached short-option credentials or p
   }
 });
 
+test("short-option masking is local to network commands, including pipelines and wrappers", async () => {
+  const h = harness();
+  for (const command of ["find -mindepth 1", "sort -u", "docker run -d app", "find . -mindepth 1 | sort -u"]) {
+    await h.call("untrusted", { command });
+    assert.equal(payload(h).summary.command, command);
+  }
+  for (const client of ["curl", "wget", "http", "https", "xh", "httpie", "sudo /usr/bin/curl"]) {
+    const command = `find -mindepth 1; ${client} -u bob:PRIVATE -H 'X: a&b' | sort -u`;
+    await h.call("untrusted", { command });
+    assert.equal(payload(h).summary.command, `find -mindepth 1; ${client} -u [REDACTED] -H [REDACTED] | sort -u`);
+  }
+  for (const command of ["tool --header 'X: PRIVATE'", "tool -d --header PRIVATE", "tool --data-raw PRIVATE", "curl -u 'bob:PRIVATE",
+    "curl -o 'a&b' -u bob:PRIVATE", "sh -lc 'curl -u bob:PRIVATE'", "wget %2Du bob%3APRIVATE"]) {
+    await h.call("untrusted", { command });
+    assert.doesNotMatch(payload(h).summary.command!, /PRIVATE/);
+  }
+});
+
+test("opaque summary tokens are masked at quote and colon boundaries", async () => {
+  const h = harness(), value = "aB7_".repeat(10);
+  for (const command of [`echo '${value}'`, `printf "${value}"`, `tool name:${value}`, `tool ${value}:suffix`]) {
+    await h.call("untrusted", { command });
+    assert.equal(payload(h).summary.command, "[REDACTED]");
+  }
+});
+
 test("each summary value is capped at 500 characters after redaction", async () => {
   const h = harness();
   const value = "/segment./".repeat(100);
