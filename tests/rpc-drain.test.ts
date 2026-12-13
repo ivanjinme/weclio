@@ -50,3 +50,21 @@ for (const action of ["abort", "timeout", "reset", "close", "cancel"] as const)
     assert.doesNotMatch(readFileSync(trace, "utf8"), /session\/prompt/);
     assert.equal(sent, false);
   });
+
+test("shared stdio: bounded exit drain accepts a tail frame and reclaims descendants holding stdout", { timeout: 8000 }, async t => {
+  const code = `
+    const child = require('node:child_process').spawn(process.execPath,
+      ['-e', 'process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:42,result:true})+"\\\\n");setInterval(()=>{},15000)'],
+      {stdio:['ignore','inherit','ignore']});
+    child.unref();
+  `;
+  const wire = new StdioTransport({ binary: process.execPath, args: ["-e", code] });
+  t.after(() => wire.close());
+  const events: string[] = [];
+  wire.onMessage(frame => events.push(String(frame.id)));
+  wire.onError(reason => events.push(reason));
+  await until(() => !wire.usable);
+  assert.deepEqual(events, ["42", "backend_pipe_failed"]);
+  await wire.close();
+  assert.throws(() => process.kill(-wire.pid!, 0), { code: "ESRCH" });
+});

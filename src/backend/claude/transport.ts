@@ -53,7 +53,7 @@ export class ClaudeProcess {
           { flag: "wx", mode: 0o600 });
         args.push("--mcp-config", file);
       }
-      this.proc = new JsonlProcess({ ...options, args, gracefulExitMs: 250, drainMs: 1000, waitForClose: true,
+      this.proc = new JsonlProcess({ ...options, args, gracefulExitMs: 250, waitForClose: true,
         decoder: emit => new ClaudeDecoder(emit), fail: () => this.fail(),
         frame: f => {
           if (f.type !== "control_response") return options.frame(f);
