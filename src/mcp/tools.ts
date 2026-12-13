@@ -4,7 +4,7 @@ export const SESSION_SEARCH_TOOL = {
   inputSchema: { type: "object", additionalProperties: false, properties: {
     sort: { type: "string", enum: ["recent", "relevance"], description: "Relevance only for keyword search; default recent." },
     query: { type: "string", maxLength: 512, description: "Space-separated AND terms or /bounded-regex/i (no unbounded * or +)." },
-    chatKey: { type: "string", maxLength: 256 }, sessionId: { type: "string", maxLength: 256 }, anchor: { type: "string", maxLength: 256 },
+    context: { type: "boolean" }, chatKey: { type: "string", maxLength: 256 }, sessionId: { type: "string", maxLength: 256 }, anchor: { type: "string", maxLength: 256 },
     window: { type: "integer", minimum: 0, maximum: 20, default: 5 },
     limit: { type: "integer", minimum: 1, maximum: 20, default: 8 },
     after: { type: "string", maxLength: 64, description: "ISO date/time with timezone, or 24h/7d/2w ago." },

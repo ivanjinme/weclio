@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { HistoryEntry } from "./history-db.js";
 import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
 
-export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --chat-key KEY --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
+export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --context --chat-key KEY --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
 
 const appendInputSchema = z.object({
   role: z.enum(["user", "assistant"]),
@@ -63,6 +63,7 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
     if (!arg.startsWith("--")) { positional.push(arg); continue; }
     if (seen.has(arg)) throw new Error("invalid_arguments"); seen.add(arg);
     if (arg === "--json") { json = true; continue; }
+    if (mode === "search" && arg === "--context") { input.context = true; continue; }
     if (arg === "--include-internal") { input.includeInternal = true; continue; }
     if (arg === "--include-current") { input.excludeSessionId = null; continue; }
     if (arg === "--sort") {
@@ -97,7 +98,10 @@ export function formatHistoryResult(result: HistoryQueryResult): string {
   if (result.kind === "error") return "History: " + result.error + (result.budgetReached ? " (search budget reached; result incomplete)" : "");
   const lines = [`History ${result.mode} · bounded archive${result.after ? " · after " + result.after : ""}${result.before ? " · before " + result.before : ""}`];
   if (result.relaxed) lines.push("Relaxed OR match (no exact all-terms match)");
-  for (const row of result.messages ?? []) lines.push(`${row.ts} · ${row.chatKey} · ${row.origin} · ${row.role}/${row.kind}\nSession: ${row.sessionId ?? "unknown"}\nAnchor: ${row.anchor}\n${row.text}`);
+  for (const row of result.messages ?? []) {
+    lines.push(`${row.ts} · ${row.chatKey} · ${row.origin} · ${row.role}/${row.kind}\nSession: ${row.sessionId ?? "unknown"}\nAnchor: ${row.anchor}\n${row.text}`);
+    if (row.neighbor) lines.push(`Context · ${row.neighbor.role} · ${row.neighbor.anchor}\n${row.neighbor.text}`);
+  }
   for (const row of result.sessions ?? []) lines.push(`${row.firstAt} → ${row.lastAt} · ${row.chatKey} · ${row.origin}\nSession: ${row.sessionId ?? row.groupId} · ${row.messageCount} observed messages\n${row.cwd ?? ""}\nFirst: ${row.first}\nLast: ${row.last}\nAnchor: ${row.latestAnchor}`);
   if (!(result.messages?.length || result.sessions?.length)) lines.push("No matching archived messages/sessions.");
   if (result.mode === "scroll") lines.push(`hasBefore=${result.hasBefore} hasAfter=${result.hasAfter}`);

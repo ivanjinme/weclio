@@ -191,3 +191,13 @@ test("multi-term search relaxes AND to OR only on zero strict hits, ranking by m
   assert.equal(longRelaxed.relaxed, true);
   assert.match(longRelaxed.messages![0]!.text, /secondterm/);
 });
+
+test("CLI and structured calls request the same chat-scoped adjacent context", t => {
+  const h = setup(t);
+  h.put(row("question") + row("different chat", { chatKey: "other", role: "assistant" }) + row("answer", { role: "assistant" }));
+  const args = parseHistoryArgs(["search", "question", "--context", "--chat-key", "paseo"]);
+  const result = ok(h.query(args.input));
+  assert.equal(result.messages![0]!.neighbor!.text, "answer");
+  assert.doesNotMatch(formatHistoryResult(result), /different chat/);
+  assert.match(formatHistoryResult(result), /Context · assistant/);
+});

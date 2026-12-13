@@ -6,7 +6,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../../path-utils.js";
 import { log } from "../../logger.js";
-import { redactSecrets } from "../../core/secrets.js";
 import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
@@ -29,7 +28,7 @@ const archiveName = /^\d{4}-(?:0[1-9]|1[0-2])\.jsonl$/;
 
 function fail(): never { throw new Error("unsafe history path"); }
 
-function location(options: HistoryOptions, create: boolean, missingOk = false) {
+function location(options: HistoryOptions, create: boolean) {
   const raw = resolve(options.defaultCwd), cwd = realpathSync(raw), directory = resolve(cwd, "history");
   const states = protectedStatePaths(options.stateFile);
   if (!options.allowedRoots.some(root => within(cwd, canonicalPath(root)) &&
@@ -41,7 +40,7 @@ function location(options: HistoryOptions, create: boolean, missingOk = false) {
     }
   }
   if (create) mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (missingOk && !optionalStat(directory)) return directory;
+  if (!create && !optionalStat(directory)) throw new EmptyArchive();
   if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) fail();
   if (create) chmodSync(directory, 0o700);
   return directory;
@@ -85,7 +84,7 @@ export function parseHistoryRow(line: string, file: string, number: number, offs
       (row.threadId !== undefined && (!Number.isSafeInteger(row.threadId) || row.threadId <= 0))) return;
     const anchor = row.v === 2 ? row.id! : `v1:${file.slice(0, -6)}:${offset}:${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
     const text = limitText(cleanHistoryField(row.text), MAX_HISTORY_TEXT_CHARACTERS);
-    if (redactHistory(anchor) !== anchor || row.sessionId && redactHistory(row.sessionId) !== row.sessionId) return;
+    if (redactHistory(anchor) !== anchor || row.sessionId && (row.sessionId.length > 256 || cleanHistoryField(row.sessionId) !== row.sessionId)) return;
     return { ts: new Date(row.ts).toISOString(), file, line: number, offset, anchor, text, v: row.v, id: row.id,
       role: row.role!, kind: row.kind!, origin: row.origin, chatKey: cleanHistoryField(row.chatKey).slice(0, 128),
       threadId: row.threadId, sessionId: row.sessionId, truncated: !!row.truncated || text.length < row.text.length,
@@ -150,7 +149,7 @@ function sync(db: DatabaseSync, dir: string) {
   const files = new Map(db.prepare("SELECT * FROM indexed_files").all().map(r => [String(r.filename), r]));
   const write = writer(db), drop = db.prepare("DELETE FROM messages WHERE filename=?");
   let unavailable = false;
-  for (const name of (optionalStat(dir) ? readdirSync(dir) : []).filter(n => archiveName.test(n))) {
+  for (const name of readdirSync(dir).filter(n => archiveName.test(n))) {
     const path = resolve(dir, name), stat = lstatSync(path);
     if (!stat.isFile() || stat.nlink !== 1 || !(stat.mode & 0o444)) { unavailable = true; continue; }
     const old = files.get(name); files.delete(name);
@@ -161,15 +160,13 @@ function sync(db: DatabaseSync, dir: string) {
   return unavailable;
 }
 
+export class EmptyArchive extends Error {}
+
 export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild = false): T {
-  const dir = location(options, false, true), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
+  const dir = location(options, false), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
-  if (!optionalStat(dir)) {
-    const db = new DatabaseSync(":memory:");
-    try { db.exec(schema); return work(db, false); } finally { db.close(); }
-  }
   const path = resolve(parent, createHash("sha256").update(dir).digest("hex").slice(0, 24) + ".sqlite");
-  if (within(parent, dir) || resolve(options.stateFile) === path) fail();
+  if (within(parent, dir) || canonicalPath(options.stateFile) === path) fail();
   if (canonicalPath(parent) !== parent) fail();
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   if (realpathSync(parent) !== parent) fail();
@@ -178,6 +175,7 @@ export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync,
     for (const file of files) {
       const stat = optionalStat(file);
       if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.())) fail();
+      if (stat && stat.mode & 0o077) chmodSync(file, 0o600);
     }
     const fd = openSync(path, C.O_CREAT | C.O_RDWR | C.O_NOFOLLOW, 0o600);
     try { fchmodSync(fd, 0o600); } finally { closeQuietly(fd); }
@@ -185,7 +183,8 @@ export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync,
     try {
       db = new DatabaseSync(path);
       db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;");
-      if (rebuild) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
+      const tables = db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name IN ('messages','messages_fts','indexed_files')").get();
+      if (rebuild || tables?.n !== 3) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
       db.exec(schema);
       const result = work(db, sync(db, dir));
       db.exec("COMMIT");
@@ -215,9 +214,9 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
     if (!archiveName.test(name)) fail();
     const path = resolve(location(options, true), name);
     const id = entry.idempotencyKey ? "idem-" + createHash("sha256").update(entry.idempotencyKey).digest("hex").slice(0, 32) : randomUUID();
-    const record = { v: 2, id, origin: entry.origin, ts, role: entry.role, chatKey: redactSecrets(entry.chatKey),
+    const record = { v: 2, id, origin: entry.origin, ts, role: entry.role, chatKey: cleanHistoryField(entry.chatKey),
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),
-      ...(entry.sessionId ? { sessionId: redactSecrets(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: redactSecrets(entry.cwd) } : {}), kind: entry.kind, text,
+      ...(entry.sessionId ? { sessionId: cleanHistoryField(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: cleanHistoryField(entry.cwd) } : {}), kind: entry.kind, text,
       ...(text !== redacted ? { truncated: true } : {}) };
     const data = Buffer.from(JSON.stringify(record) + "\n", "utf8");
     const append = (db?: DatabaseSync): AppendHistoryResult => {

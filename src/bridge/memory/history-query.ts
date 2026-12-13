@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { cleanHistoryField } from "../../core/text-redaction.js";
-import { tokenizeForFts, withHistory, monthName, type HistoryOptions, type HistoryRow } from "./history-db.js";
+import { EmptyArchive, tokenizeForFts, withHistory, monthName, type HistoryOptions, type HistoryRow } from "./history-db.js";
 
 const identifier = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s));
 export const historyQuerySchema = z.object({
@@ -103,7 +103,7 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
     if (!match || !match[1] || Array.from(match[1]).length > 120 || !safeRegex(match[1])) return { kind: "error", error: "invalid_regex" };
     try { regex = new RegExp(match[1], "iu"); } catch { return { kind: "error", error: "invalid_regex" }; }
   } else if (q.query) {
-    terms = [...new Set(q.query.toLowerCase().split(/\s+/u))];
+    terms = [...new Set(q.query.normalize("NFKC").toLowerCase().split(/\s+/u))];
     if (terms.length > 16) return { kind: "error", error: "invalid_arguments" };
   }
 
@@ -169,16 +169,16 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
         const rank = fts && q.sort === "relevance" ? "bm25(messages_fts)," : "";
         const values = fts ? [tokens.join(relaxed ? " OR " : " AND "), ...args] : args;
         if (relaxed && fts) db.function("coverage", body => {
-          const lower = decode({ body }).text.toLowerCase();
+          const lower = decode({ body }).text.normalize("NFKC").toLowerCase();
           return terms.filter(term => lower.includes(term)).length;
         });
-        const order = priority + (relaxed ? "coverage(body) DESC," : "") + rank + newest;
+        const order = priority + (relaxed && fts ? "coverage(body) DESC," : "") + rank + newest;
         const statement = db.prepare(`SELECT body FROM ${source} WHERE ${match}${scope} ORDER BY ${order}`);
         let remaining = 8 * 1024 * 1024;
         for (const item of statement.iterate(...values)) {
           const row = decode(item);
           if (!fts && (remaining -= row.text.length) < 0) { base.budgetReached = true; break; }
-          const lower = row.text.toLowerCase();
+          const lower = row.text.normalize("NFKC").toLowerCase();
           const positions = terms.map(t => lower.indexOf(t)).filter(n => n >= 0);
           if (regex ? !regex.test(row.text) : positions.length < (relaxed ? 1 : terms.length)) continue;
           const hit = message(row, regex ? row.text.search(regex) : Math.min(...positions), 300);
@@ -202,8 +202,9 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
       return { ...base, mode: "search" as const, ...(relaxed && hits.length ? { relaxed: true } : {}),
         hasMore: hits.length > limit, messages: hits.slice(0, limit) };
     });
-  } catch {
-    return { ...base, unavailable: true, hasMore: false, ...(review || q.query || q.anchor
+  } catch (e) {
+    if (e instanceof EmptyArchive && q.anchor) return { kind: "error", error: "anchor_not_found" };
+    return { ...base, unavailable: !(e instanceof EmptyArchive), hasMore: false, ...(review || q.query || q.anchor
       ? { mode: q.anchor ? "scroll" as const : "search" as const, messages: [] } : { mode: "sessions" as const, sessions: [] }) };
   }
 }

@@ -37,6 +37,7 @@ test("append updates private WAL index and FTS immediately, with scoped bm25 and
   assert.equal(h.search("needle", { sort: "relevance" })[0]!.chatKey, "2");
   assert.equal(h.search("needle", { chatKey: "1" }).length, 2);
   assert.equal(h.search("记忆").length, 1);
+  assert.equal(h.search("ＮＥＥＤＬＥ", { sort: "relevance" }).length, 3);
 });
 
 test("external growth, truncation, rewrite, removal, explicit rebuild and corrupt cache recovery", t => {
@@ -45,6 +46,9 @@ test("external growth, truncation, rewrite, removal, explicit rebuild and corrup
   assert.equal(h.search("extra").length, 1);
   writeFileSync(h.file, line.replace("needle", "changed"));
   assert.equal(h.search("extra").length, 0);
+  const partial = new DatabaseSync(h.db);
+  try { partial.exec("DROP TABLE messages_fts"); } finally { partial.close(); }
+  assert.equal(h.search("changed").length, 1);
   assert.equal(syncHistoryIndex(h.o, true), true);
   for (const corrupt of [false, true]) {
     unlinkSync(h.db);
