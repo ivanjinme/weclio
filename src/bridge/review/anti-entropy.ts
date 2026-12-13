@@ -1,12 +1,11 @@
 import { INLINE_UNTIL_RE, isValidCalendarDate } from "../memory/memory.js";
 import type { QueryMessage } from "../memory/history-query.js";
 
-// Skip fenced examples, topic metadata and ambiguous fragments. Keep the exact EOL for memoryWrite.
+// Skip fenced examples, topic titles and ambiguous fragments. Keep the exact EOL for memoryWrite.
 export function findExpiredMemoryEntries(memory: string, today: string, topic = false): string[] {
   const expired: string[] = [];
   let fence = "", first = topic;
-  const body = topic ? memory.slice(frontmatter(memory).length) : memory;
-  for (const raw of body.match(/[^\n]+\n?|\n/g) ?? []) {
+  for (const raw of memory.match(/[^\n]+\n?|\n/g) ?? []) {
     const line = raw.trimEnd(), marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence) {
       if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
@@ -22,11 +21,10 @@ export function findExpiredMemoryEntries(memory: string, today: string, topic = 
   return expired;
 }
 
-export const frontmatter = (text: string) => /^(?:\uFEFF)?---[ \t]*\r?\n(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|$)/.exec(text)?.[0] ?? "";
 
 export function promptFor(events: QueryMessage[], memory: string, today: string, topics: Record<string, string>, expiredEntries: string[]) {
   const topicRule = Object.keys(topics).length
-    ? `\n6. Topic/project routing: unlocked topic memory files are supplied under "topics". Route durable project/domain-specific facts, updates, or cleanups to the matching existing topic by setting optional "topic":"<slug>" on the proposal (omit "topic" for core MEMORY.md; never put "topic" inside "operation"). Only target existing unlocked topics listed under "topics"; never invent new topic slugs, never alter/add/remove YAML frontmatter (body edits only), and never target locked topics.`
+    ? `\n6. Topic/project routing: plain Markdown topic memory files are supplied under "topics". Route durable project/domain-specific facts, updates, or cleanups to the matching existing topic by setting optional "topic":"<slug>" on the proposal (omit "topic" for core MEMORY.md; never put "topic" inside "operation"). Only target existing topics listed under "topics". Keep short date and source clues so the original discussion can be located via session_search.`
     : "";
   return `Manual one-shot memory review. Do not use any tools, read files, run commands or write anything. Return ONLY a JSON object {"proposals":[]} with at most 8 proposals. Each proposal has operation, optional topic (only when targeting a listed topic file), sourceAnchors, rationale, uncertainty. operation uses exact memory_write shapes: {"op":"add","text":"..."}, {"op":"patch","oldText":"...","text":"..."}, {"op":"remove","oldText":"..."}, or {"op":"batch","operations":[non-batch operations]}. No paths or expectedVersion. Add is literal append, including newlines. sourceAnchors must refer to newEvents below. Only propose durable declarative facts/preferences/decisions across tasks.
 Anti-entropy rules:

@@ -11,7 +11,7 @@ import { queryHistory } from "../memory/history-query.js";
 import { scanMemory, type MemoryOptions } from "../memory/memory.js";
 import { listTopicMemories, validTopicSlug } from "../memory/topics.js";
 import { memoryRead, memoryWrite, previewMemoryWrite, type MemoryReadResult } from "../memory/store.js";
-import { findExpiredMemoryEntries, frontmatter, promptFor } from "./anti-entropy.js";
+import { findExpiredMemoryEntries, promptFor } from "./anti-entropy.js";
 
 const safe = (max: number) => z.string().max(max).refine(s => s.isWellFormed() && !hasUnsafeDisplayControl(s.replaceAll("\r\n", "\n")) && !scanMemory(s).length);
 const text = safe(16384).min(1);
@@ -110,10 +110,9 @@ export class ReviewService {
       if (core.kind === "error" || core.truncated || core.warnings?.length) return error("memory_invalid");
       const targets = new Map<string, MemoryReadResult>([["", core]]);
       let remaining = 32 * 1024;
-      for (const { topic, locked, frontmatterInvalid } of listTopicMemories(this.options, today).topics) {
-        if (locked || frontmatterInvalid) continue;
+      for (const { topic } of listTopicMemories(this.options).topics) {
         const value = memoryRead(this.options, topic);
-        if (value.kind === "ok" && value.exists && !value.locked && !value.truncated && !value.warnings?.length && value.bytes <= remaining) {
+        if (value.kind === "ok" && value.exists && !value.truncated && !value.warnings?.length && value.bytes <= remaining) {
           targets.set(topic, value); remaining -= value.bytes;
         }
       }
@@ -157,8 +156,7 @@ export class ReviewService {
         if (!target) return error("invalid_target");
         const expectedVersion = target.version;
         const preview = previewMemoryWrite(target.text, { ...change.operation, expectedVersion });
-        if (preview.kind === "error" || preview.text === target.text ||
-          change.topic && frontmatter(preview.text) !== frontmatter(target.text)) return error("invalid_response");
+        if (preview.kind === "error" || preview.text === target.text) return error("invalid_response");
         const proposalId = randomBytes(4).toString("hex");
         proposals.push({ ...change, proposalId, expectedVersion });
       }

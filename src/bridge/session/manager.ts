@@ -818,7 +818,7 @@ export class SessionManager {
         ...this.memoryOptions(),
         indexLocalSkills: this.backendCapabilities().kind === "claude",
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
-        threadId: parseChatKey(chatKey).threadId,
+
         firstUserText: originalText,
       });
       if (customSkipped) log("bot_instructions_skipped");

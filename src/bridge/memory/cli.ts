@@ -9,7 +9,7 @@ export const MEMORY_USAGE = `Usage: wanda memory read [--topic <slug>] [--json] 
        wanda memory restore <backup-id> [--yes] [--json] [--env-file <path>]
 Write JSON: {"expectedVersion":"missing","op":"add","text":"A durable fact.\\n"}
 patch: oldText + text; remove: oldText; batch: operations array (add/patch/remove).
-Optional topic targets workspace/memory/<slug>.md (lowercase slug; respects locked: true).
+Optional topic targets workspace/memory/<slug>.md (lowercase slug; plain Markdown, first line is its summary).
 Read first; use the returned full SHA-256 version (or "missing"). add is a literal append.
 Only exact unique oldText is accepted. No path arguments. Writes are cooperative, not an OS editor lock.`;
 
@@ -68,15 +68,7 @@ export function formatMemoryResult(result: MemoryCliResult): string {
   if (result.kind === "error") return JSON.stringify(result); // Closed errors/candidates, never native error text.
   if ("topics" in result) {
     if (!result.topics.length) return result.skipped ? "No valid topic memories (some unsafe entries skipped)." : "No topic memories in memory/.";
-    return result.topics.map(t => {
-      const tags = [
-        ...(t.cwds.length ? [`cwd:${t.cwds.join(",")}`] : []),
-        ...(t.threads.length ? [`threads:${t.threads.join(",")}`] : []),
-        ...(t.locked ? ["locked"] : []),
-        ...(t.until ? [t.expired ? `expired:${t.until}` : `until:${t.until}`] : []),
-      ];
-      return `${t.topic} (${t.bytes}B)${tags.length ? ` [${tags.join("; ")}]` : ""} — ${t.summary}`;
-    }).join("\n") +
+    return result.topics.map(t => `${t.topic} (${t.bytes}B) — ${t.summary}`).join("\n") +
       (result.truncated ? "\n[note] Topic scan reached the 256-file limit; additional entries were omitted." : "") +
       (result.skipped ? "\n[note] Some unsafe or malformed entries were skipped." : "");
   }
@@ -88,7 +80,7 @@ export function formatMemoryResult(result: MemoryCliResult): string {
     if (result.dryRun) {
       const targetLine = result.targetPath ? `${result.target} (${result.targetPath})` : result.target;
       const status = result.canRestore === false ? `\nstatus: blocked (${result.blockedReason ?? "unavailable"})` : "\nstatus: ready (pass --yes to restore)";
-      return `Restore preview (not applied):\nbackup: ${result.backup!.id} (${result.backup!.bytes}B, sha256:${result.backupVersion!.slice(0, 12)})\ntarget: ${targetLine} (exists=${result.currentExists}, bytes=${result.currentBytes}, locked=${result.locked})${status}`;
+      return `Restore preview (not applied):\nbackup: ${result.backup!.id} (${result.backup!.bytes}B, sha256:${result.backupVersion!.slice(0, 12)})\ntarget: ${targetLine} (exists=${result.currentExists}, bytes=${result.currentBytes})${status}`;
     }
     return `Restored ${result.target} from ${result.restoredFrom} (${result.bytes}/${result.limit} bytes, ${result.percent}%)\nversion: ${result.version}` +
       (result.backupId ? `\npre-restore backup: ${result.backupId}` : "");
@@ -97,8 +89,6 @@ export function formatMemoryResult(result: MemoryCliResult): string {
   return `${label}: ${result.bytes}/${result.limit} bytes (${result.percent}%)\nversion: ${result.version}` +
     ("text" in result
       ? `\nexists: ${result.exists}; truncated: ${result.truncated}` +
-        (result.locked ? "; locked: true" : "") +
-        (result.until ? `; until: ${result.until}${result.expired ? " (expired)" : ""}` : "") +
         (result.warnings?.length ? `\nwarnings: ${result.warnings.join(", ")}` : "") + `\n\n${result.text}`
       : "\nSaved." + (result.backupId ? `\nbackup: ${result.backupId}` : ""));
 }

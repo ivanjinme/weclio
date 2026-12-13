@@ -19,8 +19,7 @@ for (const name of ["memory.lock", "review.lock", "skills.lock", "skill-usage.lo
         const meta = JSON.parse(fs.readFileSync(path, "utf8"));
         assert.equal(meta.pid, process.pid); assert.equal(meta.startTime, expected.startTime);
         assert.ok(Number.isFinite(Date.parse(meta.createdAt)));
-        assert.deepEqual(Object.keys(meta).sort(), ["review.lock", "skill-usage.lock", "skills.lock"].includes(name)
-          ? ["acquiredAt", "createdAt", "pid", "startTime", "token", "version"] : ["createdAt", "pid", "startTime"]);
+        assert.deepEqual(Object.keys(meta).sort(), ["acquiredAt", "createdAt", "pid", "startTime", "token", "version"]);
         assert.equal(fs.statSync(path).mode & 0o777, 0o600); observed++;
       }
       return original(fd);

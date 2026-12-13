@@ -7,7 +7,7 @@ import { MAX_PENDING_DELIVERIES, MENU_TTL, type TelegramUiHost } from "./ui-host
 
 interface Action { chatKey: string; messageId: number; expires: number; kind: "show" | "decide" | "rejectAll"; ids: string[] }
 const errors: Record<string, MessageKey> = { busy: "reviewBusy", conflict: "reviewConflict", missing: "reviewMissing",
-  locked: "reviewLocked", state_invalid: "reviewReadOnly", approval_uncertain: "reviewUncertain" };
+  state_invalid: "reviewReadOnly", approval_uncertain: "reviewUncertain" };
 
 export function createReviewUi(host: TelegramUiHost, review: ReviewService) {
   const actions = new CardActionStore<Action>(256, MENU_TTL);

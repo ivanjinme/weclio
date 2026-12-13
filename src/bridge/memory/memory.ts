@@ -1,10 +1,10 @@
 import { lstatSync, realpathSync, type Stats } from "node:fs";
-import { createHash } from "node:crypto";
+import { hash } from "../../core/canonical-hash.js";
 import { resolve } from "node:path";
 import { canonicalPath, within } from "../../path-utils.js";
 import { isSensitivePath } from "../../sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
-import { optionalStat, readSafeUtf8Snapshot, sameNode } from "../safe-io.js";
+import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
 
 export const MEMORY_FILENAME = "MEMORY.md";
@@ -54,47 +54,23 @@ export function truncateUtf8Lines(text: string, maxBytes: number): string {
 export function truncateMemory(text: string): string {
   return truncateUtf8Lines(text, MAX_MEMORY_BYTES);
 }
-export const sameMemoryFile = sameNode;
-function unsafe(): never { throw new Error("memory_unavailable"); }
-export function optionalMemoryStat(path: string): Stats | undefined {
-  return optionalStat(path);
-}
-export interface MemoryLocation { path: string; verify(): void }
-export function memoryLocation(options: MemoryOptions): MemoryLocation {
-  const rawCwd = resolve(options.defaultCwd), cwd = realpathSync(rawCwd), rawPath = resolve(rawCwd, MEMORY_FILENAME);
-  const parent = lstatSync(rawCwd), path = resolve(cwd, MEMORY_FILENAME);
-  const roots = options.allowedRoots.map(root => canonicalPath(root)), states = protectedStatePaths(options.stateFile);
-  const lexicalRoots = [...options.allowedRoots.map(root => resolve(root)), ...roots];
-  if (!parent.isDirectory() || parent.isSymbolicLink() || !roots.some(root => within(path, root)) ||
-    !lexicalRoots.some(root => within(rawPath, root)) || [rawPath, path].some(p => isSensitivePath(p) || isProtectedStatePath(p, states))) unsafe();
-  return { path, verify() {
-    const now = lstatSync(rawCwd);
-    if (!now.isDirectory() || now.isSymbolicLink() || !sameMemoryFile(parent, now) || realpathSync(rawCwd) !== cwd ||
-      !sameMemoryFile(parent, lstatSync(cwd))) unsafe();
-    const currentStates = protectedStatePaths(options.stateFile);
-    if ([rawPath, path].some(p => isProtectedStatePath(p, currentStates) || isSensitivePath(p))) unsafe();
-  } };
+
+export function memoryLocation(options: MemoryOptions, topic?: string) {
+  const raw = resolve(options.defaultCwd), cwd = realpathSync(raw);
+  const dir = topic ? resolve(cwd, "memory") : cwd;
+  const path = resolve(dir, topic ? topic + ".md" : MEMORY_FILENAME);
+  const states = protectedStatePaths(options.stateFile);
+  if (!lstatSync(raw).isDirectory() || !options.allowedRoots.some(root => within(cwd, canonicalPath(root))) ||
+      (topic && (canonicalPath(dir) !== dir || !within(path, dir) || optionalStat(dir)?.isDirectory() === false)) ||
+      [raw, cwd, dir, path].some(p => isSensitivePath(p) || isProtectedStatePath(p, states))) throw new Error("memory_unavailable");
+  return path;
 }
 export interface RawMemory { data: Buffer; text: string; version: string; exists: boolean; stat?: Stats }
-/** Shared bounded disk reader. Only ENOENT at the verified leaf is missing; all other errors throw.
- * Hash/bytes use the original bytes; invalid UTF-8 is rejected rather than silently repaired. */
-export function readMemoryFile(loc: MemoryLocation): RawMemory {
-  const snap = readSafeUtf8Snapshot(loc.path, MAX_MEMORY_FILE_BYTES, () => loc.verify(), unsafe, {
-    requireReadableMode: true,
-    checkCanonical: true,
-    ignoreBOM: true,
-  });
-  if (!snap) {
-    loc.verify();
-    return { data: Buffer.alloc(0), text: "", version: "missing", exists: false };
-  }
-  return {
-    data: snap.data,
-    text: snap.text,
-    version: createHash("sha256").update(snap.data).digest("hex"),
-    exists: true,
-    stat: snap.stat,
-  };
+export function readMemoryFile(path: string): RawMemory {
+  if (!optionalStat(path)) return { data: Buffer.alloc(0), text: "", version: "missing", exists: false };
+  const { data, stat, canonical } = readBoundedFile(path, MAX_MEMORY_FILE_BYTES, { noFollow: true, singleLink: true, rejectBinary: true });
+  if (!(stat.mode & 0o444) || canonical !== path) throw new Error("memory_unavailable");
+  return { data, stat, text: new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(data), version: hash(data), exists: true };
 }
 export function loadLongTermMemory(options: MemoryOptions): LongTermMemory {
   try {

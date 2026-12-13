@@ -149,7 +149,7 @@ test("multi-process writers with one base version have one winner; reviewed retr
     for(let n=0;n<20;n++){r=memoryWrite(o,{expectedVersion:v,op:'add',text:'writer-${i}\\n'});if(r.kind==='ok')break;
       // An O_EXCL winner can still be writing metadata. Unsafe locks now fail immediately.
       // Retry that admission with the SAME snapshot; only a reviewed conflict may advance v.
-      if(r.error==='unavailable'){await new Promise(done=>setTimeout(done,10));continue;}
+      if(r.error==='unavailable'||r.error==='lock_timeout'){await new Promise(done=>setTimeout(done,10));continue;}
       if(!${retry}||r.error!=='conflict')break;v=memoryRead(o).version;}
     console.log(JSON.stringify(r));`;
   const first = await Promise.all(Array.from({ length: 4 }, (_, i) => child(script(i, false))));
@@ -165,7 +165,7 @@ test("bounded reads reject concurrent growth on read and write", t => {
   assert.equal(memoryRead(h.options).kind, "error"); assert.equal(h.write({ expectedVersion: hash("small"), op: "add", text: "new" }).kind, "error");
 });
 
-test("a contending process waits for the lock owner to finish, then rereads and writes", async t => {
+test("a contending process reports busy without spinning and can retry after release", async t => {
   const h = fixture(t);
   const code = `import fs from 'node:fs'; const lock=${JSON.stringify(h.lock)};
     const fd=fs.openSync(lock,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW|fs.constants.O_WRONLY,0o600);
@@ -175,8 +175,10 @@ test("a contending process waits for the lock owner to finish, then rereads and 
   t.after(() => { if (p.exitCode === null) p.kill(); });
   const closed = new Promise<void>((done, reject) => { p.once("error", reject); p.once("close", code => code === 0 ? done() : reject(new Error("lock owner failed"))); });
   await new Promise<void>(done => p.stdout.once("data", () => done()));
-  const start = performance.now(), r = h.write({ expectedVersion: "missing", op: "add", text: "after owner" });
-  assert.equal(r.kind, "ok"); assert.ok(performance.now() - start >= 80); await closed;
+  const input = { expectedVersion: "missing", op: "add", text: "after owner" };
+  const busy = h.write(input);
+  assert.equal(busy.kind, "error"); assert.equal(busy.error, "lock_timeout");
+  await closed; assert.equal(h.write(input).kind, "ok");
   assert.equal(h.disk().toString(), "after owner"); assert.equal(fs.existsSync(h.lock), false);
 });
 test("lock replacement is rejected without unlinking another owner's lock", t => {

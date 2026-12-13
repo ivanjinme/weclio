@@ -20,7 +20,7 @@ export const MEMORY_READ_TOOL = {
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 export const MEMORY_WRITE_TOOL = {
-  name: "memory_write", description: "Cooperative edit of MEMORY.md or optional memory/<topic>.md (respects locked topics; keeps pre-write backup). Read first; pass expectedVersion. add appends literal text; patch/remove require unique exact oldText. batch applies atomically. On stopRetry stop and reply to user.",
+  name: "memory_write", description: "Cooperative edit of MEMORY.md or optional memory/<topic>.md (plain Markdown; keeps pre-write backup). Read first; pass expectedVersion. add appends literal text; patch/remove require unique exact oldText. batch applies atomically. On stopRetry stop and reply to user.",
   inputSchema: { type: "object", additionalProperties: false, required: ["expectedVersion", "op"], properties: {
     expectedVersion: { type: "string" }, topic: { type: "string", maxLength: 48 }, ...operationProperties, op: { type: "string", enum: ["add", "patch", "remove", "batch"] },
     operations: { type: "array", minItems: 1, maxItems: 32, items: { type: "object", additionalProperties: false, required: ["op"], properties: operationProperties } },

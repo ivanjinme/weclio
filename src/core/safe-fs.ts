@@ -134,6 +134,7 @@ export function writeFileAtomic(path: string, data: string | Buffer, options: Wr
   try {
     if (options.privateDirectory) io.fchmodSync(parent, 0o700);
     fd = io.openSync(temp, exclusive, 0o600);
+    if (io.fstatSync(fd).nlink !== 1) throw new FilePolicyError("notAllowed");
     io.writeFileSync(fd, data);
     io.fsyncSync(fd);
     const stat = io.fstatSync(fd);
