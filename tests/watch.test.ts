@@ -28,3 +28,11 @@ test("quiet notice is observational, suppressed for tools/approvals, emitted onc
   watch.activity("s"); now += 1000; watch.tick(); assert.equal(notices, 2); assert.equal(killed, 0);
   watch.dispose();
 });
+
+test("timer exists only while tracking turns", () => {
+  const watch = new Watch({ onTimeout() {} });
+  assert.equal(watch["timer"], undefined);
+  watch.track("a"); watch.track("b"); watch.finish("a");
+  assert.ok(watch["timer"]);
+  watch.finish("b"); assert.equal(watch["timer"], undefined);
+});

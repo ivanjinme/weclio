@@ -299,7 +299,7 @@ for (const locale of locales) test("captionless attachments and safe upload/down
   assert.deepEqual(imagePrompt(Buffer.from("x"), "image/png", "original caption", locale)[1], { type: "text", text: "original caption" });
   await h.media({ document: { file_id: "file", file_unique_id: "file", file_size: MAX_ATTACHMENT_BYTES + 1 } }); assert.equal(lastText(h), text(locale, "attachmentTooLarge"));
   await h.media({ document: { file_id: "missing", file_unique_id: "missing" } }); assert.equal(lastText(h), text(locale, "attachmentDownloadFailed"));
-  t.mock.method(h.manager, "document", async () => { throw new UiError(UiErrorCode.UploadFailed); });
+  t.mock.method(h.manager, "submitBatch", async () => { throw new UiError(UiErrorCode.UploadFailed); });
   await h.media({ document: { file_id: "file", file_unique_id: "file" } }); assert.equal(lastText(h), text(locale, "uploadFailed"));
 });
 test("progress resolves current locale at flush/finish, with localized tools, steering and all final outcomes", async t => {

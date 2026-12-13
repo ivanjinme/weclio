@@ -173,14 +173,14 @@ for (const kind of ["prompt", "document", "batch", "native", "new", "resume", "c
       ? h.manager.nativeCommand(key, "/compact") : kind === "new" ? h.manager.newSession(key) : kind === "resume"
       ? h.manager.resumeSession(key, { sessionId: "history-1", cwd: h.cwd }) : h.manager.setConfig(key, "model", "carbon");
     await until(() => sessionId);
-    const writes = t.mock.method(h.store, "set"), adopt = t.mock.method(h.manager as unknown as { adopt: SessionManager["adopt"] }, "adopt");
+    const writes = t.mock.method(h.store, "set");
     const deletion = h.message("/topic delete", 1, "private", 10);
     await until(() => h.manager["chatGenerations"].get(key));
     release(); await Promise.all([operation, deletion]);
     await until(() => h.sent.some(f => f.method === "session/close" && (f.params as { sessionId: string }).sessionId === sessionId));
     assert.deepEqual(order, ["deleteForumTopic", "late session", "close"]);
     assert.equal(h.sent.filter(f => f.method === "session/prompt" || f.method === "session/cancel").length, 0);
-    assert.equal(writes.mock.callCount(), 0); assert.equal(adopt.mock.callCount(), 0);
+    assert.equal(writes.mock.callCount(), 0);
     assert.equal(h.store.get(key), undefined); assert.equal(h.manager["runtimes"].has(key), false);
     assert.equal(existsSync(resolve(h.cwd, ".telegram-uploads")), false);
   });
@@ -228,7 +228,7 @@ test("delete during config update does not persist returned preferences", async 
 test("delete during native-command metadata wait cannot send a prompt", async t => {
   const h = offline(t); await h.manager.ensureSession("1");
   const pending = h.manager.nativeCommand("1", "/teamwork");
-  await until(() => h.manager["runtimes"].get("1")!.commandsWaiters.size > 0);
+  await until(() => h.manager["runtimes"].get("1")!.session!.commandsWaiters.size > 0);
   const deletion = h.manager.deleteChat("1"), id = h.manager.snapshot("1").state.activeSessionId!;
   h.wire.update(id, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "teamwork" }] });
   assert.equal(await pending, false); await deletion;

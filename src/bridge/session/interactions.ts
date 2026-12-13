@@ -38,17 +38,10 @@ function matchReadOnlyBrainTool(toolCall: PermissionRequest["toolCall"]): "memor
 export interface PendingApproval {
   token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
   text: string; status?: CardStatus; bgTaskId?: string; onceOnly?: boolean; sessionGrantKey?: string;
-  modeRevision?: number; sessionEpoch?: number; turnId?: string; inputRevision?: number;
+  sessionEpoch?: number; turnId?: string; inputRevision?: number;
 }
 
-export interface InteractionRuntimeView {
-  state: ChatState;
-  options: AcpConfigOption[];
-  tracker: TurnTracker;
-  modeRevision: number;
-  sessionEpoch: number;
-  inputRevision: number;
-}
+type InteractionRuntimeView = import("./types.js").Runtime;
 
 export interface InteractionHost {
   client(): AgentBackend;
@@ -232,7 +225,7 @@ export class InteractionCoordinator {
       return;
     }
     const cfg = this.host.config(), option = this.singleAllowOnceOption(req);
-    const mode = isolated?.bgTaskId ? isolated.approvalMode : r?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode;
+    const mode = isolated?.bgTaskId ? isolated.approvalMode : r?.session?.options.find(o => o.id === "mode")?.currentValue ?? r?.state.preferredMode;
     const policy = client.reviewPermission?.(req, {
       plan: mode === "plan", background: !!isolated?.bgTaskId,
       relaxed: this.host.permissionPolicy() === "relaxed",
@@ -256,7 +249,7 @@ export class InteractionCoordinator {
     const approval: PendingApproval = {
       token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
       onceOnly, sessionGrantKey,
-      ...(r ? { modeRevision: r.modeRevision, sessionEpoch: r.sessionEpoch, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
+      ...(r ? { sessionEpoch: r.sessionEpoch, turnId: r.tracker.activeTurn?.turnId, inputRevision: r.inputRevision } : {}),
       text: formatApprovalText(req.toolCall),
     };
     this.approvalOwners.set(approval, client);
@@ -273,8 +266,7 @@ export class InteractionCoordinator {
     // Reject ambiguous optionIds shared across multiple options (e.g. colliding allow_once + allow_always).
     if (approval.request.options.filter(o => o.optionId === option.optionId).length !== 1) return false;
     const r = !approval.bgTaskId ? this.host.runtime(chatKey) : undefined;
-    if (r && ((approval.modeRevision !== undefined && approval.modeRevision !== r.modeRevision)
-      || (approval.sessionEpoch !== undefined && approval.sessionEpoch !== r.sessionEpoch))) return false;
+    if (r && approval.sessionEpoch !== undefined && approval.sessionEpoch !== r.sessionEpoch) return false;
     // A valid foreground click is activity even if its client has retired.
     if (r) this.host.resetIdle(chatKey);
     const client = this.approvalOwners.get(approval);
@@ -299,7 +291,7 @@ export class InteractionCoordinator {
     const approval = this.approvals.get(token);
     if (!approval || approval.chatId !== chatKey || approval.bgTaskId || !approval.sessionGrantKey) return false;
     const r = this.host.runtime(chatKey);
-    if (approval.modeRevision !== r.modeRevision || approval.sessionEpoch !== r.sessionEpoch) return false;
+    if (approval.sessionEpoch !== r.sessionEpoch) return false;
     const option = this.singleAllowOnceOption(approval.request);
     if (!option) return false;
     this.host.resetIdle(chatKey);

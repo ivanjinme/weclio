@@ -52,14 +52,23 @@ export interface Runtime {
   idleMs: number;
   inputRevision: number; rateLimitRevision?: number; interactiveInputRevision?: number; retryOffered?: boolean;
   handoffPending?: { fromProvider: FrontendProvider; previousSessionId?: string };
-  state: ChatState; loaded: boolean; options: AcpConfigOption[]; version: number; tracker: TurnTracker;
+  state: ChatState; version: number; tracker: TurnTracker;
+  input?: AbortController; sessionEpoch: number; session?: LiveSession;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
+}
+export interface LiveSession {
+  options: AcpConfigOption[];
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
-  skillSnapshotPending?: SkillSnapshot; sessionEpoch: number;
+  skillSnapshotPending?: SkillSnapshot;
   instructionsInFlight?: symbol; // Write reservation only; never persisted in ChatState.
   contextUsage?: ContextUsage; contextWarnTier: 0 | 1 | 2; lastTurnUsage?: unknown; availableCommands: Map<string, AvailableCommand>;
   commandsReady: boolean; commandsWaiters: Set<() => void>;
-  input?: AbortController; modeRevision: number;
+}
+
+export function detachSession(r: Runtime) {
+  const old = r.session;
+  r.session = undefined; r.sessionEpoch++; r.idleMs = 0; r.compactFlushPending = undefined;
+  old?.commandsWaiters.forEach(done => done());
 }
 
 export class StaleChatOperation extends Error {}

@@ -89,7 +89,7 @@ test("onSent uses the live locale state and contains save failure without losing
   t.mock.method(h.store, "set", () => { throw new Error("private diagnostic"); });
   calls[0]!.ack(); calls[0]!.ack();
   assert.equal(pending(h), undefined); assert.equal(h.manager.snapshot("1").state.locale, "zh");
-  assert.ok(h.manager["runtimes"].get("1")!.skillSnapshot);
+  assert.ok(h.manager["runtimes"].get("1")!.session?.skillSnapshot);
   assert.deepEqual(logs.map(line => JSON.parse(line).event), ["state_invalid"]);
   assert.doesNotMatch(logs.join(""), /private/);
   calls[0]!.resolve(); await h.manager.prompt("1", "next"); assert.equal(calls[1]!.text, "next"); calls[1]!.resolve();

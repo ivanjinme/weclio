@@ -92,7 +92,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hiber
   await h.advance();
   assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated"); assert.deepEqual(r.state, state);
   assert.deepEqual(readFileSync(h.stateFile), disk); assert.equal(r.handoffPending, handoff);
-  assert.deepEqual(r.options, []); assert.equal(r.version, version + 1); assert.equal(r.idleMs, 0);
+  assert.equal(r.session, undefined); assert.equal(r.version, version + 1); assert.equal(r.idleMs, 0);
   assert.equal(h.events.length, 0); assert.deepEqual(h.closed, [{ id: state.activeSessionId, options: { timeoutMs: 50, resetOnTimeout: false } }]);
   assert.equal(JSON.parse(logs[0]!).event, "session_hibernated"); assert.doesNotMatch(logs.join(""), /s-1|private|previous/);
   await h.manager.prompt("1", "continue");
@@ -192,7 +192,7 @@ const gates: Record<string, (h: H) => () => void> = {
   question: h => { h.manager["questions"].set("q", { token: "q", chatId: "1", sessionId: "s-1", text: "", selected: new Set(), seenCallbacks: new Set(), request: { rpcId: 1, sessionId: "s-1", mode: "form", message: "", requestedSchema: {} }, form: { kind: "text", field: "answer", minLength: 0, maxLength: 100 } }); return () => { h.manager["questions"].clear(); }; },
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },
-  instructions: h => { h.runtime().instructionsInFlight = Symbol(); return () => { h.runtime().instructionsInFlight = undefined; }; },
+  instructions: h => { h.runtime().session!.instructionsInFlight = Symbol(); return () => { h.runtime().session!.instructionsInFlight = undefined; }; },
   queue: h => { h.manager["queues"].set("1", Promise.resolve()); return () => { h.manager["queues"].delete("1"); }; },
   switching: h => { h.manager["switching"] = Promise.resolve(true); return () => { h.manager["switching"] = undefined; }; },
   stopping: h => { h.manager["stopping"] = true; return () => { h.manager["stopping"] = false; }; },
@@ -222,14 +222,14 @@ test("background output and approval/question callbacks reset idle synchronously
 });
 for (const race of ["unloaded", "missing-id"] as const) test(`hibernation rechecks ${race} after admission`, async t => {
   const h = harness(t); await h.manager.ensureSession("1"); await h.advance(2); h.tick();
-  if (race === "unloaded") h.runtime().loaded = false;
+  if (race === "unloaded") h.runtime().session = undefined;
   else delete h.runtime().state.activeSessionId;
   await drain(); assert.equal(h.closed.length, 0);
 });
 for (const race of ["busy", "unloaded", "session"] as const) test(`draft/memory recheck ${race} after wake`, async t => {
-  const h = harness(t); await h.manager.ensureSession("1"); await h.advance();
+  const h = harness(t); await h.manager.ensureSession("1"); const live = h.runtime().session; await h.advance();
   h.manager["ensure"] = async () => {
-    h.runtime().loaded = race !== "unloaded";
+    h.runtime().session = race !== "unloaded" ? live : undefined;
     if (race === "session") h.runtime().state.activeSessionId = "other";
     if (race === "busy") h.runtime().tracker.register("s-1", 123);
   };

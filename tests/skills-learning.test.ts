@@ -141,7 +141,7 @@ test("draft is topic-bound and /learn is still a native command", async t => {
   await h.message("/skills draft", 1, "private", 20);
   assert.equal(sends(h).at(-1)!.payload.text, text("zh", "skillDraftNoSession"));
   assert.equal(sends(h).at(-1)!.payload.message_thread_id, 20);
-  h.manager["runtimes"].get("1:10")!.availableCommands.set("learn", { name: "learn" });
+  h.manager["runtimes"].get("1:10")!.session!.availableCommands.set("learn", { name: "learn" });
   assert.equal(await h.manager.nativeCommand("1:10", "/learn"), true);
   assert.equal(prompts(h).at(-1), "/learn");
 });

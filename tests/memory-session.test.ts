@@ -74,7 +74,7 @@ test("document captions beginning with a slash remain ordinary archived input", 
   await h.manager.document("1", Buffer.from("data"), "report.txt", "text/plain", "/not-a-command caption"); await idle(h);
   await h.manager.submitBatch("1", { images: [], documents: [{ data: Buffer.from("data"), name: "batch.txt", mimeType: "text/plain" }], text: "/not-a-command batch" }); await idle(h);
   assert.deepEqual(records(h).filter(r => r.role === "user").map(r => r.text), [
-    "[file: report.txt]\n/not-a-command caption", "/not-a-command batch\n[file: batch.txt]",
+    "[file: report.txt]\n/not-a-command caption", "[file: batch.txt]\n/not-a-command batch",
   ]);
 });
 test("native and direct slash commands and automatic recovery input never enter archive", async t => {

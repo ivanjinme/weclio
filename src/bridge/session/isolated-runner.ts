@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import { randomBytes } from "node:crypto";
 import {
   BackendRpcError, capabilitiesFor, sessionSchema,
@@ -64,7 +65,7 @@ export interface IsolatedRunnerHost {
   isSwitching(): boolean;
   isDeletingChat(chatKey: string): boolean;
   generation(chatKey: string): number;
-  runtime(chatKey: string): { state: ChatState; options: AcpConfigOption[]; tracker: TurnTracker };
+  runtime(chatKey: string): import("./types.js").Runtime;
   ownsSession(r: { state: ChatState }): boolean;
   hasForegroundSession(sessionId: string): boolean;
   outboundBaseCwd(chatKey: string): string;
@@ -141,7 +142,7 @@ export class IsolatedRunner {
     const run: SideRun = { kind, info, controller: new AbortController() };
     // Reserve capacity before the first await (including session/new).
     this.sideRuns.set(id, run);
-    const liveMode = r.options.find(o => o.id === "mode")?.currentValue;
+    const liveMode = r.session?.options.find(o => o.id === "mode")?.currentValue;
     const inherited = liveMode ?? state.preferredMode;
     const mode = kind === "btw" ? "plan" : !inherited ? undefined :
       ["auto", "accept-edits", "default", "plan"].includes(inherited) ? inherited as ExecutionMode : "plan";
@@ -204,8 +205,8 @@ export class IsolatedRunner {
     const { state, options: live } = options.chatKey ? this.host.preferences(options.chatKey) : { state: undefined, options: [] };
     const api = side && this.host.provider() === "gemini_api", cfg = this.host.config();
     const current = (id: string) => side || this.host.provider() === "subscription" ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
-    const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? "gemini-4-neon" : state?.preferredModel);
-    const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? "medium" : state?.preferredEffort);
+    const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : state?.preferredModel);
+    const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : state?.preferredEffort);
     const model = options.cronModel || mainModel, effort = options.cronEffort || mainEffort;
     const guarded = !side && caps.approval === "guarded";
     const approvedFull = !side && options.mode === "full" && (!guarded || options.approvedFull === true);

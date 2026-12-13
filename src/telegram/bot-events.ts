@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
@@ -57,8 +58,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     // A loaded model without thought_level does not support effort. Don't show a stale preference.
     if (!options.length) {
       if (manager.activeProvider() === "gemini_api") {
-        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? "gemini-4-neon";
-        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? "medium";
+        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL;
+        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT;
       } else {
         const defaults = {
           agy: {}, pi: { model: config.piModel, effort: config.piThinking },
@@ -152,8 +153,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         }
         const canRetry = !probe.hadToolCalls && manager.canRetryLastFailed(chatKey);
         const text = tr(chatKey, quota.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
-          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? "gemini-4-neon",
-          effort: config.geminiFallbackEffort ?? "medium", background: tr(chatKey, "providerBackground"),
+          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL,
+          effort: config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT, background: tr(chatKey, "providerBackground"),
         }) + (canRetry ? "" : "\n" + tr(chatKey, "providerNoReplay"));
         if (expiresAt !== undefined) {
           await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt, api: canRetry ? "retry" : "switch" });

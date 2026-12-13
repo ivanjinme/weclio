@@ -1,3 +1,4 @@
+export const DEFAULT_GEMINI_MODEL = "gemini-4-neon", DEFAULT_GEMINI_EFFORT = "medium";
 import { mkdirSync, statSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute } from "node:path";
@@ -140,8 +141,8 @@ const envSchema = z.object({
   AGY_BINARY: z.string().min(1).default("agy"),
   AGY_PROCESS_PER_SESSION: z.enum(["true", "false"]).default("true"),
   GEMINI_FALLBACK_API_KEY: z.string().trim().default(""),
-  GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default("gemini-4-neon"),
-  GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default("medium"),
+  GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default(DEFAULT_GEMINI_MODEL),
+  GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default(DEFAULT_GEMINI_EFFORT),
   SESSION_IDLE_TIMEOUT_MINUTES: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 5 && value <= 10080))).default(120),
   CANCEL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),

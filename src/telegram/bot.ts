@@ -13,7 +13,7 @@ import { sendOutboundFile, sendOutboundMediaGroup } from "./outbound.js";
 import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
 import { quotaUsage } from "../backend/registry.js";
 import { redactTelegramText } from "./provider-actions.js";
-import { AttachmentError, downloadAttachment, imagePrompt, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
+import { AttachmentError, downloadAttachment, IMAGE_MIME_TYPES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext, hasForwardOrigin } from "./context.js";
 import { backendMessageKeys, commands, t, resolveLocale, UiError, formatUiError, skillUsePrompt, type MessageKey } from "../i18n.js";
@@ -303,16 +303,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     }
     if (cancelled()) return;
     if (!batch.images.length && !batch.documents.length && !batch.text) return;
-    // Keep the original public single-message entry points and byte-for-byte prompt contract.
-    if (items.length === 1 && !items[0]!.mediaGroupId) {
-      if (batch.documents.length === 1) {
-        const doc = batch.documents[0]!;
-        await manager.document(chatKey, doc.data, doc.name, doc.mimeType, batch.text);
-      } else if (batch.images.length === 1) {
-        const image = batch.images[0]!;
-        await manager.prompt(chatKey, imagePrompt(image.data, image.mimeType, batch.text, manager.locale(chatKey)));
-      } else await manager.prompt(chatKey, batch.text!);
-    } else await manager.submitBatch(chatKey, batch);
+    await manager.submitBatch(chatKey, batch);
   };
   const batcher = new InboundBatcher<InboundItem>({
     messageBatchMs: config.messageBatchMs ?? 0, albumDebounceMs: config.albumDebounceMs ?? 800,

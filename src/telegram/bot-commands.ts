@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
@@ -257,8 +258,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
     const api = provider === "gemini_api";
     const text = ct(ctx, "providerOverview", {
       status: ct(ctx, "providerStatus", { provider: providerName(chatKey, provider) }),
-      model: s.options.find(o => o.id === "model")?.currentValue ?? (api ? s.state.apiPreferredModel ?? config.geminiFallbackModel ?? "gemini-4-neon" : s.state.preferredModel) ?? ct(ctx, "notLoaded"),
-      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? (api ? s.state.apiPreferredEffort ?? config.geminiFallbackEffort ?? "medium" : s.state.preferredEffort) ?? ct(ctx, "notLoaded"),
+      model: s.options.find(o => o.id === "model")?.currentValue ?? (api ? s.state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : s.state.preferredModel) ?? ct(ctx, "notLoaded"),
+      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? (api ? s.state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : s.state.preferredEffort) ?? ct(ctx, "notLoaded"),
       background: ct(ctx, "providerBackground"),
     });
     clearProviderCards(chatKey);
