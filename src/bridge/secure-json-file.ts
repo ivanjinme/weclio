@@ -3,7 +3,7 @@ import { constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, open
 import { randomBytes } from "node:crypto";
 import { dirname } from "node:path";
 import {
-  closeQuietly, optionalStat, readSafeUtf8Snapshot, sameNode, snapshotDirChain, verifyDirChain,
+  closeQuietly, optionalStat, readSafeUtf8Snapshot, sameNode, snapshotDirChain, syncPublishedDirectory, verifyDirChain,
   type DirChainEntry,
 } from "./safe-io.js";
 
@@ -36,10 +36,10 @@ export function writePrivateJson(path: string, data: string, expected?: { stat?:
     if (before && (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)) fail();
     if (expected && (expected.stat ? !before || !sameNode(expected.stat, before) || expected.stat.size !== before.size ||
       expected.stat.mtimeMs !== before.mtimeMs || expected.stat.ctimeMs !== before.ctimeMs : before !== undefined)) fail();
-    atomicWrite(path, data, dirs, before);
+    atomicWrite(path, data, dirs, before, dir);
   } finally { closeQuietly(dir); }
 }
-export function atomicWrite(path: string, data: string, dirs: ReturnType<typeof directories>, before?: Stats): void {
+export function atomicWrite(path: string, data: string, dirs: ReturnType<typeof directories>, before?: Stats, directoryFd?: number): void {
   const temp = path + ".tmp." + randomBytes(8).toString("hex");
   let fd: number | undefined, dir: number | undefined, created = false;
   const verify = () => {
@@ -49,15 +49,22 @@ export function atomicWrite(path: string, data: string, dirs: ReturnType<typeof 
   };
   try {
     verify();
-    dir = openSync(dirname(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    dir = directoryFd ?? openSync(dirname(path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     if (!sameNode(fstatSync(dir), dirs[0]!.stat)) fail();
     fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); created = true;
     verify(); writeFileSync(fd, data); fsyncSync(fd);
     const tempStat = lstatSync(temp);
     if (!sameNode(tempStat, fstatSync(fd)) || !tempStat.isFile() || tempStat.nlink !== 1) fail();
-    verify(); renameSync(temp, path); created = false; fsyncSync(dir);
+    verify(); renameSync(temp, path); created = false; syncPublishedDirectory(dir);
   } finally {
-    closeQuietly(fd); closeQuietly(dir);
-    if (created) { try { verifyDirectories(dirs); unlinkSync(temp); } catch { /* Never follow a changed parent to clean up. */ } }
+    if (created && fd !== undefined) {
+      try {
+        verifyDirectories(dirs);
+        const stat = lstatSync(temp);
+        if (stat.isFile() && stat.nlink === 1 && sameNode(stat, fstatSync(fd))) unlinkSync(temp);
+      } catch { /* Never unlink a replacement. */ }
+    }
+    closeQuietly(fd);
+    if (directoryFd === undefined) closeQuietly(dir);
   }
 }

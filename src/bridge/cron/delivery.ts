@@ -5,7 +5,7 @@ import { log, redact } from "../../logger.js";
 import { redactHistory } from "../../core/text-redaction.js";
 import { extractOutboundFiles } from "../outbound-files.js";
 import { readSafe, writePrivateJson } from "../secure-json-file.js";
-import { optionalStat } from "../safe-io.js";
+import { CommitUncertainError, optionalStat } from "../safe-io.js";
 import { MAX_CRON_JOBS, type CronJob } from "./definition.js";
 import type { IsolatedTaskResult } from "../session/manager.js";
 
@@ -98,6 +98,7 @@ export class CronDeliveryStore {
   private invalid(): void { this.writable = false; this.records = Object.create(null); log("cron_delivery_state_invalid"); }
   isWritable(): boolean { return this.writable; }
   private clean(): boolean {
+    if (!this.writable) return false;
     let changed = false;
     for (const [id, r] of Object.entries(this.records)) if (Date.parse(r.expiresAt) <= this.now() || (this.activeIds && !this.activeIds.has(id))) {
       delete this.records[id]; changed = true;
@@ -139,8 +140,14 @@ export class CronDeliveryStore {
       const data = JSON.stringify({ version: 1, deliveries: next }) + "\n";
       if (Buffer.byteLength(data) > MAX_CRON_DELIVERIES_BYTES) return false;
       // Revalidate the current file too: do not overwrite externally corrupted/replaced state.
-      if (optionalStat(this.file)) schema.parse(JSON.parse(readSafe(this.file, MAX_CRON_DELIVERIES_BYTES).data.toString("utf8")));
-      writePrivateJson(this.file, data); this.records = next; return true;
-    } catch { this.invalid(); return false; }
+      const current = optionalStat(this.file) ? readSafe(this.file, MAX_CRON_DELIVERIES_BYTES) : undefined;
+      if (current) schema.parse(JSON.parse(current.data.toString("utf8")));
+      writePrivateJson(this.file, data, { stat: current?.stat }); this.records = next; return true;
+    } catch (error) {
+      if (error instanceof CommitUncertainError) {
+        this.records = next; this.writable = false; log("state_commit_uncertain");
+      } else this.invalid();
+      return false;
+    }
   }
 }

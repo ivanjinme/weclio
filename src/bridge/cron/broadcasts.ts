@@ -4,7 +4,7 @@ import { canonicalPath } from "../../path-utils.js";
 import { log, redact } from "../../logger.js";
 import { redactHistory } from "../../core/text-redaction.js";
 import { readSafe, writePrivateJson } from "../secure-json-file.js";
-import { optionalStat } from "../safe-io.js";
+import { CommitUncertainError, optionalStat } from "../safe-io.js";
 
 export const CRON_BROADCASTS_FILENAME = "cron-broadcasts.json";
 export const MAX_CRON_BROADCASTS_BYTES = 256 * 1024;
@@ -146,6 +146,11 @@ export class CronBroadcastStore {
       const current = optionalStat(this.file) ? readSafe(this.file, MAX_CRON_BROADCASTS_BYTES) : undefined;
       if (current) schema.parse(JSON.parse(current.data.toString("utf8")));
       writePrivateJson(this.file, data, { stat: current?.stat }); this.state = next; return true;
-    } catch { this.invalid(); return false; }
+    } catch (error) {
+      if (error instanceof CommitUncertainError) {
+        this.state = next; this.writable = false; log("state_commit_uncertain");
+      } else this.invalid();
+      return false;
+    }
   }
 }

@@ -2,7 +2,7 @@ import { dirname, resolve } from "node:path";
 import { canonicalPath } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { readSafe, writePrivateJson } from "../secure-json-file.js";
-import { optionalStat } from "../safe-io.js";
+import { CommitUncertainError, optionalStat } from "../safe-io.js";
 
 export const CRON_KV_FILENAME = "cron-kv.json";
 export const MAX_CRON_KV_BYTES = 256 * 1024;
@@ -144,7 +144,12 @@ export class CronKvStore {
       const current = optionalStat(this.file) ? readSafe(this.file, MAX_CRON_KV_BYTES) : undefined;
       if (current) parseState(JSON.parse(current.data.toString("utf8")));
       writePrivateJson(this.file, data, { stat: current?.stat }); this.jobs = jobs; return true;
-    } catch { this.invalid(true); return false; } // Retain the last validated cursor, never a partially merged view.
+    } catch (error) {
+      if (error instanceof CommitUncertainError) {
+        this.jobs = jobs; this.writable = false; log("state_commit_uncertain");
+      } else this.invalid(true);
+      return false;
+    }
   }
 }
 

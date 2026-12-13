@@ -4,7 +4,7 @@ import { z } from "zod";
 import { canonicalPath } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { fail, readSafe, writePrivateJson } from "../secure-json-file.js";
-import { optionalStat } from "../safe-io.js";
+import { CommitUncertainError, optionalStat } from "../safe-io.js";
 import type { CronKvCommitError } from "./kv.js";
 import { idSchema, timestamp, type CronJob, type CronExecStatus, type CronDeliveryStatus, type CronRunStatus } from "./definition.js";
 
@@ -73,6 +73,7 @@ export class CronStateStore {
   private jobs: Record<string, CronJobState> = Object.create(null);
   private backoffs = new Map<string, CronQuotaBackoff>();
   private writable = true;
+  private uncertain = false;
   private activeIds?: Set<string>;
   private nowMs = Date.now();
   isWritable(): boolean { return this.writable; }
@@ -107,6 +108,7 @@ export class CronStateStore {
     if (parsed.data) this.backoffs.set(key, parsed.data);
     else this.backoffs.delete(key);
     if (this.persist()) return true;
+    if (this.uncertain) return false;
     if (previous) this.backoffs.set(key, previous);
     else this.backoffs.delete(key);
     return false;
@@ -116,10 +118,11 @@ export class CronStateStore {
     const incident = this.get(id).incident;
     if (!incident || !this.writable) return false;
     const previous = this.jobs;
-    if (!this.set(id, { incident: { ...incident, acked: true } })) { this.jobs = previous; return false; }
+    if (!this.set(id, { incident: { ...incident, acked: true } })) { if (!this.uncertain) this.jobs = previous; return false; }
     log("cron_incident_acked"); return true;
   }
   prune(activeIds: Set<string>, nowMs: number): void {
+    if (this.uncertain) return;
     this.activeIds = new Set(activeIds); this.nowMs = nowMs;
     let changed = false;
     for (const id of Object.keys(this.jobs)) {
@@ -133,7 +136,7 @@ export class CronStateStore {
     if (changed) this.persist();
   }
   set(id: string, patch: CronJobState): boolean {
-    if (this.activeIds && !this.activeIds.has(id)) return false;
+    if (this.uncertain || (this.activeIds && !this.activeIds.has(id))) return false;
     // Authorization is transactional: failed persistence must never grant even in-memory approval.
     if (patch.approvedDigest !== undefined && !this.writable) return false;
     const previous = this.jobs;
@@ -144,7 +147,7 @@ export class CronStateStore {
       this.jobs = { ...this.jobs, [id]: jobStateSchema.parse(next) };
     } catch { this.writable = false; log("cron_state_invalid"); return false; }
     const saved = this.persist();
-    if (!saved && patch.approvedDigest !== undefined) this.jobs = previous;
+    if (!saved && !this.uncertain && patch.approvedDigest !== undefined) this.jobs = previous;
     return saved;
   }
   private persist(): boolean {
@@ -162,6 +165,11 @@ export class CronStateStore {
       if (current) stateSchema.parse(JSON.parse(current.data.toString("utf8")));
       writePrivateJson(this.file, data, { stat: current?.stat });
       return true;
-    } catch { this.writable = false; log("cron_state_invalid"); return false; }
+    } catch (error) {
+      this.writable = false;
+      this.uncertain = error instanceof CommitUncertainError;
+      log(this.uncertain ? "state_commit_uncertain" : "cron_state_invalid");
+      return false;
+    }
   }
 }

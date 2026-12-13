@@ -176,7 +176,7 @@ export function appendHistoryChecked(
     if (entry.idempotencyKey && tailContainsRecordId(fd, verifiedStat.size, id)) {
       if (dirs && indexData && !indexData.ids.includes(id)) {
         try {
-          atomicWrite(indexPath, JSON.stringify({ ids: [...indexData.ids, id].slice(-IDEMPOTENCY_MAX_IDS) }) + "\n", dirs, indexData.stat);
+          atomicWrite(indexPath, JSON.stringify({ ids: [...indexData.ids, id].slice(-IDEMPOTENCY_MAX_IDS) }) + "\n", dirs, indexData.stat, directoryFd);
         } catch {
           try { log("history_write_failed"); } catch { /* ignore */ }
         }
@@ -193,7 +193,7 @@ export function appendHistoryChecked(
     if (entry.idempotencyKey && dirs && indexData) {
       const nextIds = [...indexData.ids, id].slice(-IDEMPOTENCY_MAX_IDS);
       try {
-        atomicWrite(indexPath, JSON.stringify({ ids: nextIds }) + "\n", dirs, indexData.stat);
+        atomicWrite(indexPath, JSON.stringify({ ids: nextIds }) + "\n", dirs, indexData.stat, directoryFd);
       } catch {
         try { log("history_write_failed"); } catch { /* Best-effort index update after O_APPEND write (no fsync by design). */ }
       }

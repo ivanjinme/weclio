@@ -3,9 +3,54 @@ import assert from "node:assert/strict";
 import fs, { existsSync, linkSync, lstatSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { acquireExclusiveLock, PrivateStateFiles, readSafeUtf8Snapshot } from "../src/bridge/safe-io.js";
+import { syncBuiltinESMExports } from "node:module";
+import { CronStateStore } from "../src/bridge/cron/state.js";
+import { writePrivateJson } from "../src/bridge/secure-json-file.js";
+import { saveUpload } from "../src/bridge/uploads.js";
 import { temp } from "./helpers.js";
 
 const fail = (tag = "safe_io_failed"): never => { throw new Error(tag); };
+
+for (const code of ["EINVAL", "ENOTSUP", "EIO", "EACCES"]) test("published directory sync: " + code, t => {
+  const directory = temp(t), sync = fs.fsyncSync, realFailure = code === "EIO" || code === "EACCES";
+  const files = new PrivateStateFiles({ directory, fail, assertDirectorySafe() {} });
+  files.load("private.json", 1024);
+  const state = new CronStateStore(resolve(directory, "state.json"));
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error(), { code });
+    sync(fd);
+  });
+  const save = () => files.save("private.json", { value: 1 }, { maxBytes: 1024, budgetCode: "budget" });
+  if (realFailure) assert.throws(save, /state_commit_uncertain/);
+  else save();
+  files.assertUnchanged("private.json", 1024);
+  if (realFailure) assert.throws(save, /state_commit_uncertain/);
+  const patch = { approvedDigest: "a".repeat(64), lastTriggeredSlot: "2026-04-03T12:00" };
+  assert.equal(state.set("daily", patch), !realFailure);
+  assert.equal(state.isWritable(), !realFailure);
+  assert.deepEqual(state.get("daily"), patch);
+  assert.deepEqual(new CronStateStore(resolve(directory, "state.json")).get("daily"), patch);
+  if (realFailure) {
+    assert.equal(state.set("daily", { lastTriggeredSlot: undefined }), false);
+    assert.deepEqual(state.get("daily"), patch);
+  }
+});
+
+for (const kind of ["upload", "json"]) test(kind + ": failed write cannot unlink a replacement inode", t => {
+  const root = temp(t), dir = kind === "upload" ? resolve(root, ".telegram-uploads") : root;
+  const writeFileSyncOriginal = fs.writeFileSync;
+  let path = "";
+  t.mock.method(fs, "writeFileSync", () => {
+    path = resolve(dir, fs.readdirSync(dir)[0]!);
+    renameSync(path, path + ".moved");
+    writeFileSyncOriginal(path, "replacement");
+    throw new Error("failed");
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.throws(() => kind === "upload" ? saveUpload(root, "test.txt", Buffer.from("test")) : writePrivateJson(resolve(dir, "a.json"), "{}"));
+  assert.equal(readFileSync(path, "utf8"), "replacement");
+});
 
 test("readSafeUtf8Snapshot: allowMissing false preserves ENOENT while default returns undefined", t => {
   const dir = temp(t);

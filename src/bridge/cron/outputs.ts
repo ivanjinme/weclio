@@ -4,7 +4,7 @@ import { canonicalPath } from "../../path-utils.js";
 import { log } from "../../logger.js";
 import { MAX_CRON_JOBS } from "./definition.js";
 import { readSafe, writePrivateJson } from "../secure-json-file.js";
-import { optionalStat } from "../safe-io.js";
+import { CommitUncertainError, optionalStat } from "../safe-io.js";
 import type { CronExecStatus } from "./definition.js";
 
 export const CRON_OUTPUTS_FILENAME = "cron-outputs.json";
@@ -79,6 +79,11 @@ export class CronOutputStore {
       const current = optionalStat(this.file) ? readSafe(this.file, MAX_CRON_OUTPUTS_BYTES) : undefined;
       if (current) schema.parse(JSON.parse(current.data.toString("utf8")));
       writePrivateJson(this.file, data, { stat: current?.stat }); this.outputs = outputs; return true;
-    } catch { this.invalid(); return false; }
+    } catch (error) {
+      if (error instanceof CommitUncertainError) {
+        this.outputs = outputs; this.writable = false; log("state_commit_uncertain");
+      } else this.invalid();
+      return false;
+    }
   }
 }

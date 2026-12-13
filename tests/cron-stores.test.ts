@@ -5,6 +5,7 @@ import nativeFs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { CronDeliveryStore } from "../src/bridge/cron/delivery.js";
 import { CronKvStore, MAX_CRON_KV_BYTES } from "../src/bridge/cron/kv.js";
 import { CronOutputStore, MAX_CRON_OUTPUTS_BYTES, MAX_CRON_OUTPUT_TEXT_BYTES, MAX_CRON_JOBS } from "../src/bridge/cron/outputs.js";
 import { CronBroadcastStore, MAX_CRON_BROADCASTS_BYTES, MAX_CRON_BROADCAST_MESSAGES, CRON_BROADCAST_TTL_MS,
@@ -206,7 +207,25 @@ const cases = [
       cleanup: () => { store.enqueueMirror("1", mirror()); store.consumeMirrors("1"); store.clearChat("1"); store.prune(new Set()); } };
   } },
 ];
-for (const spec of cases) {
+const deliveryCase = { name: "delivery", create: (path: string) => {
+  const store = new CronDeliveryStore(path, () => NOW);
+  return { store, write: () => store.set({ jobId: "daily", jobName: "Daily", runId: run(), source: "scheduled", chatId: 1,
+    cwd: "/work", text: "ready", createdAt: timestamp(), expiresAt: timestamp(NOW + 60000), mayDuplicate: false,
+    archived: false, attempts: 0, autoRetries: 0, execStatus: "ok", deliveryStatus: "delivering" }),
+    read: () => store.get("daily"), cleanup: () => store.prune(new Set()) };
+} };
+for (const spec of [...cases, deliveryCase]) {
+  test(spec.name + ": directory I/O failure retains published data but blocks further writes", t => {
+    const h = spec.create(fixture(t).stateFile), sync = nativeFs.fsyncSync;
+    t.mock.method(nativeFs, "fsyncSync", (fd: number) => {
+      if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error(), { code: "EIO" });
+      sync(fd);
+    });
+    assert.equal(h.write(), false);
+    assert.equal(h.store.isWritable(), false);
+    assert.ok(h.read());
+    assert.equal(h.write(), false);
+  });
   for (const race of ["replace", "corrupt", "same-size-restored-mtime", "create", "delete", "symlink", "hardlink"] as const) {
     test(`${spec.name}: validated snapshot fences a ${race} race at writer entry`, t => {
       const { stateFile, root } = fixture(t), h = spec.create(stateFile);
@@ -243,6 +262,9 @@ for (const spec of cases) {
       assert.equal(fs.readdirSync(dirname(h.store.file)).some(name => name.includes(".tmp.")), false);
     });
   }
+}
+
+for (const spec of cases) {
   test(spec.name + ": private directory/file modes, atomic replacement, restart and state path collision", t => {
     const { stateFile } = fixture(t), h = spec.create(stateFile);
     assert.equal(h.store.isWritable(), true); assert.equal(h.write(), true);

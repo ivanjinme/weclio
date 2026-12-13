@@ -1,6 +1,7 @@
 import { constants, mkdirSync, lstatSync, realpathSync, openSync, writeFileSync, fchmodSync, fstatSync, closeSync, unlinkSync, type Stats } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
+import { sameNode } from "./safe-io.js";
 import { within } from "../path-utils.js";
 
 import { UiError, UiErrorCode } from "../i18n.js";
@@ -56,8 +57,14 @@ export function saveUpload(cwd: string, name: string, data: Buffer): string {
     created = undefined;
     return file;
   } catch {
+    if (created && dirs && fd !== undefined) {
+      try {
+        verifyDirectories(dirs);
+        const stat = lstatSync(created);
+        if (stat.isFile() && stat.nlink === 1 && sameNode(stat, fstatSync(fd))) unlinkSync(created);
+      } catch { /* Never unlink a replacement. */ }
+    }
     if (fd !== undefined) { try { closeSync(fd); } catch {} }
-    if (created && dirs) { try { verifyDirectories(dirs); unlinkSync(created); } catch { /* Never unlink through changed parents. */ } }
     throw new UiError(UPLOAD_FAILED);
   }
 }

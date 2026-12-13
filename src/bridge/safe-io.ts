@@ -49,15 +49,18 @@ export const UNSUPPORTED_DIR_FSYNC_CODES = new Set(["EINVAL", "EBADF", "ENOTSUP"
 /** Sync a directory entry table to disk. Degrades for unsupported-dir-fsync errno codes;
  * when `bestEffort` is false (default), propagates real I/O/permission failures via `onError` (or rethrows). */
 export function fsyncDirectory(
-  dir: string,
+  dir: string | number,
   options: { onError?: () => never; bestEffort?: boolean; io?: Pick<typeof fs, "openSync" | "fsyncSync" | "closeSync"> } = {},
 ): void {
   const io = options.io ?? fs;
   let fd: number | undefined;
   try {
     const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | (fs.constants.O_DIRECTORY ?? 0);
-    fd = io.openSync(dir, flags);
-    io.fsyncSync(fd);
+    if (typeof dir === "number") io.fsyncSync(dir);
+    else {
+      fd = io.openSync(dir, flags);
+      io.fsyncSync(fd);
+    }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (options.bestEffort || (code && UNSUPPORTED_DIR_FSYNC_CODES.has(code))) return;
@@ -66,6 +69,15 @@ export function fsyncDirectory(
   } finally {
     closeQuietly(fd, io);
   }
+}
+
+/** The replacement is visible; callers must keep the new snapshot but stop authorizing writes. */
+export class CommitUncertainError extends Error {
+  constructor() { super("state_commit_uncertain"); }
+}
+
+export function syncPublishedDirectory(fd: number): void {
+  fsyncDirectory(fd, { onError: () => { throw new CommitUncertainError(); } });
 }
 
 export interface DirChainEntry {
@@ -266,6 +278,7 @@ export interface PrivateStateFilesOptions {
 
 /** Shared private, bounded, optimistic atomic JSON state I/O + cooperative locking. */
 export class PrivateStateFiles {
+  private uncertain = false;
   private snapshots = new Map<string, FileSnapshot>();
   private dirs: DirChainEntry[] = [];
   readonly directory: string;
@@ -320,6 +333,7 @@ export class PrivateStateFiles {
     value: unknown,
     options: { maxBytes: number; budgetCode: string; verifyStaged?: boolean; verifySaved?: boolean },
   ): void {
+    if (this.uncertain) throw new CommitUncertainError();
     if (!this.dirs.length || !this.snapshots.has(name) || !Number.isSafeInteger(options.maxBytes) || options.maxBytes < 0) this.fail();
     const data = JSON.stringify(value) + "\n";
     if (Buffer.byteLength(data, "utf8") > options.maxBytes) this.fail(options.budgetCode);
@@ -343,19 +357,19 @@ export class PrivateStateFiles {
       fs.fsyncSync(fd);
       verifyTemp();
       unchanged();
-      const expected = options.verifyStaged || options.verifySaved ? Buffer.from(data, "utf8") : undefined;
+      const expected = Buffer.from(data, "utf8");
       if (options.verifyStaged) {
-        verifyStagedFile(temp, own, expected!, options.maxBytes, () => this.fail());
+        verifyStagedFile(temp, own, expected, options.maxBytes, () => this.fail());
         verifyTemp();
       }
+      own = fs.fstatSync(fd);
       fs.renameSync(temp, path);
       renamed = true;
-      fs.fsyncSync(dir);
-      const saved = this.readSnapshot(name, options.maxBytes);
-      if (options.verifySaved && (!saved.stat || !saved.data || !sameNode(saved.stat, own) || !saved.data.equals(expected!))) {
-        this.fail();
-      }
-      this.snapshots.set(name, saved);
+      this.snapshots.set(name, { data: expected, stat: own });
+      this.uncertain = true;
+      syncPublishedDirectory(dir);
+      if (options.verifySaved) this.assertUnchanged(name, options.maxBytes);
+      this.uncertain = false;
     } finally {
       if (!renamed && own) { try { verifyTemp(); fs.unlinkSync(temp); } catch { /* Never unlink a replacement. */ } }
       closeQuietly(fd);
