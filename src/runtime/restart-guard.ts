@@ -16,9 +16,7 @@ export type RestartGuardState = z.infer<typeof schema>;
 export type RestartGuardIO = FileIO;
 type GuardEvent = "restart_guard_state_invalid" | "restart_circuit_open";
 export interface RestartGuardOptions {
-  fs?: RestartGuardIO;
-  now?: () => number;
-  log?: (event: GuardEvent) => void;
+  fs?: RestartGuardIO; now?: () => number; log?: (event: GuardEvent) => void;
   fingerprint?: () => { pid: number; startTime?: string };
 }
 export const restartGuardPath = (file: string) => resolve(dirname(file), "restart-guard.json");
@@ -35,14 +33,18 @@ export class RestartGuard {
       const state = store.read();
       const current = state ?? { version: 1, failures: [] };
       if (!update || (!create && !state)) return current;
-      return store.write(update(current)).value;
+      const next = update(current);
+      return next === current ? current : store.write(next).value;
     } catch { this.invalid = true; this.emit("restart_guard_state_invalid"); }
   }
   inspect() { return this.access(); }
   begin(): boolean {
-    if (this.inspect()?.trippedAt) { this.emit("restart_circuit_open"); return false; }
-    const fingerprint = this.options.fingerprint?.() ?? getOwnProcessFingerprint() ?? { pid: process.pid };
-    this.access(s => ({ ...s, lastStart: { ...fingerprint, startedAt: new Date((this.options.now ?? Date.now)()).toISOString() } }));
+    const state = this.access(s => {
+      if (s.trippedAt) return s;
+      const fingerprint = this.options.fingerprint?.() ?? getOwnProcessFingerprint() ?? { pid: process.pid };
+      return { ...s, lastStart: { ...fingerprint, startedAt: new Date((this.options.now ?? Date.now)()).toISOString() } };
+    });
+    if (state?.trippedAt) { this.emit("restart_circuit_open"); return false; }
     return true;
   }
   failure(): 0 | 1 {

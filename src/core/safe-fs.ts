@@ -49,7 +49,7 @@ export function closeQuietly(fd?: number, io: Pick<typeof fs, "closeSync"> = fs)
   }
 }
 
-export const UNSUPPORTED_DIR_FSYNC_CODES = new Set(["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
+const UNSUPPORTED_DIR_FSYNC_CODES = new Set(["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
 
 /** Sync a directory entry table to disk. Degrades for unsupported-dir-fsync errno codes;
  * when `bestEffort` is false (default), propagates real I/O/permission failures via `onError` (or rethrows). */
@@ -75,7 +75,6 @@ export function fsyncDirectory(
     closeQuietly(fd, io);
   }
 }
-
 
 export class FilePolicyError extends Error {
   constructor(readonly code: "blocked" | "notAllowed" | "notFile") { super(code); }
@@ -129,8 +128,8 @@ export function writeFileAtomic(path: string, data: string | Buffer, options: Wr
   const limit = options.maxBytes ?? Number.MAX_SAFE_INTEGER;
   if (!Number.isSafeInteger(limit) || Buffer.byteLength(data) > limit) throw new FileReadLimitError();
   io.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const parent = io.openSync(dir, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW | C.O_NONBLOCK);
   const temp = path + ".tmp-" + randomUUID();
+  const parent = io.openSync(dir, C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW | C.O_NONBLOCK);
   let fd: number | undefined, published = false;
   try {
     if (options.privateDirectory) io.fchmodSync(parent, 0o700);
@@ -217,7 +216,8 @@ function checkLock(path: string, options: LockOptions) {
       (startTime !== undefined && (typeof startTime !== "string" || !startTime.trim() || startTime.length > 256))) return "unknown";
   try { (options.probe ?? (pid => process.kill(pid, 0)))(pid); }
   catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? snapshot : "occupied"; }
-  const current = startTime ? (options.capture ?? captureProcessFingerprint)(pid) : undefined;
+  const capture = options.capture ?? (pid === process.pid ? getOwnProcessFingerprint : captureProcessFingerprint);
+  const current = startTime ? capture(pid) : undefined;
   return current && current.pid === pid && current.startTime !== startTime ? snapshot : "occupied";
 }
 

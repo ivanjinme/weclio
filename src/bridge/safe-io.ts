@@ -1,6 +1,9 @@
 import fs, { type Stats } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { acquireLock, BinaryFileError, FilePolicyError, FileReadLimitError, readBoundedFile, closeQuietly, isMissing, LockError, optionalStat, readFdBounded, sameNode, writeFileAtomic } from "../core/safe-fs.js";
+import {
+  acquireLock, BinaryFileError, closeQuietly, FilePolicyError, FileReadLimitError, isMissing, LockError,
+  optionalStat, readBoundedFile, readFdBounded, sameNode, writeFileAtomic,
+} from "../core/safe-fs.js";
 export { BinaryFileError, closeQuietly, FileReadLimitError, fsyncDirectory, isMissing, optionalStat, readFdBounded, sameNode } from "../core/safe-fs.js";
 
 /** The replacement is visible; callers must keep the new snapshot but stop authorizing writes. */
@@ -88,7 +91,6 @@ export function readSafeUtf8Snapshot(
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: options.ignoreBOM }).decode(data);
     return { data, stat, text };
   } catch (error) {
-    if (isMissing(error)) throw error;
     if (error instanceof FilePolicyError || error instanceof BinaryFileError || error instanceof FileReadLimitError) fail();
     throw error;
   }
