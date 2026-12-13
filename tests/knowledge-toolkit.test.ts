@@ -956,3 +956,16 @@ test("L2 starter skill templates are valid, self-deferring to vault conventions,
   const releaseScript = readFileSync(resolve("scripts/package-release.mjs"), "utf8");
   assert.match(releaseScript, /templates",\s*"skills"/);
 });
+
+test("frontmatter keeps hashes inside quotes and accepts indentless sequences under keys", () => {
+  for (const line of ['title: "Wanda #1" # comment', "title: 'Draft #2'", 'tags: ["one # tag", two]',
+    "tags:\n- a\n- b", "authors: # list\n- name: Rob\n  team: Wanda"]) {
+    assert.equal(inspectFrontmatter("---\n" + line + "\n---\n"), undefined, line);
+  }
+  assert.equal(inspectFrontmatter("---\ntags:\n- # empty\n---"), "empty_tag");
+  assert.equal(inspectFrontmatter("---\n- orphan\n---"), "non_mapping_root");
+});
+test("escaped parentheses resolve literally and code spans stop at paragraph boundaries", () => {
+  const raw = "`unclosed [[one]]\n \n[[two]] [a](A\\(2\\).md) `code [[hidden]]`";
+  assert.deepEqual(extractMarkdownLinks(raw).links.map(l => l.target), ["one", "two", "A(2).md"]);
+});

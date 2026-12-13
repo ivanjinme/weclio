@@ -15,12 +15,17 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
   const close = lines.findIndex((l, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(l));
   if (close < 0) return "unclosed_frontmatter";
   const empty = (s: string) => /^(?:null|~|""|'')?$/i.test(s.trim());
-  let tags = false, block = false, indent = 0;
+  let tags = false, block = false, list = false, indent = 0;
   for (let i = 1; i < close; i++) {
     const line = lines[i]!;
     if (!line.trim() || /^\s*#/.test(line)) continue;
     if (/^ *\t/.test(line)) return "invalid_yaml";
     const pad = line.length - line.trimStart().length;
+    if (!pad && list && /^-(?:\s|$)/.test(line)) {
+      if (tags && empty(line.slice(1).replace(/\s+#.*$/, ""))) return "empty_tag";
+      indent = 0;
+      continue;
+    }
     if (pad) {
       if (block) continue;
       if (indent && pad < indent) return "invalid_yaml";
@@ -33,6 +38,7 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
     indent = 0;
     tags = /^tags?$/i.test(m[1] ?? m[2] ?? m[3]!);
     let value = (m[4] ?? "").trim();
+    list = !value || value.startsWith("#");
     block = BLOCK_SCALAR_HEADER.test(value);
     if (block || !value) continue;
     if (value === "-") return "invalid_yaml";
@@ -40,11 +46,21 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
     if (!end) continue;
     const quoted = end === '"' || end === "'";
     const pieces = [];
+    let quote = "";
     for (;;) {
-      const part = value.replace(/\s+#.*$/, "").trimEnd();
+      let stop = value.length;
+      for (let j = 0; j < value.length; j++) {
+        const ch = value[j]!;
+        if (quote) {
+          if (ch === "\\" && quote === '"') j++;
+          else if (ch === quote) quote = "";
+        } else if (ch === "#" && (!j || /\s/.test(value[j - 1]!))) { stop = j; break; }
+        else if ((ch === "'" || ch === '"') && (!j || /[\s[,:{]/.test(value[j - 1]!))) quote = ch;
+      }
+      const part = value.slice(0, stop).trimEnd();
       pieces.push(part);
       const at = part.lastIndexOf(end);
-      if (at >= (quoted && pieces.length === 1 ? 1 : 0) && part[at - 1] !== "\\") {
+      if (!quote && at >= (quoted && pieces.length === 1 ? 1 : 0)) {
         if (at !== part.length - 1) return "invalid_yaml";
         break;
       }

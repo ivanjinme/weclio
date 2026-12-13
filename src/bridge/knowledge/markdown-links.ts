@@ -12,9 +12,10 @@ export function extractMarkdownLinks(raw: string, expired?: () => boolean): { li
   const links: ParsedLink[] = [];
   // A lone delimiter is literal, not an instruction to hide every subsequent note link.
   const runs = new Map<number, number>();
-  for (const run of raw.matchAll(/`+/g)) runs.set(run[0].length, (runs.get(run[0].length) ?? 0) + 1);
+  const lines = raw.split(/\r?\n/);
+  let paragraphEnd = 0;
   let fence = "", ticks = 0;
-  for (const [index, source] of raw.split(/\r?\n/).entries()) {
+  for (const [index, source] of lines.entries()) {
     if (expired?.()) return { links, timedOut: true };
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(source);
     if (fence) {
@@ -22,6 +23,14 @@ export function extractMarkdownLinks(raw: string, expired?: () => boolean): { li
       continue;
     }
     if (marker) { fence = marker[1]!; ticks = 0; continue; }
+    if (!source.trim()) { ticks = 0; continue; }
+    if (index >= paragraphEnd) {
+      runs.clear();
+      paragraphEnd = index;
+      while (paragraphEnd < lines.length && lines[paragraphEnd]!.trim() && !/^ {0,3}(`{3,}|~{3,})/.test(lines[paragraphEnd]!)) {
+        for (const run of lines[paragraphEnd++]!.matchAll(/`+/g)) runs.set(run[0].length, (runs.get(run[0].length) ?? 0) + 1);
+      }
+    }
     const parts: string[] = [];
     let offset = 0;
     for (const m of source.matchAll(/`+/g)) {
@@ -55,7 +64,7 @@ export function extractMarkdownLinks(raw: string, expired?: () => boolean): { li
       }
       dest = dest.split("#", 1)[0]!.trim();
       if (kind === "markdown") {
-        dest = dest.split("?", 1)[0]!;
+        dest = dest.split("?", 1)[0]!.replace(/\\([()])/g, "$1");
         try { dest = decodeURIComponent(dest); } catch { /* literal % */ }
       }
       if (!dest || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(dest)) continue;
