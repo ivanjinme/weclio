@@ -52,7 +52,7 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
     readyForTurn: boolean;
   }
   const pendingAcks = new Map<string, PendingAck>();
-  const claimPendingAck = (chatKey: string) => {
+  const claimPendingAck = (chatKey: string): InitialAckHandle | undefined => {
     const ack = pendingAcks.get(chatKey);
     if (!ack?.readyForTurn) return;
     pendingAcks.delete(chatKey);
