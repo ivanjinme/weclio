@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { SessionManager, StateStore, type AcpConfigOption, type AgentBackend, type BackendCapabilities, type SessionManagerOptions } from "../src/core-runtime.js";
+import { SessionManager, StateStore, UiError, UiErrorCode, type AcpConfigOption, type AgentBackend,
+  type BackendCapabilities, type SessionManagerOptions } from "../src/core-runtime.js";
 import { temp } from "./helpers.js";
 import { piSetup } from "./pi-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
@@ -115,23 +116,56 @@ for (const kind of ["native Pi", "v2.4 snapshots"] as const) {
     id: "daily", name: "daily", chatKey: "1", cronModel, cwd: h.cwd, mode: "plan", prompt: "inspect", timeoutSeconds: 5, source: "scheduled",
   });
 
-  test(kind + ": cold Cron rejects a shorter provider prefix after restart", async t => {
-    const root = temp(t), first = open(t, root, nested);
-    await first.manager.setConfig("1", "model", label(nested));
-    await first.manager.dispose();
-
+  async function rejectRebound(t: TestContext, root: string, saved: string, override: string) {
     const h = open(t, root, simple);
+    assert.equal(h.store.get("1")?.preferredModel, saved);
     assert.equal(h.store.get("1")?.preferredModelProvider, nested.provider);
     const prompt = t.mock.method(h.client, "prompt"), change = t.mock.method(h.client, "setConfigOption");
     const menu = await h.manager.listSubscriptionModelOptions("1");
-    const runs = [await run(h), await run(h, "alpha/beta/family/5")];
+    const runs = [await run(h), await run(h, override)];
     assert.deepEqual(runs.map(r => [r.status, r.errorKind]), [["error", "provider_unavailable"], ["error", "provider_unavailable"]]);
     assert.equal(menu, undefined);
     await h.manager.newSession("1");
     assert.equal(h.manager.snapshot("1").options.find(o => o.id === "model")?.currentValue, "alpha/default");
     assert.equal(prompt.mock.callCount(), 0);
     assert.equal(change.mock.callCount(), 0);
+  }
+
+  test(kind + ": cold Cron rejects a shorter provider prefix after restart", async t => {
+    const root = temp(t), first = open(t, root, nested);
+    await first.manager.setConfig("1", "model", label(nested));
+    await first.manager.dispose();
+    await rejectRebound(t, root, label(nested), "alpha/beta/family/5");
   });
+
+  for (const failure of ["ignore", "missing", "unreadable"]) {
+    test(kind + ": unconfirmed model switch preserves the verified pair across restart: " + failure, async t => {
+      const root = temp(t), saved = "alpha/beta/family/5", requested = label(nested);
+      const first = kind === "native Pi"
+        ? piSetup(t, { env: { PI_FIXTURE_MODE: "catalog-nested-" + failure } }, root)
+        : snapshotCatalog(t, root, nested);
+      await first.manager.setConfig("1", "model", saved);
+      const before = readFileSync(first.store.file);
+      const sessionId = first.manager.snapshot("1").state.activeSessionId!;
+      const prior = first.client.getModelSnapshot!(sessionId);
+      if (failure === "unreadable") {
+        const key = kind === "native Pi" ? "resolveModelSelection" : "getModelSnapshot";
+        t.mock.method(first.client, key, () => { throw new Error("native state unavailable"); });
+      } else if (kind === "v2.4 snapshots") {
+        t.mock.method(first.client, "getModelSnapshot", () => failure === "ignore" ? prior : { available: prior.available });
+      }
+      const change = t.mock.method(first.client, "setConfigOption");
+      await assert.rejects(first.manager.setConfig("1", "model", requested),
+        (error: unknown) => error instanceof UiError && error.code === UiErrorCode.UnsupportedOption);
+      assert.equal(change.mock.callCount(), 1);
+      const state = first.manager.snapshot("1").state;
+      assert.equal(state.preferredModel, saved);
+      assert.equal(state.preferredModelProvider, nested.provider);
+      assert.deepEqual(readFileSync(first.store.file), before);
+      await first.manager.dispose();
+      await rejectRebound(t, root, saved, requested);
+    });
+  }
 
   test(kind + ": /new skips a rebound model and Cron stays on the safe live default", async t => {
     const root = temp(t), first = open(t, root, simple);
@@ -192,19 +226,33 @@ test("v1 preferences without a native provider cannot replay a nested provider o
   assert.equal(h.store.get("1")?.preferredModelProvider, undefined);
 });
 
-for (const scenario of ["unscoped", "unreadable", "mismatch"] as const) {
-  test("changing model clears a stale provider when the native identity is " + scenario, async t => {
-    const h = headless(t, scenario === "unscoped" ? { ...pi, kind: "agy" } : pi, scenario === "unscoped" ? {} : {
-      getModelSnapshot: () => {
-        if (scenario === "unreadable") throw new Error("no snapshot");
-        return { current, available };
-      },
-    });
-    h.store.set("1", { defaultCwd: h.cwd, preferredModel: label(current), preferredModelProvider: current.provider,
-      updatedAt: new Date().toISOString() });
-    await h.manager.setConfig("1", "model", label(foreign));
+test("an unscoped backend saves a model and clears an unrelated native provider", async t => {
+  const h = headless(t, { ...pi, kind: "agy" });
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: label(current), preferredModelProvider: current.provider,
+    updatedAt: new Date().toISOString() });
+  await h.manager.setConfig("1", "model", label(foreign));
+  const reloaded = new StateStore(h.store.file).get("1");
+  assert.equal(reloaded?.preferredModel, label(foreign));
+  assert.equal(reloaded?.preferredModelProvider, undefined);
+});
+
+test("a matching model label cannot override a native provider mismatch", async t => {
+  const value = label(foreign);
+  const h = headless(t, pi, { resolveModelSelection: () => ({ provider: foreign.provider, sameProvider: false,
+    currentModel: value, models: new Map([[value, foreign.id]]) }) });
+  await assert.rejects(h.manager.setConfig("1", "model", value), { code: UiErrorCode.UnsupportedOption });
+  assert.equal(h.store.get("1")?.preferredModel, undefined);
+});
+
+for (const scenario of ["unreadable", "mismatch", "not in catalog"]) {
+  test("Pi rejects an unconfirmed model without creating a preference: " + scenario, async t => {
+    const h = headless(t, pi, { getModelSnapshot: () => {
+      if (scenario === "unreadable") throw new Error("no snapshot");
+      return scenario === "mismatch" ? { current, available } : { current: foreign, available: [current] };
+    } });
+    await assert.rejects(h.manager.setConfig("1", "model", label(foreign)), { code: UiErrorCode.UnsupportedOption });
     const reloaded = new StateStore(h.store.file).get("1");
-    assert.equal(reloaded?.preferredModel, label(foreign));
+    assert.equal(reloaded?.preferredModel, undefined);
     assert.equal(reloaded?.preferredModelProvider, undefined);
   });
 }

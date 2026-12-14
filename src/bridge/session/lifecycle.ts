@@ -344,10 +344,12 @@ export class SessionLifecycle {
     if (!r.session || r.sessionEpoch !== epoch || this.env.isStopping()) throw new StaleChatOperation();
     this.env.controls.checkGeneration(chatKey, gen); r.session.options = options; r.version++;
     if (id === "model" || id === "thought_level") {
-      const selected = id === "model" ? backendModelResolver(client)?.(sessionId, {}) : undefined;
-      const provider = selected?.sameProvider && selected.currentModel === value && selected.models.has(value)
-        ? selected.provider : undefined;
-      setProviderPreference(r.state, this.host.runtimes.provider(), id, value, provider);
+      const resolve = id === "model" ? backendModelResolver(client) : undefined;
+      const selected = resolve?.(sessionId, {});
+      // A successful RPC alone cannot replace a verified model/provider pair.
+      if (resolve && (!selected?.sameProvider || selected.currentModel !== value || !selected.models.has(value)))
+        throw new UiError(UiErrorCode.UnsupportedOption);
+      setProviderPreference(r.state, this.host.runtimes.provider(), id, value, selected?.provider);
     } else if (id === "mode") {
       r.modeRevision++;
       this.host.interactions.invalidateApprovals(chatKey, { code: "cancelled" });
