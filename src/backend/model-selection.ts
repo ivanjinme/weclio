@@ -9,8 +9,8 @@ export function nativeModel(models: readonly NativeModel[], value: string) {
   return match;
 }
 
-// Only a live source session can vouch for a nested provider. A flattened
-// preference alone cannot authorize a longer prefix after a catalog change.
+// A nested provider must be pinned by a live session or a saved native identity.
+// Legacy flat preferences alone cannot authorize a longer provider prefix.
 function matchesProvider(provider: string, input: ModelSelectionInput) {
   if (input.inheritedProvider !== undefined) return provider === input.inheritedProvider;
   return input.inheritedModel === undefined || !provider.includes("/");

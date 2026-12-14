@@ -1,3 +1,4 @@
+import { backendModelResolver } from "../../backend/model-selection.js";
 import { orderedOptions } from "./session-options.js";
 import { isApprovalMode } from "../../policy/permission-policy.js";
 import { isGuardedApproval, type AgentBackendKind, type AgentBackend, type SessionInfo } from "../../backend/types.js";
@@ -10,7 +11,7 @@ import type { AsyncOutputBuffer } from "./async-output.js";
 import type { SessionTaskQueue } from "./task-queue.js";
 import { log } from "../../logger.js";
 import { snapshotBotSkills } from "../skills/skills.js";
-import { setProviderPreference, sessionBackend, type FrontendProvider } from "../state-store.js";
+import { savedModelProvider, setProviderPreference, sessionBackend, type FrontendProvider } from "../state-store.js";
 import { detachSession, StaleChatOperation, type LiveSession, type Runtime } from "./types.js";
 
 export function recentUniqueSessions(sessions: SessionInfo[]): SessionInfo[] {
@@ -201,7 +202,13 @@ export class SessionLifecycle {
     for (const [id, value] of orderedOptions(model, effort, state.preferredMode)) {
       const option = r.options.find(o => o.id === id);
       if (value && option && option.currentValue !== value && option.options.some(o => o.value === value)) {
-        const options = await this.env.client().setConfigOption(sessionId, id, value);
+        const client = this.env.client();
+        if (id === "model") {
+          const resolve = backendModelResolver(client);
+          const inheritedProvider = savedModelProvider(state, this.host.runtimes.provider());
+          if (resolve && !resolve(sessionId, { inheritedModel: value, inheritedProvider })) continue;
+        }
+        const options = await client.setConfigOption(sessionId, id, value);
         this.env.controls.checkGeneration(chatKey, gen); assertLive?.(); r.options = options;
       }
     }
@@ -331,12 +338,16 @@ export class SessionLifecycle {
     const epoch = r.sessionEpoch;
     const option = r.session?.options.find(o => o.id === id);
     if (id === "mode" && !isApprovalMode(value) || !option?.options.some(o => o.value === value)) throw new UiError(UiErrorCode.UnsupportedOption);
-    const options = await this.env.client().setConfigOption(r.state.activeSessionId!, id, value);
+    const client = this.env.client(), sessionId = r.state.activeSessionId!;
+    const options = await client.setConfigOption(sessionId, id, value);
     onApplied?.();
     if (!r.session || r.sessionEpoch !== epoch || this.env.isStopping()) throw new StaleChatOperation();
     this.env.controls.checkGeneration(chatKey, gen); r.session.options = options; r.version++;
     if (id === "model" || id === "thought_level") {
-      setProviderPreference(r.state, this.host.runtimes.provider(), id, value);
+      const selected = id === "model" ? backendModelResolver(client)?.(sessionId, {}) : undefined;
+      const provider = selected?.sameProvider && selected.currentModel === value && selected.models.has(value)
+        ? selected.provider : undefined;
+      setProviderPreference(r.state, this.host.runtimes.provider(), id, value, provider);
     } else if (id === "mode") {
       r.modeRevision++;
       this.host.interactions.invalidateApprovals(chatKey, { code: "cancelled" });

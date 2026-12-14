@@ -23,6 +23,8 @@ export interface ChatState {
   activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
   apiPreferredModel?: string; apiPreferredEffort?: string;
   preferredModeBackend?: AgentBackendKind;
+  // Native provider of preferredModel, independent of the frontend subscription/API channel.
+  preferredModelProvider?: string;
   preferredModel?: string; preferredEffort?: string; preferredMode?: string; updatedAt: string;
 }
 const preferenceKeys = {
@@ -34,11 +36,20 @@ export function providerPreferences(state: ChatState | undefined, provider: Fron
   const keys = preferenceKeys[provider];
   return { model: state?.[keys.model] ?? defaults.model, effort: state?.[keys.thought_level] ?? defaults.effort };
 }
-export function setProviderPreference(state: ChatState, provider: FrontendProvider, id: "model" | "thought_level", value: string) {
+export function savedModelProvider(state: ChatState | undefined, provider: FrontendProvider) {
+  return provider === "subscription" && state?.preferredModel ? state.preferredModelProvider : undefined;
+}
+export function setProviderPreference(state: ChatState, provider: FrontendProvider, id: "model" | "thought_level", value: string,
+  modelProvider?: string) {
   state[preferenceKeys[provider][id]] = value;
+  if (provider === "subscription" && id === "model") {
+    if (modelProvider) state.preferredModelProvider = modelProvider;
+    else delete state.preferredModelProvider;
+  }
 }
 export function inheritPreferences(state: ChatState, parent: ChatState) {
-  for (const field of ["locale", "footerEnabled", "preferredModel", "preferredEffort", "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
+  for (const field of ["locale", "footerEnabled", "preferredModel", "preferredModelProvider", "preferredEffort",
+    "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
     // Copy only initial preferences, never session ownership or cwd.
     Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
   }
@@ -59,6 +70,7 @@ const chatSchema = z.object({
   apiPreferredModel: z.string().optional(), apiPreferredEffort: z.string().optional(),
   activeSessionId: z.string().optional(), activeSessionCwd: z.string().optional(), defaultCwd: z.string(),
   preferredModeBackend: z.enum(AGENT_BACKENDS).optional(),
+  preferredModelProvider: z.string().optional(),
   preferredModel: z.string().optional(), preferredEffort: z.string().optional(), preferredMode: z.string().optional(),
   updatedAt: z.string(),
 });

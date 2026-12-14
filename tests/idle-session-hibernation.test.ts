@@ -16,25 +16,41 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-const options = (): AcpConfigOption[] => ["model", "thought_level", "mode"].map(id => ({
-  id, name: id, type: "select", currentValue: "default", options: ["default", id === "mode" ? "plan" : "saved"].map(value => ({ value, name: value })),
-}));
+const piModels = ["default", "saved"].map(id => ({ provider: "test", id }));
 function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<ConstructorParameters<typeof SessionManager>[2]> = {}) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
   let now = 0, rpc = 0, created = 0;
+  const sessions = new Map<string, AcpConfigOption[]>();
+  const open = (sessionId: string) => {
+    const configOptions = ["model", "thought_level", "mode"].map(id => {
+      const values = id === "model" && kind === "pi" ? piModels.map(m => m.provider + "/" + m.id)
+        : ["default", id === "mode" ? "plan" : "saved"];
+      return { id, name: id, type: "select" as const, currentValue: values[0]!, options: values.map(value => ({ value, name: value })) };
+    });
+    sessions.set(sessionId, configOptions);
+    return { sessionId, configOptions };
+  };
   const updates = new Set<(id: string, update: SessionUpdate) => void>();
   const closed: Array<{ id: string; options?: AcpCallOptions }> = [], resumed: string[] = [], configs: string[] = [], events: BridgeEvent[] = [];
   const prompts: string[] = [];
   const requests: Array<ReturnType<typeof deferred<PromptResult>>> = [];
   const client: AgentBackend & Required<Pick<AgentBackend, "getSessionStats">> = {
     capabilities: kind === "pi" ? PI_CAPABILITIES : AGY_CAPABILITIES,
-    getModelSnapshot: () => ({ current: { provider: "test", id: "default" }, available: [] }),
+    ...(kind === "pi" && { getModelSnapshot: (id: string) => {
+      const value = sessions.get(id)?.find(o => o.id === "model")?.currentValue;
+      return { current: piModels.find(m => m.provider + "/" + m.id === value), available: piModels };
+    } }),
     ensureConnected: async () => {},
-    newSession: async () => ({ sessionId: `s-${++created}`, configOptions: options() }),
-    resumeSession: async id => { resumed.push(id); return { sessionId: id, configOptions: options() }; },
+    newSession: async () => open(`s-${++created}`),
+    resumeSession: async id => { resumed.push(id); return open(id); },
     closeSession: async (id, options) => { closed.push({ id, options }); },
     listSessions: async () => [],
-    setConfigOption: async (_id, key, value) => { configs.push(key + ":" + value); return options().map(o => o.id === key ? { ...o, currentValue: value } : o); },
+    setConfigOption: async (id, key, value) => {
+      configs.push(key + ":" + value);
+      const options = sessions.get(id)!.map(o => o.id === key ? { ...o, currentValue: value } : o);
+      sessions.set(id, options);
+      return options;
+    },
     prompt: (_id, content, opts) => { prompts.push(String(content)); opts?.onSent?.(); const job = deferred<PromptResult>(); requests.push(job); return { rpcId: ++rpc, promise: job.promise }; },
     cancel: async () => { requests.at(-1)?.resolve({ stopReason: "cancelled" }); },
     compact: async () => ({}),
@@ -85,7 +101,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hiber
   const h = harness(t, kind), logs: string[] = [];
   t.mock.method(console, "log", (line: string) => logs.push(line));
   await h.manager.ensureSession("1");
-  const r = h.runtime(); Object.assign(r.state, { preferredModel: "saved", preferredEffort: "saved", preferredMode: "plan",
+  const r = h.runtime(); Object.assign(r.state, { preferredModel: kind === "pi" ? "test/saved" : "saved", preferredEffort: "saved", preferredMode: "plan",
     apiPreferredModel: "private-model", apiPreferredEffort: "private-effort", sessionInstructionsPending: true });
   r.handoffPending = { fromProvider: "gemini_api", previousSessionId: "previous" };
   h.store.set("1", r.state);
@@ -98,7 +114,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hiber
   assert.equal(JSON.parse(logs[0]!).event, "session_hibernated"); assert.doesNotMatch(logs.join(""), /s-1|private|previous/);
   await h.manager.prompt("1", "continue");
   assert.deepEqual(h.resumed, [state.activeSessionId]); assert.equal(h.created(), 1);
-  assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:plan"]);
+  assert.deepEqual(h.configs, [kind === "pi" ? "model:test/saved" : "model:saved", "thought_level:saved", "mode:plan"]);
   assert.equal(h.manager.snapshot("1").sessionStatus, "running"); await h.finish();
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: read-only queries and isolated tasks neither wake nor reset interaction idle time`, async t => {
@@ -142,13 +158,13 @@ for (const kind of ["agy", "pi"] as const) for (const action of ["draft", "memor
   test(`${kind}: direct ${action} after restart loads the saved binding without a prior snapshot`, async t => {
     const h = harness(t, kind);
     h.store.set("1", { defaultCwd: h.cwd, activeSessionCwd: h.cwd, activeSessionId: "saved", activeSessionBackend: kind,
-      activeSessionProvider: "subscription", preferredModel: "saved", preferredEffort: "saved", preferredMode: "plan", updatedAt: "2026-01-01" });
+      activeSessionProvider: "subscription", preferredModel: kind === "pi" ? "test/saved" : "saved", preferredEffort: "saved", preferredMode: "plan", updatedAt: "2026-01-01" });
     h.manager["store"] = new StateStore(h.stateFile); // Re-read the durable state as on process restart.
     assert.equal(h.manager["runtimes"].has("1"), false);
     const result = action === "draft" ? await h.manager.promptSkillDraft("1", "saved", "draft", "draft") :
       await h.manager.promptMemory("1", "saved", "memory");
     assert.equal(result, "started"); assert.deepEqual(h.resumed, ["saved"]); assert.equal(h.created(), 0);
-    assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:plan"]); await h.finish();
+    assert.deepEqual(h.configs, [kind === "pi" ? "model:test/saved" : "model:saved", "thought_level:saved", "mode:plan"]); await h.finish();
   });
 for (const action of ["draft", "memory"] as const) for (const binding of ["missing", "session", "backend", "provider", "wake-error"] as const)
   test(`direct ${action} after restart rejects ${binding} safely`, async t => {

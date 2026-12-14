@@ -126,7 +126,11 @@ export function capabilitiesFor(backend: AgentBackendKind | BackendCapabilities)
 
 export function indexesLocalSkills(backend: AgentBackendKind | BackendCapabilities): boolean {
   const caps = capabilitiesFor(backend);
-  return caps.indexLocalSkills ?? caps.kind === "claude";
+  try {
+    const value = caps.indexLocalSkills;
+    if (typeof value === "boolean") return value;
+  } catch { /* Older injected clients may expose an unreadable optional capability. */ }
+  return caps.kind === "claude";
 }
 
 // Injected capabilities may be inherited or accessor-backed. Only an explicit

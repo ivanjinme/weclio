@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { SessionManager, StateStore, type AgentBackend, type BackendCapabilities, type SessionManagerOptions } from "../src/core-runtime.js";
+import { SessionManager, StateStore, type AcpConfigOption, type AgentBackend, type BackendCapabilities, type SessionManagerOptions } from "../src/core-runtime.js";
 import { temp } from "./helpers.js";
+import { piSetup } from "./pi-helpers.js";
+import { idleClock } from "./hibernation-helpers.js";
 
 const current = { provider: "openai", id: "gpt-4o" };
 const alternate = { provider: "openai", id: "family/mini" };
@@ -13,9 +15,9 @@ const label = (model: typeof current) => model.provider + "/" + model.id;
 
 // Construct a v2.4-style client through the public surface, without native adapter classes.
 function headless(t: TestContext, capabilities: BackendCapabilities, overrides: Partial<AgentBackend> = {},
-  options: Partial<SessionManagerOptions> = {}) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
-  mkdirSync(cwd);
+  options: Partial<SessionManagerOptions> = {}, root = temp(t)) {
+  const cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
+  mkdirSync(cwd, { recursive: true });
   const prompts: string[] = [], changes: string[] = [], closed: string[] = [];
   let next = 0;
   const client: AgentBackend = {
@@ -78,6 +80,135 @@ for (const key of ["resolveModelSelection", "getModelSnapshot"] as const) test("
 
 const simple = { provider: "alpha", id: "beta/family/4" };
 const nested = { provider: "alpha/beta", id: "family/4" };
+// Both catalogs expose the same flat labels, but different wire identities.
+function snapshotCatalog(t: TestContext, root: string, model: typeof current) {
+  const initial = { provider: "alpha", id: "default" };
+  const models = [initial, model, { ...model, id: model.id.replace("4", "5") }];
+  const sessions = new Map<string, { model: typeof current; available: typeof models; mode: string }>();
+  const options = (id: string): AcpConfigOption[] => [
+    { id: "model", name: "Model", type: "select", currentValue: label(sessions.get(id)!.model),
+      options: sessions.get(id)!.available.map(m => ({ value: label(m), name: m.id })) },
+    { id: "mode", name: "Mode", type: "select", currentValue: sessions.get(id)!.mode, options: [] },
+  ];
+  return headless(t, pi, {
+    newSession: async (_, opts) => {
+      const sessionId = "session-" + sessions.size;
+      const available = opts?.ephemeral && model === simple ? models.slice(1) : models;
+      sessions.set(sessionId, { model: available[0]!, available, mode: opts?.approvalMode ?? "default" });
+      return { sessionId, configOptions: options(sessionId) };
+    },
+    setConfigOption: async (id, key, value) => {
+      assert.equal(key, "model");
+      const session = sessions.get(id)!;
+      session.model = session.available.find(m => label(m) === value)!;
+      return options(id);
+    },
+    getModelSnapshot: id => ({ current: sessions.get(id)!.model, available: sessions.get(id)!.available }),
+  }, {}, root);
+}
+
+for (const kind of ["native Pi", "v2.4 snapshots"] as const) {
+  const open = (t: TestContext, root: string, model: typeof current) => kind === "native Pi"
+    ? piSetup(t, { env: { PI_FIXTURE_MODE: model === nested ? "catalog-nested" : "catalog-simple" } }, root)
+    : snapshotCatalog(t, root, model);
+  const run = (h: ReturnType<typeof open>, cronModel?: string) => h.manager.runIsolatedTask({
+    id: "daily", name: "daily", chatKey: "1", cronModel, cwd: h.cwd, mode: "plan", prompt: "inspect", timeoutSeconds: 5, source: "scheduled",
+  });
+
+  test(kind + ": cold Cron rejects a shorter provider prefix after restart", async t => {
+    const root = temp(t), first = open(t, root, nested);
+    await first.manager.setConfig("1", "model", label(nested));
+    await first.manager.dispose();
+
+    const h = open(t, root, simple);
+    assert.equal(h.store.get("1")?.preferredModelProvider, nested.provider);
+    const prompt = t.mock.method(h.client, "prompt"), change = t.mock.method(h.client, "setConfigOption");
+    const menu = await h.manager.listSubscriptionModelOptions("1");
+    const runs = [await run(h), await run(h, "alpha/beta/family/5")];
+    assert.deepEqual(runs.map(r => [r.status, r.errorKind]), [["error", "provider_unavailable"], ["error", "provider_unavailable"]]);
+    assert.equal(menu, undefined);
+    await h.manager.newSession("1");
+    assert.equal(h.manager.snapshot("1").options.find(o => o.id === "model")?.currentValue, "alpha/default");
+    assert.equal(prompt.mock.callCount(), 0);
+    assert.equal(change.mock.callCount(), 0);
+  });
+
+  test(kind + ": /new skips a rebound model and Cron stays on the safe live default", async t => {
+    const root = temp(t), first = open(t, root, simple);
+    await first.manager.setConfig("1", "model", label(simple));
+    await first.manager.dispose();
+
+    const h = open(t, root, nested);
+    assert.equal(h.store.get("1")?.preferredModelProvider, simple.provider);
+    const change = t.mock.method(h.client, "setConfigOption");
+    const prompts: string[] = [], prompt = h.client.prompt.bind(h.client);
+    t.mock.method(h.client, "prompt", (...args: Parameters<AgentBackend["prompt"]>) => {
+      prompts.push(h.client.getModelSnapshot!(args[0]).current!.provider);
+      return prompt(...args);
+    });
+    await h.manager.newSession("1");
+    const session = h.manager.snapshot("1").state.activeSessionId!;
+    assert.equal(label(h.client.getModelSnapshot!(session).current!), "alpha/default");
+    assert.equal((await h.manager.listSubscriptionModelOptions("1"))?.provider, "alpha");
+    assert.equal((await run(h)).status, "ok");
+    assert.equal((await run(h, "alpha/beta/family/5")).errorKind, "provider_unavailable");
+    assert.equal(change.mock.callCount(), 0);
+    assert.deepEqual(prompts, ["alpha"]);
+  });
+
+  test(kind + ": exact nested provider survives hibernation, restart and /new", async t => {
+    const root = temp(t), first = open(t, root, nested);
+    const idle = idleClock(first.manager);
+    await first.manager.setConfig("1", "model", label(nested));
+    const disk = JSON.parse(readFileSync(first.store.file, "utf8"));
+    assert.equal(disk.version, 1);
+    assert.equal(disk.chats["1"].preferredModel, label(nested));
+    assert.equal(disk.chats["1"].preferredModelProvider, nested.provider);
+    await idle();
+    assert.equal(first.manager.snapshot("1").sessionStatus, "hibernated");
+    assert.equal((await first.manager.listSubscriptionModelOptions("1"))?.provider, nested.provider);
+    await first.manager.dispose();
+
+    const h = open(t, root, nested);
+    assert.equal((await h.manager.listSubscriptionModelOptions("1"))?.provider, nested.provider);
+    assert.equal((await run(h, "family/5")).status, "ok");
+    await h.manager.newSession("1");
+    const id = h.manager.snapshot("1").state.activeSessionId!;
+    assert.deepEqual(h.client.getModelSnapshot!(id).current, nested);
+    const child = h.manager.snapshot("1:7").state;
+    assert.equal(child.preferredModel, label(nested));
+    assert.equal(child.preferredModelProvider, nested.provider);
+    assert.equal(child.activeSessionId, undefined);
+  });
+}
+
+test("v1 preferences without a native provider cannot replay a nested provider on /new", async t => {
+  const h = snapshotCatalog(t, temp(t), nested);
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: label(nested), updatedAt: new Date().toISOString() });
+  const change = t.mock.method(h.client, "setConfigOption");
+  await h.manager.newSession("1");
+  assert.equal(change.mock.callCount(), 0);
+  assert.equal(h.manager.snapshot("1").options.find(o => o.id === "model")?.currentValue, "alpha/default");
+  assert.equal(h.store.get("1")?.preferredModelProvider, undefined);
+});
+
+for (const scenario of ["unscoped", "unreadable", "mismatch"] as const) {
+  test("changing model clears a stale provider when the native identity is " + scenario, async t => {
+    const h = headless(t, scenario === "unscoped" ? { ...pi, kind: "agy" } : pi, scenario === "unscoped" ? {} : {
+      getModelSnapshot: () => {
+        if (scenario === "unreadable") throw new Error("no snapshot");
+        return { current, available };
+      },
+    });
+    h.store.set("1", { defaultCwd: h.cwd, preferredModel: label(current), preferredModelProvider: current.provider,
+      updatedAt: new Date().toISOString() });
+    await h.manager.setConfig("1", "model", label(foreign));
+    const reloaded = new StateStore(h.store.file).get("1");
+    assert.equal(reloaded?.preferredModel, label(foreign));
+    assert.equal(reloaded?.preferredModelProvider, undefined);
+  });
+}
+
 for (const { scenario, main, target, live, blocked } of [
   { scenario: "live nested provider", main: nested, target: nested, live: true, blocked: false },
   { scenario: "cold ambiguous preference", main: simple, target: nested, live: false, blocked: true },
@@ -199,6 +330,18 @@ class Guarded implements BackendCapabilities {
   readonly cancelResetScope = "session";
   readonly listSessionsScope = "cwd";
   get approval(): "guarded" { return "guarded"; }
+}
+
+for (const bad of ["string", "getter"]) for (const kind of ["claude", "codex"] as const) {
+  test(kind + " uses its skill indexing default for a malformed " + bad, async t => {
+    const caps = Object.defineProperty({ ...new Guarded(), kind, approval: "guarded" as const }, "indexLocalSkills",
+      bad === "string" ? { value: "false" } : { get() { throw new Error("unavailable"); } });
+    const h = headless(t, caps);
+    await h.manager.prompt("1", "hello");
+    assert.equal((await h.run()).status, "ok");
+    assert.equal(h.prompts.length, 2);
+    for (const prompt of h.prompts) assert.equal(prompt.includes("refresh the skill index"), kind === "claude");
+  });
 }
 
 const base = new Guarded();

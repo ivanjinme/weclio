@@ -11,9 +11,9 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { temp } from "./helpers.js";
 const fixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
-export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
-  mkdirSync(cwd);
+export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {}, root = temp(t)) {
+  const cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
+  mkdirSync(cwd, { recursive: true });
   const launches: Array<{ pid?: number; args: string[]; detached: boolean; cwd?: string }> = [];
   const captures: Array<{ pid?: number; startTime?: string }> = [], stops: Array<{ pid?: number; options: GroupStopOptions }> = [];
   const client = new PiRpcClient({ stateFile, startupTimeoutMs: 2000, gracefulExitMs: 10, ...options,

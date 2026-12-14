@@ -18,6 +18,14 @@ const collision = mode.startsWith("provider-collision");
 let model = collision ? { provider: "alpha/beta", id: "model", name: "Native default" } : { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
 let used = 1200, pendingUi = new Set(), worker;
 const models = [model, { provider: "provider-b", id: "two", name: "Model Two", contextWindow: 20000 }];
+if (mode === "catalog-simple" || mode === "catalog-nested") {
+  const nested = mode === "catalog-nested";
+  model = { provider: "alpha", id: "default", name: "Default" };
+  models.splice(0, models.length, model, ...[4, 5].map(n => ({
+    provider: nested ? "alpha/beta" : "alpha", id: (nested ? "" : "beta/") + "family/" + n, name: "Model " + n,
+  })));
+  if (!nested && args.includes("--no-session")) { models.shift(); model = models[0]; }
+}
 if (mode === "provider-rebound") {
   const isolated = args.includes("--no-session");
   model = isolated ? { provider: "alpha/beta", id: "family/4", name: "Other provider" }

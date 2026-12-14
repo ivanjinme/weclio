@@ -7,7 +7,7 @@ import { migrateApprovalMode } from "../../policy/permission-policy.js";
 import { validateBookmarkCwd, validateCwd } from "../../workspace-paths.js";
 import { parentChatKey } from "../chat-key.js";
 import type { MemoryOptions } from "../memory/memory.js";
-import { inheritPreferences, providerPreferences, sessionBackend, type ChatState, type FrontendProvider, type StateStore } from "../state-store.js";
+import { inheritPreferences, providerPreferences, savedModelProvider, sessionBackend, type ChatState, type FrontendProvider, type StateStore } from "../state-store.js";
 import type { UploadDirName } from "../uploads.js";
 import type { AsyncOutputOptions } from "./async-output.js";
 import type { ChatControl } from "./chat-control.js";
@@ -79,7 +79,8 @@ export class SessionRuntimes {
     const current = (id: string) => live?.options.find(o => o.id === id)?.currentValue || undefined;
     const model = current("model");
     return { sessionId: live ? state?.activeSessionId : undefined, liveModel: !!model,
-      inheritedModel: model ?? saved.model, inheritedEffort: current("thought_level") ?? saved.effort };
+      savedProvider: savedModelProvider(state, provider), inheritedModel: model ?? saved.model,
+      inheritedEffort: current("thought_level") ?? saved.effort };
   }
   resetIdle(chatKey: string): void {
     const r = this.byChat.get(chatKey);
