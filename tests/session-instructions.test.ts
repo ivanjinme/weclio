@@ -285,7 +285,7 @@ for (const consumed of [false, true]) test("silent auto-recovery bypasses instru
     // A silent instruction-free turn with pending first-message instructions.
     // A completed /swarm launcher is now correctly protected background work,
     // not a stalled stream eligible for recovery merely by clearing activeTools.
-    h.manager["startPrompt"]("1", h.manager["runtimes"].get("1")!, "silent-hold", { injectInstructions: false });
+    h.manager["delivery"]["startPrompt"]("1", h.manager["runtimes"].get("1")!, "silent-hold", { injectInstructions: false });
     await h.client["request"]("test/trace", {}).promise;
   }
   now += 1000; watch.tick();

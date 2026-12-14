@@ -360,7 +360,7 @@ for (const race of ["unloaded", "missing-id"] as const) test(`hibernation rechec
 });
 for (const race of ["busy", "unloaded", "session"] as const) test(`draft/memory recheck ${race} after wake`, async t => {
   const h = harness(t); await h.manager.ensureSession("1"); const live = h.runtime().session; await h.advance();
-  h.manager["ensure"] = async () => {
+  h.manager["lifecycle"]["ensure"] = async () => {
     h.runtime().session = race !== "unloaded" ? live : undefined;
     if (race === "session") h.runtime().state.activeSessionId = "other";
     if (race === "busy") h.runtime().tracker.register("s-1", 123);

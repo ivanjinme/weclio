@@ -37,7 +37,7 @@ test("Telegram missing directory baseline notices first skill; slash and no-inje
   await h.manager.prompt("1", "first"); await idle(h); put(h);
   await h.manager.nativeCommand("1", "/compact --skip-flush"); await idle(h); assert.equal(prompts(h)[1], "/compact");
   const runtime = h.manager["runtimes"].get("1")!;
-  h.manager["startPrompt"]("1", runtime, "internal", { injectInstructions: false, archive: false }); await idle(h);
+  h.manager["delivery"]["startPrompt"]("1", runtime, "internal", { injectInstructions: false, archive: false }); await idle(h);
   assert.equal(prompts(h)[2], "internal");
   await h.manager.prompt("1", [{ type: "text", text: "/other slash" }]); await idle(h);
   assert.equal(prompts(h)[3], "/other slash");
