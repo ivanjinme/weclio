@@ -4,7 +4,7 @@ import { linkSync, symlinkSync, writeFileSync, renameSync, readFileSync } from "
 import { resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { readEnvFileSafe } from "../src/env-file.js";
-import { acquireLock } from "../src/core/safe-fs.js";
+import { acquireLock } from "../src/core/file-lock.js";
 
 test("missing optional dotenv is empty; explicit dotenv preserves ENOENT", t => {
   const path = resolve(temp(t), ".env");

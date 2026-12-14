@@ -2,7 +2,8 @@ import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:f
 import { dirname, relative, resolve } from "node:path";
 import { z } from "zod";
 import { hash } from "../../core/canonical-hash.js";
-import { acquireLock, LockError, optionalStat, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock, LockError } from "../../core/file-lock.js";
+import { optionalStat, writeFileAtomic } from "../../core/safe-fs.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
 export { containsHighRiskSecret };
 import { isNamedBotStateLayout } from "../../profiles.js";

@@ -1,4 +1,5 @@
-import { acquireLock, optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock } from "../../core/file-lock.js";
+import { optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";

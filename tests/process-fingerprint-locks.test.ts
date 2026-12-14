@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { resolve } from "node:path";
 import { getOwnProcessFingerprint } from "../src/core/process-fingerprint.js";
 import { memoryWrite } from "../src/bridge/memory/store.js";
-import { acquireLock } from "../src/core/safe-fs.js";
+import { acquireLock } from "../src/core/file-lock.js";
 import { recordSkillUsage } from "../src/bridge/skills/usage.js";
 import { fixture, body } from "./skill-lifecycle-helpers.js";
 

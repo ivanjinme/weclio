@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { acquireLock, LockError, PrivateJsonStore, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock, LockError } from "../../core/file-lock.js";
+import { PrivateJsonStore, writeFileAtomic } from "../../core/safe-fs.js";
 import { canonicalPath, within } from "../../core/paths.js";
 import { hash } from "../../core/canonical-hash.js";
 import { enumerateSkillSupportingFiles, isValidSkillSupportingPath, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
