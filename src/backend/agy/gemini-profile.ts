@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { writeFileAtomic } from "../../core/safe-fs.js";
 import { basename, dirname, resolve } from "node:path";
 import { type CoreRuntimeConfig } from "../../config.js";
-import { within } from "../../path-utils.js";
+import { within } from "../../core/paths.js";
 import type { RuntimeBotRouting } from "../child-environment.js";
 import { StdioTransport } from "./transport.js";
 

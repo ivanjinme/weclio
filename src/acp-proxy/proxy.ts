@@ -8,7 +8,8 @@ import { launchPath, mergeEnv, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome
 import { decodeRuntimeRouting, loadRuntimeLaunch, resolveRuntimeBotRouting, type LaunchContext } from "../runtime-routing.js";
 import { buildBackendChildEnv } from "../backend/child-environment.js";
 import type { Readable, Writable } from "node:stream";
-import { loadBrainConfig, sanitizeChildEnv, type BrainConfig } from "../config.js";
+import { loadBrainConfig, type BrainConfig } from "../config.js";
+import { sanitizeChildEnv } from "../backend/child-environment.js";
 import { log, setLogStream } from "../logger.js";
 import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../bridge/skills/usage.js";
 import { appendHistory, MAX_HISTORY_TEXT_CHARS, type HistoryKind } from "../bridge/memory/history.js";
@@ -16,7 +17,7 @@ import { applySessionInstructions, buildSessionInstructions } from "../bridge/se
 import { seedSkillManager, snapshotBotSkills, formatSkillDeltaNotice, type SkillSnapshot } from "../bridge/skills/skills.js";
 import { stopProcessGroup } from "../backend/process-group.js";
 import { captureProcessFingerprint } from "../core/process-fingerprint.js";
-import { MAX_FRAME_BYTES, ndjsonFrames, writeSerial } from "./framing.js";
+import { MAX_FRAME_BYTES, ndjsonFrames, writeSerial } from "../core/ndjson.js";
 import type { PromptContentBlock, RpcId } from "../backend/types.js";
 
 export { MAX_FRAME_BYTES, ndjsonFrames, writeSerial };

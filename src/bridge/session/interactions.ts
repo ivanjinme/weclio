@@ -3,25 +3,19 @@ import {
   type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
-import { classifyAcpPermissionToolCall, isApprovalMode, type BrainToolName } from "../../backend/permission-policy.js";
+import { isPlainObject as isRecord } from "../../core/values.js";
+import { brainToolEnabled } from "../../policy/brain-tools.js";
+import { classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
 import { redact } from "../../logger.js";
 import { containsHighRiskSecret } from "../knowledge/capture.js";
 import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
-import type { Runtime, BridgeEvent } from "./types.js";
+import type { Runtime, BridgeEvent, PendingApproval } from "./types.js";
 import type { Watch } from "./watch.js";
 import type { IsolatedRun } from "./isolated-runner.js";
+export type { PendingApproval } from "./types.js";
 
 const BRAIN_MCP_SERVER_NAME = "wanda-brain";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function brainToolAllowed(tool: BrainToolName, cfg: InteractionHost["config"]) {
-  return cfg.mcpEnabled !== false && (tool !== "session_search" || cfg.historyArchiveEnabled !== false) &&
-    (!tool.startsWith("knowledge_") || !!cfg.knowledgeRoot);
-}
 
 /** Preserve wire indices; even a hidden option can make an id ambiguous. */
 export function singleCardOptions(req: PermissionRequest) {
@@ -31,12 +25,6 @@ export function singleCardOptions(req: PermissionRequest) {
     (option.kind === "allow_once" || option.kind === "reject_once") && option.optionId.trim() && counts.get(option.optionId) === 1
       ? [{ option, index }] : []);
   return choices.some(({ option }) => option.kind === "allow_once") ? choices : [];
-}
-
-export interface PendingApproval {
-  token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
-  text: string; status?: CardStatus; bgTaskId?: string;
-  sessionEpoch?: number; modeRevision?: number; turnId?: string;
 }
 
 export interface InteractionHost {
@@ -194,7 +182,7 @@ export class InteractionCoordinator {
     const allowed = (plan: boolean) => {
       const rule = classifyAcpPermissionToolCall(req.toolCall);
       return !rule.sensitive && (plan ? rule.allowInPlan : rule.allowInDefault) &&
-        (!rule.brainTool || brainToolAllowed(rule.brainTool, this.host.config));
+        (!rule.brainTool || brainToolEnabled(rule.brainTool, this.host.config));
     };
     if (isolated && !isolated.bgTaskId) {
       if (isolated.autoApprovePermissions) return reply(option ?? req.options.find(o => o.kind === "allow_always" && o.optionId.trim() &&

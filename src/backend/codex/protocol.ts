@@ -1,11 +1,10 @@
-import { dirname } from "node:path";
 import { z } from "zod";
-import { listBotSkills, verifiedSkillRoot } from "../../bridge/skills/skills.js";
 import { redact } from "../../logger.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import type { AccountRateLimits, AcpConfigOption, PromptContentBlock } from "../types.js";
-import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../permission-policy.js";
-import { object, type CodexServer, type Fields } from "./transport.js";
+import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { isPlainObject as object } from "../../core/values.js";
+import { type CodexServer, type Fields } from "./transport.js";
 
 const identifier = z.string().regex(/^[\w.:/-]{1,200}$/);
 const modelSchema = z.object({
@@ -55,12 +54,6 @@ export function inputBlocks(content: string | PromptContentBlock[]) {
     if (!/^image\/(png|jpeg|webp|gif)$/.test(block.mimeType) || !/^[a-zA-Z0-9+/]+={0,2}$/.test(block.data)) throw new Error("codex_invalid_image");
     return { type: "image", url: `data:${block.mimeType};base64,${block.data}` };
   });
-}
-export function skillRoots(brain?: BrainMcpOptions): string[] {
-  if (!brain?.knowledgeRoot || brain.knowledgeSkills?.length === 0 || !verifiedSkillRoot({ ...brain, defaultCwd: brain.knowledgeRoot })) return [];
-  // Codex accepts individual skill directories. Never expose the entire tree past an allowlist or private shadow.
-  return listBotSkills({ ...brain, allowedRoots: brain.allowedCwdRoots }).skills
-    .filter(s => s.source === "knowledge" && !s.invalidFrontmatter && !s.nameMismatch && !s.skipped).map(s => dirname(s.filePath));
 }
 export function threadConfig(brain?: BrainMcpOptions): Fields | undefined {
   const mcp = brain && buildBrainMcp(brain);

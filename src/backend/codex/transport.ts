@@ -1,12 +1,12 @@
 import type { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { isPlainObject as object } from "../../core/values.js";
 import { JsonlProcess } from "../stdio-process.js";
 import { RpcChannel } from "../rpc-channel.js";
 import { JsonlDecoder, MAX_FRAME_BYTES } from "../jsonl.js";
 import { BackendRpcError, type AcpCallOptions, type RpcId } from "../types.js";
 
 export type Fields = Record<string, unknown>;
-export const object = (v: unknown): v is Fields => !!v && typeof v === "object" && !Array.isArray(v);
 export const validId = (v: unknown): v is string => typeof v === "string" && /^[\w.:/-]{1,256}$/.test(v);
 export type EventFrame = { method: string; params: Fields; id?: RpcId };
 type Reply = { id: RpcId; result?: unknown; error?: { code: number; message: string } };

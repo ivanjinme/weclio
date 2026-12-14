@@ -8,9 +8,9 @@ import { type GroupStopOptions } from "../process-group.js";
 import { type ProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
-import { piExtensionPath, piSkillPaths } from "./resources.js";
+import { piExtensionPath } from "./resources.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
-import { isApprovalMode, migrateApprovalMode } from "../permission-policy.js";
+import { isApprovalMode, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
 import { redact } from "../../logger.js";
 import { MAX_FRAME_BYTES, typedJsonl, type TypedFrame } from "../jsonl.js";
@@ -85,6 +85,7 @@ interface ProcessSession {
   turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
+  resolveSkillPaths?: (brain: BrainMcpOptions) => string[];
   binary?: string; stateFile: string; noTools?: boolean; model?: string; thinking?: string;
   /** Explicit approval mode. If omitted, only `options.env` is consulted
    * (never ambient `process.env`), falling back to `"default"`. */
@@ -336,7 +337,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     if (sessionId && !file) throw new Error("pi_session_not_found");
     const mode = migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default")?.mode;
     if (!mode) throw new BackendRpcError(-32602);
-    const skillPaths = !options.ephemeral && this.brain ? piSkillPaths(this.brain) : [];
+    const skillPaths = !options.ephemeral && this.brain ? this.options.resolveSkillPaths?.(this.brain) ?? [] : [];
     const args = ["--mode", "rpc", ...(this.options.noTools
       ? ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"]
       : ["-e", piExtensionPath()]),

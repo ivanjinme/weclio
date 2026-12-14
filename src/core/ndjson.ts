@@ -1,8 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import type { Readable, Writable } from "node:stream";
 
-import { MAX_FRAME_BYTES } from "../backend/jsonl.js";
-export { MAX_FRAME_BYTES };
+export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 /** Keep original whitespace, CRLF and an unterminated final frame. Count wire bytes,
  * including UTF-8 sequences split between chunks, before decoding. */

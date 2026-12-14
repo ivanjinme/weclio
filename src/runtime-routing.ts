@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { loadBrainConfig, type BrainConfig } from "./config.js";
 import { launchPath, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome } from "./env-file.js";
-import { canonicalPath } from "./path-utils.js";
+import { canonicalPath } from "./core/paths.js";
 import { ProfileError, readProfileEnv, requireProfile, resolveProfileLayout, validateProfileName } from "./profiles.js";
 
 const MAX_BYTES = 16 * 1024;

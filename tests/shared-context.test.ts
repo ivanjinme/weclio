@@ -11,8 +11,8 @@ import {
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill } from "../src/bridge/skills/skills.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
-import { piSharedSkills, piSkillPaths } from "../src/backend/pi/resources.js";
-import { isSensitivePath } from "../src/sensitive-paths.js";
+import { verifiedSharedSkillRoot as piSharedSkills, privateAndSharedSkillPaths as piSkillPaths } from "../src/bridge/skills/native.js";
+import { isSensitivePath } from "../src/policy/sensitive-paths.js";
 import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
 
 function writeSkill(root: string, name: string, description: string, extraBody = "Steps:\n1. Run check.\n") {

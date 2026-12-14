@@ -1,7 +1,7 @@
 import { argumentsFor, flag } from "../../core/args.js";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
-import { expandPath } from "../../path-utils.js";
+import { expandPath } from "../../core/paths.js";
 import {
   BOTS_DIR_NAME, ProfileError, validateProfileName, resolveProfileLayout, resolveSharedDir,
   guardProfileDirectory, inspectServiceEnvBinding, legacyProfileExists, requireProfile, readProfileEnv,

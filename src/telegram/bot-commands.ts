@@ -1,4 +1,4 @@
-import { isApprovalMode } from "../backend/permission-policy.js";
+import { isApprovalMode } from "../policy/permission-policy.js";
 import { configuredApprovalMode, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";

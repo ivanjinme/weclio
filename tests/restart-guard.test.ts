@@ -9,7 +9,7 @@ import { RestartGuard, restartGuardPath, RESTART_WINDOW_MS } from "../src/runtim
 import { runBotLifecycle, runGuardedRuntime as guardedRuntime, type BotLifecycleDeps } from "../src/index.js";
 const runGuardedRuntime = (...[run, guard, options]: Parameters<typeof guardedRuntime>) =>
   guardedRuntime(run, guard, { setExitCode: () => {}, ...options });
-import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
+import { protectedStatePaths, isProtectedStatePath } from "../src/policy/state-paths.js";
 
 function fixture(t: Parameters<typeof temp>[0]) {
   const root = temp(t), state = resolve(root, "state/state.json"), events: string[] = [];

@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
-import { isSensitivePath } from "../src/sensitive-paths.js";
-import { isSensitiveReadPath, isSensitiveWritePath } from "../src/backend/permission-policy.js";
+import { isSensitivePath } from "../src/policy/sensitive-paths.js";
+import { isSensitiveReadPath, isSensitiveWritePath } from "../src/policy/permission-policy.js";
 import { prepareOutboundFile, isSensitivePath as compatibleExport, OutboundFileError } from "../src/bridge/outbound-files.js";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
-import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
+import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
 import { temp } from "./helpers.js";
 
 const sensitive = [".claude.json", ".claude.json.backup", ".claude/settings.json", ".claude/.credentials.json",

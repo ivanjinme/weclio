@@ -2,12 +2,13 @@ import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalPath, expandPath } from "../path-utils.js";
+import { canonicalPath, expandPath } from "../core/paths.js";
 import { discoverProfiles, inferWandaHome, readProfileEnv, resolveSharedDir, type ProfileLayout } from "../profiles.js";
-import { isProtectedStatePath, protectedStatePaths } from "./file-safety.js";
+import { isProtectedStatePath, protectedStatePaths } from "../policy/state-paths.js";
 import { readBoundedFile } from "../core/safe-fs.js";
-import { cleanMemoryText, scanMemory, truncateUtf8Lines, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
-import { isSensitivePath } from "../sensitive-paths.js";
+import { truncateUtf8Lines } from "../core/utf8.js";
+import { cleanMemoryText, scanMemory, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
+import { isSensitivePath } from "../policy/sensitive-paths.js";
 
 export const SHARED_USER_FILENAME = "USER.md";
 export const MAX_SHARED_USER_BYTES = 8 * 1024;

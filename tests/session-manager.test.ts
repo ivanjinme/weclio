@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "n
 import { resolve } from "node:path";
 import { setup, until, temp } from "./helpers.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { loadConfig, validateCwd } from "../src/config.js";
+import { loadConfig } from "../src/config.js";
+import { validateCwd } from "../src/workspace-paths.js";
 import { parseSupportedVersion } from "../src/index.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import type { PendingApproval } from "../src/bridge/session/manager.js";

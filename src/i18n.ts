@@ -1,4 +1,4 @@
-import { DEFAULT_BACKEND, type AgentBackendKind } from "./backend/types.js";
+import { DEFAULT_BACKEND, type AgentBackendKind } from "./backend/kind.js";
 
 export type Locale = "zh" | "en";
 export type LocalePreference = "auto" | Locale;
@@ -21,8 +21,7 @@ export class UiError extends Error {
   constructor(readonly code: UiErrorCode) { super(code); this.name = "UiError"; }
 }
 export type AttachmentErrorCode = "attachmentTooLarge" | "attachmentDownloadFailed";
-export type NoticeCode = "queueCleared" | "toolLoopAborted" | "permissionCircuitBreak" | "bgPermissionCircuitBreak" | "compactFlushing" | "compactAborted" | "quietNotice" | "authNotice" | "cancelTimeoutNotice" | "resetNotice" | "answerLength" |
-  "stallCancelOnly" | "stallExhausted" | "stallRecovering" | "stallContinuing" | "stallAborted";
+export type { NoticeCode } from "./notice-code.js";
 export type CardStatus = { code: "reset" | "ended" | "cancelled" | "closed" | "submitted" | "textSubmitted" | "questionCancelled" }
   | { code: "selected"; value: string };
 

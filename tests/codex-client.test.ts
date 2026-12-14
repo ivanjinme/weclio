@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { knowledgeSkillDirectories } from "../src/bridge/skills/native.js";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { CodexDecoder } from "../src/backend/codex/transport.js";
 import { classify, commandMethod, mcpMethod, patchMethod, PatchIndex } from "../src/backend/codex/approvals.js";
@@ -21,7 +22,7 @@ const fixture = fileURLToPath(new URL("./fixture-codex.mjs", import.meta.url));
 function setup(t: TestContext, scenario = "normal", options: ConstructorParameters<typeof CodexAppServerClient>[0] = {}) {
   const root = temp(t), trace = resolve(root, "trace"), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
   mkdirSync(cwd);
-  const client = new CodexAppServerClient({ ...options, env: { TELEGRAM_BOT_TOKEN: "fixture", GEMINI_API_KEY: "fixture" },
+  const client = new CodexAppServerClient({ resolveSkillRoots: knowledgeSkillDirectories, ...options, env: { TELEGRAM_BOT_TOKEN: "fixture", GEMINI_API_KEY: "fixture" },
     spawn: ((binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
       assert.equal(binary, "codex"); assert.deepEqual(args, ["app-server", "--stdio"]);
       return spawn(process.execPath, [fixture, trace, scenario], opts!);
@@ -69,11 +70,12 @@ test("NDJSON accepts split UTF-8, CRLF, both envelopes; rejects truncation, mixe
 
 test("single-flight startup retries SQLite before work, mounts only allowed skills and scopes brain MCP to threads", async t => {
   const h = setup(t, "retry"), knowledgeRoot = resolve(h.root, "knowledge");
+  h.client.configureBrain({ ...h.brain, knowledgeRoot, knowledgeSkills: ["visible"] });
+  // Resolve the allowlist at connection time, not when the brain is configured.
   for (const name of ["visible", "hidden"]) {
     const dir = resolve(knowledgeRoot, ".agents/skills", name); mkdirSync(dir, { recursive: true });
     writeFileSync(resolve(dir, "SKILL.md"), `---\nname: ${name}\ndescription: fixture\n---\n# test\n`);
   }
-  h.client.configureBrain({ ...h.brain, knowledgeRoot, knowledgeSkills: ["visible"] });
   await Promise.all([h.client.ensureConnected(), h.client.ensureConnected()]);
   assert.equal(h.client.capabilities, CODEX_CAPABILITIES);
   assert.equal(h.rows().filter(r => r.startup && r.sanitized).length, 2);

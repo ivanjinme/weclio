@@ -1,27 +1,22 @@
-import { openSync, closeSync, fstatSync, lstatSync, readdirSync, realpathSync, writeFileSync, mkdirSync } from "node:fs";
+import { openSync, closeSync, fstatSync, lstatSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { hash } from "../../core/canonical-hash.js";
-import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
-import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
-import { canonicalPath, SKILL_NAME_PATTERN, within } from "../../path-utils.js";
+import { optionalStat } from "../../core/safe-fs.js";
+import { canonicalPath } from "../../core/paths.js";
+import { truncateUtf8Lines } from "../../core/utf8.js";
 import { log } from "../../logger.js";
-import { cleanMemoryText, scanMemory, type MemoryOptions } from "../memory/memory.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
-import { inferWandaHome, resolveSharedDir } from "../../profiles.js";
+import { cleanMemoryText } from "../memory/memory.js";
+import { agentsSkillsLayout, enumerateSkillSupportingFiles, MAX_SKILLS_LIST, readSupportingFile, resolveSafeSkillPath,
+  sharedSkillsLayout, SKILL_FILENAME, SKILL_NAME_PATTERN, verifySkillRoot, type SkillOptions, type SkillsRootLayout } from "./paths.js";
+import { parseSkillDependencies, parseSkillFrontmatter } from "./metadata.js";
 
-export const SKILL_FILENAME = "SKILL.md";
+export * from "./paths.js";
+export * from "./metadata.js";
 export const SKILL_MANAGER_NAME = "skill-manager";
-export { SKILL_NAME_PATTERN };
-export const SKILL_DEP_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 export const MAX_SKILL_BYTES = 32 * 1024;
-export const MAX_SKILL_FILE_BYTES = 128 * 1024;
-export const MAX_SKILLS_LIST = 50;
-export const MAX_SKILL_DEPS = 16;
 export const MAX_SKILL_INDEX_SKILLS = 30;
 export const MAX_SKILL_INDEX_BYTES = 4 * 1024;
 export const MAX_KNOWLEDGE_SKILL_INDEX_BYTES = 12 * 1024;
-export type SkillOptions = MemoryOptions;
 export const LEGACY_BUILTIN_SKILL_MANAGER_HASHES = new Set([
   "94d4ffd68815ddcbafd1f0598fdcb2e5b014298a93a7cf5d2dabcb9cb3136241", // v6
   // SHA-256 of normalized v1 BUILTIN_SKILL_MANAGER_MD (before in-place correction & dedup rules).
@@ -63,135 +58,7 @@ description: Guides creation, review and maintenance of Bot-specific reusable wo
 `;
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
-export interface SkillsRootLayout { root: string; parents: string[]; ancestors?: string[] }
 const rootPath = (options: SkillOptions) => resolve(options.defaultCwd, ".agents", "skills");
-function agentsSkillsLayout(baseDir: string): SkillsRootLayout {
-  const dir = resolve(baseDir), root = resolve(dir, ".agents", "skills");
-  return { root, parents: [dir, resolve(dir, ".agents"), root] };
-}
-
-export const SKILL_SUPPORTING_FILE_PATTERN = /^(?:scripts|references)\/[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*){0,2}$/;
-export const MAX_SKILL_PROPOSAL_FILES = 8;
-export const MAX_SKILL_PROPOSAL_TOTAL_BYTES = 128 * 1024;
-export const MAX_SKILL_SUPPORTING_FILES = 32;
-
-export function isValidSkillSupportingPath(path: string): boolean {
-  return SKILL_SUPPORTING_FILE_PATTERN.test(path) && !isSensitivePath(path);
-}
-export function supportingTextSafe(text: string): boolean {
-  return text.isWellFormed() && !text.includes("\0") && !hasUnsafeDisplayControl(text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")) && !scanMemory(text).length;
-}
-export type SkillScriptWarning = "pipe_to_shell" | "destructive_rm" | "privilege_escalation" | "dynamic_eval" | "network_access" | "sensitive_path" | "core_config_write";
-export function scanSkillScriptWarnings(content: string): SkillScriptWarning[] {
-  const rules: Array<[SkillScriptWarning, RegExp]> = [
-    ["pipe_to_shell", /\|\s*(?:(?:sudo|env)\s+)?(?:ba|z|da|k)?sh\b/i],
-    ["destructive_rm", /\brm\s+(?:-[^\s]*[rf][^\s]*\s*)+/i],
-    ["privilege_escalation", /\b(?:sudo|su|doas)\b/],
-    ["dynamic_eval", /\b(?:eval|exec)\s*(?:\(|\s)|\b(?:ba|z)?sh\s+-c\b/],
-    ["network_access", /\b(?:curl|wget|ssh|scp|rsync|fetch|requests|urllib|socket)\b|https?:\/\//i],
-  ];
-  const warnings = rules.filter(([, re]) => re.test(content)).map(([code]) => code);
-  if (/(?:^|[^\w.-])(?:\.env(?:\.[\w.-]+)?|\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519)(?=$|[^\w.-])|\/etc\/shadow\b/im.test(content)) warnings.push("sensitive_path");
-  // Heuristic, not a shell/parser sandbox: write syntax and a core target on the same line.
-  const core = /(?:^|[^\w.-])(?:BOT\.md|MEMORY\.md|AGENTS\.md|CLAUDE\.md|schedules\.json|\.env)(?=$|[^\w.-])/i;
-  const write = /(?:>{1,2}|\.write(?:File(?:Sync)?|_text|_bytes)?\s*\(|\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?)\s*\(|\bopen\s*\([^;\n]*["'][wax][+b]?["']|\b(?:sed|perl)\b[^;\n]*\s-[^\s]*i|\b(?:cp|mv|install|tee)\s)/;
-  if (content.split("\n").some(line => core.test(line) && write.test(line))) warnings.push("core_config_write");
-  return warnings;
-}
-
-/** Reject full-path and ancestor case aliases (scripts/A/x vs scripts/a/y), on every OS. */
-export function supportingPathsUnique(paths: string[]): boolean {
-  const seen = new Map<string, string>(), leaves = new Set<string>();
-  for (const path of paths) {
-    if (!isValidSkillSupportingPath(path) || leaves.has(path.toLowerCase())) return false;
-    leaves.add(path.toLowerCase());
-    const parts = path.split("/");
-    for (let i = 1; i <= parts.length; i++) {
-      const prefix = parts.slice(0, i).join("/"), folded = prefix.toLowerCase();
-      if (seen.has(folded) && seen.get(folded) !== prefix) return false;
-      seen.set(folded, prefix);
-    }
-  }
-  return paths.every(p => !paths.some(other => other !== p && other.toLowerCase().startsWith(p.toLowerCase() + "/")));
-}
-function unsafe(): never { throw new Error("unsafe_skill"); }
-function guard(options: SkillOptions) {
-  const roots = options.allowedRoots.map(canonicalPath), states = protectedStatePaths(options.stateFile);
-  const lexical = [...roots, ...options.allowedRoots.map(p => resolve(p))];
-  return (path: string, ancestor = false) => {
-    const real = canonicalPath(path), stat = optionalStat(path);
-    if (stat?.isSymbolicLink() || [path, real].some(p => isSensitivePath(p) || isProtectedStatePath(p, states))) unsafe();
-    if (!ancestor && (!lexical.some(r => within(path, r)) || !roots.some(r => within(real, r)) ||
-        states.some(s => within(s, real)))) unsafe();
-    return stat;
-  };
-}
-
-export function verifySkillRoot(options: SkillOptions, layout = agentsSkillsLayout(options.defaultCwd), native = false) {
-  const check = guard(options);
-  for (const path of layout.ancestors ?? []) if (!check(path, true)?.isDirectory()) unsafe();
-  for (const path of layout.parents) {
-    const stat = check(path);
-    if (stat && !stat.isDirectory()) unsafe();
-  }
-  if (!optionalStat(layout.root)) return;
-  // Native loaders discover arbitrary descendants. Inspect each entry once before handing over a directory.
-  if (native) {
-    let count = 0;
-    const visit = (dir: string, depth: number) => {
-      if (depth > 16) unsafe();
-      for (const file of readdirSync(dir, { withFileTypes: true })) {
-        const path = resolve(dir, file.name);
-        if (++count > 4096 || file.isSymbolicLink() || isSensitivePath(path)) unsafe();
-        if (file.isDirectory()) visit(path, depth + 1);
-        else {
-          const stat = lstatSync(path);
-          if (!stat.isFile() || stat.nlink !== 1 || file.name === SKILL_FILENAME && stat.size > MAX_SKILL_FILE_BYTES) unsafe();
-        }
-      }
-    };
-    visit(layout.root, 0);
-  }
-  return layout.root;
-}
-export function verifiedSkillRoot(o: { defaultCwd: string; allowedCwdRoots: string[]; stateFile: string }) {
-  try { return verifySkillRoot({ ...o, allowedRoots: o.allowedCwdRoots }, undefined, true); } catch { return; }
-}
-export function resolveSafeSkillPath(o: SkillOptions, name: string, file = SKILL_FILENAME, base = agentsSkillsLayout(o.defaultCwd)) {
-  if (!SKILL_NAME_PATTERN.test(name) || file !== SKILL_FILENAME && !isValidSkillSupportingPath(file)) unsafe();
-  verifySkillRoot(o, base);
-  const check = guard(o), path = resolve(base.root, name, file);
-  for (let p = dirname(path); p !== base.root; p = dirname(p)) {
-    const stat = check(p);
-    if (stat && !stat.isDirectory()) unsafe();
-  }
-  const stat = check(path);
-  if (stat && (!stat.isFile() || stat.nlink !== 1 || !within(realpathSync(path), realpathSync(base.root)))) unsafe();
-  return path;
-}
-
-export type SharedSkillsStatus =
-  | { kind: "disabled" | "missing" | "outside_allowed_roots" | "unsafe" }
-  | { kind: "ok"; layout: SkillsRootLayout };
-
-/** Inspect shared skills root with explicit status so callers distinguish absent vs outside allowedRoots vs unsafe. */
-export function inspectSharedSkillsRoot(o: SkillOptions): SharedSkillsStatus {
-  if (o.sharedContextEnabled === false) return { kind: "disabled" };
-  const home = inferWandaHome(o.stateFile, o.wandaHome, o.defaultCwd);
-  if (!home) return { kind: "missing" };
-  const shared = resolveSharedDir(home), root = resolve(shared, "skills");
-  const layout = { root, parents: [shared, root], ancestors: [home] };
-  try {
-    if (!optionalStat(root)) return { kind: "missing" };
-    if (!o.allowedRoots.some(r => within(canonicalPath(shared), canonicalPath(r)))) return { kind: "outside_allowed_roots" };
-    verifySkillRoot(o, layout);
-    return { kind: "ok", layout };
-  } catch { return { kind: "unsafe" }; }
-}
-export function sharedSkillsLayout(options: SkillOptions): SkillsRootLayout | undefined {
-  const status = inspectSharedSkillsRoot(options);
-  return status.kind === "ok" ? status.layout : undefined;
-}
 
 export function seedSkillManager(options: SkillOptions & { autoSeedSkillManager?: boolean }): { kind: "disabled" | "exists" | "seeded" | "failed" } {
   if (options.autoSeedSkillManager === false) return { kind: "disabled" };
@@ -206,101 +73,11 @@ export function seedSkillManager(options: SkillOptions & { autoSeedSkillManager?
       return { kind: "exists" };
     }
     try {
-      if (fstatSync(fd).ino !== lstatSync(resolveSafeSkillPath(options, SKILL_MANAGER_NAME)).ino) unsafe();
+      if (fstatSync(fd).ino !== lstatSync(resolveSafeSkillPath(options, SKILL_MANAGER_NAME)).ino) throw new Error("unsafe_skill");
       writeFileSync(fd, BUILTIN_SKILL_MANAGER_MD);
       return { kind: "seeded" };
     } finally { closeSync(fd); }
   } catch { log("skill_seed_failed"); return { kind: "failed" }; }
-}
-
-export function parseSkillFrontmatter(text: string): { name: string; description: string; valid: boolean } {
-  const clean = cleanMemoryText(text), match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(clean);
-  const fields: Record<string, string> = {};
-  let malformed = !match;
-  if (match) {
-    const lines = match[1]!.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const field = /^(name|description):(?:[ \t]+(.*))?$/.exec(lines[i]!);
-      if (!field) continue;
-      const key = field[1]!, raw = (field[2] ?? "").trim();
-      if (Object.hasOwn(fields, key)) malformed = true;
-      let value = raw;
-      if (/^[>|]-?$/.test(raw)) {
-        const block: string[] = [];
-        while (i + 1 < lines.length && /^(?:[ \t]+.*|)$/.test(lines[i + 1]!)) block.push(lines[++i]!);
-        const indent = Math.min(...block.filter(line => line.trim()).map(line => /^[ \t]*/.exec(line)![0].length));
-        const body = block.map(line => line.slice(indent));
-        value = raw.startsWith(">") ? body.join("\n").replace(/([^\n])\n(?=[^\n])/g, "$1 ") : body.join("\n");
-      } else if (raw.startsWith('"')) {
-        try { const parsed: unknown = JSON.parse(raw); if (typeof parsed !== "string") throw new Error(); value = parsed; }
-        catch { malformed = true; value = ""; }
-      } else if (raw.startsWith("'")) {
-        if (!/^'(?:[^']|'')*'$/.test(raw)) { malformed = true; value = ""; }
-        else value = raw.slice(1, -1).replace(/''/g, "'");
-      } else if (/^[\[\]{}&*!>|]/.test(raw)) { malformed = true; value = ""; }
-      fields[key] = cleanMemoryText(value);
-    }
-  }
-  const name = fields.name ?? "", description = fields.description ?? "";
-  return { name, description, valid: !malformed && SKILL_NAME_PATTERN.test(name) && !!description };
-}
-export interface ParsedSkillDependencies { bins: string[]; invalidBins: string[]; truncated: boolean }
-export function parseSkillDependencies(text: string): ParsedSkillDependencies {
-  const header = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(cleanMemoryText(text))?.[1] ?? "";
-  const lines = header.split("\n"), bins: string[] = [], invalidBins: string[] = [];
-  let active = false, list = false;
-  for (const line of lines) {
-    let raw = line.replace(/\s+#.*$/, "").trim();
-    if (!raw || raw.startsWith("#")) continue;
-    if (/^requires:/.test(line)) {
-      active = list = true;
-      raw = raw.slice(9).trim();
-      if (raw.startsWith("{")) raw = /(?:^|[{,])\s*bins:\s*(\[[^\]]*\])/.exec(raw.replace(/"[^"]*,[^"]*"|'[^']*,[^']*'/g, '""'))?.[1] ?? "";
-    } else if (!active) continue;
-    else if (/^\s+bins:/.test(line)) { list = true; raw = raw.slice(5).trim(); }
-    else if (list && /^-\s/.test(raw)) raw = raw.slice(2);
-    else { if (!/^\s/.test(line)) break; list = false; continue; }
-    for (const item of raw.replace(/^\[(.*)\]$/, "$1").split(",")) {
-      const bin = item.trim().replace(/^(["'])(.*)\1$/, "$2");
-      const values = SKILL_DEP_NAME_PATTERN.test(bin) ? bins : invalidBins;
-      if (bin && !values.includes(bin)) values.push(bin);
-    }
-  }
-  return { bins: bins.slice(0, MAX_SKILL_DEPS), invalidBins: invalidBins.slice(0, MAX_SKILL_DEPS),
-    truncated: bins.length > MAX_SKILL_DEPS || invalidBins.length > MAX_SKILL_DEPS };
-}
-
-export function readSupportingFile(options: SkillOptions, name: string, file: string, base?: SkillsRootLayout) {
-  const path = resolveSafeSkillPath(options, name, file, base);
-  if (!optionalStat(path)) return;
-  const { data, stat } = readBoundedFile(path, MAX_SKILL_FILE_BYTES, { noFollow: true, singleLink: true, rejectBinary: true });
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-  return { path: file, text, hash: hash(data), executable: !!(stat.mode & 0o111), stat };
-}
-export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, strict = false, base?: SkillsRootLayout, recovery = false) {
-  const dir = dirname(resolveSafeSkillPath(o, name, SKILL_FILENAME, base));
-  const files: NonNullable<ReturnType<typeof readSupportingFile>>[] = [];
-  let remaining = 4 * 1024 * 1024; // bounded recovery inventory for legacy over-budget trees
-  const walk = (sub: string) => {
-    const path = resolve(dir, sub);
-    if (!lstatSync(path).isDirectory()) unsafe();
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
-      if (!strict && (entry.name === "__pycache__" && entry.isDirectory() || entry.name === ".DS_Store" && entry.isFile())) continue;
-      const child = sub + "/" + entry.name;
-      if (!isValidSkillSupportingPath(child)) unsafe();
-      if (entry.isDirectory()) walk(child);
-      else {
-        const value = readSupportingFile(o, name, child, base);
-        if (!value || files.length >= (recovery ? 512 : MAX_SKILL_SUPPORTING_FILES) || (remaining -= value.stat.size) < 0) unsafe();
-        files.push(value);
-      }
-    }
-  };
-  if (optionalStat(dir)) for (const entry of readdirSync(dir)) {
-    if (entry === "scripts" || entry === "references") walk(entry);
-    else if (strict && entry !== SKILL_FILENAME) unsafe();
-  }
-  return files.sort((a,b) => a.path.localeCompare(b.path));
 }
 
 export type SkillSource = "bot" | "shared" | "knowledge";
@@ -470,13 +247,6 @@ export function formatSkillDeltaNotice(previous: SkillSnapshot, current: SkillSn
   }
   return render();
 }
-function truncateUtf8(text: string, limit: number): string {
-  const data = Buffer.from(text);
-  let end = limit;
-  while (end > 0 && (data[end]! & 0xC0) === 0x80) end--;
-  const prefix = data.subarray(0, end).toString("utf8"), newline = prefix.lastIndexOf("\n");
-  return newline > 0 ? prefix.slice(0, newline) : prefix;
-}
 export type ReadBotSkill = { kind: "invalid-name" | "missing" | "skipped" } | {
   kind: "ok"; name: string; filePath: string; source: SkillSource; text: string; bytes: number; limit: number; truncated: boolean; description: string; subdirs: string[];
 };
@@ -509,7 +279,7 @@ export function readBotSkill(options: SkillOptions, rawName: string): ReadBotSki
   }
   if (result.kind !== "ok") return result;
   const truncated = Buffer.byteLength(result.text) > MAX_SKILL_BYTES;
-  return { ...result, name, source, filePath: resolve(skillRoot, name, SKILL_FILENAME), text: truncated ? truncateUtf8(result.text, MAX_SKILL_BYTES) : result.text,
+  return { ...result, name, source, filePath: resolve(skillRoot, name, SKILL_FILENAME), text: truncated ? truncateUtf8Lines(result.text, MAX_SKILL_BYTES) : result.text,
     limit: MAX_SKILL_BYTES, truncated, description: parseSkillFrontmatter(result.text).description };
 }
 export function skillDescription(text: string): string {

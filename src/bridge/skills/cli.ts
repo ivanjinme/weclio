@@ -1,5 +1,5 @@
 import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
-import { readFdBounded } from "../file-safety.js";
+import { readFdBounded } from "../../core/safe-fs.js";
 import type { Locale } from "../../i18n.js";
 import { details, summary } from "./format.js";
 import type { SkillProposalResult, SkillProposalService } from "./store.js";

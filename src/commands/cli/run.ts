@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import { log, setLogStream } from "../../logger.js";
 import { argumentsFor, value } from "../../core/args.js";
-import { expandPath } from "../../path-utils.js";
+import { expandPath } from "../../core/paths.js";
 import { rememberSensitive } from "../../profiles.js";
 import { RestartGuard } from "../../runtime/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "../../runtime/instance-lock.js";

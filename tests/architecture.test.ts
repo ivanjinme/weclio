@@ -107,6 +107,8 @@ function violations(graph: Graph) {
     if ((!entry && to.startsWith("commands/")) ||
         (!entry && !from.startsWith("runtime/") && to.startsWith("runtime/")) ||
         (from.startsWith("core/") && !to.startsWith("core/")) ||
+        (from.startsWith("policy/") && !/^(core|policy)\//.test(to)) ||
+        (from.startsWith("mcp/") && (to.startsWith("acp-proxy/") || to === "acp-proxy.ts")) ||
         (from.startsWith("backend/") && /^(bridge|mcp)\//.test(to)) ||
         (sourceAdapter && targetAdapter && sourceAdapter !== targetAdapter) ||
         (from.startsWith("mcp/") && targetAdapter === "agy") ||
@@ -141,7 +143,10 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
     ["backend/agy/client.ts", `export type { T } from '../claude/client.js';`],
     ["backend/claude/client.ts", ""],
     ["backend/shared.ts", `import '../mcp/tools.js';`],
-    ["mcp/tools.ts", ""],
+    ["mcp/tools.ts", `export * from '../acp-proxy/proxy.js';`],
+    ["acp-proxy/proxy.ts", ""],
+    ["policy/rule.ts", `import type { T } from '../backend/shared.js'; import './pure.js'; import '../core/value.js';`],
+    ["policy/pure.ts", ""], ["core/value.ts", ""],
     ["bridge/session/a.ts", `import '../../backend/pi/client.js'; import '../../telegram/ui.js';`],
     ["bridge/memory/a.ts", `export * from '../session/a.js';`],
     ["telegram/ui.ts", `import "../backend/pi/client.js";`],
@@ -157,11 +162,13 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
     "bridge/session/a.ts -> backend/pi/client.ts",
     "bridge/session/a.ts -> telegram/ui.ts",
     "bridge/skills/audit.ts -> bridge/review/format.ts",
+    "mcp/tools.ts -> acp-proxy/proxy.ts",
     "telegram/ui.ts -> backend/pi/client.ts",
   ]);
   assert.deepEqual(violations(all), [...violations(runtime),
     "backend/agy/client.ts -> backend/claude/client.ts",
     "bridge/knowledge/fs.ts -> bridge/memory/history.ts",
+    "policy/rule.ts -> backend/shared.ts",
   ].sort());
 });
 
@@ -180,42 +187,20 @@ test("Pi portability checks follow re-exports and catch side effects, types and 
   ]);
 });
 
-test("src dependency boundaries and runtime file cycles", t => {
+test("src dependency boundaries and cycles including types", t => {
   const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(f => f.endsWith(".ts"));
   const { all, runtime, eager, nonPortable } = dependencies(new Map(files.map(file => [file.replaceAll("\\", "/"), readFileSync(`src/${file}`, "utf8")])));
   const count = (g: Graph) => [...g.values()].reduce((n, edges) => n + edges.size, 0);
   const groups = cycles(all);
   t.diagnostic(`${files.length} files; ${count(runtime)} runtime edges; ${count(all)} edges and ${groups.length} SCCs including types`);
   assert.deepEqual(cycles(runtime), []);
-  // TODO(Phase 1): require zero SCCs including types. Freeze internal edges too:
-  // a new cycle can form inside an existing SCC without changing its members.
-  const cyclicEdges = groups.map(group => Object.fromEntries(group.map(from => [
-    from, [...all.get(from)!].filter(to => group.includes(to)).sort(),
-  ])));
-  assert.deepEqual(cyclicEdges, [
-    {
-      "backend/brain-mcp.ts": ["config.ts", "logger.ts"],
-      "backend/types.ts": ["backend/brain-mcp.ts", "i18n.ts"],
-      "config.ts": ["backend/types.ts", "i18n.ts", "logger.ts"],
-      "i18n.ts": ["backend/types.ts"],
-      "logger.ts": ["i18n.ts"],
-    },
-    {
-      "bridge/session/chat-control.ts": ["bridge/session/types.ts"],
-      "bridge/session/interactions.ts": ["bridge/session/isolated-runner.ts", "bridge/session/types.ts"],
-      "bridge/session/isolated-runner.ts": ["bridge/session/chat-control.ts", "bridge/session/types.ts"],
-      "bridge/session/types.ts": ["bridge/session/interactions.ts", "bridge/session/isolated-runner.ts"],
-    },
-  ]);
-  // TODO(Phase 1): remove each reverse edge as its owner moves. No exceptions by Phase 6.
-  assert.deepEqual(violations(all), [
-    "backend/approval-safety.ts -> bridge/file-safety.ts",
-    "backend/claude/approvals.ts -> bridge/file-safety.ts",
-    "backend/claude/approvals.ts -> mcp/tools.ts",
-    "backend/codex/approvals.ts -> bridge/file-safety.ts",
-    "backend/codex/protocol.ts -> bridge/skills/skills.ts",
-    "backend/pi/resources.ts -> bridge/skills/skills.ts",
-  ]);
+  assert.deepEqual(groups, []);
+  assert.deepEqual(violations(all), []);
+  for (const [file, loads] of nonPortable) {
+    if (file.startsWith("policy/")) assert.deepEqual([...loads].filter(name => !name.startsWith("node:")), [], file);
+  }
+  assert.deepEqual(all.get("policy/brain-tools.ts"), new Set());
+  assert.deepEqual(nonPortable.get("policy/brain-tools.ts"), new Set());
   assert.deepEqual(piViolations(all, nonPortable), []);
   const headless = closure(all, "core-runtime.ts");
   assert.deepEqual([...headless].filter(path => /^(telegram|commands)\//.test(path) || path === "index.ts"), []);

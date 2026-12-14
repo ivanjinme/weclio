@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import * as core from "../src/core-runtime.js";
 import { loadConfig } from "../src/config.js";
-import { isValidInboxRelativePath } from "../src/path-utils.js";
+import { isValidInboxRelativePath } from "../src/bridge/knowledge/paths.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { knowledgeSearch } from "../src/bridge/knowledge/search.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
@@ -70,6 +70,39 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
   }
   const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {});
   assert.equal(client.capabilities.kind, "pi");
+});
+
+test("headless clients resolve skills after configuration at Pi open and Codex connect", async t => {
+  const root = temp(t), cwd = resolve(root, "work"), knowledge = resolve(root, "knowledge");
+  mkdirSync(knowledge);
+  const pi = resolve(root, "pi.mjs"), codex = resolve(root, "codex.mjs");
+  const args = resolve(root, "args"), trace = resolve(root, "trace");
+  writeFileSync(pi, `#!${process.execPath}
+    import { writeFileSync } from "node:fs";
+    writeFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)));
+    await import(${JSON.stringify(new URL("./fixture-pi.mjs", import.meta.url).href)});`, { mode: 0o700 });
+  writeFileSync(codex, `#!${process.execPath}
+    process.argv.splice(2, 0, ${JSON.stringify(trace)}, "normal");
+    await import(${JSON.stringify(new URL("./fixture-codex.mjs", import.meta.url).href)});`, { mode: 0o700 });
+  const config = core.loadCoreRuntimeConfig({ DEFAULT_CWD: cwd, KNOWLEDGE_ROOT: knowledge, ALLOWED_CWD_ROOTS: root,
+    STATE_FILE: resolve(root, "state/state.json"), PI_BINARY: pi, CODEX_BINARY: codex }, root);
+  const create = (kind: "pi" | "codex") => {
+    const client = core.createSessionClient(kind, config, { kind: "unresolved" }, { HOME: root });
+    t.after(() => client.dispose());
+    client.configureBrain!(config);
+    return client;
+  };
+  const piClient = create("pi"), codexClient = create("codex");
+  const privateRoot = resolve(cwd, ".agents/skills"), visible = resolve(knowledge, ".agents/skills/visible");
+  mkdirSync(privateRoot, { recursive: true });
+  mkdirSync(visible, { recursive: true });
+  writeFileSync(resolve(visible, "SKILL.md"), "---\nname: visible\ndescription: fixture\n---\n");
+  await piClient.newSession(cwd);
+  const argv: string[] = JSON.parse(readFileSync(args, "utf8"));
+  assert.equal(argv[argv.indexOf("--skill") + 1], privateRoot);
+  await codexClient.ensureConnected();
+  const rows = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(rows.find(row => row.method === "skills/extraRoots/set")?.params.extraRoots, [visible]);
 });
 
 test("buildSessionInstructions supports neutral default for custom channels, custom intro, label sanitization, and cron toggle", t => {

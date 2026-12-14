@@ -6,7 +6,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { PiRpcClient, type PiRpcClientOptions } from "../src/backend/pi/rpc-client.js";
-import { piPrivateSkills, piExtensionPath } from "../src/backend/pi/resources.js";
+import { piExtensionPath } from "../src/backend/pi/resources.js";
+import { verifiedSkillRoot as piPrivateSkills } from "../src/bridge/skills/paths.js";
+import { privateAndSharedSkillPaths } from "../src/bridge/skills/native.js";
 import { registerSecret } from "../src/logger.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { parseQuestionForm } from "../src/bridge/session/questions.js";
@@ -17,7 +19,7 @@ function setup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
   mkdirSync(cwd);
   const launches: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
-  const client = new PiRpcClient({ stateFile, startupTimeoutMs: 2000, gracefulExitMs: 10, ...options,
+  const client = new PiRpcClient({ stateFile, resolveSkillPaths: privateAndSharedSkillPaths, startupTimeoutMs: 2000, gracefulExitMs: 10, ...options,
     env: { ...process.env, PI_FIXTURE_TRACE: trace, ...options.env },
     spawn: ((_binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
       launches.push({ args, env: opts!.env! });
@@ -48,8 +50,9 @@ test("Pi redacts registered values spanning the visible cutoff before truncation
 
 test("Pi injects compiled/source extension and only safe private skill root; child-only MCP env is a record", async t => {
   const h = setup(t, { approvalMode: "accept-edits", env: { WANDA_PI_ISOLATED: "1", WANDA_PI_BRAIN_MCP: "untrusted", TELEGRAM_BOT_TOKEN: "PRIVATE_TOKEN" } });
-  mkdirSync(resolve(h.cwd, ".agents/skills"), { recursive: true });
   h.client.configureBrain(h.brain);
+  // The private tree can appear after configuration, before the first open.
+  mkdirSync(resolve(h.cwd, ".agents/skills"), { recursive: true });
   const { sessionId } = await h.client.newSession(h.cwd);
   const { args, env } = h.launches[0]!;
   assert.equal(args[args.indexOf("-e") + 1], piExtensionPath());

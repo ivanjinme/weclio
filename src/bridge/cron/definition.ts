@@ -1,12 +1,12 @@
 import { redactDiagnostics } from "../../core/diagnostics.js";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { validateCwd } from "../../config.js";
+import { validateCwd } from "../../workspace-paths.js";
 import { hash, canonicalReview } from "../../core/canonical-hash.js";
 import { optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
 import { capabilitiesFor, type AgentBackendKind } from "../../backend/types.js";
-import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
+import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { isValidTimeZone, parseCronExpression } from "./expr.js";
 
 export const MAX_SCHEDULES_BYTES = 128 * 1024, SCHEDULES_FILENAME = "schedules.json";

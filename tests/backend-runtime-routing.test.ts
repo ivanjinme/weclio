@@ -4,12 +4,12 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { buildBackendChildEnv } from "../src/backend/child-environment.js";
+import { buildBackendChildEnv, sanitizeChildEnv } from "../src/backend/child-environment.js";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { createGeminiApiTransport } from "../src/backend/agy/gemini-profile.js";
-import { loadConfig, sanitizeChildEnv, WANDA_CONFIG_KEYS } from "../src/config.js";
+import { loadConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
 import { encodeRuntimeRouting } from "../src/runtime-routing.js";
 import { temp, until } from "./helpers.js";
 
@@ -18,6 +18,9 @@ const stale = { WANDA_RUNTIME_ROUTE: "stale", WANDA_PROFILE: "old", WANDA_BOT: "
 const external = { CODEX_HOME: "/codex", OPENAI_API_KEY: "mock-openai", ANTHROPIC_API_KEY: "mock-anthropic", WANDA_PASEO_PROVIDERS_FILE: "/providers", PATH: "/bin", HTTPS_PROXY: "https://example.invalid" };
 
 test("schema-based cleaning never mutates the caller, invents WANDA_HOME, or drops external configuration", () => {
+  for (const key of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "AGENT_BACKEND", "PERMISSION_POLICY", "ACP_PROXY_SOURCE"]) {
+    assert.ok(WANDA_CONFIG_KEYS.has(key), key);
+  }
   const env = Object.freeze({ ...Object.fromEntries([...WANDA_CONFIG_KEYS].map(k => [k, "old"])), ...external, ...stale,
     HOME: "/home/user", CLAUDE_CONFIG_DIR: "/config", GEMINI_API_KEY: "mock", GEMINI_OTHER_API_KEY: "mock", ACP_PROXY_SOURCE: "old" });
   assert.deepEqual(buildBackendChildEnv(env), { ...sanitizeChildEnv(env), WANDA_AGENT_SUBPROCESS: "1" });

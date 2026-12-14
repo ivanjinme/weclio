@@ -1,9 +1,9 @@
-import { isApprovalMode } from "../../backend/permission-policy.js";
+import { isApprovalMode } from "../../policy/permission-policy.js";
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import type {
   AgentBackendKind, BackendCapabilities, AgentBackend, SessionInfo, SessionUpdate,
 } from "../../backend/types.js";
-import { canonicalPath } from "../../path-utils.js";
+import { canonicalPath } from "../../core/paths.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills } from "../skills/skills.js";

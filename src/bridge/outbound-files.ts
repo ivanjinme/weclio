@@ -1,11 +1,11 @@
 import { fenceScanner } from "../core/fences.js";
-import { FilePolicyError, readBoundedFile } from "../core/safe-fs.js";
+import { FilePolicyError, FileReadLimitError, readBoundedFile } from "../core/safe-fs.js";
 import { basename, extname, resolve } from "node:path";
-import { expandPath } from "../path-utils.js";
+import { expandPath } from "../core/paths.js";
 import { redact } from "../logger.js";
-import { isSensitivePath } from "../sensitive-paths.js";
-export { isSensitivePath } from "../sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath, FileReadLimitError } from "./file-safety.js";
+import { isSensitivePath } from "../policy/sensitive-paths.js";
+export { isSensitivePath } from "../policy/sensitive-paths.js";
+import { protectedStatePaths, isProtectedStatePath } from "../policy/state-paths.js";
 
 export const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_OUTBOUND_PHOTO_BYTES = 10 * 1024 * 1024;

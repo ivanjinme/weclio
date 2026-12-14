@@ -1,5 +1,20 @@
 import { z } from "zod";
-import type { BrainMcpOptions } from "./brain-mcp.js";
+import type { AgentBackendKind } from "./kind.js";
+import type { NoticeCode } from "../notice-code.js";
+export { AGENT_BACKENDS, DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "./kind.js";
+
+export interface BrainMcpOptions {
+  defaultCwd: string;
+  stateFile: string;
+  allowedCwdRoots: string[];
+  mcpEnabled?: boolean;
+  historyArchiveEnabled?: boolean;
+  knowledgeRoot?: string;
+  knowledgeInbox?: string;
+  knowledgeSkills?: string[];
+  wandaHome?: string;
+  sharedContextEnabled?: boolean;
+}
 
 export type RpcId = number | string;
 export type JsonRpcMessage = {
@@ -27,7 +42,7 @@ export const sessionInfoSchema = z.object({
 export type SessionInfo = z.infer<typeof sessionInfoSchema>;
 export type PromptContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export interface ContextUsage { used: number; size: number; estimated?: boolean }
-export type BackendNotice = (sessionId: string, code: import("../i18n.js").NoticeCode, values?: Record<string, number>) => void;
+export type BackendNotice = (sessionId: string, code: NoticeCode, values?: Record<string, number>) => void;
 export interface PromptResult { stopReason: string; interrupted?: boolean; usage?: unknown }
 export const elicitationSchema = z.object({
   sessionId: z.string(), mode: z.string(), message: z.string(), requestedSchema: z.unknown(),
@@ -63,12 +78,6 @@ export function unwrapMcpTool(update: Readonly<Record<string, unknown>>): {
   return { server: ServerName, tool: ToolName, qualifiedName: `${ServerName}.${ToolName}`, arguments: Arguments ?? {} };
 }
 
-export const AGENT_BACKENDS = ["agy", "pi", "codex", "claude"] as const;
-export type AgentBackendKind = typeof AGENT_BACKENDS[number];
-export const DEFAULT_BACKEND = "agy" satisfies AgentBackendKind;
-export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
-  return AGENT_BACKENDS.some(kind => kind === value);
-}
 export interface BackendCapabilities {
   kind: AgentBackendKind;
   steer: boolean;

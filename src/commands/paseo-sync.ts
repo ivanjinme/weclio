@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { canonicalPath, expandPath } from "../path-utils.js";
+import { isPlainObject } from "../core/values.js";
+import { canonicalPath, expandPath } from "../core/paths.js";
 import { isMissing, optionalStat, readBoundedFile, writeFileAtomic } from "../core/safe-fs.js";
 import { discoverProfiles, ProfileError, readProfileEnv, resolveProfileLayout, validateProfileName, type ProfileLayout } from "../profiles.js";
 import { DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "../backend/types.js";
@@ -55,10 +56,6 @@ export interface PaseoCommandResult {
   pluginsEnabled: boolean; bpaPluginEnabled: boolean; brainPluginEnabled: boolean;
   bots?: BotStatus[]; changes?: PaseoPlanChange[]; warnings: string[]; nextSteps: string[]; error?: string;
 }
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export interface BotMetadata {
   profile: ProfileLayout;
   backend: AgentBackendKind;

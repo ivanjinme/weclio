@@ -2,8 +2,8 @@
 export { configuredApprovalMode, loadCoreRuntimeConfig, type CoreRuntimeConfig } from "./config.js";
 export { normalizeLaunchEnv } from "./env-file.js";
 export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
-export { expandPath, canonicalPath, within } from "./path-utils.js";
-export { isSensitivePath } from "./sensitive-paths.js";
+export { expandPath, canonicalPath, within } from "./core/paths.js";
+export { isSensitivePath } from "./policy/sensitive-paths.js";
 
 export { runGuardedRuntime, type RuntimeHooks, type GuardedRuntimeOptions } from "./runtime/guarded-runtime.js";
 export { RestartGuard, RESTART_WINDOW_MS } from "./runtime/restart-guard.js";
@@ -17,9 +17,9 @@ export {
   type PromptContentBlock, type SessionUsageStats, type AcpConfigOption,
   type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits,
 } from "./backend/types.js";
-export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./backend/permission-policy.js";
+export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./policy/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
-export { createSessionClient } from "./backend/factory.js";
+export { createSessionClient } from "./session-client.js";
 export { reviewPrompt, type ReviewPromptOptions } from "./backend/review.js";
 export {
   ReviewService, autoReview, type ReviewProposal, type ReviewResult, type ReviewServiceOptions, type AutoReviewOptions, type RunPrompt,

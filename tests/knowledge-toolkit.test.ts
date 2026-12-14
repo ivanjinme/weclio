@@ -12,8 +12,8 @@ import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
 import { knowledgeLinks } from "../src/bridge/knowledge/links.js";
 import { inspectFrontmatter, knowledgeHealth } from "../src/bridge/knowledge/health.js";
 import { knowledgeCapture, containsHighRiskSecret, resolveCaptureLockDir } from "../src/bridge/knowledge/capture.js";
-import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_BYTES, MAX_SKILL_INDEX_BYTES, SKILL_NAME_PATTERN } from "../src/bridge/skills/skills.js";
-import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
+import { buildCrossCwdSkillIndex, MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";
+import { classifyAcpPermissionToolCall } from "../src/policy/permission-policy.js";
 import wandaPiExtension, { APPROVAL_PREFIX } from "../src/backend/pi/extension.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { createDependencies } from "../src/commands/service/environment.js";
@@ -351,6 +351,9 @@ test("MCP session exposes all 5 knowledge tools when bound and isolates capture 
     "session_search", "memory_read", "memory_write",
     "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health", "knowledge_capture",
   ]);
+  for (const name of ["toString", "__proto__", "constructor"]) {
+    assert.equal(call({ id: 9, method: "tools/call", params: { name } }).error.code, -32602);
+  }
   const healthCall = call({ id: 3, method: "tools/call", params: { name: "knowledge_health", arguments: {} } });
   assert.equal(healthCall.result.isError, undefined);
   assert.equal(JSON.parse(healthCall.result.content[0].text).kind, "ok");

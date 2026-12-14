@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSyn
 import { resolve } from "node:path";
 import test from "node:test";
 import type { Update } from "grammy/types";
-import { loadBrainConfig, loadConfig, sanitizeChildEnv, validateBookmarkCwd, validateCwd, type CwdBookmark } from "../src/config.js";
+import { loadBrainConfig, loadConfig, type CwdBookmark } from "../src/config.js";
+import { sanitizeChildEnv } from "../src/backend/child-environment.js";
+import { validateBookmarkCwd, validateCwd } from "../src/workspace-paths.js";
 import { t as text } from "../src/i18n.js";
 import { redact } from "../src/logger.js";
 import { MENU_TTL } from "../src/telegram/ui-host.js";

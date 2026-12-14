@@ -9,9 +9,10 @@ import {
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
 } from "../../backend/types.js";
-import { CONSECUTIVE_DENY_LIMIT, isApprovalMode, migrateApprovalMode } from "../../backend/permission-policy.js";
+import { CONSECUTIVE_DENY_LIMIT, isApprovalMode, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { Watch } from "./watch.js";
-import { validateBookmarkCwd, validateCwd, type CoreRuntimeConfig } from "../../config.js";
+import { validateBookmarkCwd, validateCwd } from "../../workspace-paths.js";
+import type { CoreRuntimeConfig } from "../../config.js";
 import { redact, log } from "../../logger.js";
 import { sessionBackend, StateStore, type FrontendProvider } from "../state-store.js";
 import { buildHandoff } from "./handoff.js";
@@ -28,18 +29,17 @@ import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills, formatSkillDeltaNotice } from "../skills/skills.js";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "./async-output.js";
 import { InteractionCoordinator } from "./interactions.js";
-import { IsolatedRunner, type BackgroundTaskInfo, type IsolatedRun, type IsolatedTaskOptions, type IsolatedTaskResult } from "./isolated-runner.js";
+import { IsolatedRunner, type IsolatedRun, type IsolatedTaskOptions } from "./isolated-runner.js";
 import { ChatControl } from "./chat-control.js";
-import { detachSession, type LiveSession } from "./types.js";
 import { SessionLifecycle } from "./lifecycle.js";
 import { SessionTaskQueue } from "./task-queue.js";
 import {
-  MAX_TASK_TEXT_CHARS, StaleChatOperation,
+  detachSession, MAX_TASK_TEXT_CHARS, StaleChatOperation, type LiveSession, type BackgroundTaskInfo, type IsolatedTaskResult,
   type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask, type Runtime,
 } from "./types.js";
 export type { PendingQuestion } from "./questions.js";
-export type { PendingApproval } from "./interactions.js";
-export type { BackgroundTaskInfo, IsolatedTaskOptions, IsolatedTaskResult } from "./isolated-runner.js";
+export type { PendingApproval, BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
+export type { IsolatedTaskOptions } from "./isolated-runner.js";
 export { MAX_TASK_QUEUE_SIZE, MAX_TASK_TEXT_CHARS, type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask } from "./types.js";
 
 function cleanMime(mime: string): string {

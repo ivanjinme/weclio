@@ -3,12 +3,11 @@ import { accessSync, constants, lstatSync, realpathSync, opendirSync, openSync, 
 import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { z } from "zod";
 import { BinaryFileError, readBoundedFile } from "../../core/safe-fs.js";
-import { validateKnowledgeRoot } from "../../config.js";
-import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED, within } from "../../path-utils.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
-import {
-  isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain,
-} from "../file-safety.js";
+import { validateKnowledgeRoot, validateInboxPrefixChain } from "../../workspace-paths.js";
+import { within } from "../../core/paths.js";
+import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED } from "./paths.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
+import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
 import { redactHistory } from "../../core/text-redaction.js";
 
 export { validateInboxPrefixChain, KNOWLEDGE_BASE_EXCLUDED };

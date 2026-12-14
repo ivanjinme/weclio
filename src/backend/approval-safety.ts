@@ -1,10 +1,10 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { canonicalPath, within } from "../path-utils.js";
-import { isProtectedStatePath } from "../bridge/file-safety.js";
+import { canonicalPath, within } from "../core/paths.js";
+import { isProtectedStatePath } from "../policy/state-paths.js";
 import type { BrainMcpOptions } from "./brain-mcp.js";
-import { isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath } from "./permission-policy.js";
-import { MAX_SHELL_PARSE_DEPTH, parseShellSegments, unwrapCommand } from "./shell-lexer.js";
+import { isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath } from "../policy/permission-policy.js";
+import { MAX_SHELL_PARSE_DEPTH, parseShellSegments, unwrapCommand } from "../policy/shell-lexer.js";
 
 function inScope(path: string, cwd: string, brain?: BrainMcpOptions): boolean {
   return within(path, canonicalPath(cwd)) || !!brain?.knowledgeRoot && within(path, canonicalPath(brain.knowledgeRoot)) ||

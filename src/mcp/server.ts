@@ -1,10 +1,12 @@
 import { readWandaVersion } from "../version.js";
+import { isPlainObject as object } from "../core/values.js";
+import { brainToolEnabled, isBrainTool } from "../policy/brain-tools.js";
 import { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "./tools.js";
+  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../brain-tool-schemas.js";
 export { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "./tools.js";
+  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../brain-tool-schemas.js";
 import type { Readable, Writable } from "node:stream";
-import { ndjsonFrames, writeSerial } from "../acp-proxy/framing.js";
+import { ndjsonFrames, writeSerial } from "../core/ndjson.js";
 import { queryHistory } from "../bridge/memory/history-query.js";
 import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
 import type { HistoryOptions } from "../bridge/memory/history.js";
@@ -19,7 +21,8 @@ export const MAX_MCP_FRAME_BYTES = 1024 * 1024;
 const MAX_MCP_ID_BYTES = 4096;
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export type McpOptions = HistoryOptions & KnowledgeSearchOptions & { mcpEnabled?: boolean };
-function object(v: unknown): v is Record<string, unknown> { return !!v && typeof v === "object" && !Array.isArray(v); }
+const tools = [SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL,
+  KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL];
 const validId = (v: unknown): v is string | number => typeof v === "string"
   ? Buffer.byteLength(JSON.stringify(v)) <= MAX_MCP_ID_BYTES
   : typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER;
@@ -56,13 +59,10 @@ export class McpSession {
     if (!this.ready) return error(id as string | number, -32000, "Initialization required");
     if (method === "tools/list") {
       if (params.cursor !== undefined) return error(id as string | number, -32602, "Invalid cursor");
-      return result({ tools: this.options?.mcpEnabled === false ? [] : [
-        ...(this.options?.historyArchiveEnabled === false ? [] : [SESSION_SEARCH_TOOL]), MEMORY_READ_TOOL, MEMORY_WRITE_TOOL,
-        ...(this.options?.knowledgeRoot ? [KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL] : []),
-      ] });
+      return result({ tools: tools.filter(tool => brainToolEnabled(tool.name, this.options)) });
     }
     if (method === "tools/call") {
-      if (!["session_search", "memory_read", "memory_write", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health", "knowledge_capture"].includes(params.name as string)) return error(id as string | number, -32602, "Unknown tool");
+      if (!isBrainTool(params.name)) return error(id as string | number, -32602, "Unknown tool");
       const args = params.arguments === undefined ? {} : params.arguments;
       const unavailable: MemoryFailure = { kind: "error", error: "unavailable", message: "Tool unavailable or disabled." };
       const stopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive memory_write failures. Stop retrying, do not bypass via other editors, and reply directly to the user." };
@@ -72,12 +72,14 @@ export class McpSession {
         if (params.name === "memory_write" && this.writeFailures >= 3) response = stopped;
         else if (params.name === "knowledge_capture" && this.captureFailures >= 3) response = captureStopped;
         else if (!this.options || this.options.mcpEnabled === false) response = unavailable;
+        // Direct history calls retain the query layer's distinct "disabled" response.
         else if (params.name === "session_search") response = queryHistory(this.options, args);
-        else if (params.name === "knowledge_search") response = this.options.knowledgeRoot ? knowledgeSearch(this.options, args) : unavailable;
-        else if (params.name === "knowledge_overview") response = this.options.knowledgeRoot ? knowledgeOverview(this.options, args) : unavailable;
-        else if (params.name === "knowledge_links") response = this.options.knowledgeRoot ? knowledgeLinks(this.options, args) : unavailable;
-        else if (params.name === "knowledge_health") response = this.options.knowledgeRoot ? knowledgeHealth(this.options, args) : unavailable;
-        else if (params.name === "knowledge_capture") response = this.options.knowledgeRoot ? knowledgeCapture(this.options, args) : unavailable;
+        else if (!brainToolEnabled(params.name, this.options)) response = unavailable;
+        else if (params.name === "knowledge_search") response = knowledgeSearch(this.options, args);
+        else if (params.name === "knowledge_overview") response = knowledgeOverview(this.options, args);
+        else if (params.name === "knowledge_links") response = knowledgeLinks(this.options, args);
+        else if (params.name === "knowledge_health") response = knowledgeHealth(this.options, args);
+        else if (params.name === "knowledge_capture") response = knowledgeCapture(this.options, args);
         else if (params.name === "memory_read") {
           if (!object(args) || Object.keys(args).some(k => k !== "topic") || (args.topic !== undefined && typeof args.topic !== "string")) {
             response = { kind: "error", error: "invalid_input", message: "memory_read accepts only an optional lowercase topic slug." };
@@ -85,7 +87,8 @@ export class McpSession {
             response = memoryRead(this.options, args.topic);
           }
         }
-        else response = memoryWrite(this.options, args);
+        else if (params.name === "memory_write") response = memoryWrite(this.options, args);
+        else response = unavailable;
       } catch { response = unavailable; }
       if (params.name === "memory_write") {
         if (response.kind !== "error") this.writeFailures = 0;

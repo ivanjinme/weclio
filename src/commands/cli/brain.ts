@@ -1,5 +1,5 @@
 import { loadBrainConfig } from "../../config.js";
-import { canonicalPath, expandPath } from "../../path-utils.js";
+import { canonicalPath, expandPath } from "../../core/paths.js";
 import { redactProfileOutput, rememberSensitive } from "../../profiles.js";
 import { log, registerSecret, setLogStream } from "../../logger.js";
 import { argumentsFor, brainFlags, value, flag } from "../../core/args.js";

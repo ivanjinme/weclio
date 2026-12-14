@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import { migrateApprovalMode, type ApprovalMode as Mode } from "../permission-policy.js";
+import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions } from "../types.js";

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { sanitizeChildEnv, type CoreRuntimeConfig } from "../config.js";
+import { sanitizeChildEnv } from "./child-environment.js";
+import type { CoreRuntimeConfig } from "../config.js";
 import { backendRequirements, parseSemverAtLeast } from "../version.js";
 import { claudeEnvironment } from "./claude/environment.js";
 import type { AgentBackendKind } from "./types.js";

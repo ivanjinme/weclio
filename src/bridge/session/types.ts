@@ -1,16 +1,33 @@
 import type {
-  AcpConfigOption, ContextUsage,
+  AcpConfigOption, ContextUsage, PermissionRequest,
 } from "../../backend/types.js";
 import type { RetryOffer } from "./failed-inputs.js";
-import type { NoticeCode } from "../../i18n.js";
+import type { NoticeCode } from "../../notice-code.js";
+import type { CardStatus } from "../../i18n.js";
 import type { HistoryOrigin } from "../memory/history.js";
 import type { SkillSnapshot } from "../skills/skills.js";
 import type { ChatState, FrontendProvider } from "../state-store.js";
-import type { PendingApproval } from "./interactions.js";
-import type { BackgroundTaskInfo, IsolatedTaskResult } from "./isolated-runner.js";
 import type { PendingQuestion } from "./questions.js";
 import type { ToolLoopGuard } from "./tool-loop-guard.js";
 import type { ActiveTurn, TurnOutcome, TurnTracker } from "./turn-tracker.js";
+
+export interface PendingApproval {
+  token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
+  text: string; status?: CardStatus; bgTaskId?: string;
+  sessionEpoch?: number; modeRevision?: number; turnId?: string;
+}
+
+export interface BackgroundTaskInfo {
+  id: string; chatKey: string; promptPreview: string; cwd: string; startedAt: number; sessionId?: string;
+}
+
+export type OptionErrorKind = "unsupported_model" | "unsupported_effort" | "provider_unavailable";
+export interface IsolatedTaskResult {
+  status: "ok" | "silent" | "timeout" | "cancelled" | "error"; text: string;
+  sessionId?: string; cwd: string; durationMs: number;
+  errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop" | "authentication_required" | OptionErrorKind;
+  errorCode?: number;
+}
 
 export interface QueuedTask { id: string; text: string; preview: string; createdAt: number }
 export const MAX_TASK_QUEUE_SIZE = 10;

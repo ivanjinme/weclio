@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until } from "./helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { loadConfig, loadCoreRuntimeConfig, sanitizeChildEnv, WANDA_CONFIG_KEYS } from "../src/config.js";
+import { loadConfig, loadCoreRuntimeConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
+import { sanitizeChildEnv } from "../src/backend/child-environment.js";
 import {
   classifyAcpPermissionToolCall, APPROVAL_MODES, migrateApprovalMode,
   isSensitiveCommand,
   isSensitiveReadPath,
   isSensitiveWritePath,
-} from "../src/backend/permission-policy.js";
+} from "../src/policy/permission-policy.js";
 import type { PendingApproval } from "../src/bridge/session/manager.js";
 
 const STD_OPTIONS = [

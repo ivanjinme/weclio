@@ -9,7 +9,7 @@ import { mcpSession as session, wire } from "./mcp-helpers.js";
 import { memoryRead } from "../src/bridge/memory/store.js";
 import { runCli } from "../src/cli.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
-import { protectedStatePaths, isProtectedStatePath } from "../src/bridge/file-safety.js";
+import { protectedStatePaths, isProtectedStatePath } from "../src/policy/state-paths.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { appendHistory, scanHistory } from "../src/bridge/memory/history.js";
 import { loadLongTermMemory } from "../src/bridge/memory/memory.js";
@@ -53,7 +53,9 @@ for (const mcpEnabled of [false, true]) for (const historyArchiveEnabled of [fal
   assert.deepEqual(output[1].result.tools.map((x: { name: string }) => x.name), names);
   assert.equal(JSON.parse(output[2].result.content[0].text).kind, mcpEnabled ? "ok" : "error");
   assert.equal(JSON.parse(output[3].result.content[0].text).kind, mcpEnabled ? "ok" : "error");
-  assert.equal(JSON.parse(output[4].result.content[0].text).kind === "error", !mcpEnabled || !historyArchiveEnabled);
+  const history = JSON.parse(output[4].result.content[0].text);
+  assert.equal(history.kind === "error", !mcpEnabled || !historyArchiveEnabled);
+  if (!mcpEnabled || !historyArchiveEnabled) assert.equal(history.error, mcpEnabled ? "disabled" : "unavailable");
   assert.equal(fs.existsSync(h.path), mcpEnabled);
 });
 test("CLI --env-file/--json shares read/write contract, batch, conflict and closed errors without mutating env", async t => {

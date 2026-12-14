@@ -12,7 +12,7 @@ import {
 import {
   listMemoryBackups, MAX_MEMORY_BACKUPS_PER_TARGET, MEMORY_BACKUPS_DIR, readMemoryBackup,
 } from "../src/bridge/memory/backups.js";
-import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
+import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { runCli } from "../src/cli.js";

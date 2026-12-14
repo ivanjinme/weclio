@@ -10,7 +10,7 @@ import { claudeAuthEnvironment } from "../src/backend/claude/environment.js";
 import { Output, parseStats } from "../src/backend/claude/protocol.js";
 import { redactSecrets, redactStreamingSecrets } from "../src/logger.js";
 import { ClaudeDecoder } from "../src/backend/claude/transport.js";
-import { APPROVAL_MODES as modes } from "../src/backend/permission-policy.js";
+import { APPROVAL_MODES as modes } from "../src/policy/permission-policy.js";
 import { classify } from "../src/backend/claude/approvals.js";
 import { backendCli } from "../src/backend/registry.js";
 const { parse: parseSupportedClaudeVersion, checkVersion: checkClaudeVersion } = backendCli.claude;

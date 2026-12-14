@@ -1,3 +1,4 @@
+import { truncateUtf8 } from "../core/utf8.js";
 import { isValidTimeZone, slotKeyAt } from "../bridge/cron/expr.js";
 import { isFullCronMode, ScheduleError } from "../bridge/cron/definition.js";
 import { InlineKeyboard, type Context } from "grammy";
@@ -20,9 +21,7 @@ export function cronReferenceBlock(title: string, data: unknown, limit: number):
   const bytes = Buffer.from(body), budget = limit - Buffer.byteLength(head + tail);
   if (bytes.length <= budget) return head + body + tail;
   const marker = "\n[reference data truncated]";
-  let end = budget - Buffer.byteLength(marker);
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
-  return head + bytes.subarray(0, end).toString("utf8") + marker + tail;
+  return head + truncateUtf8(bytes, budget - Buffer.byteLength(marker)) + marker + tail;
 }
 type ModelMenu = Awaited<ReturnType<TelegramUiHost["manager"]["listSubscriptionModelOptions"]>>;
 const runStatus = { ok: "cronOk", error: "cronFailed", timeout: "cronTimedOut", silent: "cronSkipped",

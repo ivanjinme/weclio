@@ -1,4 +1,5 @@
-import { CONSECUTIVE_DENY_LIMIT, migrateApprovalMode, type ApprovalMode } from "../../backend/permission-policy.js";
+import { truncateUtf8 } from "../../core/utf8.js";
+import { CONSECUTIVE_DENY_LIMIT, migrateApprovalMode, type ApprovalMode } from "../../policy/permission-policy.js";
 import { configuredApprovalMode, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import { randomBytes } from "node:crypto";
 import {
@@ -16,9 +17,12 @@ import { extractOutboundFiles } from "../outbound-files.js";
 import type { ChatState, FrontendProvider } from "../state-store.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
 import { MAX_TURN_TEXT_CHARS, turnText } from "./turn-tracker.js";
+import type { BackgroundTaskInfo, IsolatedTaskResult, OptionErrorKind } from "./types.js";
+export type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
+
 type ExecutionMode = ApprovalMode | "full";
 class OptionError extends Error {
-  constructor(readonly kind: "unsupported_model" | "unsupported_effort" | "provider_unavailable") { super(kind); }
+  constructor(readonly kind: OptionErrorKind) { super(kind); }
 }
 export interface IsolatedTaskOptions {
   id: string; name: string; prompt: string; cwd: string; chatKey?: string;
@@ -33,23 +37,12 @@ type ModelProbe = Pick<IsolatedTaskOptions, "cwd" | "chatKey" | "signal" | "time
   inspect: (options: AcpConfigOption[], sessionId: string, provider?: string) => void;
 };
 
-export interface IsolatedTaskResult {
-  status: "ok" | "silent" | "timeout" | "cancelled" | "error"; text: string;
-  sessionId?: string; cwd: string; durationMs: number;
-  errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop" | "authentication_required" | OptionError["kind"];
-  errorCode?: number;
-}
-
 export interface IsolatedRun {
   active: boolean; client: AgentBackend; sessionId?: string; chatKey?: string; bgTaskId?: string;
   readOnly: boolean; approvalMode: ApprovalMode; modeVerified: boolean;
   guard: ToolLoopGuard; hint(action: ToolLoopAction): void; autoApprovePermissions: boolean;
   text: string; maxOutputChars: number; textTruncated: boolean;
   abort(status: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void;
-}
-
-export interface BackgroundTaskInfo {
-  id: string; chatKey: string; promptPreview: string; cwd: string; startedAt: number; sessionId?: string;
 }
 
 interface SideRun {
@@ -99,10 +92,7 @@ function boundedTaskReference(text: string, maxBytes: number): string {
   const bytes = Buffer.from(cleanTaskReference(text));
   if (bytes.length <= maxBytes) return bytes.toString("utf8");
   const marker = "\n[reference data truncated]";
-  let end = maxBytes - Buffer.byteLength(marker);
-  // Back up to a code point boundary; never decode a partial UTF-8 sequence.
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
-  return bytes.subarray(0, end).toString("utf8") + marker;
+  return truncateUtf8(bytes, maxBytes - Buffer.byteLength(marker)) + marker;
 }
 
 export class IsolatedRunner {

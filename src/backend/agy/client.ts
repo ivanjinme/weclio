@@ -1,4 +1,4 @@
-import { isApprovalMode } from "../permission-policy.js";
+import { isApprovalMode } from "../../policy/permission-policy.js";
 import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
 import { readWandaVersion } from "../../version.js";

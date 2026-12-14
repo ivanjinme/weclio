@@ -1,12 +1,13 @@
-import type { CoreRuntimeConfig } from "../config.js";
-import type { RuntimeBotRouting } from "../runtime-routing.js";
-import type { AgentBackend, AgentBackendKind } from "./types.js";
-import { createGeminiApiTransport } from "./agy/gemini-profile.js";
-import { StdioTransport } from "./agy/transport.js";
-import { AgyBackend } from "./agy/client.js";
-import { ClaudeCodeClient } from "./claude/client.js";
-import { CodexAppServerClient } from "./codex/client.js";
-import { PiRpcClient } from "./pi/rpc-client.js";
+import type { CoreRuntimeConfig } from "./config.js";
+import type { RuntimeBotRouting } from "./runtime-routing.js";
+import type { AgentBackend, AgentBackendKind } from "./backend/types.js";
+import { createGeminiApiTransport } from "./backend/agy/gemini-profile.js";
+import { StdioTransport } from "./backend/agy/transport.js";
+import { AgyBackend } from "./backend/agy/client.js";
+import { ClaudeCodeClient } from "./backend/claude/client.js";
+import { CodexAppServerClient } from "./backend/codex/client.js";
+import { PiRpcClient } from "./backend/pi/rpc-client.js";
+import { knowledgeSkillDirectories, privateAndSharedSkillPaths } from "./bridge/skills/native.js";
 
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
 const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
@@ -23,12 +24,12 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
     approvalMode: config.claudeApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
   codex: (config, runtimeRouting, env) => new CodexAppServerClient({
-    runtimeRouting, env,
+    runtimeRouting, env, resolveSkillRoots: knowledgeSkillDirectories,
     binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
     approvalMode: config.codexApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
   pi: (config, runtimeRouting, env) => new PiRpcClient({
-    runtimeRouting, env,
+    runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
     approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { dirname, resolve } from "node:path";
 import { acquireLock, inspectLock, LockError, optionalStat, type LockOptions, type LockStatus } from "../core/safe-fs.js";
-import { canonicalPath } from "../path-utils.js";
+import { canonicalPath } from "../core/paths.js";
 
 export type InstanceLockDependencies = LockOptions;
 export type InstanceLockStatus = LockStatus;
