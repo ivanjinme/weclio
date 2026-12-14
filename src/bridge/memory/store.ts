@@ -24,7 +24,7 @@ const inputSchema = z.discriminatedUnion("op", [
 ]);
 export type MemoryWriteInput = z.infer<typeof inputSchema>;
 export interface MemoryFailure {
-  kind: "error"; error: string; message: string; version?: string; candidates?: string[]; warnings?: MemoryWarning[]; stopRetry?: boolean;
+  kind: "error"; error: string; message: string; target?: string; version?: string; candidates?: string[]; warnings?: MemoryWarning[]; stopRetry?: boolean;
 }
 export interface MemoryReadResult {
   kind: "ok"; text: string; bytes: number; limit: number; percent: number; truncated: boolean; exists: boolean; version: string; warnings?: MemoryWarning[];
@@ -40,6 +40,7 @@ export interface MemoryRestoreResult {
   restoredFrom?: string; version?: string; bytes?: number; limit?: number; percent?: number; backupId?: string;
 }
 function failure(error: string, message: string, extra: Partial<MemoryFailure> = {}): MemoryFailure { return { kind: "error", error, message, ...extra }; }
+const targetLabel = (topic?: string) => topic ? `memory/${topic}.md` : "MEMORY.md";
 function metrics(bytes: number) { return { bytes, limit: MAX_MEMORY_BYTES, percent: Math.round(bytes / MAX_MEMORY_BYTES * 100) }; }
 export function memoryRead(options: MemoryOptions, topic?: string): MemoryReadResult | MemoryFailure {
   if (topic !== undefined && !validTopicSlug(topic)) {
@@ -62,43 +63,51 @@ export function isOverMemoryBudget(nextBytes: number, originalBytes: number): bo
 
 /** Pure preview shared by manual review and the cooperative writer. No disk side effects. */
 export function previewMemoryWrite(original: string, input: MemoryWriteInput): { kind: "ok"; text: string } | MemoryFailure {
+  const target = targetLabel(input.topic);
   let text = original;
   for (const op of input.op === "batch" ? input.operations : [input]) {
     if (op.op === "add") text += op.text;
     else {
       const at = text.indexOf(op.oldText);
-      if (at < 0 || text.indexOf(op.oldText, at + 1) >= 0)
-        return failure(at < 0 ? "no_match" : "multiple_matches", "oldText must match exactly once. Candidates are read-only references, not replacements.", { candidates: candidates(text) });
+      if (at < 0 || text.indexOf(op.oldText, at + 1) >= 0) {
+        const hint = at < 0 && !input.topic ? " Pass topic if targeting a memory/<slug>.md file;" : "";
+        return failure(
+          at < 0 ? "no_match" : "multiple_matches",
+          `${at < 0 ? `oldText was not found in ${target}.` : `oldText matched multiple times in ${target}.`}${hint} oldText must match exactly once. Candidates are read-only references, not replacements.`,
+          { target, candidates: candidates(text) },
+        );
+      }
       text = text.slice(0, at) + (op.op === "patch" ? op.text : "") + text.slice(at + op.oldText.length);
     }
-    if (Buffer.byteLength(text) > MAX_MEMORY_FILE_BYTES * 2) return failure("budget", "Intermediate batch exceeds the safety budget.");
+    if (Buffer.byteLength(text) > MAX_MEMORY_FILE_BYTES * 2) return failure("budget", "Intermediate batch exceeds the safety budget.", { target });
   }
-  if (!text.isWellFormed()) return failure("invalid_text", "An operation would split a Unicode character.");
+  if (!text.isWellFormed()) return failure("invalid_text", "An operation would split a Unicode character.", { target });
   const warnings = scanMemory(text), bytes = Buffer.byteLength(text), originalBytes = Buffer.byteLength(original);
-  if (warnings.length) return failure("unsafe_content", "Memory safety scan rejected the result; sensitive content is not echoed.", { warnings });
+  if (warnings.length) return failure("unsafe_content", "Memory safety scan rejected the result; sensitive content is not echoed.", { target, warnings });
   if (isOverMemoryBudget(bytes, originalBytes))
-    return failure("budget", "Memory must fit 16 KiB; an already oversized file must strictly shrink.");
+    return failure("budget", "Memory must fit 16 KiB; an already oversized file must strictly shrink.", { target });
   return { kind: "ok", text };
 }
 function replace(options: MemoryOptions, topic: string | undefined, prepare: (raw: RawMemory) => ReturnType<typeof previewMemoryWrite>): MemoryWriteResult | MemoryFailure {
   let lock: ReturnType<typeof acquireLock> | undefined;
+  const target = targetLabel(topic);
   try {
     const path = memoryLocation(options, topic), dir = dirname(resolve(options.stateFile));
     if (within(canonicalPath(dir), canonicalPath(options.defaultCwd))) throw new Error("invalid_state");
     lock = acquireLock(resolve(dir, "memory.lock"));
     const raw = readMemoryFile(path, true), preview = prepare(raw);
-    if (preview.kind === "error") return { ...preview, version: raw.version };
+    if (preview.kind === "error") return { ...preview, target, version: raw.version };
     const data = Buffer.from(preview.text);
     const backupId = raw.data.length > 0 && !raw.data.equals(data) ? createMemoryBackup(options, topic, raw) : undefined;
     const written = writeFileAtomic(path, data, { expectedStat: raw.stat ?? null, maxBytes: MAX_MEMORY_FILE_BYTES,
       beforePublish: () => { lock!.verify(); if (memoryLocation(options, topic) !== path) throw new Error("file_changed"); } });
-    if (written.uncertain) return failure("uncertain", "Memory was replaced but durability is uncertain. Read again before retrying.", { stopRetry: true });
+    if (written.uncertain) return failure("uncertain", "Memory was replaced but durability is uncertain. Read again before retrying.", { target, stopRetry: true });
     return { kind: "ok", exists: true, version: hash(data), ...metrics(data.length), ...(topic ? { topic } : {}), ...(backupId ? { backupId } : {}) };
   } catch (error) {
-    if (error instanceof LockError && error.reason === "occupied") return failure("lock_timeout", "Memory is busy; retry later.");
+    if (error instanceof LockError && error.reason === "occupied") return failure("lock_timeout", "Memory is busy; retry later.", { target });
     if (error instanceof Error && ["file_exists", "file_changed"].includes(error.message))
-      return failure("conflict", "Memory changed during write. Read again before retrying.");
-    return failure("unavailable", "Memory or pre-write backup is unavailable.");
+      return failure("conflict", `Target ${target} changed during write. Read again before retrying.`, { target });
+    return failure("unavailable", "Memory or pre-write backup is unavailable.", { target });
   } finally { lock?.release(); }
 }
 
@@ -106,8 +115,16 @@ export function memoryWrite(options: MemoryOptions, value: unknown): MemoryWrite
   const parsed = inputSchema.safeParse(value);
   if (!parsed.success) return failure("invalid_input", "Use expectedVersion, an optional topic slug and exact add/patch/remove or up to 32 batch operations.");
   const input = parsed.data;
+  const target = targetLabel(input.topic);
   return replace(options, input.topic, raw => raw.version !== input.expectedVersion
-    ? failure("conflict", "Memory changed. Read again and review before retrying.") : previewMemoryWrite(raw.text, input));
+    ? failure(
+      "conflict",
+      input.topic
+        ? `Target ${target} changed (version mismatch). Read again and review before retrying.`
+        : "Target MEMORY.md changed (version mismatch). Pass topic if targeting a memory/<slug>.md file; read again and review before retrying.",
+      { target },
+    )
+    : previewMemoryWrite(raw.text, input));
 }
 
 export function memoryRestore(options: MemoryOptions, id: string, apply = false): MemoryRestoreResult | MemoryFailure {
