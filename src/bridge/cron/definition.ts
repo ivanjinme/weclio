@@ -4,7 +4,7 @@ import { z } from "zod";
 import { validateCwd } from "../../workspace-paths.js";
 import { hash, canonicalReview } from "../../core/canonical-hash.js";
 import { optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
-import { capabilitiesFor, type AgentBackendKind } from "../../backend/types.js";
+import { isGuardedApproval, type AgentBackendKind } from "../../backend/types.js";
 import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { isValidTimeZone, parseCronExpression } from "./expr.js";
@@ -80,7 +80,7 @@ export function schedules(options: CronOptions) {
     });
     throw new ScheduleError("schedules.json: " + details.join("; "));
   }
-  const guarded = capabilitiesFor(options.agentBackend ?? "agy").approval === "guarded";
+  const guarded = isGuardedApproval(options.agentBackend ?? "agy");
   const jobs: CronJob[] = parsed.data.jobs.map((j, i) => {
     const chatId = j.chatId ?? allowedIds.values().next().value;
     if (!chatId || !allowedIds.has(chatId)) throw new ScheduleError("schedules.json: " + jobLabel(raw, i) + ".chatId: invalid_destination", "invalid destination");

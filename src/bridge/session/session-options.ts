@@ -1,4 +1,4 @@
-import type { AcpCallOptions, AcpConfigOption, AgentBackend, BackendCapabilities, ModelSelection } from "../../backend/types.js";
+import { isGuardedApproval, type AcpCallOptions, type AcpConfigOption, type AgentBackend, type ModelSelection } from "../../backend/types.js";
 import { backendModelResolver } from "../../backend/model-selection.js";
 import type { ApprovalMode } from "../../policy/permission-policy.js";
 import type { SessionRuntimes } from "./runtime.js";
@@ -17,7 +17,8 @@ export interface IsolatedTaskOptions {
   preflightContext?: string;
 }
 
-export type ModelProbe = Pick<IsolatedTaskOptions, "cwd" | "chatKey" | "signal" | "timeoutSeconds" | "cronModel" | "mode"> & {
+export type ModelProbe = Pick<IsolatedTaskOptions, "cwd" | "signal" | "timeoutSeconds" | "cronModel" | "mode"> & {
+  inherited: NonNullable<ReturnType<typeof inheritedSessionOptions>>;
   inspect: (options: AcpConfigOption[], selection?: ModelSelection) => void;
 };
 
@@ -27,36 +28,40 @@ export function orderedOptions(model?: string, effort?: string, mode?: string, s
 }
 
 type Task = IsolatedTaskOptions | ModelProbe;
-type Preferences = Pick<SessionRuntimes, "preferences" | "provider" | "providerPreferences">;
+type Preferences = Pick<SessionRuntimes, "preferences" | "provider">;
 
-/** Pin the main chat's settings before the first await. Scheduled work never inherits API-session options. */
-export function planSessionOptions(options: Task, side: boolean, caps: BackendCapabilities, runtimes: Preferences) {
-  const { state, options: live } = options.chatKey ? runtimes.preferences(options.chatKey) : { state: undefined, options: [] };
-  const providerKey = side ? runtimes.provider() : "subscription";
-  const saved = runtimes.providerPreferences(state, providerKey);
-  const current = (id: string) => providerKey === runtimes.provider() ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
-  const mainModel = current("model") ?? saved.model;
-  const mainEffort = current("thought_level") ?? saved.effort;
+/** Capture the live provider before any await. A failed live lookup is not a cold start. */
+export function inheritedSessionOptions(client: AgentBackend, runtimes: Preferences, chatKey?: string, side = false) {
+  const { sessionId, ...prefs } = runtimes.preferences(chatKey, side ? runtimes.provider() : "subscription");
+  const resolve = backendModelResolver(client);
+  const inheritedProvider = sessionId && resolve ? resolve(sessionId, {})?.provider : undefined;
+  if (sessionId && resolve && !inheritedProvider) return;
+  return { ...prefs, inheritedProvider, resolve };
+}
+
+export function planSessionOptions(options: Task, side: boolean, client: AgentBackend, runtimes: Preferences) {
   const probing = "inspect" in options;
-  const model = options.cronModel || (probing ? undefined : mainModel);
-  const effort = probing ? undefined : options.cronEffort || mainEffort;
-  const guarded = !side && caps.approval === "guarded";
+  const inherited = probing ? options.inherited : inheritedSessionOptions(client, runtimes, options.chatKey, side);
+  if (!inherited) return;
+  const model = options.cronModel || (probing ? undefined : inherited.inheritedModel);
+  const effort = probing ? undefined : options.cronEffort || inherited.inheritedEffort;
+  const guarded = !side && isGuardedApproval(client.capabilities);
 
   const fullRequested = options.mode === "full" || options.mode === "auto";
   const approvedFull = !probing && !side && fullRequested && (!(guarded || options.mode === "auto") || options.approvedFull === true);
   const approvalMode = side && options.mode !== "full" ? options.mode : approvedFull ? "auto" : "plan";
-  const strictModel = !!options.cronModel || (!probing && !!current("model"));
-  return { approvedFull, approvalMode, guarded, effort, mainModel, model, strictModel };
+  const strictModel = !!options.cronModel || (!probing && inherited.liveModel);
+  return { approvedFull, approvalMode, guarded, effort, inherited, model, strictModel };
 }
 
 export async function configureSession(client: AgentBackend, session: { sessionId: string; configOptions: AcpConfigOption[] },
-  options: Task, plan: ReturnType<typeof planSessionOptions>, rpcOptions: AcpCallOptions, check: () => void) {
+  options: Task, plan: NonNullable<ReturnType<typeof planSessionOptions>>, rpcOptions: AcpCallOptions, check: () => void) {
   const { sessionId } = session;
-  const { mainModel, model, effort, approvalMode, strictModel } = plan;
+  const { model, effort, approvalMode, strictModel } = plan;
+  const { resolve, inheritedModel, inheritedProvider } = plan.inherited;
   const probing = "inspect" in options;
   let configOptions = session.configOptions;
-  const resolve = backendModelResolver(client);
-  const input = { inheritedModel: mainModel, requestedModel: model };
+  const input = { inheritedModel, inheritedProvider, requestedModel: model };
   const selection = resolve?.(sessionId, input);
   if (resolve && !selection) throw new OptionError("provider_unavailable");
   const selected = selection?.selectedModel ?? model;

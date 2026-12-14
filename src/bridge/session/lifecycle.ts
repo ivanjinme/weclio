@@ -1,8 +1,6 @@
 import { orderedOptions } from "./session-options.js";
 import { isApprovalMode } from "../../policy/permission-policy.js";
-import type {
-  AgentBackendKind, AgentBackend, SessionInfo,
-} from "../../backend/types.js";
+import { isGuardedApproval, type AgentBackendKind, type AgentBackend, type SessionInfo } from "../../backend/types.js";
 import { canonicalPath } from "../../core/paths.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
@@ -149,7 +147,7 @@ export class SessionLifecycle {
     this.host.events.beginOpen();
     try {
       // Scoped modes must be in effect at thread creation, before preference replay.
-      const initial = this.env.client().capabilities.approval === "guarded" && r.state.preferredMode
+      const initial = isGuardedApproval(client.capabilities) && r.state.preferredMode
         ? { approvalMode: r.state.preferredMode } : undefined;
       const session = sessionId
         ? await client.resumeSession(sessionId, cwd, assertLive ? { ...initial, requireExisting: true } : initial)
@@ -345,7 +343,7 @@ export class SessionLifecycle {
       if (options.find(o => o.id === "mode")?.currentValue !== value) throw new UiError(UiErrorCode.UnsupportedOption);
       r.state.preferredMode = value;
       const caps = this.env.client().capabilities;
-      if (caps.approval === "guarded") r.state.preferredModeBackend = caps.kind;
+      if (isGuardedApproval(caps)) r.state.preferredModeBackend = caps.kind;
       else delete r.state.preferredModeBackend;
     }
     this.host.runtimes.save(chatKey, r);

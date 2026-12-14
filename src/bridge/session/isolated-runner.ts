@@ -3,7 +3,7 @@ import type { ApprovalMode } from "../../policy/permission-policy.js";
 import { configureSession, planSessionOptions, OptionError, type IsolatedTaskOptions, type ModelProbe } from "./session-options.js";
 export type { IsolatedTaskOptions } from "./session-options.js";
 import {
-  BackendRpcError, capabilitiesFor, sessionSchema,
+  BackendRpcError, capabilitiesFor, indexesLocalSkills, sessionSchema,
   type AgentBackend, type SessionUpdate,
 } from "../../backend/types.js";
 import type { CardStatus } from "../../i18n.js";
@@ -33,7 +33,7 @@ interface SideSession {
 
 interface IsolatedRunnerHost {
   readonly subscriptionClient: AgentBackend;
-  runtimes: Pick<SessionRuntimes, "provider" | "preferences" | "providerPreferences" | "findSession" | "cwd" | "memoryOptions">;
+  runtimes: Pick<SessionRuntimes, "provider" | "preferences" | "findSession" | "cwd" | "memoryOptions">;
   retain(client: AgentBackend): () => Promise<void>;
   clearEarlyMetadata(sessionId: string): void;
   invalidateApprovals(chatKey: string, status: CardStatus, respond: boolean, bgTaskId: string): void;
@@ -110,7 +110,8 @@ export class IsolatedRunner {
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
     const client = side ? this.env.client() : this.host.subscriptionClient, caps = capabilitiesFor(client.capabilities);
     const probing = "inspect" in options;
-    const plan = planSessionOptions(options, !!side, caps, this.host.runtimes);
+    const plan = planSessionOptions(options, !!side, client, this.host.runtimes);
+    if (!plan) return Promise.resolve({ status: "error", errorKind: "provider_unavailable", text: "", cwd: options.cwd, durationMs: 0 });
     const { guarded, approvedFull, approvalMode, effort } = plan;
     const release = this.host.retain(client);
     const started = Date.now();
@@ -202,7 +203,7 @@ export class IsolatedRunner {
         const instructions = buildSessionInstructions({
           ...this.host.runtimes.memoryOptions(),
           sessionCwd: cwd,
-          indexLocalSkills: caps.indexLocalSkills ?? false,
+          indexLocalSkills: indexesLocalSkills(caps),
           contextOnly: side?.readOnly,
           ...(this.env.config.channel ? { channel: this.env.config.channel } : {}),
           ...(this.env.config.channelInstructions ? { channelInstructions: this.env.config.channelInstructions } : {}),

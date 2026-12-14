@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { BackendRpcError, capabilitiesFor, type AgentBackend, type CompactResult, type PromptContentBlock, type PromptResult, type RpcId } from "../../backend/types.js";
+import { BackendRpcError, indexesLocalSkills, type AgentBackend, type CompactResult, type PromptContentBlock, type PromptResult, type RpcId } from "../../backend/types.js";
 import { reservedCommands, t, UiError, UiErrorCode, documentPrompt } from "../../i18n.js";
 import { log } from "../../logger.js";
 import { CONSECUTIVE_DENY_LIMIT, isApprovalMode } from "../../policy/permission-policy.js";
@@ -142,7 +142,7 @@ export class PromptDelivery {
     if (inject) {
       const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped } = buildSessionInstructions({
         ...this.host.runtimes.memoryOptions(),
-        indexLocalSkills: capabilitiesFor(this.env.client().capabilities).indexLocalSkills ?? false,
+        indexLocalSkills: indexesLocalSkills(this.env.client().capabilities),
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
         firstUserText: originalText,
         ...(this.env.config.channel ? { channel: this.env.config.channel } : {}),

@@ -121,9 +121,19 @@ const capabilitiesByKind = {
 } satisfies { [K in AgentBackendKind]: BackendCapabilities & { kind: K } };
 
 export function capabilitiesFor(backend: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
-  if (typeof backend === "string") return capabilitiesByKind[backend];
-  if (backend.indexLocalSkills !== undefined || backend === capabilitiesByKind[backend.kind]) return backend;
-  return { ...backend, indexLocalSkills: backend.kind === "claude" };
+  return typeof backend === "string" ? capabilitiesByKind[backend] : backend;
+}
+
+export function indexesLocalSkills(backend: AgentBackendKind | BackendCapabilities): boolean {
+  const caps = capabilitiesFor(backend);
+  return caps.indexLocalSkills ?? caps.kind === "claude";
+}
+
+// Injected capabilities may be inherited or accessor-backed. Only an explicit
+// opt-in allows the legacy unattended full mode without separate approval.
+export function isGuardedApproval(backend: AgentBackendKind | BackendCapabilities): boolean {
+  try { return capabilitiesFor(backend).approval !== "explicit"; }
+  catch { return true; }
 }
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
 function errorText(message: string, data?: unknown): string {
@@ -191,7 +201,7 @@ export interface ModelSelection {
   /** Qualified menu value to native ID, restricted to the inherited provider. */
   models: ReadonlyMap<string, string>;
 }
-export interface ModelSelectionInput { inheritedModel?: string; requestedModel?: string }
+export interface ModelSelectionInput { inheritedModel?: string; inheritedProvider?: string; requestedModel?: string }
 export type BackendProvider = "subscription" | "gemini_api";
 export interface ProviderLease { client: AgentBackend; release(): Promise<void> }
 export interface ProviderControl {

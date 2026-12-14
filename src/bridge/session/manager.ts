@@ -11,7 +11,7 @@ import {
   type SessionInfo, type SessionUsageStats,
 } from "../../backend/types.js";
 import { providerFallback } from "../../config.js";
-import { backendModelResolver } from "../../backend/model-selection.js";
+import { inheritedSessionOptions } from "./session-options.js";
 import { Watch } from "./watch.js";
 import { log } from "../../logger.js";
 import { StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
@@ -301,12 +301,9 @@ export class SessionManager {
     const local = this.runtimes.get(chatKey);
     const loaded = (r?: Runtime) => this.provider === "subscription" && r?.session?.options.length && this.runtimes.ownsSession(r);
     const main = loaded(local) ? local : undefined;
-    const state = local?.state ?? this.store.get(chatKey);
-    const current = (id: string) => main?.session?.options.find(o => o.id === id)?.currentValue;
-    const saved = this.providerPreferences(state, "subscription");
-    const inheritedModel = current("model") || saved.model;
-    const inheritedEffort = current("thought_level") || saved.effort;
-    const resolve = backendModelResolver(client);
+    const inherited = inheritedSessionOptions(client, this.runtimes, chatKey);
+    if (!inherited) return;
+    const { resolve, inheritedProvider, inheritedModel, inheritedEffort } = inherited;
     const read = (options: AcpConfigOption[], selection?: ModelSelection) => {
       const entry = options.find(o => o.id === "model");
       if (!entry || resolve && !selection) return;
@@ -320,7 +317,7 @@ export class SessionManager {
       if (this.provider === "subscription") {
         const reuse = (r: Runtime) => {
           if (!loaded(r) || !r.state.activeSessionId) return;
-          const selection = resolve?.(r.state.activeSessionId, { inheritedModel, requestedModel: model });
+          const selection = resolve?.(r.state.activeSessionId, { inheritedModel, inheritedProvider, requestedModel: model });
           if (selection && !selection.sameProvider) return;
           const result = read(r.session!.options, selection);
           if (!result || model && (selection?.selectedModel ?? model) !== result.currentModel) return;
@@ -335,7 +332,7 @@ export class SessionManager {
         }
       }
       let inspected: ReturnType<typeof read>;
-      const result = await this.isolatedRunner.probeModels({ chatKey, cwd: this.runtimes.cwd(this.config.defaultCwd), signal,
+      const result = await this.isolatedRunner.probeModels({ inherited, cwd: this.runtimes.cwd(this.config.defaultCwd), signal,
         cronModel: model, inspect: (options, selection) => { inspected = read(options, selection); } });
       if (result.status === "ok" && !signal?.aborted && !this.stopping) return inspected;
     } catch { /* Discovery is optional; exact IDs and reset still work offline. */ }

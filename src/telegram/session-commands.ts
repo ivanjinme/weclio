@@ -1,5 +1,6 @@
 import { isApprovalMode } from "../policy/permission-policy.js";
 import { configuredApprovalMode } from "../config.js";
+import { backendModelResolver } from "../backend/model-selection.js";
 import { modelGroup } from "../backend/registry.js";
 import { basename } from "node:path";
 import { InlineKeyboard } from "grammy";
@@ -86,7 +87,7 @@ export function registerSessionMenus(host: TelegramUiHost, registry: UiRegistry,
         if (arg) visible = matches;
         else if (option.options.length > 20) {
           const id = s.state.activeSessionId;
-          const local = modelGroup(option, id ? manager.client.resolveModelSelection?.(id, {}) : undefined);
+          const local = modelGroup(option, id ? backendModelResolver(manager.client)?.(id, {}) : undefined);
           visible = local.length ? local : option.options;
           // Keep the active model discoverable even when its provider has >20 models.
           visible = [...visible].sort((a, b) => Number(b.value === option.currentValue) - Number(a.value === option.currentValue));

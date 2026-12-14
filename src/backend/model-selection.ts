@@ -9,12 +9,18 @@ export function nativeModel(models: readonly NativeModel[], value: string) {
   return match;
 }
 
+// Only a live source session can vouch for a nested provider. A flattened
+// preference alone cannot authorize a longer prefix after a catalog change.
+function matchesProvider(provider: string, input: ModelSelectionInput) {
+  if (input.inheritedProvider !== undefined) return provider === input.inheritedProvider;
+  return input.inheritedModel === undefined || !provider.includes("/");
+}
+
 export function resolveModelSelection(current: NativeModel | undefined, available: readonly NativeModel[],
-  { inheritedModel, requestedModel }: ModelSelectionInput): ModelSelection | undefined {
-  // Saved preferences are qualified menu values, never local IDs. Only a request
-  // made after pinning the provider may use a bare (possibly slash-containing) ID.
-  const provider = inheritedModel === undefined ? current?.provider : nativeModel(available, inheritedModel)?.provider;
-  if (!provider) return;
+  input: ModelSelectionInput): ModelSelection | undefined {
+  const { inheritedModel, inheritedProvider, requestedModel } = input;
+  const provider = inheritedModel === undefined ? inheritedProvider ?? current?.provider : nativeModel(available, inheritedModel)?.provider;
+  if (!provider || !matchesProvider(provider, input)) return;
   const models = new Map<string, string>();
   const foreign = new Set<string>();
   for (const m of available) {
@@ -38,17 +44,27 @@ export function resolveModelSelection(current: NativeModel | undefined, availabl
 
 /** No resolver means an unscoped backend. A resolver returning undefined denies selection. */
 export function backendModelResolver(client: AgentBackend): AgentBackend["resolveModelSelection"] {
-  if (client.resolveModelSelection) return client.resolveModelSelection.bind(client);
-  if (!client.getModelSnapshot && client.capabilities.kind !== "pi") return;
-  // v2.4 headless clients expose the native pair but not the resolver. Never
-  // downgrade a missing or unreadable snapshot to an unrestricted option menu.
+  let resolve: AgentBackend["resolveModelSelection"], snapshot: AgentBackend["getModelSnapshot"];
+  try {
+    resolve = client.resolveModelSelection;
+    if (!resolve) snapshot = client.getModelSnapshot;
+    if (!resolve && !snapshot && client.capabilities.kind !== "pi") return;
+  } catch { return () => undefined; }
+
   return (sessionId, input) => {
     try {
-      const snapshot = client.getModelSnapshot?.(sessionId);
-      if (!snapshot || !Array.isArray(snapshot.available)) return;
+      if (resolve) {
+        const selected = resolve.call(client, sessionId, input);
+        // Older injected resolvers may ignore the new provider pin.
+        if (!selected || !matchesProvider(selected.provider, input)) return;
+        return selected;
+      }
+      // v2.4 headless clients expose the native pair but not the resolver.
+      const state = snapshot?.call(client, sessionId);
+      if (!state || !Array.isArray(state.available)) return;
       const valid = (m: NativeModel) => typeof m.provider === "string" && !!m.provider.trim() && typeof m.id === "string" && !!m.id.trim();
-      if ((snapshot.current && !valid(snapshot.current)) || !snapshot.available.every(valid)) return;
-      return resolveModelSelection(snapshot.current, snapshot.available, input);
+      if ((state.current && !valid(state.current)) || !state.available.every(valid)) return;
+      return resolveModelSelection(state.current, state.available, input);
     } catch { return undefined; }
   };
 }

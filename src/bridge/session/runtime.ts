@@ -1,4 +1,4 @@
-import type { AgentBackend, ProviderControl } from "../../backend/types.js";
+import { isGuardedApproval, type AgentBackend, type ProviderControl } from "../../backend/types.js";
 import { brainMcpOptions } from "../../backend/brain-mcp.js";
 import type { CoreRuntimeConfig, ProviderSettings } from "../../config.js";
 import { resolveLocale, UiError, UiErrorCode, type Locale } from "../../i18n.js";
@@ -7,7 +7,7 @@ import { migrateApprovalMode } from "../../policy/permission-policy.js";
 import { validateBookmarkCwd, validateCwd } from "../../workspace-paths.js";
 import { parentChatKey } from "../chat-key.js";
 import type { MemoryOptions } from "../memory/memory.js";
-import { inheritPreferences, providerPreferences, sessionBackend, type ChatState, type StateStore } from "../state-store.js";
+import { inheritPreferences, providerPreferences, sessionBackend, type ChatState, type FrontendProvider, type StateStore } from "../state-store.js";
 import type { UploadDirName } from "../uploads.js";
 import type { AsyncOutputOptions } from "./async-output.js";
 import type { ChatControl } from "./chat-control.js";
@@ -71,9 +71,15 @@ export class SessionRuntimes {
   providerPreferences(state: ChatState | undefined, provider = this.provider()) {
     return providerPreferences(state, provider, this.defaults?.(provider));
   }
-  preferences(key: string) {
-    const r = this.get(key);
-    return { state: r?.state ?? this.env.store.get(key), options: r?.session?.options ?? [] };
+  preferences(key: string | undefined, provider: FrontendProvider) {
+    const r = key ? this.get(key) : undefined;
+    const live = r?.session && provider === this.provider() && this.ownsSession(r) ? r.session : undefined;
+    const state = r?.state ?? (key ? this.env.store.get(key) : undefined);
+    const saved = this.providerPreferences(state, provider);
+    const current = (id: string) => live?.options.find(o => o.id === id)?.currentValue || undefined;
+    const model = current("model");
+    return { sessionId: live ? state?.activeSessionId : undefined, liveModel: !!model,
+      inheritedModel: model ?? saved.model, inheritedEffort: current("thought_level") ?? saved.effort };
   }
   resetIdle(chatKey: string): void {
     const r = this.byChat.get(chatKey);
@@ -99,7 +105,7 @@ export class SessionRuntimes {
       this.transientLocales.delete(chatKey);
       // A legacy auto preference is not permission to grant a different backend full access.
       const caps = this.subscription.capabilities;
-      if ((caps.approval === "guarded" || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
+      if ((isGuardedApproval(caps) || state.preferredModeBackend) && state.preferredModeBackend !== caps.kind) {
         delete state.preferredMode; delete state.preferredModeBackend;
       }
       if (state.preferredMode !== undefined) {
