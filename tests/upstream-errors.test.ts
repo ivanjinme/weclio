@@ -44,6 +44,8 @@ for (const locale of ["en", "zh"] as Locale[]) for (const [hint, kind, key] of [
   ["503", "overloaded", "failedOverloaded"], ["429", "rate_limited", "failedRateLimited"], ["unknown", "unknown", "failed"],
 ] as const) test(`failed prompt preserves partial output and renders safe ${locale} ${kind} notice without replay`, async t => {
   const logs: string[] = []; t.mock.method(console, "log", (...args: unknown[]) => logs.push(JSON.stringify(args)));
+  const diagnostics: string[] = [];
+  t.mock.method(process.stderr, "write", ((line: string) => { diagnostics.push(line); return true; }) as typeof process.stderr.write);
   const h = setup(t, { stallRecoveryEnabled: true });
   await h.manager.prompt("1", "error:" + hint);
   await until(() => h.events.some(e => e.kind === "turn-end"));
@@ -57,6 +59,7 @@ for (const locale of ["en", "zh"] as Locale[]) for (const [hint, kind, key] of [
   assert.ok(rendered.at(-1)!.includes("partial safe output"));
   if (kind !== "unknown") { assert.ok(text(locale, key).includes(hint)); assert.ok(text(locale, key).includes("/model")); }
   assert.doesNotMatch(JSON.stringify(rendered) + logs.join(""), /DO_NOT_ECHO|SECRET|https:|upstream.invalid/);
+  assert.deepEqual(diagnostics, []);
   assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
 });
 for (const locale of ["en", "zh"] as const) test("real Telegram event path renders numeric recovery notices: " + locale, async t => {

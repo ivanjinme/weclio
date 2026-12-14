@@ -271,6 +271,45 @@ test("reject per-job targets and data dependencies; changes invalidate approval 
   h.put([]); h.scheduler.tick(); h.put([basic]); assert.equal(h.scheduler.listJobs().jobs[0]?.approved, false);
 });
 
+test("Cron diagnostics classify local files once per failure without printing schedules or state", t => {
+  const h = scheduling(t), events: string[] = [], diagnostics: string[] = [];
+  t.mock.method(console, "log", (line: string) => {
+    const entry = JSON.parse(line);
+    assert.deepEqual(Object.keys(entry).sort(), ["event", "time"]);
+    events.push(entry.event);
+  });
+  t.mock.method(process.stderr, "write", ((line: string) => { diagnostics.push(line); return true; }) as typeof process.stderr.write);
+  const tick = () => { h.scheduler.tick(); h.scheduler.tick(); };
+  fs.writeFileSync(h.path, "private-error token=DO_NOT_ECHO");
+  tick();
+  h.put([{ ...basic, id: "private-job", prompt: "PRIVATE_MESSAGE", PRIVATE_KEY_NAME: "hidden" }]);
+  tick();
+  h.put([{ ...basic, chatId: 987654321 }]);
+  tick();
+  h.put([{ ...basic, cwd: "/private/not-allowed" }]);
+  tick();
+  h.put([]); tick();
+  fs.mkdirSync(resolve(h.root, "state"), { recursive: true });
+  const state = resolve(h.root, "state/cron-state.json");
+  fs.writeFileSync(state, "{private-error");
+  tick(); h.scheduler.lookupReply("1", 123); h.scheduler.clearChat("1");
+  fs.writeFileSync(state, JSON.stringify({ version: 1, jobs: { "PRIVATE_KEY_NAME": { lastStatus: "PRIVATE_MESSAGE" } } }));
+  tick();
+  assert.deepEqual(events, [...Array(4).fill("cron_config_invalid"), "cron_state_invalid", "cron_state_invalid"]);
+  assert.deepEqual(diagnostics, [
+    "[wanda] schedules.json: invalid JSON or UTF-8\n",
+    "[wanda] schedules.json: invalid schema\n",
+    "[wanda] schedules.json: invalid destination\n",
+    "[wanda] schedules.json: invalid working directory\n",
+    "[wanda] cron-state.json: invalid JSON\n",
+    "[wanda] cron-state.json: invalid schema\n",
+  ]);
+  fs.writeFileSync(state, '{"version":1,"jobs":{}}'); tick();
+  fs.writeFileSync(state, "{}"); tick();
+  assert.equal(diagnostics.length, 7); // A successful tick re-arms reporting.
+  assert.equal(h.starts.length, 0);
+});
+
 test("unsafe schedule links and corrupt state never execute or overwrite files", t => {
   const h = scheduling(t); h.put([basic]); h.approveAll();
   const state = resolve(h.root, "state/cron-state.json");

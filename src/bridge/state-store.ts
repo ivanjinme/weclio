@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { localFileReason, reportLocalDiagnostic } from "../core/diagnostics.js";
 import { PrivateJsonStore } from "../core/safe-fs.js";
 import { z } from "zod";
 import type { Locale } from "../i18n.js";
@@ -73,7 +74,8 @@ export class StateStore {
     this.store = new PrivateJsonStore(resolve(file), stateSchema, MAX_STATE_BYTES, { privateDirectory: true });
     try {
       this.state = this.store.read() ?? { version: 1, chats: {} };
-    } catch {
+    } catch (error) {
+      reportLocalDiagnostic("session state", error instanceof z.ZodError ? "invalid schema" : localFileReason(error));
       throw new Error("状态文件无效，已拒绝覆盖；请在本机检查");
     }
   }

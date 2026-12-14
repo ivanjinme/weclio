@@ -2,6 +2,7 @@ import { mkdirSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename } from "node:path";
 import { z } from "zod";
+import { reportLocalDiagnostic } from "./core/diagnostics.js";
 import { canonicalPath, expandPath, within } from "./core/paths.js";
 import { isValidInboxRelativePath } from "./bridge/knowledge/paths.js";
 import { SKILL_NAME_PATTERN } from "./bridge/skills/paths.js";
@@ -204,7 +205,12 @@ export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home
 }
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): Config {
   const parsed = envSchema.safeParse(env);
-  if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+  if (!parsed.success) {
+    // Only a schema-owned name, never a rejected value, unknown key or Zod message.
+    const field = Object.keys(envSchema.shape).find(key => key === parsed.error.issues[0]?.path[0]);
+    if (!options.readOnly) reportLocalDiagnostic("configuration", "invalid setting", field);
+    throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+  }
   const e = parsed.data;
   registerSecret(e.GEMINI_FALLBACK_API_KEY);
   registerSecret(env.GEMINI_API_KEY);

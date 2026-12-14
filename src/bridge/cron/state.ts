@@ -1,5 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
+import { localFileReason } from "../../core/diagnostics.js";
 import { PrivateJsonStore } from "../../core/safe-fs.js";
 import { canonicalPath } from "../../core/paths.js";
 import { idSchema, timestamp } from "./definition.js";
@@ -25,16 +26,29 @@ const schema = z.object({ version: z.literal(1), jobs: z.record(idSchema, jobSta
 export type CronJobState = z.infer<typeof jobState>;
 export type CronRunStatus = NonNullable<CronJobState["lastStatus"]>;
 type State = z.infer<typeof schema>;
+export class CronStateError extends Error {
+  constructor(readonly reason: ReturnType<typeof localFileReason> | "invalid schema" | "state file collision") {
+    super(reason);
+  }
+}
+
+function stateIO<T>(action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    throw new CronStateError(error instanceof z.ZodError ? "invalid schema" : localFileReason(error));
+  }
+}
+
 export class CronState {
   constructor(private stateFile: string) {}
   read() { return this.access(); }
   update(change: (state: State) => void) { this.access(change); }
   private access(change?: (state: State) => void) {
     const path = resolve(dirname(this.stateFile), "cron-state.json");
-    if (canonicalPath(path) === canonicalPath(this.stateFile)) throw new Error("state_collision");
+    if (canonicalPath(path) === canonicalPath(this.stateFile)) throw new CronStateError("state file collision");
     const store = new PrivateJsonStore(path, schema, 512 * 1024);
-    const state: State = store.read() ?? { version: 1, jobs: {}, recentBroadcasts: [] };
-    if (change) { change(state); store.write(state); }
+    const state: State = stateIO(() => store.read()) ?? { version: 1, jobs: {}, recentBroadcasts: [] };
+    if (change) { change(state); stateIO(() => store.write(state)); }
     return state;
   }
   patch(id: string, patch: CronJobState) {
