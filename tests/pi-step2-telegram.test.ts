@@ -134,7 +134,7 @@ for (const locale of ["en", "zh"] as const) {
     assert.ok(h.lastText().includes(text(locale, "hibernatedOptions"))); assert.ok(!h.lastText().includes(text(locale, "notLoaded")));
     await h.message("/usage"); assert.equal(h.lastText(), text(locale, "piUsageNoSession"));
     assert.equal(h.statsCalls.length, before); assert.equal(h.resumed(), 0); assert.equal(h.created.length, 1);
-    h.manager["runtimes"].delete("1"); await h.message("/status");
+    h.manager["runtimes"]["byChat"].delete("1"); await h.message("/status");
     assert.ok(h.lastText().includes(text(locale, "sessionHibernated"))); assert.equal(h.resumed(), 0);
   });
   test(`Pi Telegram /usage is read-only for empty and saved-but-unloaded sessions (${locale})`, async t => {

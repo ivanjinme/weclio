@@ -6,10 +6,10 @@ export function idleClock(manager: SessionManager) {
   manager["config"].sessionIdleTimeoutMs = 3000;
   manager["config"].idleTickMs = 1000;
   manager["now"] = () => now;
-  manager["lastIdleTick"] = now;
+  manager["lifecycle"]["lastIdleTick"] = now;
   return async (ticks = 3) => {
     for (let i = 0; i < ticks; i++) {
-      now += 1000; manager["idleTick"]();
+      now += 1000; manager["lifecycle"]["idleTick"]();
       await Promise.all([...manager["queues"].values()]);
     }
   };

@@ -124,7 +124,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: completed launchers bl
   const id = h.prompts[0]!.id, r = h.manager["runtimes"].get("1")!, watch = h.manager["watch"];
   watch["options"].quietNoticeMs = 1;
   h.update(id, tool("bg"));
-  assert.equal(h.manager["busy"](r), kind === "agy");
+  assert.equal(h.manager["runtimes"]["busy"](r), kind === "agy");
   const now = watch["now"](); watch["now"] = () => now + 10; watch.tick();
   assert.equal(h.events.some(e => e.kind === "notice" && e.code === "quietNotice"), kind === "pi");
   await settle(h); await h.manager.prompt("1", "next");
@@ -154,12 +154,12 @@ for (const name of ["run_command", "schedule"]) test(`reject_once ${name}: pendi
   const approval = h.events.find(e => e.kind === "approval"); assert.ok(approval?.kind === "approval");
   assert.equal(h.agy.tasks.get(id)?.size, 0);
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 1);
-  assert.equal(h.manager["busy"](r), true);
-  assert.equal(h.manager["canHibernate"]("1", r), false);
+  assert.equal(h.manager["runtimes"]["busy"](r), true);
+  assert.equal(h.manager["lifecycle"]["canHibernate"]("1", r), false);
   assert.equal(await h.manager.approve("1", approval.approval.token, 1), true);
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
   assert.equal(h.agy.tasks.get(id)?.size, 0);
-  assert.equal(h.manager["busy"](r), false);
+  assert.equal(h.manager["runtimes"]["busy"](r), false);
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, false);
   await settle(h); await tick(); assert.equal(h.manager.snapshot("1").loaded, false);
 });
@@ -179,10 +179,10 @@ for (const mode of ["automatic", "manual"] as const) test(`allowed daemon permis
   assert.equal(h.agy.tasks.get(id)?.counts().transport, 1);
   assert.equal(h.agy.tasks.get(h.prompts[1]!.id)?.size, 0);
   assert.equal(r.tracker.activeTurn!.pendingApprovals.size, 0);
-  assert.equal(h.manager["busy"](r), true);
+  assert.equal(h.manager["runtimes"]["busy"](r), true);
   assert.equal(h.manager["watch"]["entries"].get(id)?.busy, true);
 
-  await settle(h); assert.equal(h.manager["canHibernate"]("1", r), false);
+  await settle(h); assert.equal(h.manager["lifecycle"]["canHibernate"]("1", r), false);
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: exact background tool titles supply missing names without overriding explicit names`, async t => {
   const h = busySetup(t, kind); await h.manager.prompt("1", "task"); const id = h.prompts[0]!.id;

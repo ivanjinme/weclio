@@ -164,7 +164,7 @@ test("full prefers allow_once, falls back allow_always, never guesses; non-full 
   assert.equal(h.calls.filter(c => c.kind === "close").length, 2);
   for (const value of ["[Telegram Bridge Session Instructions]", "[Scheduled Task Context]", "unattended", "check"]) assert.ok(String(h.calls.find(c => c.kind === "prompt")!.value).includes(value));
   assert.ok(h.calls.some(c => c.kind === "mode" && c.value === "auto"));
-  assert.equal(h.manager["runtimes"].size, 0); assert.equal(h.manager["earlyMetadata"].size, 0); assert.equal(fs.existsSync(h.stateFile), false);
+  assert.equal(h.manager["runtimes"].size, 0); assert.equal(h.manager["events"]["earlyMetadata"].size, 0); assert.equal(fs.existsSync(h.stateFile), false);
 });
 test("heartbeat silence is exact, heartbeat-only, and requires no outbound requests", async t => {
   const h = isolated(t); let count = 0;

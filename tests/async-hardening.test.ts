@@ -177,7 +177,7 @@ for (const kind of ["prompt", "document", "batch", "native", "new", "resume", "c
     await until(() => sessionId);
     const writes = t.mock.method(h.store, "set");
     const deletion = h.message("/topic delete", 1, "private", 10);
-    await until(() => h.manager["chatGenerations"].get(key));
+    await until(() => h.manager["controls"]["generations"].get(key));
     release(); await Promise.all([operation, deletion]);
     await until(() => h.sent.some(f => f.method === "session/close" && (f.params as { sessionId: string }).sessionId === sessionId));
     assert.deepEqual(order, ["deleteForumTopic", "late session", "close"]);
@@ -196,10 +196,10 @@ test("delete fences queued memory/input work and bounds idle generation tombston
   assert.equal(await memory, "expired"); await Promise.all([gate, queued, deletion]);
   assert.equal(h.wire.sent.filter(f => f.method === "session/prompt").length, 0);
   for (let i = 0; i < 1100; i++) await h.manager.deleteChat("idle-" + i);
-  assert.ok(h.manager["chatGenerations"].size <= 1024);
+  assert.ok(h.manager["controls"]["generations"].size <= 1024);
 });
 test("delete during preference replay closes session without persisting or starting prompt", async t => {
-  const h = offline(t); h.manager["runtime"]("1").state.preferredMode = "auto"; h.wire.hang.add("session/set_config_option");
+  const h = offline(t); h.manager["runtimes"]["acquire"]("1").state.preferredMode = "auto"; h.wire.hang.add("session/set_config_option");
   const operation = h.manager.document("1", Buffer.from("private"), "input.txt", "text/plain");
   await until(() => h.wire.sent.some(f => f.method === "session/set_config_option"));
   const deletion = h.manager.deleteChat("1"), config = h.wire.sent.find(f => f.method === "session/set_config_option")!;
@@ -280,7 +280,7 @@ test("isolated output cap does not turn a truncated NO_NOTIFY prefix into silenc
   const frame = h.wire.sent.find(f => f.method === "session/prompt")!, id = (frame.params as { sessionId: string }).sessionId;
   h.wire.update(id, message(prefix)); h.wire.update(id, message("additional result".repeat(10000)));
   for (let i = 0; i < 10; i++) h.wire.update(id, message("x".repeat(10000)));
-  assert.equal(h.manager["isolatedRun"](h.manager.subscriptionClient, id)!.text.length, prefix.length);
+  assert.equal(h.manager["isolatedRunner"]["getRun"](h.manager.subscriptionClient, id)!.text.length, prefix.length);
   h.wire.reply(frame, { stopReason: "end_turn" }); const result = await pending;
   assert.equal(result.status, "ok"); assert.equal(result.text, prefix + "\n\n[output truncated]");
 });
@@ -289,7 +289,7 @@ test("isolated default output cap bounds all accumulated chunks", async t => {
   await until(() => h.wire.sent.some(f => f.method === "session/prompt"));
   const frame = h.wire.sent.find(f => f.method === "session/prompt")!, id = (frame.params as { sessionId: string }).sessionId;
   for (let i = 0; i < 20; i++) h.wire.update(id, message("x".repeat(100000)));
-  assert.equal(h.manager["isolatedRun"](h.manager.subscriptionClient, id)!.text.length, MAX_TURN_TEXT_CHARS);
+  assert.equal(h.manager["isolatedRunner"]["getRun"](h.manager.subscriptionClient, id)!.text.length, MAX_TURN_TEXT_CHARS);
   h.wire.reply(frame, { stopReason: "end_turn" }); const result = await run;
   assert.equal(result.text, "x".repeat(MAX_TURN_TEXT_CHARS) + "\n\n[output truncated]");
 });
@@ -329,13 +329,13 @@ test("three abandoned session/new responses close three orphans, even when close
   const frames = h.wire.sent.filter(f => f.method === "session/new");
   for (let i = 0; i < 3; i++) {
     const sessionId = "orphan" + i;
-    h.manager["earlyMetadata"].set(sessionId, new Map());
+    h.manager["events"]["earlyMetadata"].set(sessionId, new Map());
     h.wire.reply(frames[i]!, { sessionId });
   }
   await until(() => h.wire.sent.filter(f => f.method === "session/close").length === 3);
   await until(() => h.client["rpc"]["pending"].size === 0);
   assert.deepEqual(h.wire.sent.filter(f => f.method === "session/close").map(f => (f.params as { sessionId: string }).sessionId), ["orphan0", "orphan1", "orphan2"]);
-  assert.equal(h.client["rpc"]["lateHandlers"].size, 0); assert.equal(h.manager["earlyMetadata"].size, 0);
+  assert.equal(h.client["rpc"]["lateHandlers"].size, 0); assert.equal(h.manager["events"]["earlyMetadata"].size, 0);
   await sleep(120); assert.equal(reset.mock.callCount(), 0); assert.equal(h.client.connected, true);
   for (const frame of frames) h.wire.reply(frame, { sessionId: "duplicate" });
   assert.equal(h.wire.sent.filter(f => f.method === "session/close").length, 3);

@@ -52,7 +52,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
     historyArchiveEnabled: false, sessionInstructions: false, ...overrides });
   manager.onEvent(e => events.push(e));
   t.after(() => manager.dispose());
-  const tick = (delta = 1000) => { now += delta; manager["idleTick"](); };
+  const tick = (delta = 1000) => { now += delta; manager["lifecycle"]["idleTick"](); };
   const advance = async (count = 3) => { for (let i = 0; i < count; i++) { tick(); await drain(); } };
   const runtime = () => manager["runtimes"].get("1")!;
   const finish = async () => { requests.at(-1)!.resolve({ stopReason: "end_turn" }); await drain(); };
@@ -70,16 +70,16 @@ test("idle timeout config defaults to 120 minutes, accepts 0/5/10080 and rejects
 });
 for (const timeout of [undefined, 0, -1]) test(`standalone manager idle timeout ${timeout} is disabled`, async t => {
   const h = harness(t, "agy", { sessionIdleTimeoutMs: timeout }); await h.manager.ensureSession("1");
-  assert.equal(h.manager["idleTimer"], undefined); await h.advance(20); assert.equal(h.closed.length, 0);
+  assert.equal(h.manager["lifecycle"]["idleTimer"], undefined); await h.advance(20); assert.equal(h.closed.length, 0);
 });
 test("tick timer is unref'ed and disposed; awake intervals accumulate but clock jumps do not", async t => {
   const h = harness(t); await h.manager.ensureSession("1");
-  assert.equal(h.manager["idleTimer"]!.hasRef(), false);
+  assert.equal(h.manager["lifecycle"]["idleTimer"]!.hasRef(), false);
   await h.advance(); assert.equal(h.closed.length, 1);
   await h.manager.ensureSession("1"); h.tick(); await drain();
   for (const delta of [60 * 60_000, -5000, 5001]) { h.tick(delta); await drain(); assert.equal(h.runtime().idleMs, 1000); }
   await h.advance(); assert.equal(h.closed.length, 2);
-  await h.manager.dispose(); assert.equal(h.manager["idleTimer"], undefined);
+  await h.manager.dispose(); assert.equal(h.manager["lifecycle"]["idleTimer"], undefined);
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hibernation and transparent resume/preference replay`, async t => {
   const h = harness(t, kind), logs: string[] = [];

@@ -62,7 +62,7 @@ for (const mode of ["cancel-error", "cancel-completed", "recovery-error", "norma
 for (const input of ["tool-hold", "permission", "question:text"]) test("busy gates suppress stalls: " + input, async t => {
   const h = harness(t);
   await h.manager.prompt("1", input);
-  await until(() => h.manager["busy"](h.manager["runtimes"].get("1")!));
+  await until(() => h.manager["runtimes"]["busy"](h.manager["runtimes"].get("1")!));
   h.tick(); assert.equal(h.notices().length, 0);
   assert.ok(!h.sent.some(f => f.method === "session/cancel"));
 });
@@ -87,7 +87,7 @@ for (const action of ["input", "cancel", "disconnect", "dispose", "background"])
   const turn = h.manager.snapshot("1").turn!, owner = h.owner()!;
   h.tick(); await until(() => !!owner["wake"]);
   assert.equal(h.manager.snapshot("1").turn, turn);
-  assert.equal(h.manager["canHibernate"]("1", h.manager["runtimes"].get("1")!), false);
+  assert.equal(h.manager["lifecycle"]["canHibernate"]("1", h.manager["runtimes"].get("1")!), false);
   if (action === "cancel") await h.manager.cancel("1");
   if (action === "disconnect") await h.client.forceReset("offline");
   if (action === "dispose") await h.manager.dispose();
