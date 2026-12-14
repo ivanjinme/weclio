@@ -1,4 +1,4 @@
-import { clean } from "./environment.js";
+import { clean, fail } from "./environment.js";
 import { type RenderOptions, persistentPath, validateRender } from "./render.js";
 
 function systemdQuote(value: string, exec = false): string {
@@ -7,6 +7,17 @@ function systemdQuote(value: string, exec = false): string {
   if (exec) escaped = escaped.replace(/\$/g, "$$$$");
   return '"' + escaped + '"';
 }
+
+function systemdWorkingDirectory(value: string): string {
+  clean(value);
+  // The unit parser trims trailing whitespace and treats a final backslash as a line continuation.
+  if (/\s$/.test(value) || value.endsWith("\\")) {
+    fail("WorkingDirectory must not end with whitespace or a backslash.");
+  }
+  // WorkingDirectory expands specifiers but treats quotes and backslashes literally.
+  return value.replace(/%/g, "%%");
+}
+
 export function renderSystemdUnit(o: RenderOptions): string {
   validateRender(o);
   return `[Unit]
@@ -18,7 +29,7 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-WorkingDirectory=${systemdQuote(o.repoRoot)}
+WorkingDirectory=${systemdWorkingDirectory(o.repoRoot)}
 ExecStart=${[o.nodePath, "--env-file=" + o.envFile, o.distEntry].map(s => systemdQuote(s, true)).join(" ")}
 Environment=${systemdQuote("PATH=" + persistentPath(o.path))}
 Restart=on-failure

@@ -160,9 +160,20 @@ test("plist XML escapes every special character, has required lifecycle fields a
   assert.ok(plist.includes("/opt/node/bin:/usr/bin</string>"));
   assert.doesNotMatch(plist, /fnm_multishells|\/tmp\/|\.cache|TELEGRAM_|SECRET/);
 });
-test("systemd quotes whitespace, backslash, quotes, percent specifiers and ExecStart dollars without shell expansion", () => {
+test("systemd renders WorkingDirectory without quotes even with interior spaces", () => {
+  for (const repoRoot of ["/repo", "/repo/my app"]) {
+    const unit = renderSystemdUnit({ ...renderOptions, repoRoot });
+    assert.ok(unit.split("\n").includes("WorkingDirectory=" + repoRoot));
+  }
+});
+test("systemd rejects trailing whitespace or backslash in WorkingDirectory", () => {
+  for (const repoRoot of ["/repo/dir ", "/repo/dir\\"]) {
+    assert.throws(() => renderSystemdUnit({ ...renderOptions, repoRoot }), /WorkingDirectory/);
+  }
+});
+test("systemd escapes specifiers but preserves literal WorkingDirectory characters and doubles only ExecStart dollars", () => {
   const unit = renderSystemdUnit({ ...renderOptions, repoRoot: '/repo/a "b"\\%h$HOME', envFile: "/repo/$HOME%h file.env", path: ["/opt/$literal%h bin"] });
-  assert.ok(unit.includes(String.raw`WorkingDirectory="/repo/a \"b\"\\%%h$HOME"`));
+  assert.ok(unit.split("\n").includes(String.raw`WorkingDirectory=/repo/a "b"\%%h$HOME`));
   assert.ok(unit.includes('"--env-file=/repo/$$HOME%%h file.env"'));
   assert.ok(unit.includes('Environment="PATH=/opt/$literal%%h bin"'));
   assert.ok(unit.includes('ExecStart="/opt/node/bin/node"'));
