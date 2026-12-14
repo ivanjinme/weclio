@@ -257,6 +257,21 @@ test("Cron quick run refuses changed jobs; run, cancel and disable are bound and
   assert.equal(s.listJobs().jobs[0]!.enabled, false);
 });
 
+test("Pi never reinterprets a missing saved provider as a local model ID during Cron discovery or execution", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "missing-inherited" } });
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "openai/gpt-4o", updatedAt: new Date().toISOString() });
+  const menu = await h.manager.listSubscriptionModelOptions("1");
+  const outcomes = [];
+  for (const cronModel of [undefined, "openrouter/other"]) {
+    const { status, errorKind } = await h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1", cronModel,
+      mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+    outcomes.push([status, errorKind]);
+  }
+  assert.deepEqual(outcomes, [["error", "provider_unavailable"], ["error", "provider_unavailable"]]);
+  assert.equal(menu, undefined);
+  assert.ok(!h.sent().some(r => r.type === "prompt" || r.type === "set_model"));
+});
+
 test("Pi rejects a successful model RPC when native state stays on another provider", async t => {
   const h = piSetup(t, { env: { PI_FIXTURE_MODE: "ignore-model" } });
   h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });

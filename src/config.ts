@@ -193,6 +193,9 @@ export function configuredApprovalMode(config: Pick<CoreRuntimeConfig, "claudeAp
 }
 // Retain these optional fields on the public SessionManagerOptions input for existing callers.
 export type ProviderSettings = Pick<CoreRuntimeConfig, "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">;
+export function providerFallback(settings: Omit<ProviderSettings, "geminiFallbackApiKey">) {
+  return { model: settings.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL, effort: settings.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT };
+}
 export type Config = CoreRuntimeConfig & { token: string; allowedIds: Set<number> };
 export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): CoreRuntimeConfig {
   const parsed = coreRuntimeEnvSchema.safeParse(env);

@@ -18,6 +18,10 @@ const collision = mode.startsWith("provider-collision");
 let model = collision ? { provider: "alpha/beta", id: "model", name: "Native default" } : { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
 let used = 1200, pendingUi = new Set(), worker;
 const models = [model, { provider: "provider-b", id: "two", name: "Model Two", contextWindow: 20000 }];
+if (mode === "missing-inherited") {
+  model = { provider: "openrouter", id: "other", name: "Other" };
+  models.splice(0, models.length, model, { provider: "openrouter", id: "openai/gpt-4o", name: "Routed GPT" });
+}
 if (mode === "slash-models") {
   models.push({ provider: "alpha", id: "foreign", name: "Other group" });
   for (let i = 0; i < 23; i++) models.push({ provider: "alpha/beta", id: "family/" + i, name: "Nested " + i });

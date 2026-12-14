@@ -121,7 +121,9 @@ const capabilitiesByKind = {
 } satisfies { [K in AgentBackendKind]: BackendCapabilities & { kind: K } };
 
 export function capabilitiesFor(backend: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
-  return typeof backend === "string" ? capabilitiesByKind[backend] : backend;
+  if (typeof backend === "string") return capabilitiesByKind[backend];
+  if (backend.indexLocalSkills !== undefined || backend === capabilitiesByKind[backend.kind]) return backend;
+  return { ...backend, indexLocalSkills: backend.kind === "claude" };
 }
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
 function errorText(message: string, data?: unknown): string {
@@ -200,6 +202,13 @@ export interface ProviderControl {
   switchTo(provider: BackendProvider, commit: () => Promise<void>[]): Promise<void>;
   dispose(): Promise<void>;
 }
+/** v2.4 provider controls relied on the host for API model and effort defaults. */
+export function providerDefaultsFor(client: AgentBackend, fallback: { model: string; effort: string }): ProviderControl["defaults"] {
+  const control = client.providerControl;
+  if (control?.defaults) return control.defaults.bind(control);
+  if (control && client.capabilities.kind === "agy") return provider => provider === "gemini_api" ? fallback : {};
+}
+
 export interface AgentBackend {
   hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
   onNotice?(handler: BackendNotice): () => void;

@@ -1,4 +1,4 @@
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT, type ProviderSettings } from "../../config.js";
+import { providerFallback, type ProviderSettings } from "../../config.js";
 import type { AgentBackend, BackendProvider, ProviderControl, ProviderLease } from "../types.js";
 
 /** Subscription stays available to scheduled work. API sessions share a reference-counted lease. */
@@ -8,7 +8,7 @@ export class AgyProviders implements ProviderControl {
   active: BackendProvider = "subscription";
   private readonly fallback: { model: string; effort: string };
   constructor(private subscription: AgentBackend, private create?: () => AgentBackend, settings: Omit<ProviderSettings, "geminiFallbackApiKey"> = {}) {
-    this.fallback = { model: settings.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL, effort: settings.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT };
+    this.fallback = providerFallback(settings);
   }
   defaults(provider: BackendProvider) {
     return provider === "gemini_api" ? { ...this.fallback } : {};

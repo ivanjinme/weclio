@@ -1,4 +1,5 @@
 import type { AcpCallOptions, AcpConfigOption, AgentBackend, BackendCapabilities, ModelSelection } from "../../backend/types.js";
+import { backendModelResolver } from "../../backend/model-selection.js";
 import type { ApprovalMode } from "../../policy/permission-policy.js";
 import type { SessionRuntimes } from "./runtime.js";
 import type { OptionErrorKind } from "./types.js";
@@ -54,9 +55,10 @@ export async function configureSession(client: AgentBackend, session: { sessionI
   const { mainModel, model, effort, approvalMode, strictModel } = plan;
   const probing = "inspect" in options;
   let configOptions = session.configOptions;
-  const resolve = () => client.resolveModelSelection?.(sessionId, { inheritedModel: mainModel, requestedModel: model });
-  const selection = resolve();
-  if (client.resolveModelSelection && !selection) throw new OptionError("provider_unavailable");
+  const resolve = backendModelResolver(client);
+  const input = { inheritedModel: mainModel, requestedModel: model };
+  const selection = resolve?.(sessionId, input);
+  if (resolve && !selection) throw new OptionError("provider_unavailable");
   const selected = selection?.selectedModel ?? model;
   // Model changes may replace the effort menu. Check the updated options after each RPC.
   for (const [id, value, strict] of orderedOptions(selected, effort, probing ? undefined : approvalMode, strictModel, !probing && !!options.cronEffort)) {
@@ -73,7 +75,7 @@ export async function configureSession(client: AgentBackend, session: { sessionI
   }
   const final = (id: string) => configOptions.find(o => o.id === id)?.currentValue;
   if (!probing && final("mode") !== approvalMode) throw new Error("approval_mode_unavailable");
-  const observed = selection && resolve();
+  const observed = resolve?.(sessionId, input);
   if (selection && (!observed || observed.provider !== selection.provider || (!probing || selected) && !observed.sameProvider))
     throw new OptionError("provider_unavailable");
   if (strictModel && (observed?.currentModel ?? final("model")) !== selected)

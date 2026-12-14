@@ -1,4 +1,4 @@
-import type { AgentBackend } from "../../backend/types.js";
+import type { AgentBackend, ProviderControl } from "../../backend/types.js";
 import { brainMcpOptions } from "../../backend/brain-mcp.js";
 import type { CoreRuntimeConfig, ProviderSettings } from "../../config.js";
 import { resolveLocale, UiError, UiErrorCode, type Locale } from "../../i18n.js";
@@ -52,6 +52,7 @@ export class SessionRuntimes {
   private readonly byChat = new Map<string, Runtime>();
   private nextInputRevision = 0;
   constructor(private readonly env: SessionEnvironment, private readonly subscription: AgentBackend,
+    private readonly defaults: ProviderControl["defaults"],
     private readonly watch: Pick<Watch, "track" | "setBusy">,
     private readonly userInput: (key: string) => void,
     private readonly completed: (key: string, r: Runtime, turn: ActiveTurn, outcome: TurnOutcome) => void) {}
@@ -68,7 +69,7 @@ export class SessionRuntimes {
   nextRevision() { return ++this.nextInputRevision; }
   provider() { return this.subscription.providerControl?.active ?? "subscription"; }
   providerPreferences(state: ChatState | undefined, provider = this.provider()) {
-    return providerPreferences(state, provider, this.subscription.providerControl?.defaults?.(provider));
+    return providerPreferences(state, provider, this.defaults?.(provider));
   }
   preferences(key: string) {
     const r = this.get(key);

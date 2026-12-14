@@ -2,7 +2,8 @@ import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { assistantResult, commandUpdate, commandsSchema, compactSchema, configOptions, eventUpdate, levelsSchema, modelsSchema,
-  nativeModel, promptContent, record, resolveModelSelection, stateSchema, statsSchema, type PiModel, type PiState } from "./protocol.js";
+  promptContent, record, stateSchema, statsSchema, type PiModel, type PiState } from "./protocol.js";
+import { nativeModel, resolveModelSelection } from "../model-selection.js";
 import type { AcpConfigOption, ElicitationResult, PermissionOutcome,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
 import { type GroupStopOptions } from "../process-group.js";

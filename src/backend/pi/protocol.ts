@@ -2,8 +2,8 @@ import { z } from "zod";
 import { isPlainObject } from "../../core/values.js";
 import { redact } from "../../logger.js";
 import type { TypedFrame } from "../jsonl.js";
-import { BackendRpcError, type AcpConfigOption, type ModelSelection, type ModelSelectionInput,
-  type NativeModel, type PromptContentBlock, type SessionUpdate } from "../types.js";
+import { BackendRpcError, type AcpConfigOption, type PromptContentBlock, type SessionUpdate } from "../types.js";
+import { modelValue } from "../model-selection.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
 
 const number = z.number().finite().nonnegative();
@@ -102,42 +102,6 @@ export function assistantResult(frame: TypedFrame) {
   return { aborted: message.stopReason === "aborted",
     failure: message.stopReason === "error" ? BackendRpcError.from(-32000, typeof message.errorMessage === "string" ? message.errorMessage : "") : undefined,
     used, usage: used === undefined ? undefined : { input, output, cacheRead, cacheWrite } };
-}
-
-const modelValue = (m: NativeModel) => m.provider + "/" + m.id;
-
-// Both fields may contain '/'. Never infer a wire identity by splitting a display value.
-export function nativeModel(models: readonly NativeModel[], value: string) {
-  const match = models.find(m => modelValue(m) === value);
-  if (match && models.some(m => m.provider !== match.provider && modelValue(m) === value)) return;
-  return match;
-}
-
-export function resolveModelSelection(current: NativeModel | undefined, available: readonly NativeModel[],
-  { inheritedModel, requestedModel }: ModelSelectionInput): ModelSelection | undefined {
-  const inherited = inheritedModel && nativeModel(available, inheritedModel);
-  const provider = inherited ? inherited.provider : current?.provider;
-  if (!provider) return;
-  const models = new Map<string, string>();
-  const foreign = new Set<string>();
-  for (const m of available) {
-    if (m.provider === provider) models.set(modelValue(m), m.id);
-    else foreign.add(modelValue(m));
-  }
-  // Colliding labels cannot safely round-trip through saved preferences or callbacks.
-  for (const value of foreign) models.delete(value);
-  const qualify = (value: string) => {
-    if (foreign.has(value)) return;
-    if (models.has(value)) return value;
-    const local = provider + "/" + value;
-    if (models.has(local)) return local;
-    // Keep unknown IDs distinct from cross-provider requests for error reporting.
-    if (value.startsWith(provider + "/") || !value.includes("/")) return value;
-  };
-  if (inheritedModel && !qualify(inheritedModel)) return;
-  const selectedModel = requestedModel && qualify(requestedModel);
-  if (requestedModel && !selectedModel) return;
-  return { provider, models, selectedModel, currentModel: current && modelValue(current), sameProvider: current?.provider === provider };
 }
 
 export function configOptions(p: { state?: PiState; models: PiModel[]; levels: string[]; approvalMode: ApprovalMode }): AcpConfigOption[] {

@@ -5,11 +5,13 @@ import { PromptDelivery } from "./prompt-delivery.js";
 export { MEMORY_FLUSH_PROMPT } from "./prompt-delivery.js";
 import { TurnCompletion } from "./turn-completion.js";
 import {
-  capabilitiesFor,
+  capabilitiesFor, providerDefaultsFor,
   type AgentBackendKind, type CompactResult, type AgentBackend, type AcpConfigOption, type ModelSelection,
   type PromptContentBlock,
   type SessionInfo, type SessionUsageStats,
 } from "../../backend/types.js";
+import { providerFallback } from "../../config.js";
+import { backendModelResolver } from "../../backend/model-selection.js";
 import { Watch } from "./watch.js";
 import { log } from "../../logger.js";
 import { StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
@@ -91,7 +93,8 @@ export class SessionManager {
       isStopping: () => this.stopping, isSwitching: () => !!this.switching, emit: event => this.emit(event),
     };
     const userInput = (key: string) => this.userInput(key);
-    const runtimes = this.runtimes = new SessionRuntimes(env, subscriptionClient, this.watch, userInput,
+    const defaults = providerDefaultsFor(subscriptionClient, providerFallback(options));
+    const runtimes = this.runtimes = new SessionRuntimes(env, subscriptionClient, defaults, this.watch, userInput,
       (key, r, turn, outcome) => this.completion.complete(key, r, turn, outcome));
     const interactions = this.interactions = new InteractionCoordinator(env, {
       runtimes, watch: this.watch, isolatedRun: (client, id) => this.isolatedRunner.getRun(client, id),
@@ -303,9 +306,10 @@ export class SessionManager {
     const saved = this.providerPreferences(state, "subscription");
     const inheritedModel = current("model") || saved.model;
     const inheritedEffort = current("thought_level") || saved.effort;
+    const resolve = backendModelResolver(client);
     const read = (options: AcpConfigOption[], selection?: ModelSelection) => {
       const entry = options.find(o => o.id === "model");
-      if (!entry || client.resolveModelSelection && !selection) return;
+      if (!entry || resolve && !selection) return;
       const models = selection ? entry.options.filter(m => selection.models.has(m.value)) : entry.options;
       const effort = options.find(o => o.id === "thought_level");
       return { models, efforts: effort?.options ?? [], currentModel: entry.currentValue, provider: selection?.provider,
@@ -316,7 +320,7 @@ export class SessionManager {
       if (this.provider === "subscription") {
         const reuse = (r: Runtime) => {
           if (!loaded(r) || !r.state.activeSessionId) return;
-          const selection = client.resolveModelSelection?.(r.state.activeSessionId, { inheritedModel, requestedModel: model });
+          const selection = resolve?.(r.state.activeSessionId, { inheritedModel, requestedModel: model });
           if (selection && !selection.sameProvider) return;
           const result = read(r.session!.options, selection);
           if (!result || model && (selection?.selectedModel ?? model) !== result.currentModel) return;
