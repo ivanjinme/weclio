@@ -10,7 +10,9 @@ export type QuestionForm =
   | ({ kind: "text"; field: string } & TextLimits);
 export interface PendingQuestion {
   token: string; chatId: string; sessionId: string; request: ElicitationRequest; form: QuestionForm;
-  text: string; selected: Set<number>; seenCallbacks: Set<string>; messageId?: number; status?: CardStatus;
+  text: string; selected: Set<number>; seenCallbacks: Set<string>; status?: CardStatus;
+  /** @deprecated Message IDs belong to the frontend and are no longer populated. */
+  messageId?: number;
 }
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;

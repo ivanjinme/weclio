@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until } from "./helpers.js";
-import { mockTelegram } from "./telegram-helpers.js";
+import { cardMessageId, mockTelegram } from "./telegram-helpers.js";
 import { loadConfig, loadCoreRuntimeConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
 import { sanitizeChildEnv } from "../src/backend/child-environment.js";
 import {
@@ -416,12 +416,12 @@ test("Telegram UI shows only one-shot options and reports the initial mode in /s
 
   // Redline card hides allow_always and omits session grant button
   await sendPermission(h, sessionId, "tg-redline", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "rm -rf /tmp/x" } });
-  await until(() => approvalFor(h, "tg-redline")?.messageId);
+  await until(() => cardMessageId(h, approvalFor(h, "tg-redline")));
   const redlineCard = approvalFor(h, "tg-redline")!;
   const redlineMarkup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("rm -rf"))?.payload.reply_markup);
   assert.doesNotMatch(redlineMarkup, /Always Allow/);
   assert.doesNotMatch(redlineMarkup, /本会话放行同类/);
-  await h.callback("p:" + redlineCard.token + ":1", redlineCard.messageId!);
+  await h.callback("p:" + redlineCard.token + ":1", cardMessageId(h, redlineCard)!);
   await until(() => replyFor(h, "tg-redline"));
 
   await sendPermission(h, sessionId, "tg-ordinary-2", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls" } });
@@ -555,7 +555,7 @@ test("duplicate optionId shared between allow_once and allow_always fails closed
   await sendPermission(h, sessionId, "other-choice",
     { name: "bash", rawInput: { command: "git status" } },
     [...collidingOptions, { optionId: "safe", name: "This call only", kind: "allow_once" }]);
-  await until(() => approvalFor(h, "other-choice")?.messageId);
+  await until(() => cardMessageId(h, approvalFor(h, "other-choice")));
   const card = approvalFor(h, "other-choice")!;
 
   // Telegram keyboard hides colliding options, keeping both unambiguous options.

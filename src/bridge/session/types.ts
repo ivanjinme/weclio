@@ -12,7 +12,9 @@ import type { ToolLoopGuard } from "./tool-loop-guard.js";
 import type { ActiveTurn, TurnOutcome, TurnTracker } from "./turn-tracker.js";
 
 export interface PendingApproval {
-  token: string; request: PermissionRequest; sessionId: string; chatId: string; messageId?: number;
+  token: string; request: PermissionRequest; sessionId: string; chatId: string;
+  /** @deprecated Message IDs belong to the frontend and are no longer populated. */
+  messageId?: number;
   text: string; status?: CardStatus; bgTaskId?: string;
   sessionEpoch?: number; modeRevision?: number; turnId?: string;
 }
@@ -61,6 +63,15 @@ export type BridgeEvent =
   | { kind: "question-update"; chatKey: string; question: PendingQuestion }
   | { kind: "question-end"; chatKey: string; question: PendingQuestion }
   | { kind: "notice"; chatKey: string; code: NoticeCode; values?: Record<string, string | number> };
+
+// Live references for in-process frontends, never a per-update snapshot.
+// Keep the public BridgeEvent contract for existing wanda/core consumers.
+type EventView<T> = T extends Map<infer K, infer V> ? ReadonlyMap<K, EventView<V>>
+  : T extends Set<infer V> ? ReadonlySet<V>
+  : T extends object ? { readonly [K in keyof T]: EventView<T[K]> } : T;
+export type BridgeEventView = EventView<BridgeEvent>;
+export type ActiveTurnView = EventView<ActiveTurn>;
+export type RetryOfferView = EventView<RetryOffer>;
 
 export interface Runtime {
   taskQueue: QueuedTask[]; queuePaused: boolean; queueDrain?: symbol;

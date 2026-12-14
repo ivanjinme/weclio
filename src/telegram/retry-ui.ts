@@ -1,5 +1,6 @@
 import { InlineKeyboard, type Context } from "grammy";
-import { RETRY_TTL, type RetryOffer } from "../bridge/session/failed-inputs.js";
+import type { RetryOfferView as RetryOffer } from "../bridge/session/types.js";
+import { RETRY_TTL } from "../bridge/session/failed-inputs.js";
 import { resolveLocale, t } from "../i18n.js";
 import { CardActionStore, type BoundCardAction } from "./action-store.js";
 import type { TelegramUiHost } from "./ui-host.js";

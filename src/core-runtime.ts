@@ -1,16 +1,20 @@
-// Generic headless runtime surface for external frontends built on Wanda.
+// Public headless API. Frontend assembly and scheduling stay with the host.
+
+// Configuration, routing and path policy.
 export { configuredApprovalMode, loadCoreRuntimeConfig, type CoreRuntimeConfig } from "./config.js";
 export { normalizeLaunchEnv } from "./env-file.js";
 export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 export { expandPath, canonicalPath, within } from "./core/paths.js";
 export { isSensitivePath } from "./policy/sensitive-paths.js";
 
+// Process lifecycle and diagnostics.
 export { runGuardedRuntime, type RuntimeHooks, type GuardedRuntimeOptions } from "./runtime/guarded-runtime.js";
 export { RestartGuard, RESTART_WINDOW_MS } from "./runtime/restart-guard.js";
 export { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./runtime/instance-lock.js";
 export { log, registerSecret, redact, redactSecrets } from "./logger.js";
 export { readWandaVersion } from "./version.js";
 
+// Interactive backends and approval policy.
 export {
   DEFAULT_BACKEND, AGENT_BACKENDS,
   type AgentBackend, type AgentBackendKind,
@@ -20,11 +24,14 @@ export {
 export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./policy/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
 export { createSessionClient } from "./session-client.js";
+
+// Isolated review runner and proposals.
 export { reviewPrompt, type ReviewPromptOptions } from "./backend/review.js";
 export {
   ReviewService, autoReview, type ReviewProposal, type ReviewResult, type ReviewServiceOptions, type AutoReviewOptions, type RunPrompt,
 } from "./bridge/review/review.js";
 
+// Sessions, interactions and events.
 export { singleCardOptions } from "./bridge/session/interactions.js";
 export { StateStore, type ChatState, type FrontendProvider } from "./bridge/state-store.js";
 export {
@@ -35,6 +42,7 @@ export { turnText, rawTurnText, type ActiveTurn, type TurnOutcome } from "./brid
 export { encodeChatKey, parseChatKey } from "./bridge/chat-key.js";
 export { type InstructionsOptions, type ChannelInstructions } from "./bridge/session/instructions.js";
 
+// Workspace assets and history.
 export { seedSkillManager } from "./bridge/skills/skills.js";
 export { loadLongTermMemory, MAX_MEMORY_BYTES, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
 export { queryHistory, type HistoryOptions } from "./bridge/memory/history.js";
@@ -43,6 +51,8 @@ export {
   knowledgeCapture,
   type KnowledgeCaptureMode, type KnowledgeCaptureOptions, type KnowledgeCaptureInput, type KnowledgeCaptureResult,
 } from "./bridge/knowledge/capture.js";
+
+// Agent output and file transfer.
 export {
   prepareOutboundFile, OutboundFileError,
   type OutboundFile, type OutboundFileErrorCode,
@@ -52,6 +62,8 @@ export {
   saveUpload, UPLOAD_FAILED, DEFAULT_UPLOAD_DIR_NAME, CORE_UPLOAD_DIR_NAME, ALLOWED_UPLOAD_DIR_NAMES,
   type UploadDirName,
 } from "./bridge/uploads.js";
+
+// Localized messages and errors.
 export {
   UiError, UiErrorCode, t, resolveLocale, documentPrompt, formatUiError,
   type Locale, type LocalePreference, type MessageKey,

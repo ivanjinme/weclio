@@ -18,6 +18,17 @@ const botInfo: Bot["botInfo"] = { id: 42, is_bot: true, first_name: "fixture", u
   has_topics_enabled: false, allows_users_to_create_topics: false, supports_guest_queries: false,
   needs_inline_query_location: false, has_topic_sidebar: false, can_manage_bots: false, supports_join_request_queries: false };
 export interface TelegramCall { resultId?: number; method: string; payload: Record<string, unknown> }
+/** Resolve a card from its actual Telegram keyboard, not from mutable session state. */
+export function cardMessageId(h: { calls: TelegramCall[] }, card?: { token: string }): number | undefined {
+  if (!card) return;
+  return h.calls.findLast(({ method, payload }) => {
+    if (method !== "sendMessage") return false;
+    const keyboard = (payload.reply_markup as { inline_keyboard?: { callback_data?: string }[][] })?.inline_keyboard;
+    return keyboard?.some(row => row.some(({ callback_data: data }) =>
+      data?.startsWith("q:" + card.token + ":") || data?.startsWith("p:" + card.token + ":")));
+  })?.resultId;
+}
+
 export interface TelegramMockOptions {
   cwdBookmarks?: CwdBookmark[];
   hasTopicsEnabled?: boolean;
@@ -43,8 +54,10 @@ export function mockTelegram(t: TestContext, services: BotServices = {}, mode = 
   ui.bot.api.config.use(async (_prev, method, payload, signal) => {
     const record = payload as unknown as Record<string, unknown>;
     // Copy mutable inline keyboards so assertions see what was actually sent.
-    calls.push({ method, payload: structuredClone(record), ...(method === "sendMessage" ? { resultId: next } : {}) });
+    const call: TelegramCall = { method, payload: structuredClone(record), ...(method === "sendMessage" ? { resultId: next } : {}) };
+    calls.push(call);
     const intercepted = await options.api?.(method, record, signal as AbortSignal | undefined);
+    if (method === "sendMessage") call.resultId = intercepted === undefined ? next : (intercepted as { message_id: number }).message_id;
     if (intercepted !== undefined) return { ok: true, result: intercepted } as Awaited<ReturnType<typeof _prev>>;
     let result: unknown = true;
     if (method === "getMe") result = { ...info };

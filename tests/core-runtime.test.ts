@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { resolve } from "node:path";
 import test from "node:test";
 import * as core from "../src/core-runtime.js";
+import { createCore } from "../src/runtime/create-core.js";
+import type { BridgeEventView } from "../src/bridge/session/types.js";
 import { loadConfig } from "../src/config.js";
 import { isValidInboxRelativePath } from "../src/bridge/knowledge/paths.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
@@ -70,6 +72,50 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
   }
   const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {});
   assert.equal(client.capabilities.kind, "pi");
+});
+
+test("internal core assembly is neutral, cold and independent of Telegram services", async t => {
+  const root = temp(t);
+  const config = core.loadCoreRuntimeConfig({ DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state/state.json"),
+    AGENT_BACKEND: "pi" }, root);
+  assert.ok(!("createCore" in core));
+  for (const channel of [undefined, "telegram"]) {
+    const runtime = createCore(config, { kind: "unresolved" }, { HOME: root }, channel ? { channel } : undefined);
+    try {
+      assert.equal(runtime.manager.client, runtime.client);
+      assert.equal(runtime.client.pid, undefined);
+      assert.equal(runtime.manager["config"].channel, channel ?? "headless");
+      assert.equal(runtime.manager["config"].uploadDirName, channel ? undefined : core.CORE_UPLOAD_DIR_NAME);
+      assert.equal(runtime.manager["runtimes"].size, 0);
+      assert.ok(runtime.review instanceof core.ReviewService);
+      assert.equal(runtime.review.options.agentBackend, "pi");
+      assert.equal(typeof runtime.skillProposals.approve, "function");
+      assert.ok(!existsSync(config.stateFile));
+    } finally { await runtime.dispose(); }
+  }
+});
+
+test("frontend event views accept live events but cannot mutate their collections", () => {
+  const inspect = (event: BridgeEventView) => {
+    if (event.kind === "turn-update") {
+      // @ts-expect-error Live turn properties are read-only.
+      event.turn.currentSegmentText = "";
+      // @ts-expect-error ReadonlyMap does not allow deletion.
+      event.turn.activeTools.clear();
+      // @ts-expect-error ReadonlySet does not allow insertion.
+      event.turn.pendingQuestions.add("token");
+      // @ts-expect-error Segments must not be consumed by the renderer.
+      event.turn.completedSegments.pop();
+    } else if (event.kind === "question") {
+      // @ts-expect-error Only the interaction coordinator may change selections.
+      event.question.selected.clear();
+    } else if (event.kind === "approval") {
+      // @ts-expect-error Only the public compatibility type retains a writable field.
+      event.approval.messageId = 1;
+    }
+  };
+  const listener: (event: core.BridgeEvent) => void = inspect;
+  assert.equal(listener, inspect);
 });
 
 test("headless session, brain and review options retain workspace settings without wider runtime fields", async t => {

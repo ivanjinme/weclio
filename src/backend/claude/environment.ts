@@ -2,6 +2,8 @@ import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { registerSecret } from "../../logger.js";
 
+export const CLAUDE_AUTH_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
+
 const credentialName = /authorization|token|secret|key|cookie|password|signature|credential/i;
 
 // Registration affects every subsequent message, not just the Claude child.
@@ -28,7 +30,7 @@ export function claudeAuthEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv
       result.CLAUDE_CONFIG_DIR = resolve(dir);
     } catch { throw new Error("claude_unsafe_config_dir"); }
   }
-  for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+  for (const key of CLAUDE_AUTH_KEYS) {
     const value = env[key]; if (!value) continue;
     result[key] = value;
     if (key === "ANTHROPIC_BASE_URL") registerUrlCredentials(value);

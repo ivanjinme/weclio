@@ -20,9 +20,12 @@ const BRAIN_MCP_SERVER_NAME = "wanda-brain";
 
 /** Preserve wire indices; even a hidden option can make an id ambiguous. */
 export function singleCardOptions(req: PermissionRequest) {
+  return cardOptions(req.options);
+}
+export function cardOptions(options: readonly PermissionRequest["options"][number][]) {
   const counts = new Map<string, number>();
-  for (const o of req.options) counts.set(o.optionId, (counts.get(o.optionId) ?? 0) + 1);
-  const choices = req.options.flatMap((option, index) =>
+  for (const o of options) counts.set(o.optionId, (counts.get(o.optionId) ?? 0) + 1);
+  const choices = options.flatMap((option, index) =>
     (option.kind === "allow_once" || option.kind === "reject_once") && option.optionId.trim() && counts.get(option.optionId) === 1
       ? [{ option, index }] : []);
   return choices.some(({ option }) => option.kind === "allow_once") ? choices : [];

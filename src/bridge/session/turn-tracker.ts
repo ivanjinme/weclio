@@ -40,7 +40,10 @@ export function rawTurnText(turn: ActiveTurn): string {
   return joinOutputSegments(turn);
 }
 export function turnText(turn: ActiveTurn, streaming = false): string {
-  const text = rawTurnText(turn);
+  return viewTurnText(turn, streaming);
+}
+export function viewTurnText(turn: Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean }, streaming = false): string {
+  const text = joinOutputSegments(turn);
   return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }

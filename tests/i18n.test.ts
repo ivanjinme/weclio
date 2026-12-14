@@ -19,7 +19,7 @@ import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import { redact } from "../src/logger.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
-import { mockTelegram, elicit, TEST_TOKEN } from "./telegram-helpers.js";
+import { cardMessageId, mockTelegram, elicit, TEST_TOKEN } from "./telegram-helpers.js";
 import { fixture, setup, temp, until } from "./helpers.js";
 
 const locales = ["en", "zh"] as const;
@@ -188,21 +188,21 @@ test("same chat switches all commands, approval callbacks and forms from English
     await h.message("/unknown"); assert.equal(lastText(h), text(locale, "unknownCommand"));
     await h.media({ sticker: { file_id: "unused" } }); assert.equal(lastText(h), text(locale, "unsupportedMessage"));
     await h.message("/mode default");
-    await h.message("permission"); await until(() => latestApproval(h)?.messageId && !latestApproval(h)?.status);
+    await h.message("permission"); await until(() => cardMessageId(h, latestApproval(h)) && !latestApproval(h)?.status);
     const approval = latestApproval(h)!;
-    await h.callback("p:" + approval.token + ":0", approval.messageId!);
+    await h.callback("p:" + approval.token + ":0", cardMessageId(h, approval)!);
     assert.equal(h.calls.findLast(c => c.method === "answerCallbackQuery")?.payload.text, text(locale, "approvalSubmitted"));
-    await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === approval.messageId && String(c.payload.text).includes(text(locale, "selected", { value: "Allow" }))));
+    await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === cardMessageId(h, approval) && String(c.payload.text).includes(text(locale, "selected", { value: "Allow" }))));
     await idle(h);
-    await h.message("question:multi"); await until(() => latestQuestion(h)?.messageId && !latestQuestion(h)?.status);
+    await h.message("question:multi"); await until(() => cardMessageId(h, latestQuestion(h)) && !latestQuestion(h)?.status);
     const q = latestQuestion(h)!;
     const card = h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("Fixture question: multi") && String(c.payload.text).includes(text(locale, "multipleHint")));
     assert.ok(card); assert.ok(JSON.stringify(card.payload.reply_markup).includes(text(locale, "submit")));
-    await h.callback("q:" + q.token + ":submit", q.messageId!);
+    await h.callback("q:" + q.token + ":submit", cardMessageId(h, q)!);
     assert.equal(h.calls.findLast(c => c.method === "answerCallbackQuery")?.payload.text, text(locale, "questionInvalid"));
-    await h.callback("q:" + q.token + ":t:0", q.messageId!);
-    await h.callback("q:" + q.token + ":submit", q.messageId!);
-    await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === q.messageId && String(c.payload.text).includes(text(locale, "answerSubmitted"))));
+    await h.callback("q:" + q.token + ":t:0", cardMessageId(h, q)!);
+    await h.callback("q:" + q.token + ":submit", cardMessageId(h, q)!);
+    await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === cardMessageId(h, q) && String(c.payload.text).includes(text(locale, "answerSubmitted"))));
     await idle(h);
     // Context was measured by the fixture after prompt completion; reset it before the next iteration.
     await h.message("/new");
@@ -210,14 +210,14 @@ test("same chat switches all commands, approval callbacks and forms from English
 });
 test("pending approval and question end statuses use the language at callback time, not creation time", async t => {
   const h = mockTelegram(t, {}, "phase2", { languageCode: "en" });
-  await h.message("permission"); await until(() => latestApproval(h)?.messageId);
+  await h.message("permission"); await until(() => cardMessageId(h, latestApproval(h)));
   const a = latestApproval(h)!;
-  h.setLanguage("zh-hans"); await h.callback("p:" + a.token + ":1", a.messageId!);
+  h.setLanguage("zh-hans"); await h.callback("p:" + a.token + ":1", cardMessageId(h, a)!);
   await until(() => h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes("已选择：Deny"))); await idle(h);
-  await h.message("question:text"); await until(() => latestQuestion(h)?.messageId);
+  await h.message("question:text"); await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
-  h.setLanguage("en-US"); await h.callback("q:" + q.token + ":cancel", q.messageId!);
-  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === q.messageId && String(c.payload.text).includes("Question canceled")));
+  h.setLanguage("en-US"); await h.callback("q:" + q.token + ":cancel", cardMessageId(h, q)!);
+  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === cardMessageId(h, q) && String(c.payload.text).includes("Question canceled")));
 });
 test("restart loads remembered locale for asynchronous notices and card invalidation without language_code", async t => {
   const h = mockTelegram(t);
@@ -349,19 +349,19 @@ for (const locale of locales) test("question fallbacks, other/text hints and asy
   await elicit(h, { message: "", schema: { type: "object", properties: {
     choice: { type: "string", enum: [""] }, choice_other: { type: "string", minLength: 1 },
   } } });
-  await until(() => latestQuestion(h)?.messageId);
+  await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
   const card = h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).startsWith(text(locale, "questionFallback")))!;
   assert.ok(card); assert.ok(String(card.payload.text).includes(text(locale, "otherHint")));
   assert.ok(JSON.stringify(card.payload.reply_markup).includes(text(locale, "emptyValue")));
   await h.manager.answerQuestionText("1", ""); await until(() => h.calls.some(c => c.payload.text === text(locale, "answerLength")));
   await h.message("original answer");
-  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === q.messageId && String(c.payload.text).includes(text(locale, "textSubmitted"))));
-  await elicit(h, { kind: "text" }); await until(() => latestQuestion(h)?.messageId && latestQuestion(h)?.token !== q.token);
+  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === cardMessageId(h, q) && String(c.payload.text).includes(text(locale, "textSubmitted"))));
+  await elicit(h, { kind: "text" }); await until(() => cardMessageId(h, latestQuestion(h)) && latestQuestion(h)?.token !== q.token);
   const next = latestQuestion(h)!;
   assert.ok(h.calls.some(c => c.method === "sendMessage" && String(c.payload.text).includes(text(locale, "textHint"))));
   await h.client.forceReset("offline-reset");
-  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === next.messageId && String(c.payload.text).includes(text(locale, "questionReset"))));
+  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === cardMessageId(h, next) && String(c.payload.text).includes(text(locale, "questionReset"))));
   assert.deepEqual(next.status, { code: "reset" });
 });
 test("usage parsing is language-neutral, and formatting covers errors, empty groups/windows and safe fallback labels", () => {
