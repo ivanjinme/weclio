@@ -95,6 +95,7 @@
             <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
           </div>
           <div class="cl-jump" aria-label="Jump to version">
+            <a href="#v2.4.0">v2.4.0</a>
             <a href="#v2.3.0">v2.3.0</a>
             <a href="#v2.2.1">v2.2.1</a>
             <a href="#v2.2.0">v2.2.0</a>
@@ -115,11 +116,32 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v2.4.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.4.0"><span class="cl-hash">#</span>v2.4.0</a>
+                <span class="cl-badge cl-badge-latest">Latest</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-14">December 14, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Three-Mode Permissions, Responsive Telegram &amp; Optional Idle Session Rollover</h2>
+              <p class="cl-summary">A focused minor release simplifying Wanda's permission model to three clear modes with one-shot approvals, making Telegram replies feel instantaneous with early acknowledgements and smoother streaming previews, adding opt-in idle session auto-rollover with lightweight handoff and Pi native compaction sync, and exposing the generic headless <code>wanda/core</code> runtime surface.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Three-mode permission overhaul &amp; one-shot approvals:</span> Collapsed permissions onto three clear modes (<code>plan</code>, <code>default</code>, and <code>auto</code>) with one-shot approvals and tightened read-only ACP verification across backends, eliminating overlapping approval edge cases.</li>
+                <li><span class="cl-item-title">Instant Telegram responsiveness &amp; streaming polish:</span> Added early idle-chat acknowledgements, smarter streaming preview scheduling, retryable ack cleanup, and missed progress transition recovery, alongside cleaner <code>/cron model</code>, <code>/cron show</code>, and <code>/review</code> UX.</li>
+                <li><span class="cl-item-title">Opt-in idle session auto-rollover &amp; 12-message handoff:</span> Added <code>SESSION_AUTO_RESET_IDLE_MINUTES</code> (off by default; e.g. <code>240</code> for 4 hours) and <code>SESSION_ROLLOVER_HANDOFF</code> to lazily rotate stale sessions after long idle gaps—atomically preserving the prior binding on failure, deferring when queues or approvals are active, and carrying up to 12 recent same-session messages (16 KiB, within 24 hours) via indexed SQLite history with zero summarization cost.</li>
+                <li><span class="cl-item-title">Pi native compaction synchronization:</span> Handled Pi 1.10+ <code>compaction_start</code> / <code>compaction_end</code> RPC events, deduplicated manual vs. native compaction, invalidated stale high-water usage marks, handled <code>tokens: null</code> safely without reporting zero, and distinguished estimated vs. measured context usage in <code>/status</code> and reply footers.</li>
+                <li><span class="cl-item-title">Headless <code>wanda/core</code> surface &amp; cleaner repository:</span> Exposed a thin generic <code>wanda/core</code> runtime entry point for external headless consumers and retired opinionated starter skill templates from the core repository.</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v2.3.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v2.3.0"><span class="cl-hash">#</span>v2.3.0</a>
-                <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
               <time class="cl-date" datetime="2026-12-13">December 13, 2026</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
