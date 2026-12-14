@@ -8,10 +8,10 @@ import {
   redactProfileOutput,
 } from "./profiles.js";
 import { log, setLogStream } from "./logger.js";
-import { resolveWandaHome } from "./env-file.js";
+import { resolveEnvFile, resolveWandaHome } from "./env-file.js";
 import { decodeRuntimeRouting, loadRuntimeLaunch, type RuntimeBotRouting } from "./runtime-routing.js";
 import { readWandaVersion } from "./version.js";
-import { type CliContext, profileDeps, resolveEnvFile } from "./commands/cli/context.js";
+import type { CliContext } from "./commands/cli/context.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
 
@@ -111,7 +111,7 @@ function applyRuntimeDefault(ctx: CliContext, route: RuntimeBotRouting | undefin
   ctx.runtimeLaunch = launch;
   if (route.wandaHome) ctx.env.WANDA_HOME = route.wandaHome;
   if (route.kind === "profile")
-    ctx.profile = resolveProfileLayout(route.wandaHome, route.profile, profileDeps(ctx).platform, ctx.home);
+    ctx.profile = resolveProfileLayout(route.wandaHome, route.profile, ctx.serviceDependencies?.platform, ctx.home);
 }
 
 export async function runCli(argv: string[], overrides: Partial<CliContext> = {}): Promise<number> {
@@ -172,7 +172,7 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
           throw new ProfileError("Profile selection cannot be combined with service --all.");
         if (command === "paseo" && options.includes("--all"))
           throw new ProfileError("Profile selection cannot be combined with paseo --all.");
-        ctx.profile = resolveProfileLayout(resolveWandaHome(ctx.env, ctx.home), selected, profileDeps(ctx).platform, ctx.home);
+        ctx.profile = resolveProfileLayout(resolveWandaHome(ctx.env, ctx.home), selected, ctx.serviceDependencies?.platform, ctx.home);
         if (selected !== "default") requireProfile(ctx.profile);
         else if (fs.existsSync(ctx.profile.profileDir)) guardProfileDirectory(ctx.profile.profileDir);
         try { if (command !== "run") readProfileEnv(ctx.profile, { secrets: ctx.secrets }); }

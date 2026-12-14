@@ -5,7 +5,8 @@ import { expandPath } from "../../core/paths.js";
 import { rememberSensitive } from "../../profiles.js";
 import { RestartGuard } from "../../runtime/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "../../runtime/instance-lock.js";
-import { type CliContext, loadCliLaunch, resolveEnvFile } from "./context.js";
+import { resolveEnvFile } from "../../env-file.js";
+import { type CliContext, loadCliLaunch } from "./context.js";
 
 export async function runForegroundCommand(args: string[], ctx: CliContext): Promise<number> {
   let explicitEnv: string | undefined;

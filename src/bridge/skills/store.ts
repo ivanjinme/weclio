@@ -22,7 +22,6 @@ const file = z.strictObject({ path, action, content: z.string().optional(), exec
 const input = z.strictObject({ name, action, rationale: z.string().trim().min(1).max(1000),
   content: z.string().optional(), files: z.array(file).min(1).max(MAX_SKILL_PROPOSAL_FILES).optional() });
 export type SkillProposalInput = z.infer<typeof input>;
-export type SkillProposalAction = SkillProposalInput["action"];
 const value = z.strictObject({ content: z.string().max(MAX_SKILL_FILE_BYTES), executable: z.boolean().optional() }).nullable();
 const snapshot = z.strictObject({ files: z.record(z.union([z.literal(main), path]), value) });
 type Snapshot = z.infer<typeof snapshot>;

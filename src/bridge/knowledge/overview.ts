@@ -6,13 +6,6 @@ import { extractNoteMetadata, formatUtcTimestamp, openKnowledgeContext, probeInb
 
 export type KnowledgeOverviewOptions = KnowledgeBaseOptions;
 
-export interface KnowledgeOverviewInput {
-  scope?: string;
-  depth?: number;
-  recentLimit?: number;
-  includeArchive?: boolean;
-}
-
 export interface KnowledgeTreeNode {
   path: string;
   markdownFiles: number;

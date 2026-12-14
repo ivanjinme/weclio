@@ -25,20 +25,9 @@ export type SharedUserProfile =
 
 const TEMPLATE_PLACEHOLDER_RE = /replace with one-line role summary|describe this bot's single clear responsibility/i;
 
-export function resolveSharedUserPath(options: Pick<SharedContextOptions, "stateFile" | "wandaHome" | "defaultCwd">): string | undefined {
-  const home = inferWandaHome(options.stateFile, options.wandaHome, options.defaultCwd);
-  return home ? resolve(resolveSharedDir(home), SHARED_USER_FILENAME) : undefined;
-}
-
-export function resolveSharedSkillsPath(options: Pick<SharedContextOptions, "stateFile" | "wandaHome" | "sharedContextEnabled" | "defaultCwd">): string | undefined {
-  if (options.sharedContextEnabled === false) return undefined;
-  const home = inferWandaHome(options.stateFile, options.wandaHome, options.defaultCwd);
-  return home ? resolve(resolveSharedDir(home), "skills") : undefined;
-}
-
 const DEFAULT_APP_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-/** Resolve a bot's effective workspace from its .env DEFAULT_CWD when safely readable, matching service.ts relative-path base (repoRoot). */
+/** Resolve a bot's effective workspace from its .env DEFAULT_CWD when safely readable, using the same relative-path base as the service (repoRoot). */
 export function resolveBotWorkspace(profile: Pick<ProfileLayout, "profileDir" | "envFile" | "workspace">, home = homedir(), repoRoot?: string): string {
   try {
     const env = readProfileEnv(profile);

@@ -38,15 +38,6 @@ export const ALL_KNOWLEDGE_HEALTH_CHECKS: readonly KnowledgeHealthCheck[] = [
   "broken_links", "orphans", "frontmatter", "conflicts", "stale",
 ] as const;
 
-export interface KnowledgeHealthInput {
-  scope?: string;
-  checks?: KnowledgeHealthCheck[];
-  staleDays?: number;
-  maxBytes?: number;
-  includeArchive?: boolean;
-  limitPerCheck?: number;
-}
-
 export interface KnowledgeFrontmatterIssue {
   path: string;
   reason: FrontmatterIssueReason;

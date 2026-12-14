@@ -1,9 +1,7 @@
 import * as fs from "node:fs";
-import { resolveEnvFile } from "../../env-file.js";
-export { resolveEnvFile };
 import type { Dependencies } from "../service/environment.js";
 import { readProfileEnv, type ProfileLayout } from "../../profiles.js";
-import { mergeLaunchEnv, readEnvFileSafe } from "../../env-file.js";
+import { mergeLaunchEnv, readEnvFileSafe, resolveEnvFile } from "../../env-file.js";
 import { type LaunchContext } from "../../runtime-routing.js";
 
 export interface CliContext {

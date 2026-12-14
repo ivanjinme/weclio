@@ -5,9 +5,7 @@ import { extractNoteMetadata, formatUtcTimestamp, KNOWLEDGE_BASE_EXCLUDED, KNOWL
   openKnowledgeContext, readNote, scopeFields, truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export { KNOWLEDGE_RG_PATHS };
-export type KnowledgeSearchSort = "relevance" | "recent";
 export type KnowledgeSearchOptions = KnowledgeBaseOptions;
-export interface KnowledgeSearchInput { query: string; scope?: string; includeArchive?: boolean; limit?: number; sort?: KnowledgeSearchSort }
 export interface KnowledgeSearchHit {
   path: string; updatedAt: string; title?: string; tags?: string[]; pathMatched: boolean; matches: Array<{ line: number; snippet: string }>;
 }

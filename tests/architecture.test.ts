@@ -32,14 +32,14 @@ function dependencies(files: Map<string, string>) {
         else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) edge(node.argument.literal);
         else if (ts.isExternalModuleReference(node)) {
           loads.add("require");
-          edge(node.expression);
+          edge(node.expression, true);
         } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           loads.add("import()");
           edge(node.arguments[0]);
         } else if (ts.isIdentifier(node) && (node.text === "require" || node.text === "getBuiltinModule")) {
           loads.add(node.text);
         } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") {
-          edge(node.arguments[0]);
+          edge(node.arguments[0], true);
         }
         ts.forEachChild(node, visit);
       }
@@ -98,24 +98,29 @@ function cycles(graph: Graph) {
   return result.sort();
 }
 
+function bridgeCliFiles(graph: Graph) {
+  return [...graph.keys()].filter(path => path.startsWith("bridge/") && /[/-]cli(?:\.ts$|[/-])/.test(path));
+}
+
 function violations(graph: Graph) {
   const result: string[] = [];
   for (const [from, imports] of graph) for (const to of imports) {
-    const entry = from === "cli.ts" || from === "index.ts" || from === "app.ts" || from === "core-runtime.ts" || from.startsWith("commands/");
+    const entry = from === "cli.ts" || from === "index.ts" || from === "app.ts" || from.startsWith("commands/");
+    const proxy = to === "acp-proxy.ts" || to.startsWith("acp-proxy/");
     const sourceAdapter = /^backend\/([^/]+)\//.exec(from)?.[1];
     const targetAdapter = /^backend\/([^/]+)\//.exec(to)?.[1];
     if ((!entry && to.startsWith("commands/")) ||
-        (!entry && !from.startsWith("runtime/") && to.startsWith("runtime/")) ||
+        (!entry && from !== "core-runtime.ts" && !from.startsWith("runtime/") && to.startsWith("runtime/")) ||
+        (to === "app.ts" && from !== "index.ts" && from !== "commands/cli/run.ts") ||
+        to === "cli.ts" || to === "index.ts" || to === "core-runtime.ts" ||
         (from.startsWith("core/") && !to.startsWith("core/")) ||
         (from.startsWith("policy/") && !/^(core|policy)\//.test(to)) ||
-        (from.startsWith("mcp/") && (to.startsWith("acp-proxy/") || to === "acp-proxy.ts")) ||
+        (/^(backend|bridge|runtime|mcp)\//.test(from) && (proxy || to.startsWith("telegram/"))) ||
         (from.startsWith("backend/") && /^(bridge|mcp)\//.test(to)) ||
         (sourceAdapter && targetAdapter && sourceAdapter !== targetAdapter) ||
-        (from.startsWith("mcp/") && targetAdapter === "agy") ||
-        (from.startsWith("telegram/") && targetAdapter) ||
-        (from.startsWith("bridge/") && (to.startsWith("telegram/") || to === "core/args.ts")) ||
-        (from.startsWith("bridge/session/") && targetAdapter) ||
-        (/^bridge\/(memory|knowledge|skills|review)\//.test(from) && to.startsWith("bridge/session/")) ||
+        (/^(mcp|telegram|bridge)\//.test(from) && targetAdapter) ||
+        (from.startsWith("bridge/") && (to === "core/args.ts" || to.startsWith("mcp/"))) ||
+        (/^bridge\/(memory|knowledge|skills|review)\//.test(from) && /^bridge\/(session|cron)\//.test(to)) ||
         (from.startsWith("bridge/skills/") && to.startsWith("bridge/review/")) ||
         (from.startsWith("bridge/knowledge/") && to.startsWith("bridge/memory/"))) {
       result.push(`${from} -> ${to}`);
@@ -142,8 +147,8 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
     ["backend/pi/client.ts", `const load = () => import('../agy/client.js');`],
     ["backend/agy/client.ts", `export type { T } from '../claude/client.js';`],
     ["backend/claude/client.ts", ""],
-    ["backend/shared.ts", `import '../mcp/tools.js';`],
-    ["mcp/tools.ts", `export * from '../acp-proxy/proxy.js';`],
+    ["backend/shared.ts", `import '../mcp/server.js';`],
+    ["mcp/server.ts", `export * from '../acp-proxy/proxy.js';`],
     ["acp-proxy/proxy.ts", ""],
     ["policy/rule.ts", `import type { T } from '../backend/shared.js'; import './pure.js'; import '../core/value.js';`],
     ["policy/pure.ts", ""], ["core/value.ts", ""],
@@ -157,12 +162,12 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
   ]));
   assert.deepEqual(violations(runtime), [
     "backend/pi/client.ts -> backend/agy/client.ts",
-    "backend/shared.ts -> mcp/tools.ts",
+    "backend/shared.ts -> mcp/server.ts",
     "bridge/memory/a.ts -> bridge/session/a.ts",
     "bridge/session/a.ts -> backend/pi/client.ts",
     "bridge/session/a.ts -> telegram/ui.ts",
     "bridge/skills/audit.ts -> bridge/review/format.ts",
-    "mcp/tools.ts -> acp-proxy/proxy.ts",
+    "mcp/server.ts -> acp-proxy/proxy.ts",
     "telegram/ui.ts -> backend/pi/client.ts",
   ]);
   assert.deepEqual(violations(all), [...violations(runtime),
@@ -170,6 +175,33 @@ test("lazy imports and re-exports cannot bypass module boundaries", () => {
     "bridge/knowledge/fs.ts -> bridge/memory/history.ts",
     "policy/rule.ts -> backend/shared.ts",
   ].sort());
+});
+
+test("entry points, command adapters and runtime assembly stay outside lower layers", () => {
+  const { all, eager } = dependencies(new Map([
+    ["cli.ts", `import './barrel.js'; const run = () => import('./commands/cli/run.js');`],
+    ["barrel.ts", `export * from './commands/tool.js'; require('./mcp/entry.js');`],
+    ["mcp/entry.ts", ""],
+    ["commands/tool.ts", ""],
+    ["commands/cli/run.ts", `const start = () => import('../../app.js');`],
+    ["app.ts", ""],
+    ["runtime/create-core.ts", `import '../commands/tool.js';`],
+    ["backend/shared.ts", `export type { Core } from '../runtime/create-core.js';`],
+    ["bridge/cli.ts", `import '../core/args.js';`],
+    ["core/args.ts", `import type { Policy } from '../policy/rule.js';`],
+    ["policy/rule.ts", ""],
+    ["bridge/memory/history-cli.ts", ""], ["bridge/skills/cli/run.ts", ""],
+    ["bridge/cli-memory.ts", ""], ["bridge/client.ts", ""],
+  ]));
+  assert.deepEqual([...closure(eager, "cli.ts")], ["cli.ts", "barrel.ts", "commands/tool.ts", "mcp/entry.ts"]);
+  assert.deepEqual(bridgeCliFiles(all), ["bridge/cli.ts", "bridge/memory/history-cli.ts", "bridge/skills/cli/run.ts", "bridge/cli-memory.ts"]);
+  assert.deepEqual(violations(all), [
+    "backend/shared.ts -> runtime/create-core.ts",
+    "barrel.ts -> commands/tool.ts",
+    "bridge/cli.ts -> core/args.ts",
+    "core/args.ts -> policy/rule.ts",
+    "runtime/create-core.ts -> commands/tool.ts",
+  ]);
 });
 
 test("Pi portability checks follow re-exports and catch side effects, types and computed loads", () => {
@@ -197,18 +229,18 @@ test("src dependency boundaries and cycles including types", t => {
   assert.deepEqual(groups, []);
   assert.deepEqual(violations(all), []);
   for (const [file, loads] of nonPortable) {
-    if (file.startsWith("policy/")) assert.deepEqual([...loads].filter(name => !name.startsWith("node:")), [], file);
+    if (file.startsWith("core/") || file.startsWith("policy/")) assert.deepEqual([...loads].filter(name => !name.startsWith("node:")), [], file);
   }
   assert.deepEqual(all.get("policy/brain-tools.ts"), new Set());
   assert.deepEqual(nonPortable.get("policy/brain-tools.ts"), new Set());
   assert.deepEqual(piViolations(all, nonPortable), []);
   const headless = closure(all, "core-runtime.ts");
   assert.deepEqual([...headless].filter(path => /^(telegram|commands)\//.test(path) || path === "index.ts" || path === "app.ts"), []);
-  assert.deepEqual([...all.keys()].filter(path => /^bridge\/.*(?:\/|-)cli(?:\.ts|\/)/.test(path)), []);
+  assert.deepEqual(bridgeCliFiles(all), []);
   assert.ok(runtime.get("commands/cli/run.ts")?.has("app.ts"));
   assert.ok(!eager.get("commands/cli/run.ts")?.has("app.ts"));
   // --help and --version must not eagerly load command implementations, even via barrels.
   const startup = closure(eager, "cli.ts");
-  assert.deepEqual([...startup].filter(path => path.startsWith("commands/") && path !== "commands/cli/context.ts"), []);
-  assert.ok(!startup.has("index.ts") && !startup.has("app.ts") && !startup.has("core-runtime.ts") && !startup.has("mcp/entry.ts"));
+  const deferred = new Set(["index.ts", "app.ts", "core-runtime.ts", "mcp/entry.ts"]);
+  assert.deepEqual([...startup].filter(path => path.startsWith("commands/") || deferred.has(path)), []);
 });

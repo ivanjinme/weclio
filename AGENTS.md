@@ -59,7 +59,7 @@ Assume a single trusted OS user on a personal machine or VPS. A malicious same-U
 
 Always keep:
 
-- Prompt-injection and footgun boundaries: `src/sensitive-paths.ts`, canonical path containment (`within(realpath, allowedRoots)`), human approval before mutating skills/cron/review or running destructive/ambiguous shell commands (fail-closed on complex nested shell syntax), and outbound secret redaction at boundaries.
+- Prompt-injection and footgun boundaries: `src/policy/sensitive-paths.ts`, canonical path containment (`within(realpath, allowedRoots)`), human approval before mutating skills/cron/review or running destructive/ambiguous shell commands (fail-closed on complex nested shell syntax), and outbound secret redaction at boundaries.
 - Concurrency and crash hygiene: atomic file writes (`0600`), PID-aware stale-lock recovery (never permanently brick a lock after a crash), and SQLite WAL for concurrent access.
 - Transparent local diagnostics: show real errors and script `stderr` to the owner while redacting secrets/tokens.
 
@@ -84,7 +84,7 @@ Explicitly forbidden:
 ## 7. Repo, Verification & i18n Conventions
 
 - Write code, comments, commit messages, and primary docs in English.
-- When changing user-facing behavior, keep bilingual docs (`*.md` and `*.zh-CN.md`) and `src/i18n.ts` in sync.
+- When changing user-facing behavior, keep bilingual docs (`*.md` and `*.zh-CN.md`) and `src/i18n.ts` (including the catalogs in `src/i18n/`) in sync.
 - Never retroactively edit released entries in `site/changelog/` or `site/zh-CN/changelog/`.
 - Never touch the real `~/.wanda` directory or running user services during development or tests.
 - Before finishing any change, run `pnpm typecheck`, `pnpm test`, and `pnpm build` (use targeted `node --import tsx --test <file>` during fast iteration).
