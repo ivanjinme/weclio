@@ -27,7 +27,7 @@ export interface TelegramMockOptions {
 }
 export function mockTelegram(t: TestContext, services: BotServices = {}, mode = "phase2", options: TelegramMockOptions & { geminiFallbackApiKey?: string; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; messageBatchMs?: number; albumDebounceMs?: number; locale?: LocalePreference; languageCode?: string; allowedIds?: number[]; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
   const h = setup(t, { mode, ...options });
-  const ui = createTelegramBot({ geminiFallbackApiKey: options.geminiFallbackApiKey, cwdBookmarks: options.cwdBookmarks, knowledgeRoot: h.config.knowledgeRoot, historyArchiveEnabled: options.historyArchiveEnabled, token: TEST_TOKEN, allowedIds: new Set(options.allowedIds ?? [1]), agyBinary: "offline-agy", locale: options.locale, messageBatchMs: options.messageBatchMs, albumDebounceMs: options.albumDebounceMs }, h.manager,
+  const ui = createTelegramBot({ cwdBookmarks: options.cwdBookmarks, knowledgeRoot: h.config.knowledgeRoot, historyArchiveEnabled: options.historyArchiveEnabled, token: TEST_TOKEN, allowedIds: new Set(options.allowedIds ?? [1]), agyBinary: "offline-agy", locale: options.locale, messageBatchMs: options.messageBatchMs, albumDebounceMs: options.albumDebounceMs }, h.manager,
     () => ({ version: "1.5.22", pid: h.client.pid, connected: h.client.connected }), {
       fetch: async () => { throw new Error("offline test: fetch not mocked"); },
       queryUsage: async () => { throw new Error("offline test: usage not mocked"); }, ...services,

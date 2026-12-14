@@ -44,8 +44,7 @@ export interface SkillFlight {
 
 export type TelegramBotConfig = Pick<Config, "token" | "allowedIds"> & Partial<Pick<Config,
   "cwdBookmarks" | "knowledgeRoot" | "knowledgeInbox" | "agyBinary" | "claudeBinary" | "claudeModel" | "claudeEffort" | "codexBinary" | "codexModel" | "codexEffort" | "piBinary" | "piModel" | "piThinking" | "locale" |
-  "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" | "replyFooterEnabled" |
-  "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">>;
+  "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode" | "messageBatchMs" | "albumDebounceMs" | "historyArchiveEnabled" | "replyFooterEnabled">>;
 
 export interface TelegramUiHost {
   readonly bot: Bot;

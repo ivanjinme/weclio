@@ -13,7 +13,7 @@ interface Input {
   content: string | PromptContentBlock[]; archiveText: string; explicitSkill?: string;
 }
 export interface FailedInput extends Input {
-  failureId: string; expiresAt: number; replayRisk: boolean; canGeminiRetry: boolean;
+  failureId: string; expiresAt: number; replayRisk: boolean; canProviderRetry: boolean;
   modelCandidates: string[]; currentModel?: string;
 }
 
@@ -34,7 +34,7 @@ export class FailedInputs {
     this.entries.set(input.chatKey, { input, bytes }); this.bytes += bytes;
   }
   fail(chatKey: string, inputRevision: number, failure: Pick<RetryOffer, "failureId" | "reason" | "replayRisk" | "expiresAt">,
-    options: AcpConfigOption[], canGeminiRetry: boolean): RetryOffer | undefined {
+    options: AcpConfigOption[], canProviderRetry: boolean): RetryOffer | undefined {
     const entry = this.entries.get(chatKey);
     if (!entry || entry.input.inputRevision !== inputRevision || "failureId" in entry.input) return;
     const model = options.find(o => o.id === "model"), currentModel = model?.currentValue;
@@ -44,7 +44,7 @@ export class FailedInputs {
       modelOptions.push({ value, name: redactSecrets(name || value).slice(0, 64) });
       if (modelOptions.length === 8) break;
     }
-    entry.input = { ...entry.input, ...failure, canGeminiRetry, currentModel, modelCandidates: modelOptions.map(o => o.value) };
+    entry.input = { ...entry.input, ...failure, canProviderRetry, currentModel, modelCandidates: modelOptions.map(o => o.value) };
     // Explicit projection: neither events nor Telegram action stores may retain the payload.
     return { ...failure, canSwitchModel: !!modelOptions.length, modelOptions };
   }

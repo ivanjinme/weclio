@@ -190,6 +190,8 @@ export function configuredApprovalMode(config: Pick<CoreRuntimeConfig, "claudeAp
   backend: typeof AGENT_BACKENDS[number]) {
   return (backend === "agy" ? undefined : config[`${backend}ApprovalMode`]) ?? "default";
 }
+// Retain these optional fields on the public SessionManagerOptions input for existing callers.
+export type ProviderSettings = Pick<CoreRuntimeConfig, "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">;
 export type Config = CoreRuntimeConfig & { token: string; allowedIds: Set<number> };
 export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): CoreRuntimeConfig {
   const parsed = coreRuntimeEnvSchema.safeParse(env);

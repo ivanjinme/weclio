@@ -2,14 +2,17 @@ import { resolve } from "node:path";
 import { PrivateJsonStore } from "../core/safe-fs.js";
 import { z } from "zod";
 import type { Locale } from "../i18n.js";
-import { AGENT_BACKENDS, type AgentBackendKind } from "../backend/types.js";
+import { AGENT_BACKENDS, type AgentBackendKind, type BackendProvider } from "../backend/types.js";
 import { log, redactSecrets } from "../logger.js";
 
 export const MAX_STATE_BYTES = 4 * 1024 * 1024;
 export type StateCommit = "not_committed" | "committed" | "uncertain";
 
-export type FrontendProvider = "subscription" | "gemini_api";
+export type FrontendProvider = BackendProvider;
 const providerSchema = z.enum(["subscription", "gemini_api"]);
+export function isFrontendProvider(value: unknown): value is FrontendProvider {
+  return providerSchema.safeParse(value).success;
+}
 export interface ChatState {
   activeSessionBackend?: AgentBackendKind;
   locale?: Locale;
@@ -21,6 +24,25 @@ export interface ChatState {
   preferredModeBackend?: AgentBackendKind;
   preferredModel?: string; preferredEffort?: string; preferredMode?: string; updatedAt: string;
 }
+const preferenceKeys = {
+  subscription: { model: "preferredModel", thought_level: "preferredEffort" },
+  gemini_api: { model: "apiPreferredModel", thought_level: "apiPreferredEffort" },
+} as const;
+export function providerPreferences(state: ChatState | undefined, provider: FrontendProvider,
+  defaults: { model?: string; effort?: string } = {}) {
+  const keys = preferenceKeys[provider];
+  return { model: state?.[keys.model] ?? defaults.model, effort: state?.[keys.thought_level] ?? defaults.effort };
+}
+export function setProviderPreference(state: ChatState, provider: FrontendProvider, id: "model" | "thought_level", value: string) {
+  state[preferenceKeys[provider][id]] = value;
+}
+export function inheritPreferences(state: ChatState, parent: ChatState) {
+  for (const field of ["locale", "footerEnabled", "preferredModel", "preferredEffort", "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
+    // Copy only initial preferences, never session ownership or cwd.
+    Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
+  }
+}
+
 /** Untagged v1 sessions belong to agy, regardless of the configured default. Never rewrite them on read. */
 export function sessionBackend(state: ChatState): AgentBackendKind {
   return state.activeSessionBackend ?? "agy";

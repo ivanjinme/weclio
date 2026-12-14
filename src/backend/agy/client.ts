@@ -1,4 +1,5 @@
 import { isApprovalMode } from "../../policy/permission-policy.js";
+import type { ProviderSettings } from "../../config.js";
 import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
 import { readWandaVersion } from "../../version.js";
@@ -40,9 +41,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   trackAcpPermission: AgySessions["trackAcpPermission"];
   private modes = new Map<string, string>();
   private repairing = new Set<string>();
-  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend, options: RecoveryOptions = {}) {
+  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend, options: RecoveryOptions & Omit<ProviderSettings, "geminiFallbackApiKey"> = {}) {
     super();
-    this.providerControl = new AgyProviders(this, createApi);
+    this.providerControl = new AgyProviders(this, createApi, options);
     this.sessions = new AgySessions(this, (...args) => {
       for (const fn of this.notices) fn(...args);
     }, options, id => this.cancelWire(id));

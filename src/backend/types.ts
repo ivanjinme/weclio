@@ -14,6 +14,7 @@ export interface BrainMcpOptions {
   knowledgeSkills?: string[];
   wandaHome?: string;
   sharedContextEnabled?: boolean;
+  rosterEnabled?: boolean;
 }
 
 export type RpcId = number | string;
@@ -62,7 +63,7 @@ export const permissionSchema = z.object({
   toolCall: z.object({ title: z.string().nullish(), kind: z.string().nullish(), rawInput: z.unknown() }).passthrough(),
   options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string().nullish() })).max(1000),
 });
-export type PermissionRequest = z.infer<typeof permissionSchema> & { rpcId: RpcId };
+export type PermissionRequest = z.infer<typeof permissionSchema> & { rpcId: RpcId; summary?: string };
 export type PermissionOutcome = { outcome: "cancelled" } | { outcome: "selected"; optionId: string };
 
 /** Observation only: never normalize protocol frames used for permission checks. */
@@ -81,6 +82,7 @@ export function unwrapMcpTool(update: Readonly<Record<string, unknown>>): {
 export interface BackendCapabilities {
   kind: AgentBackendKind;
   steer: boolean;
+  indexLocalSkills?: boolean;
   usageQuery: "quota" | "session_stats" | "rate_limits" | "none";
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
@@ -106,7 +108,7 @@ export const CODEX_CAPABILITIES = Object.freeze({
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
-  kind: "claude", steer: false, usageQuery: "session_stats",
+  kind: "claude", steer: false, indexLocalSkills: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "cwd",
   approval: "guarded",
 } satisfies BackendCapabilities);
@@ -179,10 +181,21 @@ export interface SessionOpenOptions extends AcpCallOptions {
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export type NativeModel = Readonly<{ provider: string; id: string }>;
+export interface ModelSelection {
+  provider: string;
+  currentModel?: string;
+  selectedModel?: string;
+  sameProvider: boolean;
+  /** Qualified menu value to native ID, restricted to the inherited provider. */
+  models: ReadonlyMap<string, string>;
+}
+export interface ModelSelectionInput { inheritedModel?: string; requestedModel?: string }
 export type BackendProvider = "subscription" | "gemini_api";
 export interface ProviderLease { client: AgentBackend; release(): Promise<void> }
 export interface ProviderControl {
   readonly current: AgentBackend; readonly active: BackendProvider; readonly available: boolean;
+  defaults?(provider: BackendProvider): { model?: string; effort?: string };
+  recoveryTarget?(): BackendProvider | undefined;
   bind(saved: BackendProvider, attach: (backend: AgentBackend) => ProviderLease): void;
   switchTo(provider: BackendProvider, commit: () => Promise<void>[]): Promise<void>;
   dispose(): Promise<void>;
@@ -203,6 +216,7 @@ export interface AgentBackend {
   listSessions(cwd?: string): Promise<SessionInfo[]>;
   /** Latest native state and menu; select labels need not uniquely identify a model. */
   getModelSnapshot?(sessionId: string): { current?: NativeModel; available: readonly NativeModel[] };
+  resolveModelSelection?(sessionId: string, input: ModelSelectionInput): ModelSelection | undefined;
   setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]>;
   prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> };
   steer?(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): Promise<SteerResult>;

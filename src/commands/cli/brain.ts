@@ -208,7 +208,10 @@ export async function runReviewCommand(args: string[], ctx: CliContext, help: bo
     const { ReviewService } = await import("../../bridge/review/review.js");
     const { formatProposalDetails, formatProposalSummary } = await import("../../bridge/review/format.js");
     const { reviewPrompt } = await import("../../backend/review.js");
-    const review = new ReviewService(options, reviewPrompt(options, env));
+    const { defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled, wandaHome, sharedContextEnabled,
+      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills } = options;
+    const review = new ReviewService({ defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled,
+      wandaHome, sharedContextEnabled, rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills }, reviewPrompt(options, env));
     const result = action === "run" ? await review.run() : action === "show" ? review.show(id)
       : action === "approve" ? review.approve(id) : action === "reject" ? review.reject(id)
       : action === "reject-all" ? review.rejectAll() : review.list();

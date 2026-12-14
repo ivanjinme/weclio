@@ -592,6 +592,7 @@ test("ACP & Pi permissions align on plan-mode deny, mount-gated trust, spoof blo
     options: unmountedPi.promptOptions!,
   }, "pi-s1");
   assert.ok(decoded && decoded.kind === "permission");
+  assert.equal(decoded.request.summary, "mode: append\ntitle: Pi Note\ncontentLength: 14 bytes");
   assert.deepEqual(decoded.request.toolCall.rawInput, {
     mode: "append",
     title: "Pi Note",

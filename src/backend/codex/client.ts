@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
-import type { BrainMcpOptions } from "../brain-mcp.js";
+import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
 import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
@@ -47,7 +47,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
   constructor(private options: Options = {}) { super();}
   get pid() { return this.server?.pid; }
   get connected() { return this.server?.alive ?? false; }
-  configureBrain(options: BrainMcpOptions) { this.brain = options; }
+  configureBrain(options: BrainMcpOptions) { this.brain = brainMcpOptions(options); }
   private emit(id: string, update: SessionUpdate) { for (const fn of this.updates) fn(id, update); }
   async ensureConnected() {
     if (this.disposed) throw new Error("codex_disposed");

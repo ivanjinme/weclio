@@ -3,8 +3,8 @@ import { dirname, relative, resolve } from "node:path";
 import { z } from "zod";
 import { hash } from "../../core/canonical-hash.js";
 import { acquireLock, LockError, optionalStat, writeFileAtomic } from "../../core/safe-fs.js";
-import { redactSecrets } from "../../core/secrets.js";
-import { redactHistory } from "../../core/text-redaction.js";
+import { containsHighRiskSecret } from "../../core/text-redaction.js";
+export { containsHighRiskSecret };
 import { isNamedBotStateLayout } from "../../profiles.js";
 import { openKnowledgeContext, readNote, probeInbox, type KnowledgeBaseOptions } from "./fs.js";
 
@@ -44,16 +44,6 @@ export const KNOWLEDGE_CAPTURE_LIMITS = {
 } as const;
 
 const failure = (error: string, message: string): KnowledgeCaptureResult => ({ kind: "error", error, message });
-
-export function containsHighRiskSecret(text: string) {
-  if (redactSecrets(text) !== text) return true;
-  // Ordinary note headings and example placeholders are not credentials.
-  const checked = text.replace(/^(?:key|session):[ \t]+/gim, "")
-    .replace(/\b(?:password|token|api[_-]?key)\s*[:=]\s*<[^>\n]+>/gi, "");
-  return redactHistory(checked) !== checked ||
-    /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16}|\d{6,}:[\w-]{20,})\b/.test(text) ||
-    /\bprivate[_-]?key["']?\s*[:=]\s*\S/i.test(text);
-}
 
 const limits = KNOWLEDGE_CAPTURE_LIMITS;
 const field = z.string().refine(s => s.isWellFormed() && !s.includes("\0"));

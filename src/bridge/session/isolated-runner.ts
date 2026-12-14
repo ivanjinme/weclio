@@ -1,10 +1,10 @@
 import { truncateUtf8 } from "../../core/utf8.js";
 import { CONSECUTIVE_DENY_LIMIT, migrateApprovalMode, type ApprovalMode } from "../../policy/permission-policy.js";
-import { configuredApprovalMode, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
+import { configuredApprovalMode } from "../../config.js";
 import { randomBytes } from "node:crypto";
 import {
   BackendRpcError, capabilitiesFor, sessionSchema,
-  type AcpConfigOption, type AgentBackend,
+  type AcpConfigOption, type AgentBackend, type ModelSelection,
 } from "../../backend/types.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
@@ -14,7 +14,7 @@ import { appendHistory } from "../memory/history.js";
 import { buildSessionInstructions, type ChannelInstructions } from "./instructions.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { extractOutboundFiles } from "../outbound-files.js";
-import type { ChatState, FrontendProvider } from "../state-store.js";
+import { providerPreferences, type ChatState, type FrontendProvider } from "../state-store.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
 import { MAX_TURN_TEXT_CHARS, turnText } from "./turn-tracker.js";
 import type { BackgroundTaskInfo, IsolatedTaskResult, OptionErrorKind } from "./types.js";
@@ -34,7 +34,7 @@ export interface IsolatedTaskOptions {
 }
 
 type ModelProbe = Pick<IsolatedTaskOptions, "cwd" | "chatKey" | "signal" | "timeoutSeconds" | "cronModel" | "mode"> & {
-  inspect: (options: AcpConfigOption[], sessionId: string, provider?: string) => void;
+  inspect: (options: AcpConfigOption[], selection?: ModelSelection) => void;
 };
 
 export interface IsolatedRun {
@@ -71,8 +71,6 @@ export interface IsolatedRunnerHost {
   readonly config: {
     cancelTimeoutMs: number;
     historyArchiveEnabled?: boolean;
-    geminiFallbackModel?: string;
-    geminiFallbackEffort?: string;
     bgTimeoutSeconds?: number;
     claudeApprovalMode?: ApprovalMode; codexApprovalMode?: ApprovalMode; piApprovalMode?: ApprovalMode;
     channel?: string;
@@ -206,10 +204,12 @@ export class IsolatedRunner {
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
     const client = side ? this.host.client() : this.host.subscriptionClient, caps = capabilitiesFor(client.capabilities);
     const { state, options: live } = options.chatKey ? this.host.preferences(options.chatKey) : { state: undefined, options: [] };
-    const api = side && this.host.provider() === "gemini_api", cfg = this.host.config;
-    const current = (id: string) => side || this.host.provider() === "subscription" ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
-    const mainModel = current("model") ?? (api ? state?.apiPreferredModel ?? cfg.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : state?.preferredModel);
-    const mainEffort = current("thought_level") ?? (api ? state?.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : state?.preferredEffort);
+    const providerKey = side ? this.host.provider() : "subscription";
+    const defaults = this.host.subscriptionClient.providerControl?.defaults?.(providerKey);
+    const saved = providerPreferences(state, providerKey, defaults);
+    const current = (id: string) => providerKey === this.host.provider() ? live.find(o => o.id === id)?.currentValue || undefined : undefined;
+    const mainModel = current("model") ?? saved.model;
+    const mainEffort = current("thought_level") ?? saved.effort;
     const probing = "inspect" in options;
     const model = options.cronModel || (probing ? undefined : mainModel);
     const effort = probing ? undefined : options.cronEffort || mainEffort;
@@ -303,46 +303,41 @@ export class IsolatedRunner {
         run.sessionId = sessionId; this.isolated.add(run);
         if (side) side.info.sessionId = sessionId;
         let configOptions = session.configOptions;
-        // Pi model IDs are provider-scoped, not display labels.
-        const snapshot = () => client.getModelSnapshot?.(session.sessionId);
-        const provider = caps.kind === "pi" ? (mainModel?.includes("/") ? mainModel.split("/")[0] : snapshot()?.current?.provider) : undefined;
-        const selected = provider && model && !model.startsWith(provider + "/") && snapshot()?.available.some(m => m.provider === provider && m.id === model)
-          ? provider + "/" + model : model;
-        if (caps.kind === "pi" && (!provider || provider.includes("/") || selected && !selected.startsWith(provider + "/")))
-          throw new OptionError("provider_unavailable");
+        const resolve = () => client.resolveModelSelection?.(session.sessionId, { inheritedModel: mainModel, requestedModel: model });
+        const selection = resolve();
+        if (client.resolveModelSelection && !selection) throw new OptionError("provider_unavailable");
+        const selected = selection?.selectedModel ?? model;
         // Model changes may replace the effort menu. Check the updated options after each RPC.
         const strictModel = options.cronModel || (!probing && current("model"));
         for (const [id, value, strict] of [["model", selected, strictModel],
           ["thought_level", effort, !probing && options.cronEffort], ["mode", probing ? undefined : approvalMode, false]] as const) {
           if (!value) continue;
           const option = configOptions.find(o => o.id === id);
-          const desired = value;
-          const pi = id === "model" && caps.kind === "pi" ? snapshot() : undefined;
-          const available = pi ? pi.available.some(m => m.provider === provider && m.provider + "/" + m.id === desired)
-            : option?.options.some(o => o.value === desired);
-          const actual = pi?.current ? pi.current.provider + "/" + pi.current.id : option?.currentValue;
-          if (actual === desired) continue;
+          const scoped = id === "model" ? selection : undefined;
+          const available = scoped ? scoped.models.has(value) : option?.options.some(o => o.value === value);
+          if ((scoped?.currentModel ?? option?.currentValue) === value && (!scoped || scoped.sameProvider)) continue;
           if (!available) {
             if (strict) throw new OptionError(id === "model" ? "unsupported_model" : "unsupported_effort");
             continue;
           }
-          configOptions = await client.setConfigOption(sessionId, id, desired, rpcOptions); check();
+          configOptions = await client.setConfigOption(sessionId, id, value, rpcOptions); check();
         }
         const final = (id: string) => configOptions.find(o => o.id === id)?.currentValue;
         if (!probing && final("mode") !== approvalMode) throw new Error("approval_mode_unavailable");
-        const observed = caps.kind === "pi" ? snapshot()?.current : undefined;
-        if (caps.kind === "pi" && (!probing || selected) && observed?.provider !== provider) throw new OptionError("provider_unavailable");
-        if (strictModel && (observed ? observed.provider + "/" + observed.id : final("model")) !== selected)
+        const observed = selection && resolve();
+        if (selection && (!observed || observed.provider !== selection.provider || (!probing || selected) && !observed.sameProvider))
+          throw new OptionError("provider_unavailable");
+        if (strictModel && (observed?.currentModel ?? final("model")) !== selected)
           throw new OptionError("unsupported_model");
         if (probing) {
-          options.inspect(configOptions, sessionId, provider);
+          options.inspect(configOptions, observed);
           return;
         }
         if (options.cronEffort && final("thought_level") !== effort) throw new OptionError("unsupported_effort");
         const instructions = buildSessionInstructions({
           ...this.host.memoryOptions(),
           sessionCwd: cwd,
-          indexLocalSkills: caps.kind === "claude",
+          indexLocalSkills: caps.indexLocalSkills ?? false,
           contextOnly: side?.kind === "btw",
           ...(this.host.config.channel ? { channel: this.host.config.channel } : {}),
           ...(this.host.config.channelInstructions ? { channelInstructions: this.host.config.channelInstructions } : {}),

@@ -207,6 +207,31 @@ for (const locale of ["en", "zh"] as const) {
   });
 }
 
+test("Pi /model crosses providers and groups native slash IDs; Cron stays on the inherited provider", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "slash-models" } });
+  const { message, buttons } = telegram(t, h.manager, "en");
+  await message("/model alpha/beta/family/22");
+  const id = h.manager.snapshot("1").state.activeSessionId!;
+  assert.deepEqual(h.client.getModelSnapshot(id).current, { provider: "alpha/beta", id: "family/22" });
+  await message("/model");
+  assert.equal(buttons().length, 20);
+  assert.equal(buttons()[0]!.text, "Nested 22 (alpha/beta)");
+  assert.ok(buttons().every(b => b.text.endsWith("(alpha/beta)")));
+  const count = h.launches.length;
+  const live = await h.manager.listSubscriptionModelOptions("1");
+  assert.equal(live?.models.length, 23);
+  assert.equal(h.launches.length, count);
+  const probe = await h.manager.listSubscriptionModelOptions("1", { model: "family/7" });
+  assert.equal(probe?.currentModel, "alpha/beta/family/7");
+  const run = (cronModel: string) => h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1",
+    cronModel, mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+  assert.equal((await run("alpha/foreign")).status, "error");
+  assert.equal((await run("family/8")).status, "ok");
+  assert.ok(!h.sent().some(r => r.type === "set_model" && r.provider === "alpha"));
+  assert.ok(h.sent().some(r => r.type === "set_model" && r.provider === "alpha/beta" && r.modelId === "family/8"));
+  assert.equal(h.client.getModelSnapshot(id).current?.id, "family/22");
+});
+
 test("Pi /cron model rejects a cross-provider keyword and offers only same-provider choices", async t => {
   const h = piSetup(t), { ui, message, lastText, buttons } = telegram(t, h.manager, "zh");
   const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: false, cronMaxConcurrency: 1 },

@@ -1,5 +1,6 @@
 import { isApprovalMode } from "../policy/permission-policy.js";
-import { configuredApprovalMode, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
+import { configuredApprovalMode } from "../config.js";
+import { backendDisplayName, modelGroup } from "../backend/registry.js";
 import { basename } from "node:path";
 import { InlineKeyboard, type Context } from "grammy";
 import type { AccountRateLimits } from "../backend/types.js";
@@ -214,7 +215,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       if (!stats) { await reply(ctx, ct(ctx, "piUsageNoSession")); return; }
       const snapshot = manager.snapshot(key(ctx)), context = stats.contextUsage;
       const lines = [ct(ctx, "sessionUsage", {
-        backend: kind === "claude" ? "Claude Code" : "Pi",
+        backend: backendDisplayName[kind],
         model: snapshot.options.find(o => o.id === "model")?.currentValue || ct(ctx, "notProvided"),
         thinking: snapshot.options.find(o => o.id === "thought_level")?.currentValue || ct(ctx, "notProvided"),
         contextTokens: context?.tokens ?? "?", contextWindow: context?.contextWindow ?? "?",
@@ -234,7 +235,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       // Manual queries and quota probes share the same subscription-only process.
       const result = await sharedUsage();
       await reply(ctx, formatUsageResult(result, manager.locale(key(ctx))) +
-        (manager.activeProvider() === "gemini_api" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
+        (manager.activeProvider() !== "subscription" ? "\n\n" + ct(ctx, "providerUsageHint") : ""));
       return;
     }
     usageQuery satisfies "none";
@@ -257,15 +258,16 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       return;
     }
     const provider = manager.activeProvider(), epoch = getProviderEpoch(), s = manager.snapshot(chatKey);
-    const api = provider === "gemini_api";
+    const api = provider !== "subscription";
+    const saved = manager.providerPreferences(s.state, provider);
     const text = ct(ctx, "providerOverview", {
       status: ct(ctx, "providerStatus", { provider: providerName(chatKey, provider) }),
-      model: s.options.find(o => o.id === "model")?.currentValue ?? (api ? s.state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : s.state.preferredModel) ?? ct(ctx, "notLoaded"),
-      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? (api ? s.state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : s.state.preferredEffort) ?? ct(ctx, "notLoaded"),
+      model: s.options.find(o => o.id === "model")?.currentValue ?? saved.model ?? ct(ctx, "notLoaded"),
+      effort: s.options.find(o => o.id === "thought_level")?.currentValue ?? saved.effort ?? ct(ctx, "notLoaded"),
       background: ct(ctx, "providerBackground"),
     });
     clearProviderCards(chatKey);
-    if (!config.geminiFallbackApiKey) { await reply(ctx, text + "\n\n" + ct(ctx, "providerUnavailable")); return; }
+    if (!api && !manager.recoveryTarget()) { await reply(ctx, text + "\n\n" + ct(ctx, "providerUnavailable")); return; }
     await providerCard(chatKey, text, [api ? "sub" : "api"], () => !shutdownSignal.aborted && !isTopicDeleted(chatKey) && epoch === getProviderEpoch());
   }));
 
@@ -371,7 +373,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       approvals: t?.pendingApprovals.size ?? 0, questions: t?.pendingQuestions.size ?? 0,
       context: formatContextUsage(snapshot.contextUsage, manager.locale(key(ctx))) }) + "\n" +
       (!manager.supportsProviders() ? "" : ct(ctx, "providerStatus", { provider: providerName(key(ctx)) }) +
-        (manager.activeProvider() === "gemini_api" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
+        (manager.activeProvider() !== "subscription" ? "\n" + ct(ctx, "providerBackground") : "") + "\n") +
       topicStatus(ctx) +
       (config.knowledgeRoot ? "\n" + ct(ctx, "knowledgeRoot", { path: config.knowledgeRoot }) : "") +
       (knowledgeSkills !== undefined ? `\nKNOWLEDGE_SKILLS: ${knowledgeSkills.length ? ct(ctx, "selectedCount", { n: knowledgeSkills.length }) : "NONE"}` : ""));
@@ -394,8 +396,8 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       if (command === "model") {
         if (arg) visible = matches;
         else if (option.options.length > 20) {
-          const provider = option.currentValue.split("/")[0];
-          const local = option.options.filter(o => o.value.startsWith(provider + "/"));
+          const id = s.state.activeSessionId;
+          const local = modelGroup(option, id ? manager.client.resolveModelSelection?.(id, {}) : undefined);
           visible = local.length ? local : option.options;
           // Keep the active model discoverable even when its provider has >20 models.
           visible = [...visible].sort((a, b) => Number(b.value === option.currentValue) - Number(a.value === option.currentValue));

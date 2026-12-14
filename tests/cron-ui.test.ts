@@ -257,6 +257,28 @@ test("Cron quick run refuses changed jobs; run, cancel and disable are bound and
   assert.equal(s.listJobs().jobs[0]!.enabled, false);
 });
 
+test("Pi rejects a successful model RPC when native state stays on another provider", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "ignore-model" } });
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });
+  const result = await h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1", cronModel: "two",
+    mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+  assert.equal(result.errorKind, "provider_unavailable");
+  assert.ok(h.sent().some(r => r.type === "set_model" && r.provider === "provider-b"));
+  assert.ok(!h.sent().some(r => r.type === "prompt"));
+});
+
+test("Pi cold discovery respects slash providers, including preferences without a live chat", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "slash-models" } });
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "alpha/beta/family/4", updatedAt: new Date().toISOString() });
+  const menu = await h.manager.listSubscriptionModelOptions("1");
+  assert.equal(menu?.provider, "alpha/beta");
+  assert.equal(menu?.models.length, 23);
+  assert.equal(menu?.modelIds?.get("alpha/beta/family/0"), "family/0");
+  assert.equal(await h.manager.listSubscriptionModelOptions("1", { model: "alpha/foreign" }), undefined);
+  assert.equal(h.manager.snapshot("1").loaded, false);
+  assert.ok(!h.sent().some(r => r.type === "set_model" || r.type === "prompt"));
+});
+
 test("Pi native provider boundaries apply to cold and live Cron menus", async t => {
   const h = piSetup(t);
   const menu = () => h.manager.listSubscriptionModelOptions("1");

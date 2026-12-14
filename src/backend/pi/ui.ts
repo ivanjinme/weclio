@@ -1,4 +1,5 @@
 import type { ElicitationRequest, ElicitationResult, PermissionRequest } from "../types.js";
+import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { redact } from "../../logger.js";
 import { APPROVAL_PREFIX } from "./extension.js";
 import type { TypedFrame } from "../jsonl.js";
@@ -24,13 +25,16 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
     if (!data || Object.keys(data).some(k => !["toolName", "summary"].includes(k)) ||
       typeof data.toolName !== "string" || !/^[A-Za-z0-9_.:-]{1,200}$/.test(data.toolName)) return;
     const summary = object(data.summary);
-    const allowedSummaryKeys = data.toolName === "mcp__wanda_brain__knowledge_capture"
+    const capture = data.toolName === "mcp__wanda_brain__knowledge_capture";
+    const allowedSummaryKeys = capture
       ? ["command", "path", "file_path", "cwd", "url", "mode", "title", "contentLength"]
       : ["command", "path", "file_path", "cwd", "url"];
     if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > 500)) return;
-    const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, clean(v as string, k === "title" ? 80 : 300)]));
+    const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k,
+      k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : 300)]));
     const kind = ["bash", "powershell"].includes(data.toolName) ? "execute" : ["write", "edit"].includes(data.toolName) ? "edit" : "other";
     return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId,
+      ...(capture ? { summary: Object.entries(rawInput).map(([key, value]) => key + ": " + value).join("\n") } : {}),
       toolCall: { name: data.toolName, title: data.toolName, kind, rawInput }, options: frame.options.map(optionId => ({ optionId,
         name: optionId === "allow_once" ? "Allow once" : "Deny",
         kind: optionId === "allow_once" ? "allow_once" : "reject_once" })) } };

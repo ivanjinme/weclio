@@ -4,7 +4,7 @@ import { appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync,
 import { resolve } from "node:path";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
-import { formatPiToolTitle } from "../src/backend/pi/rpc-client.js";
+import { formatPiToolTitle } from "../src/backend/pi/protocol.js";
 import { backendCli } from "../src/backend/registry.js";
 const { parse: parseSupportedPiVersion, checkVersion: checkPiVersion } = backendCli.pi;
 import { temp, until } from "./helpers.js";
@@ -40,6 +40,16 @@ test("Pi handshake, image prompt, model provider split, thinking and sanitized c
   assert.equal(options[0]!.currentValue, "provider-b/two"); assert.deepEqual(options[1]!.options.map(o => o.value), ["off", "high"]);
   assert.equal((await h.client.setConfigOption(session.sessionId, "thought_level", "high"))[1]!.currentValue, "high");
 });
+test("Pi refuses colliding model labels without splitting them into a different native pair", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "provider-collision" } });
+  const { sessionId } = await h.client.newSession(h.cwd);
+  const value = "alpha/beta/model";
+  assert.equal(h.client.resolveModelSelection(sessionId, { requestedModel: value }), undefined);
+  await assert.rejects(h.client.setConfigOption(sessionId, "model", value), BackendRpcError);
+  assert.ok(!h.sent().some(r => r.type === "set_model"));
+  assert.deepEqual(h.client.getModelSnapshot(sessionId).current, { provider: "alpha/beta", id: "model" });
+});
+
 test("Pi response acknowledgement does not settle a started prompt before agent_settled", async t => {
   const h = piSetup(t), { sessionId } = await h.client.newSession(h.cwd);
   let done = false;

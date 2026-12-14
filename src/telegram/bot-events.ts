@@ -1,4 +1,4 @@
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
+import { configuredModel } from "../backend/registry.js";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import { extractOutboundFiles } from "../bridge/outbound-files.js";
@@ -60,18 +60,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     let effort = options.find(o => o.id === "thought_level")?.currentValue;
     // A loaded model without thought_level does not support effort. Don't show a stale preference.
     if (!options.length) {
-      if (manager.activeProvider() === "gemini_api") {
-        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL;
-        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT;
-      } else {
-        const defaults = {
-          agy: {}, pi: { model: config.piModel, effort: config.piThinking },
-          codex: { model: config.codexModel, effort: config.codexEffort },
-          claude: { model: config.claudeModel, effort: config.claudeEffort },
-        }[manager.backendKind()];
-        model = state.preferredModel ?? defaults.model;
-        effort = state.preferredEffort ?? defaults.effort;
-      }
+      const saved = manager.providerPreferences(state);
+      const defaults = configuredModel(manager.backendKind(), config);
+      model = saved.model ?? defaults.model;
+      effort = saved.effort ?? defaults.effort;
     }
     return formatReplyFooter(Date.now() - startedAt, { model, effort, contextUsage }, manager.locale(chatKey));
   };
@@ -132,7 +124,8 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
   // would deadlock the renderer when its last edit or file send needs the same lock.
   const deliverRecovery = (chatKey: string, offer?: RetryOffer, rate?: Extract<BridgeEvent, { kind: "rate-limit-detected" }>) => {
     const final = getFinalJob(chatKey), epoch = registry.getProviderEpoch();
-    const probe = rate && config.geminiFallbackApiKey && manager.activeProvider() === "subscription" ? rate : undefined;
+    const target = rate && manager.recoveryTarget();
+    const probe = target ? rate : undefined;
     if (!probe && !offer) return;
     const live = () => !shutdownSignal.aborted && !isTopicDeleted(chatKey) && epoch === registry.getProviderEpoch() &&
       (!probe || (manager.isRateLimitCurrent(chatKey, probe.revision) && (probe.expiresAt === undefined || probe.expiresAt > Date.now())));
@@ -155,9 +148,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
           return;
         }
         const canRetry = !probe.hadToolCalls && manager.canRetryLastFailed(chatKey);
+        const defaults = manager.providerPreferences(undefined, target);
         const text = tr(chatKey, quota.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
-          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL,
-          effort: config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT, background: tr(chatKey, "providerBackground"),
+          reset: quota.reset ?? tr(chatKey, "notProvided"), model: defaults.model ?? tr(chatKey, "notProvided"),
+          effort: defaults.effort ?? tr(chatKey, "notProvided"), background: tr(chatKey, "providerBackground"),
         }) + (canRetry ? "" : "\n" + tr(chatKey, "providerNoReplay"));
         if (expiresAt !== undefined) {
           await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt, api: canRetry ? "retry" : "switch" });

@@ -6,6 +6,13 @@ import type { BrainMcpOptions } from "./types.js";
 import { log } from "../logger.js";
 
 export type { BrainMcpOptions } from "./types.js";
+// Callers may supply a structurally compatible runtime config. Never retain it in a backend.
+export function brainMcpOptions({ defaultCwd, stateFile, allowedCwdRoots, mcpEnabled, historyArchiveEnabled,
+  knowledgeRoot, knowledgeInbox, knowledgeSkills, wandaHome, sharedContextEnabled, rosterEnabled }: BrainMcpOptions): BrainMcpOptions {
+  return { defaultCwd, stateFile, allowedCwdRoots: [...allowedCwdRoots], mcpEnabled, historyArchiveEnabled,
+    knowledgeRoot, knowledgeInbox, knowledgeSkills: knowledgeSkills?.slice(), wandaHome, sharedContextEnabled, rosterEnabled };
+}
+
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
   if (config.mcpEnabled === false) return;

@@ -73,7 +73,7 @@ export function prepareGeminiApiProfile(config: GeminiProfileConfig): string {
   } catch { return unsafe(); }
 }
 
-export function createGeminiApiTransport(config: CoreRuntimeConfig, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
+export function createGeminiApiTransport(config: GeminiProfileConfig & Pick<CoreRuntimeConfig, "geminiFallbackApiKey" | "agyBinary" | "processPerSession">, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
   if (!config.geminiFallbackApiKey?.trim()) throw new Error("gemini_fallback_key_missing");
   const profile = prepareGeminiApiProfile(config);
   return new StdioTransport({

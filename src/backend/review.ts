@@ -100,6 +100,10 @@ apps = false
 export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, options: ReviewPromptOptions = {}) {
   if (options.thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(options.thinking))
     throw new Error("invalid_review_thinking");
+  const { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
+    codexBinary, codexModel, codexEffort } = config;
+  const backendOptions = { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
+    codexBinary, codexModel, codexEffort };
   const settings = { ...options, extraEnv: options.extraEnv === undefined ? undefined : credentials(options.extraEnv) };
   return async (prompt: string, signal: AbortSignal) => {
     signal.throwIfAborted();
@@ -108,7 +112,7 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
     try {
       const root = realpathSync(temp), cwd = resolve(root, "work");
       mkdirSync(cwd, { mode: 0o700 });
-      const backend = client(config, env, root, cwd, settings);
+      const backend = client(backendOptions, env, root, cwd, settings);
       const blocked = new AbortController(), stop = AbortSignal.any([signal, blocked.signal]);
       const deny = () => blocked.abort(new Error("review_tool_denied"));
       let id: string | undefined, output = "", bytes = 0;

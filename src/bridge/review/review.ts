@@ -169,7 +169,14 @@ function previewProposals(changes: Candidate[], targets: Map<string, MemoryReadR
 
 export class ReviewService {
   private readonly dir: string;
-  constructor(readonly options: ReviewServiceOptions, private readonly runPrompt?: RunPrompt, private readonly now = () => new Date()) {
+  readonly options: ReviewServiceOptions;
+  constructor(options: ReviewServiceOptions, private readonly runPrompt?: RunPrompt, private readonly now = () => new Date()) {
+    const { defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled, wandaHome, sharedContextEnabled,
+      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills, includeTopics, maxPromptBytes, maxProposals, extraRules,
+      proposalTtlDays, maxPending, replaceStaleSameTarget, excludeHistoryKinds, maxFailureAttempts } = options;
+    this.options = { defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled, wandaHome, sharedContextEnabled,
+      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills, includeTopics, maxPromptBytes, maxProposals, extraRules,
+      proposalTtlDays, maxPending, replaceStaleSameTarget, excludeHistoryKinds, maxFailureAttempts };
     this.dir = dirname(resolve(options.stateFile));
     for (const [value, max] of [[options.maxPending, 500], [options.maxProposals, 8], [options.maxPromptBytes, 128 * 1024],
       [options.maxFailureAttempts, Number.MAX_SAFE_INTEGER]] as const) {

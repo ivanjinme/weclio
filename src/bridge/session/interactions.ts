@@ -8,7 +8,7 @@ import { brainToolEnabled } from "../../policy/brain-tools.js";
 import { classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
 import { redact } from "../../logger.js";
-import { containsHighRiskSecret } from "../knowledge/capture.js";
+import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
 import type { Runtime, BridgeEvent, PendingApproval } from "./types.js";
 import type { Watch } from "./watch.js";
@@ -211,7 +211,7 @@ export class InteractionCoordinator {
     const approval: PendingApproval = {
       token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
       ...(r ? { sessionEpoch: r.sessionEpoch, modeRevision: r.modeRevision, turnId: r.tracker.activeTurn?.turnId } : {}),
-      text: formatApprovalText(req.toolCall),
+      text: formatApprovalText(req),
     };
     this.approvalOwners.set(approval, client);
     this.approvals.set(token, approval);
@@ -256,16 +256,13 @@ export class InteractionCoordinator {
   }
 }
 
-function formatApprovalText(toolCall: PermissionRequest["toolCall"]): string {
+function formatApprovalText({ toolCall, summary: prepared }: PermissionRequest): string {
   // Only show selected, useful fields. Unknown/nested values may contain credentials.
   const input = toolCall.rawInput;
-  const isPiCapture = toolCall.title === "mcp__wanda_brain__knowledge_capture";
-  const allowedSummaryKeys = isPiCapture
-    ? ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "mode", "title", "contentlength"]
-    : ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
-  let summary = input && typeof input === "object" ? Object.entries(input)
+  const allowedSummaryKeys = ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
+  let summary = prepared ?? (input && typeof input === "object" ? Object.entries(input)
     .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
-    .map(([key, value]) => key + ": " + (key.toLowerCase() === "title" && containsHighRiskSecret(String(value)) ? "[REDACTED]" : redact(String(value)))).join("\n") : "";
+    .map(([key, value]) => key + ": " + redact(String(value))).join("\n") : "");
   if (!summary && isRecord(input) && input.ServerName === BRAIN_MCP_SERVER_NAME && input.ToolName === "knowledge_capture" && isRecord(input.Arguments)) {
     const capArgs = input.Arguments;
     const lines: string[] = [];

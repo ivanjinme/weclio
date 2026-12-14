@@ -13,7 +13,7 @@ import { StateStore } from "./bridge/state-store.js";
 import { CronScheduler } from "./bridge/cron/scheduler.js";
 import { reviewPrompt } from "./backend/review.js";
 import { autoReview } from "./bridge/review/review.js";
-import { SessionManager } from "./bridge/session/manager.js";
+import { SessionManager, sessionManagerOptions } from "./bridge/session/manager.js";
 import { createTelegramBot } from "./telegram/bot.js";
 import { RestartGuard } from "./runtime/restart-guard.js";
 import { type InstanceLock } from "./runtime/instance-lock.js";
@@ -31,7 +31,8 @@ export async function main(instanceLock?: InstanceLock, launchContext?: LaunchCo
 }
 async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void> {
   if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
-  const config = loadConfig(launch.env, launch.home);
+  const telegramConfig = loadConfig(launch.env, launch.home);
+  const { token, allowedIds, ...config } = telegramConfig;
   const routing = resolveRuntimeBotRouting(config, launch);
   registerSecret(launch.env.GEMINI_API_KEY);
   const kind = config.agentBackend ?? DEFAULT_BACKEND, cli = backendCli[kind];
@@ -42,12 +43,18 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   const store = new StateStore(config.stateFile);
   const client = createSessionClient(kind, config, routing, launch.env);
   // loadConfig supplies the production idle timeout; standalone managers default to disabled.
-  const manager = new SessionManager(client, store, config);
-  const telegram = createTelegramBot(config, manager, () => ({ version, pid: manager.client.pid,
+  const manager = new SessionManager(client, store, sessionManagerOptions(config));
+  const telegram = createTelegramBot(telegramConfig, manager, () => ({ version, pid: manager.client.pid,
     connected: manager.client.connected ?? false }), { runReviewPrompt: reviewPrompt(config, launch.env) });
-  const scheduler = new CronScheduler(config, manager, telegram.deliverScheduledResult);
+  const scheduler = new CronScheduler({
+    allowedIds, defaultCwd: config.defaultCwd, allowedCwdRoots: config.allowedCwdRoots, stateFile: config.stateFile,
+    cronEnabled: config.cronEnabled, cronMaxConcurrency: config.cronMaxConcurrency, cronModel: config.cronModel,
+    cronEffort: config.cronEffort, agentBackend: kind, historyArchiveEnabled: config.historyArchiveEnabled, knowledgeRoot: config.knowledgeRoot,
+  }, manager, telegram.deliverScheduledResult);
   telegram.setCronScheduler(scheduler);
-  const reviewAuto = autoReview(config, telegram.review, telegram.deliverAutoReview, telegram.isReviewBusy);
+  const reviewAuto = autoReview({ reviewAutoEnabled: config.reviewAutoEnabled, historyArchiveEnabled: config.historyArchiveEnabled,
+    reviewAutoIntervalMinutes: config.reviewAutoIntervalMinutes, reviewAutoMaxRunsPerDay: config.reviewAutoMaxRunsPerDay },
+    telegram.review, telegram.deliverAutoReview, telegram.isReviewBusy);
   await runBotLifecycle({ client, manager, telegram, scheduler, reviewAuto }, hooks);
 }
 

@@ -110,7 +110,7 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   t.mock.method(Watch.prototype, "start", () => {});
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
   const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };
-  subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined);
+  subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined, config);
   const manager = new SessionManager(subscription, store, config);
   manager.onEvent(event => events.push(event));
   t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });

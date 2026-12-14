@@ -306,7 +306,7 @@ test("safe in-root symlink, UTF-8 byte limit and ENOTDIR missing behavior", t =>
 const unsafe = ["outside", "state", "state.tmp", ".env", ".ssh/id_ed25519", ".aws/credentials", "credentials.json", "private.pem",
   "dangling", "directory", "fifo", "oversize", "nul"];
 for (const kind of unsafe) test("unsafe BOT.md skipped with closed log and builtin fallback: " + kind, async t => {
-  const h = setup(t, { sessionInstructions: true }), path = resolve(h.cwd, BOT_INSTRUCTIONS_FILENAME), logs: string[] = [];
+  const h = setup(t, { sessionInstructions: true, cwdOnly: kind === "outside" }), path = resolve(h.cwd, BOT_INSTRUCTIONS_FILENAME), logs: string[] = [];
   t.mock.method(console, "log", (value: unknown) => logs.push(String(value)));
   await h.manager.newSession("1");
   if (kind === "directory") mkdirSync(path);
@@ -316,7 +316,6 @@ for (const kind of unsafe) test("unsafe BOT.md skipped with closed log and built
   else {
     const target = kind === "state" ? h.stateFile : kind === "state.tmp" ? h.stateFile + ".tmp" :
       resolve(kind === "outside" ? h.root : h.cwd, kind);
-    if (kind === "outside") h.config.allowedCwdRoots = [h.cwd];
     if (kind !== "state" && kind !== "dangling") { mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, "DO_NOT_ECHO"); }
     symlinkSync(target, path);
   }

@@ -9,7 +9,7 @@ interface Card extends BoundCardAction {
   revision?: number;
 }
 interface Action extends Card {
-  kind: "resend" | "choose" | "model" | "cancel" | "api" | "gemini";
+  kind: "resend" | "choose" | "model" | "cancel" | "api" | "retry-provider";
   model?: string;
 }
 
@@ -43,7 +43,7 @@ export function createRetryUi(host: TelegramUiHost) {
     } else {
       if (offer) add(tr(chatKey, offer.replayRisk ? "retryRiskSend" : "retrySend"), "resend");
       if (offer?.canSwitchModel) add(tr(chatKey, "retryModel"), "choose");
-      if (api === "retry") add(tr(chatKey, "providerRetryButton"), "gemini");
+      if (api === "retry") add(tr(chatKey, "providerRetryButton"), "retry-provider");
       if (api) add(tr(chatKey, "providerApiButton"), "api");
     }
     return { keys, draft };
@@ -92,10 +92,12 @@ export function createRetryUi(host: TelegramUiHost) {
     }
     const removal = removeProviderButtons(chatKey, action.messageId);
     if (kind === "cancel") { manager.userInput(chatKey); await Promise.all([answered, removal]); return; }
-    if (kind === "api" || kind === "gemini") {
-      if (kind === "gemini") await manager.retryLastFailed(chatKey);
+    if (kind === "api" || kind === "retry-provider") {
+      if (kind === "retry-provider") await manager.retryLastFailed(chatKey);
       else {
-        await manager.switchProvider("gemini_api");
+        const target = manager.recoveryTarget();
+        if (!target) { await Promise.all([answered, removal]); return; }
+        await manager.switchProvider(target);
         await host.reply(ctx, tr(chatKey, "providerSwitched", { provider: tr(chatKey, "providerApi") }));
       }
     } else if (offer) {

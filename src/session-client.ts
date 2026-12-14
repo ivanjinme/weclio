@@ -11,13 +11,18 @@ import { knowledgeSkillDirectories, privateAndSharedSkillPaths } from "./bridge/
 
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
 const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
-  agy: (config, runtimeRouting, env) => new AgyBackend(() => new StdioTransport({
-    runtimeRouting, env,
-    binary: config.agyBinary,
-    args: ["acp", "--disable-telemetry", ...(config.processPerSession ? ["--process-per-session"] : [])],
-    cwd: config.defaultCwd,
-  }), config.startupTimeoutMs, config.geminiFallbackApiKey
-    ? () => new AgyBackend(() => createGeminiApiTransport(config, runtimeRouting, env), config.startupTimeoutMs, undefined, config) : undefined, config),
+  agy: (config, runtimeRouting, env) => {
+    const { agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, startupTimeoutMs, geminiFallbackApiKey,
+      geminiFallbackModel, geminiFallbackEffort, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries } = config;
+    const recovery = { cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries };
+    const createApi = geminiFallbackApiKey ? () => new AgyBackend(() => createGeminiApiTransport({
+      agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, geminiFallbackApiKey,
+    }, runtimeRouting, env), startupTimeoutMs, undefined, recovery) : undefined;
+    return new AgyBackend(() => new StdioTransport({
+      runtimeRouting, env, binary: agyBinary, cwd: defaultCwd,
+      args: ["acp", "--disable-telemetry", ...(processPerSession ? ["--process-per-session"] : [])],
+    }), startupTimeoutMs, createApi, { ...recovery, geminiFallbackModel, geminiFallbackEffort });
+  },
   claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
     runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,

@@ -207,7 +207,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         inherited ? redactDiagnostics(inherited) + " (" + inherit + ")" : inherit;
       const text = tr("cronModel", { model: field(effective.model, options?.inheritedModel),
         effort: field(effective.effort, options?.inheritedEffort), source }) +
-        (host.manager.activeProvider() === "gemini_api" ? "\n" + tr("cronSubscription") : "");
+        (host.manager.activeProvider() !== "subscription" ? "\n" + tr("cronSubscription") : "");
       return { ...settings, text };
     }
     function save(model?: string, effort?: string, editId?: number) {
@@ -220,7 +220,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       const { text, effective, overridden, hasDefaults } = status(options);
       const list = options?.models ?? [];
       const active = effective.model ?? options?.inheritedModel ?? options?.currentModel;
-      const selected = list.find(m => m.value === active || options?.provider && m.value === options.provider + "/" + active);
+      const selected = active === undefined ? undefined : list.find(m => m.value === active) ?? list.find(m => options?.modelIds?.get(m.value) === active);
       const visible = list.slice(0, 20);
       if (list.length > 20 && selected) {
         const index = visible.indexOf(selected);

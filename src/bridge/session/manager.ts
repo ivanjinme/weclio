@@ -5,16 +5,17 @@ import { SLASH_COMMAND } from "../slash-command.js";
 import { parentChatKey, parseChatKey } from "../chat-key.js";
 import {
   capabilitiesFor, BackendRpcError,
-  type AgentBackendKind, type CompactResult, type AgentBackend, type AcpConfigOption,
+  type AgentBackendKind, type CompactResult, type AgentBackend, type AcpConfigOption, type ModelSelection,
   type PromptContentBlock, type PromptResult,
   type RpcId, type SessionInfo, type SessionUpdate, type SessionUsageStats,
 } from "../../backend/types.js";
 import { CONSECUTIVE_DENY_LIMIT, isApprovalMode, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { Watch } from "./watch.js";
 import { validateBookmarkCwd, validateCwd } from "../../workspace-paths.js";
-import type { CoreRuntimeConfig } from "../../config.js";
+import { brainMcpOptions } from "../../backend/brain-mcp.js";
+import type { CoreRuntimeConfig, ProviderSettings } from "../../config.js";
 import { redact, log } from "../../logger.js";
-import { sessionBackend, StateStore, type FrontendProvider } from "../state-store.js";
+import { inheritPreferences, providerPreferences, sessionBackend, StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
 import { buildHandoff } from "./handoff.js";
 import { FailedInputs, RETRY_TTL, type FailedInput } from "./failed-inputs.js";
 import { TurnTracker, turnText, type ActiveTurn, type CancelSource } from "./turn-tracker.js";
@@ -56,15 +57,24 @@ function promptArchive(content: string | PromptContentBlock[], options?: { archi
   return { originalText, archiveText, archive, command };
 }
 
-export type SessionManagerOptions = Pick<CoreRuntimeConfig,
+export type SessionManagerOptions = ProviderSettings & Pick<CoreRuntimeConfig,
   "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs">
   & Partial<Pick<CoreRuntimeConfig,
     "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" |
-    "contextWarnPercent" | "mcpEnabled" | "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" |
+    "contextWarnPercent" | "mcpEnabled" |
     "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode" |
     "sessionIdleTimeoutMs" | "sessionAutoResetIdleMs" | "sessionRolloverHandoff">>
   & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; idleTickMs?: number; now?: () => number;
     channel?: string; channelInstructions?: ChannelInstructions; uploadDirName?: UploadDirName };
+
+export function sessionManagerOptions(config: SessionManagerOptions): SessionManagerOptions {
+  const { cancelTimeoutMs, quietNoticeMs, locale, replyFooterEnabled, contextWarnPercent, toolLoopGuardEnabled,
+    bgTimeoutSeconds, claudeApprovalMode, codexApprovalMode, piApprovalMode, sessionIdleTimeoutMs, sessionAutoResetIdleMs,
+    sessionRolloverHandoff, asyncOutput, sessionInstructions, idleTickMs, now, channel, channelInstructions, uploadDirName } = config;
+  return { ...brainMcpOptions(config), cancelTimeoutMs, quietNoticeMs, locale, replyFooterEnabled, contextWarnPercent,
+    toolLoopGuardEnabled, bgTimeoutSeconds, claudeApprovalMode, codexApprovalMode, piApprovalMode, sessionIdleTimeoutMs,
+    sessionAutoResetIdleMs, sessionRolloverHandoff, asyncOutput, sessionInstructions, idleTickMs, now, channel, channelInstructions, uploadDirName };
+}
 
 export class SessionManager {
   private controls = new ChatControl({
@@ -105,10 +115,16 @@ export class SessionManager {
   private nextInputRevision = 0;
   get client(): AgentBackend { return this.subscriptionClient.providerControl?.current ?? this.subscriptionClient; }
   activeProvider(): FrontendProvider { return this.provider; }
+  providerPreferences(state: ChatState | undefined, provider = this.activeProvider()) {
+    return providerPreferences(state, provider, this.subscriptionClient.providerControl?.defaults?.(provider));
+  }
+  recoveryTarget() { return this.subscriptionClient.providerControl?.recoveryTarget?.(); }
   backendKind(): AgentBackendKind { return this.backendCapabilities().kind; }
   backendCapabilities() { return capabilitiesFor(this.subscriptionClient.capabilities); }
-  constructor(readonly subscriptionClient: AgentBackend, private store: StateStore,
-    private config: SessionManagerOptions) {
+  private readonly config: SessionManagerOptions;
+  constructor(readonly subscriptionClient: AgentBackend, private store: StateStore, options: SessionManagerOptions) {
+    // Headless callers may pass a structurally wider object than the production launcher.
+    const config = this.config = sessionManagerOptions(options);
     this.now = config.now ?? Date.now;
     this.lastIdleTick = this.now();
     subscriptionClient.providerControl?.bind(store.activeProvider(), client => this.attachClient(client));
@@ -173,6 +189,7 @@ export class SessionManager {
       sessionInstructionsEnabled: this.sessionInstructionsEnabled,
       store: this.store,
       backendCapabilities: () => this.backendCapabilities(),
+      providerPreferences: state => this.providerPreferences(state),
       hasIsolatedRun: (client, sessionId) => !!this.isolatedRun(client, sessionId),
       save: (chatKey, r) => this.save(chatKey, r),
       metadata: (r, update) => this.metadata(r, update),
@@ -276,7 +293,7 @@ export class SessionManager {
     } };
     this.clients.set(client, lease);
     try {
-      client.configureBrain?.(this.config);
+      client.configureBrain?.(brainMcpOptions(this.config));
       if (client.onNotice) subscriptions.push(client.onNotice((id, code, values) => {
         if (this.stopping) return;
         const run = this.isolatedRun(client, id);
@@ -384,7 +401,7 @@ export class SessionManager {
     if (this.stopping) return Promise.reject(new UiError(UiErrorCode.Stopping));
     if (this.switching) return Promise.reject(new UiError(UiErrorCode.ProviderSwitching));
     if (provider === this.provider) return Promise.resolve(false);
-    if (provider === "gemini_api" && !control.available) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
+    if (provider !== "subscription" && !control.available) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
     // Acquisition/configuration controls are also protected: never change clients across an await.
     if (this.queues.size || this.readOnlyInFlight > 0 || [...this.runtimes.values()].some(r => r.tracker.activeTurn))
       return Promise.reject(new UiError(UiErrorCode.TaskRunning));
@@ -474,23 +491,24 @@ export class SessionManager {
   }
   isRateLimitCurrent(chatKey: string, revision: number): boolean {
     const r = this.runtimes.get(chatKey);
-    return this.supportsProviders() && !this.stopping && !this.switching && this.provider === "subscription" && !!this.config.geminiFallbackApiKey &&
+    return !this.stopping && !this.switching && !!this.recoveryTarget() &&
       !!r && r.inputRevision === revision && r.rateLimitRevision === revision && !r.tracker.activeTurn;
   }
   canRetryLastFailed(chatKey: string): boolean {
     const input = this.failedInputs.get(chatKey);
-    return !!input?.canGeminiRetry && this.isRetryCurrent(chatKey, input.failureId) && this.isRateLimitCurrent(chatKey, input.inputRevision);
+    return !!input?.canProviderRetry && this.isRetryCurrent(chatKey, input.failureId) && this.isRateLimitCurrent(chatKey, input.inputRevision);
   }
   async retryLastFailed(chatKey: string): Promise<void> {
     const input = this.failedInputs.get(chatKey);
-    if (!input || !this.canRetryLastFailed(chatKey)) throw new UiError(UiErrorCode.ProviderChanged);
+    const target = this.recoveryTarget();
+    if (!target || !input || !this.canRetryLastFailed(chatKey)) throw new UiError(UiErrorCode.ProviderChanged);
     this.failedInputs.delete(chatKey); // Consume before switching can yield.
-    await this.switchProvider("gemini_api");
+    await this.switchProvider(target);
     // No fresh user input may slip between the switch and replay registration.
     const revision = input.inputRevision;
     await this.guarded(chatKey, async gen => {
       const r = this.runtime(chatKey);
-      if (this.provider !== "gemini_api" || r.inputRevision !== revision || r.tracker.activeTurn)
+      if (this.provider !== target || r.inputRevision !== revision || r.tracker.activeTurn)
         throw new UiError(UiErrorCode.ProviderChanged);
       await this.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
       if (r.inputRevision !== revision) throw new UiError(UiErrorCode.ProviderChanged);
@@ -520,10 +538,7 @@ export class SessionManager {
         state = { defaultCwd: this.config.defaultCwd, updatedAt: new Date().toISOString() };
         const parentKey = parentChatKey(chatKey);
         const parent = parentKey ? this.runtimes.get(parentKey)?.state ?? this.store.get(parentKey) : undefined;
-        if (parent) for (const field of ["locale", "footerEnabled", "preferredModel", "preferredEffort", "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
-          // Copy only initial preferences, never session ownership or cwd.
-          Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
-        }
+        if (parent) inheritPreferences(state, parent);
       }
       const locale = this.transientLocales.get(chatKey);
       if (locale) state.locale = locale;
@@ -553,8 +568,7 @@ export class SessionManager {
         const eligible = origin === "interactive" && r!.interactiveInputRevision === revision && outcome !== "completed" &&
           !turn.cancelSource && !turn.loopAborted && turn.terminationReason !== "authentication_required" && !this.stopping &&
           !this.controls.isDeleting(chatKey);
-        const fallback = eligible && this.supportsProviders() && this.provider === "subscription" &&
-          !!this.config.geminiFallbackApiKey && turn.failureKind === "rate_limited";
+        const fallback = eligible && turn.failureKind === "rate_limited" && !!this.recoveryTarget();
         const expiresAt = Date.now() + RETRY_TTL;
         const retryOffer = eligible && turn.steerCount === 0 ? this.failedInputs.fail(chatKey, revision, {
           failureId: turn.turnId, expiresAt, replayRisk: turn.replayRisk || !!turn.activeToolsOverflow,
@@ -725,36 +739,32 @@ export class SessionManager {
   }
   async listSubscriptionModelOptions(chatKey: string, { model, signal }: { model?: string; signal?: AbortSignal } = {}) {
     if (this.stopping || signal?.aborted) return;
-    const client = this.subscriptionClient, pi = this.backendKind() === "pi";
+    const client = this.subscriptionClient;
     const local = this.runtimes.get(chatKey);
     const loaded = (r?: Runtime) => this.provider === "subscription" && r?.session?.options.length && this.ownsSession(r);
     const main = loaded(local) ? local : undefined;
     const state = local?.state ?? this.store.get(chatKey);
     const current = (id: string) => main?.session?.options.find(o => o.id === id)?.currentValue;
-    const inheritedModel = current("model") || state?.preferredModel;
-    const inheritedEffort = current("thought_level") || state?.preferredEffort;
-    const read = (options: AcpConfigOption[], id: string, provider?: string) => {
+    const saved = this.providerPreferences(state, "subscription");
+    const inheritedModel = current("model") || saved.model;
+    const inheritedEffort = current("thought_level") || saved.effort;
+    const read = (options: AcpConfigOption[], selection?: ModelSelection) => {
       const entry = options.find(o => o.id === "model");
-      if (!entry) return;
-      let models = entry.options;
-      if (pi) {
-        const snapshot = client.getModelSnapshot?.(id);
-        provider ??= snapshot?.current?.provider;
-        if (!snapshot || !provider || provider.includes("/")) return;
-        const allowed = new Set(snapshot.available.filter(m => m.provider === provider).map(m => m.provider + "/" + m.id));
-        models = models.filter(m => allowed.has(m.value));
-      }
+      if (!entry || client.resolveModelSelection && !selection) return;
+      const models = selection ? entry.options.filter(m => selection.models.has(m.value)) : entry.options;
       const effort = options.find(o => o.id === "thought_level");
-      return { models, efforts: effort?.options ?? [], currentModel: entry.currentValue, provider,
+      return { models, efforts: effort?.options ?? [], currentModel: entry.currentValue, provider: selection?.provider,
+        ...(selection && { modelIds: selection.models }),
         inheritedModel: inheritedModel || entry.currentValue, inheritedEffort: inheritedEffort || effort?.currentValue };
     };
     try {
       if (this.provider === "subscription") {
         const reuse = (r: Runtime) => {
           if (!loaded(r) || !r.state.activeSessionId) return;
-          const result = read(r.session!.options, r.state.activeSessionId);
-          if (!result || model && model !== result.currentModel) return;
-          if (pi && inheritedModel?.includes("/") && !inheritedModel.startsWith(result.provider + "/")) return;
+          const selection = client.resolveModelSelection?.(r.state.activeSessionId, { inheritedModel, requestedModel: model });
+          if (selection && !selection.sameProvider) return;
+          const result = read(r.session!.options, selection);
+          if (!result || model && (selection?.selectedModel ?? model) !== result.currentModel) return;
           return result;
         };
         const match = main && reuse(main);
@@ -767,7 +777,7 @@ export class SessionManager {
       }
       let inspected: ReturnType<typeof read>;
       const result = await this.isolatedRunner.probeModels({ chatKey, cwd: this.cwd(this.config.defaultCwd), signal,
-        cronModel: model, inspect: (options, id, provider) => { inspected = read(options, id, provider); } });
+        cronModel: model, inspect: (options, selection) => { inspected = read(options, selection); } });
       if (result.status === "ok" && !signal?.aborted && !this.stopping) return inspected;
     } catch { /* Discovery is optional; exact IDs and reset still work offline. */ }
   }
@@ -892,7 +902,7 @@ export class SessionManager {
     if (inject) {
       const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped } = buildSessionInstructions({
         ...this.memoryOptions(),
-        indexLocalSkills: this.backendCapabilities().kind === "claude",
+        indexLocalSkills: this.backendCapabilities().indexLocalSkills ?? false,
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
         firstUserText: originalText,
         ...(this.config.channel ? { channel: this.config.channel } : {}),

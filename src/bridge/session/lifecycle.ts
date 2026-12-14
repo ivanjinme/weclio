@@ -1,5 +1,4 @@
 import { isApprovalMode } from "../../policy/permission-policy.js";
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../../config.js";
 import type {
   AgentBackendKind, BackendCapabilities, AgentBackend, SessionInfo, SessionUpdate,
 } from "../../backend/types.js";
@@ -7,7 +6,7 @@ import { canonicalPath } from "../../core/paths.js";
 import { UiError, UiErrorCode, type CardStatus } from "../../i18n.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { snapshotBotSkills } from "../skills/skills.js";
-import { sessionBackend, type FrontendProvider, type StateStore } from "../state-store.js";
+import { setProviderPreference, sessionBackend, type FrontendProvider, type StateStore } from "../state-store.js";
 import { detachSession, StaleChatOperation, type LiveSession, type Runtime } from "./types.js";
 
 export function recentUniqueSessions(sessions: SessionInfo[]): SessionInfo[] {
@@ -32,11 +31,10 @@ export interface SessionLifecycleHost {
     cancelTimeoutMs: number;
     defaultCwd: string;
     sessionRolloverHandoff?: boolean;
-    geminiFallbackModel?: string;
-    geminiFallbackEffort?: string;
   };
   client(): AgentBackend;
   provider(): FrontendProvider;
+  providerPreferences(state: Runtime["state"]): { model?: string; effort?: string };
   backendCapabilities(): Readonly<BackendCapabilities>;
   isStopping(): boolean;
   isSwitching(): boolean;
@@ -177,9 +175,7 @@ export class SessionLifecycle {
   }
 
   private async replay(r: LiveSession, sessionId: string, state: Runtime["state"], chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
-    const provider = this.host.provider(), cfg = this.host.config;
-    const model = provider === "gemini_api" ? state.apiPreferredModel ?? cfg.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL : state.preferredModel;
-    const effort = provider === "gemini_api" ? state.apiPreferredEffort ?? cfg.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT : state.preferredEffort;
+    const { model, effort } = this.host.providerPreferences(state);
     // Model selection changes the available thought levels; inspect the refreshed options next.
     for (const [id, value] of [["model", model], ["thought_level", effort], ["mode", state.preferredMode]]) {
       const option = r.options.find(o => o.id === id);
@@ -247,7 +243,7 @@ export class SessionLifecycle {
       if (source !== undefined && source !== provider) throw new UiError(UiErrorCode.ProviderChanged);
       // Old subscription callers may supply an ID directly. API/unowned cross-provider
       // candidates must first be proven to exist in the current provider's own list.
-      if (source === undefined && (provider === "gemini_api" ||
+      if (source === undefined && (provider !== "subscription" ||
         (r.state.activeSessionId === session.sessionId && (r.state.activeSessionProvider ?? "subscription") !== provider))) {
         const candidates = await this.providerSessions(r.state.defaultCwd); this.host.controls.checkGeneration(chatKey, gen);
         if (!candidates.some(candidate => candidate.sessionId === session.sessionId &&
@@ -318,11 +314,8 @@ export class SessionLifecycle {
     onApplied?.();
     if (!r.session || r.sessionEpoch !== epoch || this.host.isStopping()) throw new StaleChatOperation();
     this.host.controls.checkGeneration(chatKey, gen); r.session.options = options; r.version++;
-    const provider = this.host.provider();
-    if (id === "model") {
-      if (provider === "gemini_api") r.state.apiPreferredModel = value; else r.state.preferredModel = value;
-    } else if (id === "thought_level") {
-      if (provider === "gemini_api") r.state.apiPreferredEffort = value; else r.state.preferredEffort = value;
+    if (id === "model" || id === "thought_level") {
+      setProviderPreference(r.state, this.host.provider(), id, value);
     } else if (id === "mode") {
       r.modeRevision++;
       this.host.invalidateApprovals(chatKey, { code: "cancelled" });

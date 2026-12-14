@@ -1,7 +1,7 @@
 import { redactSecrets } from "../../logger.js";
 import { scanHistory, redactHistory, MAX_HISTORY_TEXT_CHARACTERS, type HistoryOptions, type HistoryRow } from "../memory/history.js";
 
-type Provider = "subscription" | "gemini_api";
+import { isFrontendProvider, type FrontendProvider as Provider } from "../state-store.js";
 export interface HandoffInput {
   reason?: "provider_switch" | "session_rollover";
   chatKey: string; fromProvider?: Provider; toProvider?: Provider; previousSessionId?: string; excludeUserText?: string;
@@ -59,8 +59,7 @@ export function buildHandoff(options: HistoryOptions, input: HandoffInput): stri
       Date.parse(row.ts) >= now - RECENT_MS && Date.parse(row.ts) <= now);
   } else {
     // Do not interpolate unchecked runtime values into the trusted wrapper.
-    const providers = ["subscription", "gemini_api"];
-    if (!providers.includes(input.fromProvider ?? "") || !providers.includes(input.toProvider ?? "")) return;
+    if (!isFrontendProvider(input.fromProvider) || !isFrontendProvider(input.toProvider)) return;
     const rows = scanHistory(options).rows.filter((row): row is HistoryRow => !!row && row.chatKey === input.chatKey &&
       row.origin === "interactive" && row.kind !== "scheduled" && Date.parse(row.ts) <= now).sort(newer);
     const previous = input.previousSessionId ? rows.filter(row => row.sessionId === input.previousSessionId) : [];

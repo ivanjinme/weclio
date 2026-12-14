@@ -72,6 +72,34 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
   assert.equal(client.capabilities.kind, "pi");
 });
 
+test("headless session, brain and review options retain workspace settings without wider runtime fields", async t => {
+  const root = temp(t);
+  const workspace = { defaultCwd: resolve(root, "work"), stateFile: resolve(root, "state/state.json"), wandaHome: root,
+    knowledgeRoot: resolve(root, "notes"), knowledgeInbox: "inbox", knowledgeSkills: ["research"],
+    sharedContextEnabled: true, rosterEnabled: true };
+  const brain = { ...workspace, allowedCwdRoots: [root], historyArchiveEnabled: false, mcpEnabled: false };
+  const wide = { ...brain, token: "fixture", allowedIds: new Set([1]), geminiFallbackApiKey: "fixture", agyBinary: "offline",
+    cancelTimeoutMs: 100, quietNoticeMs: 0, channel: "custom", uploadDirName: core.CORE_UPLOAD_DIR_NAME } as const;
+  const config = core.loadCoreRuntimeConfig({ DEFAULT_CWD: workspace.defaultCwd, STATE_FILE: workspace.stateFile }, root);
+  const client = core.createSessionClient("pi", config, { kind: "unresolved" }, { HOME: root });
+  const configure = t.mock.fn<NonNullable<AgentBackend["configureBrain"]>>();
+  client.configureBrain = configure;
+  const manager = new core.SessionManager(client, new core.StateStore(workspace.stateFile), wide);
+  t.after(() => manager.dispose());
+  const received = configure.mock.calls[0]!.arguments[0];
+  assert.deepEqual(received, brain);
+  assert.notEqual(received.allowedCwdRoots, wide.allowedCwdRoots);
+  assert.notEqual(received.knowledgeSkills, wide.knowledgeSkills);
+  assert.deepEqual(manager.memoryOptions(), { ...workspace, allowedRoots: [root] });
+  const review = new core.ReviewService({ ...wide, allowedRoots: [root], includeTopics: false, maxProposals: 2 });
+  assert.equal(review.options.includeTopics, false);
+  assert.equal(review.options.maxProposals, 2);
+  assert.equal(review.options.historyArchiveEnabled, false);
+  assert.equal(review.options.rosterEnabled, true);
+  for (const field of ["token", "allowedIds", "geminiFallbackApiKey", "agyBinary", "mcpEnabled", "channel"])
+    assert.equal(field in review.options, false, field);
+});
+
 test("headless clients resolve skills after configuration at Pi open and Codex connect", async t => {
   const root = temp(t), cwd = resolve(root, "work"), knowledge = resolve(root, "knowledge");
   mkdirSync(knowledge);
