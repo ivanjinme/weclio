@@ -1,7 +1,6 @@
 import { parseChatKey } from "../chat-key.js";
 import { appendHistory, type HistoryOrigin } from "../memory/history.js";
-import { extractOutboundFiles } from "../outbound-files.js";
-import { extractSkillProposalDirectives } from "../skills/store.js";
+import { parseAgentOutput } from "../agent-output.js";
 import { recordSkillUsage } from "../skills/usage.js";
 import { RETRY_TTL, type FailedInputs } from "./failed-inputs.js";
 import type { InteractionCoordinator } from "./interactions.js";
@@ -52,7 +51,7 @@ export class TurnCompletion {
     this.host.interactions.invalidateQuestions(chatKey, { code: "ended" });
 
     if (r.compactFlushPending?.turn === turn) r.compactFlushPending.outcome = outcome;
-    if (r.archiveTurn) this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", extractOutboundFiles(extractSkillProposalDirectives(turnText(turn)).text).text, turn.sessionId, origin);
+    if (r.archiveTurn) this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", parseAgentOutput(turnText(turn)).outbound.text, turn.sessionId, origin);
     this.env.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback });
     if (fallback) this.env.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
     if (origin === "interactive") {

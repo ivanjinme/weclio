@@ -105,7 +105,7 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: read-only queries and 
   const h = harness(t, kind); await h.manager.ensureSession("1"); await h.advance(1);
   const listGate = deferred<[]>(); t.mock.method(h.client, "listSessions", () => listGate.promise);
   const listing = h.manager.listSessions("1"); await drain();
-  assert.equal(h.manager["queues"].has("1"), false);
+  assert.equal(h.manager["controls"]["queues"].has("1"), false);
   h.manager.snapshot("1"); h.manager.outboundBaseCwd("1"); await h.manager.getSessionStats("1");
   assert.equal(h.runtime().idleMs, 1000); await h.advance(2); listGate.resolve([]); await listing;
   const before = h.created();
@@ -125,7 +125,7 @@ for (const race of ["hibernate", "delete", "rewake", "session", "real-error"] as
     t.mock.method(h.client, "getSessionStats", async () => { called = true; await gate.promise; throw error; });
     const query = h.manager.getSessionStats("1"); await drain();
     assert.equal(called, true); assert.equal(h.manager["readOnlyInFlight"], 1);
-    assert.equal(h.manager["queues"].size, 0); assert.equal(h.runtime().idleMs, 2000);
+    assert.equal(h.manager["controls"]["queues"].size, 0); assert.equal(h.runtime().idleMs, 2000);
     if (race === "hibernate") {
       // The close and stats rejection occur in the same tick, with no wall-clock wait.
       t.mock.method(h.client, "closeSession", async () => { gate.resolve(); });
@@ -194,7 +194,7 @@ const gates: Record<string, (h: H) => () => void> = {
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },
   instructions: h => { h.runtime().session!.instructionsInFlight = Symbol(); return () => { h.runtime().session!.instructionsInFlight = undefined; }; },
-  queue: h => { h.manager["queues"].set("1", Promise.resolve()); return () => { h.manager["queues"].delete("1"); }; },
+  queue: h => { h.manager["controls"]["queues"].set("1", Promise.resolve()); return () => { h.manager["controls"]["queues"].delete("1"); }; },
   switching: h => { h.manager["switching"] = Promise.resolve(true); return () => { h.manager["switching"] = undefined; }; },
   stopping: h => { h.manager["stopping"] = true; return () => { h.manager["stopping"] = false; }; },
 };
@@ -387,7 +387,7 @@ for (const close of ["hang", "reject", "throw"] as const) test(`bounded close ${
   });
   await h.advance(); assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
   t.mock.timers.tick(51); await drain();
-  assert.equal(h.manager["queues"].size, 0);
+  assert.equal(h.manager["controls"]["queues"].size, 0);
   await h.manager.ensureSession("1"); assert.equal(h.manager.snapshot("1").sessionStatus, "running");
 });
 for (const action of ["prompt", "draft", "memory"] as const) for (const kind of ["agy", "pi"] as const)

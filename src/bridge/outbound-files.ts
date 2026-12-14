@@ -1,4 +1,6 @@
-import { fenceScanner } from "../core/fences.js";
+import { cleanCaption } from "./agent-output.js";
+export { extractOutboundFiles, parseOutboundRequest, MAX_OUTBOUND_FILES_PER_TURN, MAX_CAPTION_LENGTH,
+  type OutboundFileRequest } from "./agent-output.js";
 import { FilePolicyError, FileReadLimitError, readBoundedFile } from "../core/safe-fs.js";
 import { basename, extname, resolve } from "node:path";
 import { expandPath } from "../core/paths.js";
@@ -9,7 +11,6 @@ import { protectedStatePaths, isProtectedStatePath } from "../policy/state-paths
 
 export const MAX_OUTBOUND_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_OUTBOUND_PHOTO_BYTES = 10 * 1024 * 1024;
-export const MAX_OUTBOUND_FILES_PER_TURN = 10;
 export const MAX_OUTBOUND_MEDIA_GROUP_ITEMS = 10;
 export const MAX_OUTBOUND_MEDIA_GROUP_BYTES = 45 * 1024 * 1024;
 export const OUTBOUND_MEDIA_GROUP_BASE_OVERHEAD_BYTES = 1024;
@@ -20,8 +21,6 @@ export function estimateOutboundMediaGroupItemBytes(file: Pick<OutboundFile, "da
     + (file.caption ? Buffer.byteLength(JSON.stringify(file.caption)) : 0)
     + OUTBOUND_MEDIA_GROUP_ITEM_OVERHEAD_BYTES;
 }
-export const MAX_CAPTION_LENGTH = 1024;
-export interface OutboundFileRequest { rawPath: string; caption?: string }
 export type OutboundFileErrorCode = "invalidPath" | "notFound" | "notFile" | "notAllowed" | "blocked" | "empty" | "tooLarge";
 export interface OutboundFile {
   kind: "photo" | "audio" | "document"; filename: string; data: Buffer; caption?: string;
@@ -44,47 +43,6 @@ export class OutboundFileError extends Error {
   constructor(readonly code: OutboundFileErrorCode, rawPath: string) {
     super(code); this.name = "OutboundFileError"; this.label = safeOutboundFilename(rawPath);
   }
-}
-function cleanCaption(caption?: string): string | undefined {
-  return caption?.replace(/[\x00-\x1f]/g, "").trim().slice(0, MAX_CAPTION_LENGTH) || undefined;
-}
-export function parseOutboundRequest(body: string): OutboundFileRequest {
-  const pipe = body.indexOf("|");
-  const rawPath = (pipe < 0 ? body : body.slice(0, pipe)).trim();
-  const caption = cleanCaption(pipe < 0 ? undefined : body.slice(pipe + 1));
-  return { rawPath, ...(caption ? { caption } : {}) };
-}
-export function extractOutboundFiles(text: string): { text: string; requests: OutboundFileRequest[]; truncated: number } {
-  const requests: OutboundFileRequest[] = [];
-  const lines: Array<{ raw: string; blank: boolean; removed?: boolean }> = [];
-  const fenced = fenceScanner();
-  let truncated = 0, removed = false;
-  for (const raw of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
-    const line = raw.replace(/\r?\n$/, "");
-    if (fenced(line)) { lines.push({ raw, blank: false }); continue; }
-    const match = /^\[\[send-file:\s*(.+?)\s*\]\]$/.exec(line.trim());
-    if (match) {
-      const request = parseOutboundRequest(match[1]!);
-      if (request.rawPath) {
-        if (requests.length < MAX_OUTBOUND_FILES_PER_TURN) requests.push(request); else truncated++;
-      }
-      lines.push({ raw: "", blank: true, removed: true }); removed = true;
-    } else lines.push({ raw, blank: !line.trim() });
-  }
-  if (!removed) return { text, requests, truncated };
-  // Only collapse whitespace runs touched by a removed directive, never unrelated paragraphs.
-  let clean = "";
-  for (let i = 0; i < lines.length;) {
-    if (!lines[i]!.blank) { clean += lines[i++]!.raw; continue; }
-    let end = i;
-    while (end < lines.length && lines[end]!.blank) end++;
-    const run = lines.slice(i, end);
-    clean += run.some(l => l.removed)
-      ? (i > 0 && end < lines.length ? run.find(l => !l.removed)?.raw ?? "" : "")
-      : run.map(l => l.raw).join("");
-    i = end;
-  }
-  return { text: clean, requests, truncated };
 }
 export function prepareOutboundFile(rawPath: string, options: {
   baseCwd: string; allowedRoots: string[]; stateFile: string; home?: string; caption?: string;

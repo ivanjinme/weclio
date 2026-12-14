@@ -44,10 +44,10 @@ export {
   type KnowledgeCaptureMode, type KnowledgeCaptureOptions, type KnowledgeCaptureInput, type KnowledgeCaptureResult,
 } from "./bridge/knowledge/capture.js";
 export {
-  extractOutboundFiles, prepareOutboundFile, OutboundFileError,
-  type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode,
+  prepareOutboundFile, OutboundFileError,
+  type OutboundFile, type OutboundFileErrorCode,
 } from "./bridge/outbound-files.js";
-export { extractSkillProposalDirectives } from "./bridge/skills/store.js";
+export { extractOutboundFiles, extractSkillProposalDirectives, type OutboundFileRequest } from "./bridge/agent-output.js";
 export {
   saveUpload, UPLOAD_FAILED, DEFAULT_UPLOAD_DIR_NAME, CORE_UPLOAD_DIR_NAME, ALLOWED_UPLOAD_DIR_NAMES,
   type UploadDirName,

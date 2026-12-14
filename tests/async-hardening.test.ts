@@ -189,7 +189,7 @@ for (const kind of ["prompt", "document", "batch", "native", "new", "resume", "c
 test("delete fences queued memory/input work and bounds idle generation tombstones", async t => {
   const h = offline(t); await h.manager.ensureSession("1"); const id = h.manager.snapshot("1").state.activeSessionId!;
   let release!: () => void;
-  const gate = h.manager["control"]("1", () => new Promise<void>(done => { release = done; }));
+  const gate = h.manager["controls"]["control"]("1", () => new Promise<void>(done => { release = done; }));
   await until(() => release);
   const memory = h.manager.promptMemory("1", id, "no"), queued = h.manager.prompt("1", "no");
   const deletion = h.manager.deleteChat("1"); release();

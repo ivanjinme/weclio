@@ -6,7 +6,7 @@ import { log, redactSecrets } from "../../logger.js";
 import { CONSECUTIVE_DENY_LIMIT, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { parseChatKey } from "../chat-key.js";
 import { appendHistory } from "../memory/history.js";
-import { extractOutboundFiles } from "../outbound-files.js";
+import { extractOutboundFiles } from "../agent-output.js";
 import { buildSideContext } from "./handoff.js";
 import type { IsolatedRunner } from "./isolated-runner.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";

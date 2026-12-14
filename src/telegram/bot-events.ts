@@ -1,11 +1,10 @@
 import { configuredModel } from "../backend/registry.js";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
-import { extractOutboundFiles } from "../bridge/outbound-files.js";
+import { parseAgentOutput } from "../bridge/agent-output.js";
 import type { RetryOffer } from "../bridge/session/failed-inputs.js";
 import { singleCardOptions } from "../bridge/session/interactions.js";
 import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
-import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
 import type { QuotaProbe } from "../backend/registry.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
@@ -210,8 +209,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "async-output") {
       // Capture cwd before queuing: /new or /resume may switch sessions during delivery.
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
-      const proposals = extractSkillProposalDirectives(redactSecrets(e.text));
-      const { text: cleanText, requests, truncated } = extractOutboundFiles(proposals.text);
+      const { proposals, outbound: { text: cleanText, requests, truncated } } = parseAgentOutput(redactSecrets(e.text));
       deliver(async () => {
         const flight = skillsUi.createFlight(e.chatKey, shutdownSignal);
         try {

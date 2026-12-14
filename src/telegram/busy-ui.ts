@@ -3,7 +3,7 @@ import type { BridgeEvent } from "../bridge/session/manager.js";
 import { validateCwd } from "../workspace-paths.js";
 import { UiError, UiErrorCode } from "../i18n.js";
 import { redactSecrets } from "../logger.js";
-import { extractOutboundFiles } from "../bridge/outbound-files.js";
+import { extractOutboundFiles } from "../bridge/agent-output.js";
 import { renderTables, splitText } from "./formatter.js";
 import { MAX_PENDING_DELIVERIES, type TelegramUiHost } from "./ui-host.js";
 

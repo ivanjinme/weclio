@@ -10,7 +10,7 @@ import type { CardStatus } from "../../i18n.js";
 import { log, redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { buildSessionInstructions } from "./instructions.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
-import { extractOutboundFiles } from "../outbound-files.js";
+import { extractOutboundFiles } from "../agent-output.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
 import { MAX_TURN_TEXT_CHARS } from "./turn-tracker.js";
 import type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";

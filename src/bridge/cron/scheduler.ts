@@ -4,7 +4,7 @@ import { redactDiagnostics } from "../../core/diagnostics.js";
 import { log } from "../../logger.js";
 import { encodeChatKey } from "../chat-key.js";
 import { appendHistory, redactHistory } from "../memory/history.js";
-import { extractOutboundFiles } from "../outbound-files.js";
+import { extractOutboundFiles } from "../agent-output.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/isolated-runner.js";
 import { jobHash, schedules, toCronExecutionMode, type CronJob } from "./definition.js";
 import { matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./expr.js";

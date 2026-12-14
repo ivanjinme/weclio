@@ -1,3 +1,4 @@
+import { joinOutputSegments } from "../agent-output.js";
 import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
@@ -36,7 +37,7 @@ export interface ActiveTurn {
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
 export function rawTurnText(turn: ActiveTurn): string {
-  return [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
+  return joinOutputSegments(turn);
 }
 export function turnText(turn: ActiveTurn, streaming = false): string {
   const text = rawTurnText(turn);

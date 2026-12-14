@@ -1,9 +1,8 @@
 import { displayWidth } from "./markdown.js";
 import { getSecretRegistryRevision } from "../core/secrets.js";
 import { fenceScanner } from "../core/fences.js";
-import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
+import { extractSkillProposalDirectives, parseAgentOutput, type OutboundFileRequest } from "../bridge/agent-output.js";
 import { log, redact } from "../logger.js";
-import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
 import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/session/turn-tracker.js";
 import { abortable, sendFormatted, replyChunks, telegramError, type FormattedChunk } from "./formatter.js";
 import { t, type Locale } from "../i18n.js";
@@ -208,7 +207,7 @@ export class ProgressRenderer {
       cached.textTruncated === textTruncated) return cached.previewBody;
     // turnText redacts rawTurnText once, before directive extraction or tail slicing.
     const clean = hidePartialControlDirectives(turnText(turn, true));
-    const previewBody = extractOutboundFiles(extractSkillProposalDirectives(clean).text).text.slice(-3200);
+    const previewBody = parseAgentOutput(clean).outbound.text.slice(-3200);
     this.preview = { secretRevision, completedCount, lastCompletedSegment, currentSegmentText, textTruncated, previewBody };
     return previewBody;
   }
@@ -371,9 +370,11 @@ export class ProgressRenderer {
     this.stopTimers();
     this.work = this.work.then(async () => {
       if (this.terminated) return;
-      const proposals = extractSkillProposalDirectives(turnText(turn, outcome !== "completed"));
+      const body = turnText(turn, outcome !== "completed");
+      // Failed replies keep file directives as inert text. Never offer files or proposal cards.
+      const { proposals, outbound } = outcome === "completed" ? parseAgentOutput(body)
+        : { proposals: extractSkillProposalDirectives(body), outbound: undefined };
       const text = proposals.text;
-      const outbound = outcome === "completed" ? extractOutboundFiles(text) : undefined;
       const locale = this.locale(), status = t(locale, turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
         outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
         outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);

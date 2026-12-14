@@ -5,7 +5,7 @@ import { InlineKeyboard, type Context } from "grammy";
 import type { CronScheduler, CronDelivery } from "../bridge/cron/scheduler.js";
 import { redactDiagnostics } from "../core/diagnostics.js";
 import { encodeChatKey, isThreadNotFoundError } from "./topics.js";
-import { extractOutboundFiles } from "../bridge/outbound-files.js";
+import { extractOutboundFiles } from "../bridge/agent-output.js";
 import type { MessageKey } from "../i18n.js";
 import { cardChunks, type CardBlock, checkAbort, splitText, renderTables } from "./formatter.js";
 import { CardActionStore, type BoundCardAction, clearCardButtons, sendCard } from "./action-store.js";

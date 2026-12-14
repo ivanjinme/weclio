@@ -16,8 +16,8 @@ import { StateStore, type ChatState, type FrontendProvider } from "../state-stor
 import { FailedInputs, type FailedInput } from "./failed-inputs.js";
 import type { CancelSource } from "./turn-tracker.js";
 import { UiError, UiErrorCode, type Locale } from "../../i18n.js";
-import { extractSkillProposalDirectives } from "../skills/store.js";
-import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "../outbound-files.js";
+import { parseAgentOutput } from "../agent-output.js";
+import { prepareOutboundFile, type OutboundFile } from "../outbound-files.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { AsyncOutputBuffer } from "./async-output.js";
 import { InteractionCoordinator } from "./interactions.js";
@@ -36,34 +36,29 @@ export type { IsolatedTaskOptions } from "./isolated-runner.js";
 export { MAX_TASK_QUEUE_SIZE, MAX_TASK_TEXT_CHARS, type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask } from "./types.js";
 
 export class SessionManager {
-  private controls = new ChatControl({
+  private readonly controls = new ChatControl({
     hasRuntime: key => this.runtimes.has(key),
     isSwitching: () => !!this.switching,
     isStopping: () => this.stopping,
   });
-  private readonly queues = this.controls.queues;
-  private readonly generation = this.controls.generation.bind(this.controls);
-  private readonly checkGeneration = this.controls.checkGeneration.bind(this.controls);
-  private readonly guarded = this.controls.guarded.bind(this.controls);
-  private readonly control = this.controls.control.bind(this.controls);
-  private runtimes: SessionRuntimes;
-  private events: BackendEvents;
+  private readonly runtimes: SessionRuntimes;
+  private readonly events: BackendEvents;
   private readOnlyInFlight = 0;
-  private interactions: InteractionCoordinator;
-  private isolatedRunner: IsolatedRunner;
-  private sideTasks: SideTasks;
-  private taskQueue: SessionTaskQueue;
-  private lifecycle: SessionLifecycle;
-  private listeners = new Map<(event: BridgeEvent) => void, () => void>();
-  private watch: Watch;
-  private asyncOutput: AsyncOutputBuffer;
+  private readonly interactions: InteractionCoordinator;
+  private readonly isolatedRunner: IsolatedRunner;
+  private readonly sideTasks: SideTasks;
+  private readonly taskQueue: SessionTaskQueue;
+  private readonly lifecycle: SessionLifecycle;
+  private readonly listeners = new Map<(event: BridgeEvent) => void, () => void>();
+  private readonly watch: Watch;
+  private readonly asyncOutput: AsyncOutputBuffer;
   private stopping = false;
-  private delivery: PromptDelivery;
-  private get provider() { return this.subscriptionClient.providerControl?.active ?? "subscription"; }
+  private readonly delivery: PromptDelivery;
+  private get provider() { return this.runtimes.provider(); }
   supportsProviders() { return !!this.subscriptionClient.providerControl; }
   private switching?: Promise<boolean>;
-  private failedInputs = new FailedInputs();
-  private completion: TurnCompletion;
+  private readonly failedInputs = new FailedInputs();
+  private readonly completion: TurnCompletion;
   private now: () => number;
   get client(): AgentBackend { return this.subscriptionClient.providerControl?.current ?? this.subscriptionClient; }
   activeProvider(): FrontendProvider { return this.provider; }
@@ -81,7 +76,7 @@ export class SessionManager {
     this.asyncOutput = new AsyncOutputBuffer({
       onOutput: (chatKey, sessionId, text) => {
         this.runtimes.resetIdle(chatKey);
-        this.completion.archive(chatKey, "assistant", "async", extractOutboundFiles(extractSkillProposalDirectives(text).text).text, sessionId);
+        this.completion.archive(chatKey, "assistant", "async", parseAgentOutput(text).outbound.text, sessionId);
         this.emit({ kind: "async-output", chatKey, text });
       },
       onTyping: chatKey => this.emit({ kind: "async-typing", chatKey }),
@@ -143,7 +138,7 @@ export class SessionManager {
     if (provider === this.provider) return Promise.resolve(false);
     if (provider !== "subscription" && !control.available) return Promise.reject(new UiError(UiErrorCode.ProviderUnavailable));
     // Acquisition/configuration controls are also protected: never change clients across an await.
-    if (this.queues.size || this.readOnlyInFlight > 0 || [...this.runtimes.all.values()].some(r => r.tracker.activeTurn))
+    if (this.controls.queues.size || this.readOnlyInFlight > 0 || [...this.runtimes.all.values()].some(r => r.tracker.activeTurn))
       return Promise.reject(new UiError(UiErrorCode.TaskRunning));
     const previous = this.provider, oldClient = this.client;
     const job = control.switchTo(provider, () => {
@@ -161,7 +156,7 @@ export class SessionManager {
           if (!r.handoffPending || r.handoffPending.reason === "session_rollover")
             r.handoffPending = { reason: "provider_switch", fromProvider: r.state.activeSessionProvider ?? previous, previousSessionId: id };
         } else r.handoffPending = undefined;
-        if (r.session && id) closing.push(this.closeProviderSession(oldClient, id));
+        if (r.session && id) closing.push(this.lifecycle.closeProviderSession(oldClient, id));
         detachSession(r); r.version++;
       }
       this.failedInputs.clear(); this.events.forget();
@@ -174,9 +169,6 @@ export class SessionManager {
     this.switching = job;
     void job.finally(() => { if (this.switching === job) this.switching = undefined; }).catch(() => {});
     return job;
-  }
-  private closeProviderSession(client: AgentBackend, id: string): Promise<void> {
-    return this.lifecycle.closeProviderSession(client, id);
   }
   private matchesInput(r: Runtime, input: FailedInput): boolean {
     return !this.stopping && !this.switching && !this.controls.isDeleting(input.chatKey) &&
@@ -195,7 +187,7 @@ export class SessionManager {
       (!r.queuePaused && (r.queueDrain || r.taskQueue.length)));
     if (busy()) return "busy";
     // Claim synchronously. No callback, including a stale sibling, can claim the next failure.
-    const gen = this.generation(chatKey);
+    const gen = this.controls.generation(chatKey);
     // Keep the payload in the bounded store (not this async frame) until synchronous dispatch.
     // Revision mismatch revokes all public claims, and new input/expiry can still free it.
     const claim = this.failedInputs.claim(chatKey, failureId);
@@ -203,14 +195,14 @@ export class SessionManager {
     const revision = this.advanceInput(chatKey, true);
     let switched = false;
     const assertLive = () => {
-      this.checkGeneration(chatKey, gen);
+      this.controls.checkGeneration(chatKey, gen);
       const input = this.failedInputs.get(chatKey, claim);
       if (!input || input.failureId !== failureId || r.inputRevision !== revision || !this.matchesInput(r, input) || busy())
         throw new StaleChatOperation();
       return input;
     };
     try {
-      return await this.control(chatKey, async () => {
+      return await this.controls.control(chatKey, async () => {
         assertLive();
         await this.lifecycle.ensure(r, chatKey, gen, assertLive);
         const currentModel = assertLive().currentModel;
@@ -249,11 +241,11 @@ export class SessionManager {
     await this.switchProvider(target);
     // No fresh user input may slip between the switch and replay registration.
     const revision = input.inputRevision;
-    await this.guarded(chatKey, async gen => {
+    await this.controls.guarded(chatKey, async gen => {
       const r = this.runtimes.get(chatKey);
       if (!r || this.provider !== target || r.inputRevision !== revision || r.tracker.activeTurn)
         throw new UiError(UiErrorCode.ProviderChanged);
-      await this.lifecycle.ensure(r, chatKey, gen); this.checkGeneration(chatKey, gen);
+      await this.lifecycle.ensure(r, chatKey, gen); this.controls.checkGeneration(chatKey, gen);
       if (r.inputRevision !== revision) throw new UiError(UiErrorCode.ProviderChanged);
       this.delivery.startPrompt(chatKey, r, input.content, { archiveText: input.archiveText, explicitSkill: input.explicitSkill,
         excludeHandoffUserText: input.archiveText });
@@ -294,7 +286,7 @@ export class SessionManager {
   setFooterEnabled(chatKey: string, enabled: boolean): boolean { return this.runtimes.setFooterEnabled(chatKey, enabled); }
   // Admission hint only: never create a runtime or count background work as a turn.
   isChatIdleForTurn(chatKey: string): boolean {
-    if (this.stopping || this.switching || this.controls.isDeleting(chatKey) || this.queues.has(chatKey)) return false;
+    if (this.stopping || this.switching || this.controls.isDeleting(chatKey) || this.controls.queues.has(chatKey)) return false;
     const r = this.runtimes.get(chatKey);
     return !r || (!r.tracker.activeTurn && !r.compactFlushPending && !r.queueDrain &&
       (r.queuePaused || !r.taskQueue.length) && !this.interactions.hasForegroundPending(chatKey));
@@ -356,15 +348,15 @@ export class SessionManager {
     // Protect client ownership across awaits without occupying the control queue or resetting idle timers.
     this.readOnlyInFlight++;
     try {
-      const gen = this.generation(chatKey);
-      await this.queues.get(chatKey)?.catch(() => {});
+      const gen = this.controls.generation(chatKey);
+      await this.controls.queues.get(chatKey)?.catch(() => {});
       const r = this.runtimes.get(chatKey);
-      if (this.stopping || this.switching || this.generation(chatKey) !== gen ||
+      if (this.stopping || this.switching || this.controls.generation(chatKey) !== gen ||
         this.backendCapabilities().usageQuery !== "session_stats" || !r?.session || !r.state.activeSessionId) return undefined;
       const client = this.client;
       if (!client.getSessionStats) throw new UiError(UiErrorCode.UnsupportedOption);
       const sessionId = r.state.activeSessionId, epoch = r.sessionEpoch;
-      const stale = () => this.generation(chatKey) !== gen || !r.session || r.sessionEpoch !== epoch || r.state.activeSessionId !== sessionId;
+      const stale = () => this.controls.generation(chatKey) !== gen || !r.session || r.sessionEpoch !== epoch || r.state.activeSessionId !== sessionId;
       try {
         const stats = await client.getSessionStats(sessionId, options);
         return stale() ? undefined : stats;
@@ -375,7 +367,7 @@ export class SessionManager {
       }
     } finally { this.readOnlyInFlight--; }
   }
-  ensureSession(chatKey: string): Promise<void> { return this.guarded(chatKey, gen => this.lifecycle.ensure(this.runtimes.acquire(chatKey), chatKey, gen), undefined); }
+  ensureSession(chatKey: string): Promise<void> { return this.controls.guarded(chatKey, gen => this.lifecycle.ensure(this.runtimes.acquire(chatKey), chatKey, gen), undefined); }
   prompt(chatKey: string, content: string | PromptContentBlock[], archiveText?: string, explicitSkill?: string): Promise<void> {
     return this.delivery.prompt(chatKey, content, archiveText, explicitSkill);
   }
@@ -408,7 +400,7 @@ export class SessionManager {
     const r = this.runtimes.get(chatKey);
     if (r?.tracker.activeTurn) r.tracker.activeTurn.cancelSource ??= "user";
     if (r) this.taskQueue.pause(chatKey, r);
-    return this.control(chatKey, () => this.cancelRuntime(chatKey, this.runtimes.acquire(chatKey), "user"));
+    return this.controls.control(chatKey, () => this.cancelRuntime(chatKey, this.runtimes.acquire(chatKey), "user"));
   }
   private resetAfterCancel(sessionId: string, reason: "cancel_timeout" | "cancel_failed"): void {
     if (this.backendCapabilities().cancelResetScope === "session") {
@@ -439,7 +431,7 @@ export class SessionManager {
     const finishDeletion = this.controls.beginDeletion(chatKey);
     const sideDones = this.sideTasks.abortChatSideRuns(chatKey);
     this.userInput(chatKey);
-    return this.control(chatKey, async () => {
+    return this.controls.control(chatKey, async () => {
       await Promise.allSettled(sideDones);
       const r = this.runtimes.get(chatKey);
       if (r) {

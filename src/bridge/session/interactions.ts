@@ -29,7 +29,7 @@ export function singleCardOptions(req: PermissionRequest) {
 }
 
 interface InteractionHost {
-  runtimes: Pick<SessionRuntimes, "acquire" | "findSession" | "busy" | "resetIdle">;
+  runtimes: Pick<SessionRuntimes, "get" | "findSession" | "busy" | "resetIdle">;
   isolatedRun(client: AgentBackend, sessionId: string): IsolatedRun | undefined;
   watch: Pick<Watch, "activity" | "setBusy">;
 }
@@ -51,13 +51,13 @@ export class InteractionCoordinator {
   withdraw(id: string, rpcId: PermissionRequest["rpcId"], client: AgentBackend): void {
     for (const [token, approval] of this.approvals) if (this.approvalOwners.get(approval) === client && approval.sessionId === id && approval.request.rpcId === rpcId) {
       this.approvals.delete(token); approval.status = { code: "cancelled" };
-      if (!approval.bgTaskId) this.host.runtimes.acquire(approval.chatId).tracker.activeTurn?.pendingApprovals.delete(token);
+      if (!approval.bgTaskId) this.host.runtimes.get(approval.chatId)?.tracker.activeTurn?.pendingApprovals.delete(token);
       this.env.emit({ kind: "approval-end", chatKey: approval.chatId, approval });
     }
-    if (!(client === this.env.client())) return;
+    if (client !== this.env.client()) return;
     for (const [token, question] of this.questions) if (question.sessionId === id && question.request.rpcId === rpcId) {
       this.questions.delete(token); question.status = { code: "cancelled" };
-      this.host.runtimes.acquire(question.chatId).tracker.activeTurn?.pendingQuestions.delete(token);
+      this.host.runtimes.get(question.chatId)?.tracker.activeTurn?.pendingQuestions.delete(token);
       this.env.emit({ kind: "question-end", chatKey: question.chatId, question });
     }
     const match = this.host.runtimes.findSession(id);
@@ -137,7 +137,8 @@ export class InteractionCoordinator {
 
   private async completeQuestion(q: PendingQuestion, result: ElicitationResult, status: CardStatus): Promise<void> {
     this.questions.delete(q.token); // Consume before any await: single choice/submit/cancel are idempotent.
-    const r = this.host.runtimes.acquire(q.chatId);
+    const r = this.host.runtimes.get(q.chatId);
+    if (!r) return;
     r.tracker.activeTurn?.pendingQuestions.delete(q.token);
     q.status = status;
     this.host.watch.activity(q.sessionId, this.host.runtimes.busy(r));
@@ -148,7 +149,7 @@ export class InteractionCoordinator {
   invalidateQuestions(chatKey: string, status: CardStatus, respond = true): void {
     for (const [token, q] of this.questions) {
       if (q.chatId !== chatKey) continue;
-      this.questions.delete(token); this.host.runtimes.acquire(chatKey).tracker.activeTurn?.pendingQuestions.delete(token);
+      this.questions.delete(token); this.host.runtimes.get(chatKey)?.tracker.activeTurn?.pendingQuestions.delete(token);
       q.status = status;
       if (respond) void this.env.client().respondElicitation(q.request.rpcId, { action: "cancel" }).catch(() => {});
       this.env.emit({ kind: "question-end", chatKey, question: q });
@@ -218,13 +219,14 @@ export class InteractionCoordinator {
     const option = approval?.request.options[index];
     if (!approval || approval.chatId !== chatKey || !Number.isInteger(index) || !option) return false;
     if (!singleCardOptions(approval.request).some(o => o.index === index)) return false;
-    const r = !approval.bgTaskId ? this.host.runtimes.acquire(chatKey) : undefined;
+    const r = !approval.bgTaskId ? this.host.runtimes.get(chatKey) : undefined;
+    if (!approval.bgTaskId && !r) return false;
     if (r && (approval.sessionEpoch !== r.sessionEpoch || approval.modeRevision !== r.modeRevision ||
         approval.turnId !== r.tracker.activeTurn?.turnId)) return false;
     // A valid foreground click is activity even if its client has retired.
     if (r) this.host.runtimes.resetIdle(chatKey);
     const client = this.approvalOwners.get(approval);
-    if (!client || (!approval.bgTaskId && !(client === this.env.client()))) return false;
+    if (!client || (!approval.bgTaskId && client !== this.env.client())) return false;
     const isolated = approval.bgTaskId ? this.host.isolatedRun(client, approval.sessionId) : undefined;
     if (approval.bgTaskId && (!isolated?.active || isolated.bgTaskId !== approval.bgTaskId)) return false;
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
@@ -242,7 +244,7 @@ export class InteractionCoordinator {
     for (const [token, approval] of this.approvals) {
       if (approval.chatId !== chatKey || approval.bgTaskId !== bgTaskId) continue;
       this.approvals.delete(token);
-      if (!bgTaskId) this.host.runtimes.acquire(chatKey).tracker.activeTurn?.pendingApprovals.delete(token);
+      if (!bgTaskId) this.host.runtimes.get(chatKey)?.tracker.activeTurn?.pendingApprovals.delete(token);
       approval.status = status;
       if (respond) void this.approvalOwners.get(approval)?.respondPermission(approval.request.rpcId, { outcome: "cancelled" }).catch(() => {});
       this.env.emit({ kind: "approval-end", chatKey, approval });
