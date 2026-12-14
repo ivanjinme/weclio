@@ -10,6 +10,7 @@ import {
   type PromptContentBlock,
   type SessionInfo, type SessionUsageStats,
 } from "../../backend/types.js";
+import { confirmedSelection } from "../../backend/model-selection.js";
 import { providerFallback } from "../../config.js";
 import { inheritedSessionOptions } from "./session-options.js";
 import { Watch } from "./watch.js";
@@ -318,8 +319,9 @@ export class SessionManager {
         const reuse = (r: Runtime) => {
           if (!loaded(r) || !r.state.activeSessionId) return;
           const selection = resolve?.(r.state.activeSessionId, { inheritedModel, inheritedProvider, requestedModel: model });
-          if (selection && !selection.sameProvider) return;
-          const result = read(r.session!.options, selection);
+          const options = r.session!.options;
+          if (resolve && !confirmedSelection(selection, options.find(o => o.id === "model")?.currentValue)) return;
+          const result = read(options, selection);
           if (!result || model && (selection?.selectedModel ?? model) !== result.currentModel) return;
           return result;
         };

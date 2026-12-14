@@ -1,5 +1,5 @@
 import { isGuardedApproval, type AcpCallOptions, type AcpConfigOption, type AgentBackend, type ModelSelection } from "../../backend/types.js";
-import { backendModelResolver } from "../../backend/model-selection.js";
+import { backendModelResolver, confirmedSelection } from "../../backend/model-selection.js";
 import type { ApprovalMode } from "../../policy/permission-policy.js";
 import type { SessionRuntimes } from "./runtime.js";
 import type { OptionErrorKind } from "./types.js";
@@ -32,11 +32,15 @@ type Preferences = Pick<SessionRuntimes, "preferences" | "provider">;
 
 /** Capture the live provider before any await. A failed live lookup is not a cold start. */
 export function inheritedSessionOptions(client: AgentBackend, runtimes: Preferences, chatKey?: string, side = false) {
-  const { sessionId, savedProvider, ...prefs } = runtimes.preferences(chatKey, side ? runtimes.provider() : "subscription");
+  const { live, savedProvider, savedModel, inheritedEffort } = runtimes.preferences(chatKey, side ? runtimes.provider() : "subscription");
   const resolve = backendModelResolver(client);
-  const inheritedProvider = sessionId && resolve ? resolve(sessionId, {})?.provider : savedProvider;
-  if (sessionId && resolve && !inheritedProvider) return;
-  return { ...prefs, inheritedProvider, resolve };
+  if (live && resolve) {
+    if (!live.sessionId) return;
+    const selected = confirmedSelection(resolve(live.sessionId, {}), live.model);
+    if (!selected) return;
+    return { inheritedProvider: selected.provider, inheritedModel: selected.currentModel, liveModel: true, inheritedEffort, resolve };
+  }
+  return { inheritedProvider: savedProvider, inheritedModel: live?.model ?? savedModel, liveModel: !!live?.model, inheritedEffort, resolve };
 }
 
 export function planSessionOptions(options: Task, side: boolean, client: AgentBackend, runtimes: Preferences) {

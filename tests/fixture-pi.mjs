@@ -18,8 +18,9 @@ const collision = mode.startsWith("provider-collision");
 let model = collision ? { provider: "alpha/beta", id: "model", name: "Native default" } : { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
 let used = 1200, pendingUi = new Set(), worker;
 const models = [model, { provider: "provider-b", id: "two", name: "Model Two", contextWindow: 20000 }];
-if (mode === "catalog-simple" || mode.startsWith("catalog-nested")) {
-  const nested = mode.startsWith("catalog-nested");
+const liveRebound = mode === "catalog-live-rebound";
+if (mode === "catalog-simple" || mode.startsWith("catalog-nested") || liveRebound) {
+  const nested = mode.startsWith("catalog-nested") || (liveRebound && args.includes("--no-session"));
   model = { provider: "alpha", id: "default", name: "Default" };
   models.splice(0, models.length, model, ...[4, 5].map(n => ({
     provider: nested ? "alpha/beta" : "alpha", id: (nested ? "" : "beta/") + "family/" + n, name: "Model " + n,
@@ -51,6 +52,8 @@ function reply(req) {
     if (mode === "crash-state") return process.exit(2);
     if (mode === "bad-state") return response(req, { sessionId });
     if (mode === "catalog-nested-missing" && model.id === "family/4") return response(req, { sessionId, thinkingLevel: thinking });
+    if (liveRebound && model.id === "beta/family/4")
+      return response(req, { sessionId, model: { ...model, provider: "alpha/beta", id: "family/4" }, thinkingLevel: thinking });
     return response(req, { sessionId, model, thinkingLevel: thinking });
   }
   if (req.type === "get_available_models") {

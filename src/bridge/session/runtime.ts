@@ -77,9 +77,8 @@ export class SessionRuntimes {
     const state = r?.state ?? (key ? this.env.store.get(key) : undefined);
     const saved = this.providerPreferences(state, provider);
     const current = (id: string) => live?.options.find(o => o.id === id)?.currentValue || undefined;
-    const model = current("model");
-    return { sessionId: live ? state?.activeSessionId : undefined, liveModel: !!model,
-      savedProvider: savedModelProvider(state, provider), inheritedModel: model ?? saved.model,
+    return { live: live && { sessionId: state?.activeSessionId, model: current("model") },
+      savedProvider: savedModelProvider(state, provider), savedModel: saved.model,
       inheritedEffort: current("thought_level") ?? saved.effort };
   }
   resetIdle(chatKey: string): void {

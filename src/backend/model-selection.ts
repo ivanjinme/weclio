@@ -42,6 +42,16 @@ export function resolveModelSelection(current: NativeModel | undefined, availabl
   return { provider, models, selectedModel, currentModel: current && modelValue(current), sameProvider: current?.provider === provider };
 }
 
+/** Only a catalog-confirmed native pair can be saved or inherited from a live session. */
+export function confirmedSelection(selected: ModelSelection | undefined, expectedModel?: string) {
+  try {
+    if (!selected || selected.sameProvider !== true) return;
+    const { provider, currentModel, models } = selected;
+    if (!provider.trim() || !currentModel || (expectedModel !== undefined && currentModel !== expectedModel)) return;
+    if (models.has(currentModel)) return { provider, currentModel };
+  } catch { /* An unreadable injected selection cannot attest to the live identity. */ }
+}
+
 /** No resolver means an unscoped backend. A resolver returning undefined denies selection. */
 export function backendModelResolver(client: AgentBackend): AgentBackend["resolveModelSelection"] {
   let resolve: AgentBackend["resolveModelSelection"], snapshot: AgentBackend["getModelSnapshot"];

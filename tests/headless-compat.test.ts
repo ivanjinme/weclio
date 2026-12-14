@@ -82,9 +82,11 @@ for (const key of ["resolveModelSelection", "getModelSnapshot"] as const) test("
 const simple = { provider: "alpha", id: "beta/family/4" };
 const nested = { provider: "alpha/beta", id: "family/4" };
 // Both catalogs expose the same flat labels, but different wire identities.
-function snapshotCatalog(t: TestContext, root: string, model: typeof current) {
+function snapshotCatalog(t: TestContext, root: string, model: typeof current, liveRebound = false) {
   const initial = { provider: "alpha", id: "default" };
-  const models = [initial, model, { ...model, id: model.id.replace("4", "5") }];
+  const catalog = (m: typeof current) => [initial, m, { ...m, id: m.id.replace("4", "5") }];
+  const models = catalog(model);
+  const isolated = liveRebound ? catalog(nested) : model === simple ? models.slice(1) : models;
   const sessions = new Map<string, { model: typeof current; available: typeof models; mode: string }>();
   const options = (id: string): AcpConfigOption[] => [
     { id: "model", name: "Model", type: "select", currentValue: label(sessions.get(id)!.model),
@@ -94,7 +96,7 @@ function snapshotCatalog(t: TestContext, root: string, model: typeof current) {
   return headless(t, pi, {
     newSession: async (_, opts) => {
       const sessionId = "session-" + sessions.size;
-      const available = opts?.ephemeral && model === simple ? models.slice(1) : models;
+      const available = opts?.ephemeral ? isolated : models;
       sessions.set(sessionId, { model: available[0]!, available, mode: opts?.approvalMode ?? "default" });
       return { sessionId, configOptions: options(sessionId) };
     },
@@ -104,7 +106,10 @@ function snapshotCatalog(t: TestContext, root: string, model: typeof current) {
       session.model = session.available.find(m => label(m) === value)!;
       return options(id);
     },
-    getModelSnapshot: id => ({ current: sessions.get(id)!.model, available: sessions.get(id)!.available }),
+    getModelSnapshot: id => {
+      const { model, available } = sessions.get(id)!;
+      return { current: liveRebound && model === simple ? nested : model, available };
+    },
   }, {}, root);
 }
 
@@ -114,6 +119,35 @@ for (const kind of ["native Pi", "v2.4 snapshots"] as const) {
     : snapshotCatalog(t, root, model);
   const run = (h: ReturnType<typeof open>, cronModel?: string) => h.manager.runIsolatedTask({
     id: "daily", name: "daily", chatKey: "1", cronModel, cwd: h.cwd, mode: "plan", prompt: "inspect", timeoutSeconds: 5, source: "scheduled",
+  });
+
+  test(kind + ": a rejected live provider rebound cannot supply a menu or Cron identity", async t => {
+    const h = kind === "native Pi"
+      ? piSetup(t, { env: { PI_FIXTURE_MODE: "catalog-live-rebound" } })
+      : snapshotCatalog(t, temp(t), simple, true);
+    const saved = "alpha/beta/family/5";
+    await h.manager.setConfig("1", "model", saved);
+    await assert.rejects(h.manager.setConfig("1", "model", label(simple)), { code: UiErrorCode.UnsupportedOption });
+    const { state, options } = h.manager.snapshot("1");
+    assert.equal(state.preferredModel, saved);
+    assert.equal(state.preferredModelProvider, simple.provider);
+    assert.equal(options.find(o => o.id === "model")?.currentValue, label(simple));
+    const snapshot = h.client.getModelSnapshot!(state.activeSessionId!);
+    assert.deepEqual(snapshot.current, nested);
+    assert.ok(snapshot.available.some(m => m.provider === simple.provider && m.id === simple.id));
+    assert.ok(!snapshot.available.some(m => m.provider === nested.provider));
+
+    const prompt = t.mock.method(h.client, "prompt"), change = t.mock.method(h.client, "setConfigOption");
+    const start = t.mock.method(h.client, "newSession");
+    const offset = "sent" in h ? h.sent().length : 0;
+    const menu = await h.manager.listSubscriptionModelOptions("1");
+    const runs = [await run(h), await run(h, saved)];
+    assert.deepEqual({ menu, runs: runs.map(r => [r.status, r.errorKind]), changes: change.mock.callCount(),
+      prompts: prompt.mock.callCount(), starts: start.mock.callCount() }, {
+      menu: undefined, runs: [["error", "provider_unavailable"], ["error", "provider_unavailable"]],
+      changes: 0, prompts: 0, starts: 0,
+    });
+    if ("sent" in h) assert.deepEqual(h.sent().slice(offset).filter(r => r.type === "set_model" || r.type === "prompt"), []);
   });
 
   async function rejectRebound(t: TestContext, root: string, saved: string, override: string) {
@@ -296,6 +330,27 @@ for (const { scenario, main, target, live, blocked } of [
       assert.deepEqual(h.changes, [label(other)]);
       assert.equal(h.prompts.length, 2);
     }
+  });
+}
+
+for (const { reason, invalid } of [
+  { reason: "stale options", invalid: { currentModel: label(alternate) } },
+  { reason: "wrong provider", invalid: { sameProvider: false } },
+  { reason: "missing current model", invalid: { currentModel: undefined } },
+]) {
+  test("live model inheritance rejects " + reason + " before consulting another session", async t => {
+    const valid = { provider: current.provider, sameProvider: true, currentModel: label(current),
+      models: new Map([current, alternate].map(m => [label(m), m.id])) };
+    const resolve = t.mock.fn((id: string) => id === "1" ? { ...valid, ...invalid } : valid);
+    const h = headless(t, pi, { resolveModelSelection: resolve });
+    await h.manager.ensureSession("1");
+    await h.manager.ensureSession("2");
+    resolve.mock.resetCalls();
+    assert.equal(await h.manager.listSubscriptionModelOptions("1"), undefined);
+    assert.equal((await h.run()).errorKind, "provider_unavailable");
+    assert.deepEqual(resolve.mock.calls.map(call => call.arguments[0]), ["1", "1"]);
+    assert.deepEqual(h.changes, []);
+    assert.deepEqual(h.prompts, []);
   });
 }
 

@@ -1,4 +1,4 @@
-import { backendModelResolver } from "../../backend/model-selection.js";
+import { backendModelResolver, confirmedSelection } from "../../backend/model-selection.js";
 import { orderedOptions } from "./session-options.js";
 import { isApprovalMode } from "../../policy/permission-policy.js";
 import { isGuardedApproval, type AgentBackendKind, type AgentBackend, type SessionInfo } from "../../backend/types.js";
@@ -345,10 +345,8 @@ export class SessionLifecycle {
     this.env.controls.checkGeneration(chatKey, gen); r.session.options = options; r.version++;
     if (id === "model" || id === "thought_level") {
       const resolve = id === "model" ? backendModelResolver(client) : undefined;
-      const selected = resolve?.(sessionId, {});
-      // A successful RPC alone cannot replace a verified model/provider pair.
-      if (resolve && (!selected?.sameProvider || selected.currentModel !== value || !selected.models.has(value)))
-        throw new UiError(UiErrorCode.UnsupportedOption);
+      const selected = resolve && confirmedSelection(resolve(sessionId, {}), value);
+      if (resolve && !selected) throw new UiError(UiErrorCode.UnsupportedOption);
       setProviderPreference(r.state, this.host.runtimes.provider(), id, value, selected?.provider);
     } else if (id === "mode") {
       r.modeRevision++;
