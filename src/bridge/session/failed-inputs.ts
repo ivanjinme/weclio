@@ -19,8 +19,9 @@ export interface FailedInput extends Input {
 
 /** One budget covers both in-flight snapshots and failed inputs. Only failures have a TTL or can be claimed. */
 export class FailedInputs {
-  private entries = new Map<string, { input: Input | FailedInput; bytes: number }>();
+  private entries = new Map<string, { input: Input | FailedInput; bytes: number; claim?: symbol }>();
   private bytes = 0;
+  private timer?: ReturnType<typeof setInterval>;
   get size() { return this.entries.size; }
   capture(input: Input): void {
     this.delete(input.chatKey);
@@ -45,19 +46,34 @@ export class FailedInputs {
       if (modelOptions.length === 8) break;
     }
     entry.input = { ...entry.input, ...failure, canProviderRetry, currentModel, modelCandidates: modelOptions.map(o => o.value) };
+    this.timer ??= setInterval(() => this.prune(), 60_000).unref();
     // Explicit projection: neither events nor Telegram action stores may retain the payload.
     return { ...failure, canSwitchModel: !!modelOptions.length, modelOptions };
   }
-  get(chatKey: string): FailedInput | undefined {
-    const input = this.entries.get(chatKey)?.input;
-    if (!input || !("failureId" in input)) return;
-    if (input.expiresAt <= Date.now()) { this.delete(chatKey); return; }
+  /** Reserve by identity, not by payload. Expiry and eviction still work while awaiting a chat control. */
+  claim(chatKey: string, failureId: string): symbol | undefined {
+    const entry = this.entries.get(chatKey);
+    if (!entry || this.get(chatKey)?.failureId !== failureId) return;
+    return entry.claim = Symbol();
+  }
+  take(chatKey: string, failureId: string, claim?: symbol): FailedInput | undefined {
+    const input = this.get(chatKey, claim);
+    if (input?.failureId !== failureId) return;
+    this.delete(chatKey);
     return input;
   }
+  get(chatKey: string, claim?: symbol): FailedInput | undefined {
+    const entry = this.entries.get(chatKey), input = entry?.input;
+    if (!input || !("failureId" in input)) return;
+    if (input.expiresAt <= Date.now()) { this.delete(chatKey); return; }
+    return entry?.claim === claim ? input : undefined;
+  }
+  private stopPruning() { clearInterval(this.timer); this.timer = undefined; }
   delete(chatKey: string): void {
     this.bytes -= this.entries.get(chatKey)?.bytes ?? 0;
     this.entries.delete(chatKey);
+    if (!this.size) this.stopPruning();
   }
   prune(): void { for (const key of this.entries.keys()) this.get(key); }
-  clear(): void { this.entries.clear(); this.bytes = 0; }
+  clear(): void { this.stopPruning(); this.entries.clear(); this.bytes = 0; }
 }
