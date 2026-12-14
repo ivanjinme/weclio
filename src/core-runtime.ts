@@ -24,7 +24,7 @@ export { createSessionClient } from "./backend/factory.js";
 export { singleCardOptions } from "./bridge/session/interactions.js";
 export { StateStore, type ChatState, type FrontendProvider } from "./bridge/state-store.js";
 export {
-  SessionManager, MEMORY_FLUSH_PROMPT,
+  SessionManager, type SessionManagerOptions, MEMORY_FLUSH_PROMPT,
   type BridgeEvent, type PendingApproval, type PendingQuestion, type InboundBatch, type QueuedTask,
 } from "./bridge/session/manager.js";
 export { turnText, rawTurnText, type ActiveTurn, type TurnOutcome } from "./bridge/session/turn-tracker.js";

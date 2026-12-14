@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { UiError, UiErrorCode } from "../src/i18n.js";
+import { formatContextUsage, formatReplyFooter } from "../src/telegram/formatter.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
 import { ensurePiSessionDirectory } from "../src/backend/pi/sessions.js";
 import { piSetup } from "./pi-helpers.js";
@@ -62,11 +63,16 @@ test("SessionManager same-backend missing/corrupt restore never creates a new bl
 test("SessionManager Pi busy steer queued/handled counts only acknowledged inputs without a second prompt", async t => {
   const h = piSetup(t);
   await h.manager.prompt("1", "hold"); await until(() => h.manager.snapshot("1").turn?.currentSegmentText === "holding");
+  const at = Date.now() + 5000;
+  h.manager["now"] = () => at;
   await h.manager.prompt("1", "next"); await h.manager.prompt("1", "handled");
+  assert.equal(h.store.get("1")!.lastInteractiveAt, new Date(at).toISOString());
+  h.manager["now"] = () => at + 1000;
   const turn = h.manager.snapshot("1").turn!;
   assert.equal(turn.steerCount, 2); assert.equal(turn.inFlightPrompts.size, 1);
   await assert.rejects(h.manager.prompt("1", "reject"), e => e instanceof UiError && e.code === UiErrorCode.SteerNotDelivered);
   assert.equal(turn.steerCount, 2);
+  assert.equal(h.store.get("1")!.lastInteractiveAt, new Date(at).toISOString());
   assert.equal(h.sent().filter(f => f.message === "next").length, 1);
   assert.ok(h.sent().filter(f => ["next", "handled", "reject"].includes(String(f.message))).every(f => f.streamingBehavior === "steer"));
   await h.manager.cancel("1"); assert.equal(h.manager.snapshot("1").turn, undefined);
@@ -101,6 +107,70 @@ test("SessionManager Pi compact is idle-only native RPC and never replays instru
   assert.equal(h.manager.snapshot("1").contextUsage!.used, 200);
   assert.equal(h.sent().filter(f => f.type === "prompt").length, 1);
 });
+for (const variant of ["estimate", "unknown", "aborted", "failed"] as const)
+  test("Pi threshold compaction synchronizes context before turn end: " + variant, async t => {
+    const h = piSetup(t);
+    const run = async (text: string) => {
+      await h.manager.prompt("1", text); await until(() => !h.manager.snapshot("1").turn);
+    };
+    await run("high-usage");
+    const live = h.manager["runtimes"].get("1")!.session!;
+    assert.equal(live.contextWarnTier, 2);
+    assert.equal(live.contextUsage?.used, 9200);
+    await run("auto-compact-" + variant);
+    const snapshot = () => h.manager.snapshot("1").contextUsage;
+    const warnings = () => h.events.filter(e => e.kind === "context-warning").length;
+    assert.equal(warnings(), 1);
+    assert.equal(h.client.hasBackgroundWork(h.manager.snapshot("1").state.activeSessionId!), false);
+    if (variant === "aborted" || variant === "failed") {
+      assert.equal(live.contextWarnTier, 2);
+      assert.equal(snapshot()?.used, 9200); return;
+    }
+    assert.equal(live.contextWarnTier, 0);
+    const expected = variant === "estimate" ? { used: 175, size: 10000, estimated: true } : undefined;
+    assert.deepEqual(snapshot(), expected);
+    assert.equal((await h.manager.getSessionStats("1"))?.contextUsage?.tokens, null);
+    assert.deepEqual(snapshot(), expected);
+    if (expected) {
+      assert.match(formatContextUsage(snapshot()), /estimated/);
+      assert.match(formatContextUsage(snapshot(), "zh"), /估算/);
+      assert.match(formatReplyFooter(100, { contextUsage: snapshot() }), /≈2%/);
+    }
+    assert.equal(h.updates.filter(e => e.update.contextReset).length, 1);
+    await run("high-usage");
+    assert.deepEqual(snapshot(), { used: 9200, size: 10000 }); assert.equal(warnings(), 2);
+  });
+
+for (const mode of ["compact-stats-null", "compact-stats-failed", "compact-stats-zero", "compact-rpc-only"])
+  test("Pi manual compaction resets once and prefers fresh measurements: " + mode, async t => {
+    const h = piSetup(t, { env: { PI_FIXTURE_MODE: mode } });
+    await h.manager.prompt("1", "high-usage"); await until(() => !h.manager.snapshot("1").turn);
+    const live = h.manager["runtimes"].get("1")!.session!;
+    assert.equal(live.contextWarnTier, 2);
+    await h.manager.compact("1");
+    assert.equal(live.contextWarnTier, 0);
+    assert.equal(h.updates.filter(e => e.update.contextReset).length, 1);
+    assert.deepEqual(h.manager.snapshot("1").contextUsage,
+      mode === "compact-stats-zero" ? { used: 0, size: 10000 } : mode === "compact-rpc-only" ?
+        { used: 200, size: 10000 } : { used: 175, size: 10000, estimated: true });
+  });
+
+test("Pi null stats without a live compaction event invalidate an earlier measurement, never report zero", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "stats-unknown" } });
+  await h.manager.prompt("1", "high-usage"); await until(() => !h.manager.snapshot("1").turn);
+  assert.equal(h.manager.snapshot("1").contextUsage?.used, 9200);
+  assert.equal((await h.manager.getSessionStats("1"))?.contextUsage?.tokens, null);
+  assert.equal(h.manager.snapshot("1").contextUsage, undefined);
+  assert.equal(h.manager["runtimes"].get("1")!.session!.contextWarnTier, 0);
+});
+
+test("Pi stale stats cannot restore pre-overflow usage while a retry is pending", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "stats-race" } });
+  await h.manager.ensureSession("1");
+  assert.equal((await h.manager.getSessionStats("1"))?.contextUsage, undefined);
+  assert.deepEqual(h.manager.snapshot("1").contextUsage, { used: 300, size: 10000, estimated: true });
+});
+
 test("SessionManager Pi Cron uses ephemeral sessions and remains isolated from active frontend", async t => {
   const h = piSetup(t);
   await h.manager.prompt("1", "hold"); await until(() => h.manager.snapshot("1").turn?.currentSegmentText);

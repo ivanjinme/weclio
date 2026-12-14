@@ -51,7 +51,9 @@ export interface Runtime {
   compactFlushPending?: { epoch: number; gen: number; outcome?: TurnOutcome; turn?: ActiveTurn };
   idleMs: number;
   inputRevision: number; modeRevision: number; rateLimitRevision?: number; interactiveInputRevision?: number; retryOffered?: boolean;
-  handoffPending?: { fromProvider: FrontendProvider; previousSessionId?: string };
+  handoffPending?:
+    | { reason?: "provider_switch"; fromProvider: FrontendProvider; previousSessionId?: string }
+    | { reason: "session_rollover"; previousSessionId: string };
   state: ChatState; version: number; tracker: TurnTracker;
   input?: AbortController; sessionEpoch: number; session?: LiveSession;
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.

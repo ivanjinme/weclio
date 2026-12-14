@@ -300,11 +300,18 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
 export function appendHistory(options: HistoryOptions, entry: HistoryEntry) { appendHistoryChecked(options, entry); }
 
 // Existing handoff consumers need full rows, not search excerpts.
-export function scanHistory(options: HistoryOptions) {
+export function scanHistory(options: HistoryOptions, scope?: {
+  chatKey: string; sessionId: string; since: string; until: string; limit: number;
+}) {
   try {
     if (options.historyArchiveEnabled === false) fail();
     return withHistory(options, (db, unavailable) => ({
-      rows: db.prepare("SELECT body FROM messages ORDER BY ts DESC,filename DESC,line DESC LIMIT 1000").all()
+      // Scope before LIMIT. Indexed timestamps are normalized ISO UTC strings.
+      rows: (scope ? db.prepare(`SELECT body FROM messages
+        WHERE sessionId=? AND chatKey=? AND ts BETWEEN ? AND ? AND origin='interactive' AND kind!='scheduled'
+        ORDER BY ts DESC,filename DESC,line DESC LIMIT ?`)
+        .all(scope.sessionId, scope.chatKey, scope.since, scope.until, scope.limit)
+        : db.prepare("SELECT body FROM messages ORDER BY ts DESC,filename DESC,line DESC LIMIT 1000").all())
         .map(r => JSON.parse(String(r.body)) as HistoryRow), unavailable, budgetReached: false,
     }));
   } catch { return { rows: [] as HistoryRow[], unavailable: true, budgetReached: false }; }

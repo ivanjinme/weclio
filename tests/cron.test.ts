@@ -226,6 +226,8 @@ for (const stage of ["ensureConnected", "newSession"] as const) test("disconnect
 });
 test("isolated completion preserves active chat runtime, persisted state and recovery", async t => {
   const h = setup(t, { stallRecoveryEnabled: true, stallTimeoutMs: 60000 }); await h.manager.prompt("1", "silent-hold");
+  // prompt() queues the write; take the isolation snapshot after its onSent commit.
+  await until(() => !!h.store.get("1")?.lastInteractiveAt);
   const state = fs.readFileSync(h.stateFile), runtime = h.manager["runtimes"].get("1"), recovery = h.client.sessions.turns, events = h.events.length;
   const result = await h.manager.runIsolatedTask({ id: "daily", name: "Daily", cwd: h.cwd, prompt: "check", source: "manual", mode: "full", timeoutSeconds: 30 });
   assert.equal(result.status, "ok"); assert.deepEqual(fs.readFileSync(h.stateFile), state); assert.equal(h.manager["runtimes"].get("1"), runtime);

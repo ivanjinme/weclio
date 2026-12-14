@@ -15,6 +15,7 @@ export interface ChatState {
   locale?: Locale;
   footerEnabled?: boolean;
   sessionInstructionsPending?: boolean;
+  lastInteractiveAt?: string;
   activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
   apiPreferredModel?: string; apiPreferredEffort?: string;
   preferredModeBackend?: AgentBackendKind;
@@ -30,6 +31,7 @@ const chatSchema = z.object({
   locale: z.enum(["zh", "en"]).optional(),
   footerEnabled: z.boolean().optional(),
   sessionInstructionsPending: z.boolean().optional(),
+  lastInteractiveAt: z.iso.datetime({ offset: true }).optional(),
   activeSessionProvider: providerSchema.optional(),
   apiPreferredModel: z.string().optional(), apiPreferredEffort: z.string().optional(),
   activeSessionId: z.string().optional(), activeSessionCwd: z.string().optional(), defaultCwd: z.string(),

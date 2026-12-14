@@ -332,6 +332,7 @@ const translations = {
   wandaVersion: ["Wanda: {version}", "Wanda：{version}"],
   status: ["CLI: {version}\nACP: {connection}\nPID: {pid}\n{summary}\nTask: {task}\nPending approvals: {approvals}\nPending questions: {questions}\n{context}\nBackend: agy", "CLI：{version}\nACP：{connection}\nPID：{pid}\n{summary}\n任务：{task}\n挂起审批：{approvals}\n挂起提问：{questions}\n{context}\n后端：agy"],
   contextUnknown: ["Context: not measured", "上下文：未统计"],
+  contextEstimated: ["Context (estimated): {used} / {size} ({percent}%)", "上下文（估算）：{used} / {size}（{percent}%）"],
   context: ["Context: {used} / {size} ({percent}%)", "上下文：{used} / {size}（{percent}%）"],
   skillDraftNoSession: ["No active session. Discuss or complete a task first, then use /skills draft in that session.", "当前没有活跃会话。请先讨论或完成任务，再在该会话中使用 /skills draft。"],
   skillDraftBusy: ["A task is running. Wait for it to finish, then retry /skills draft; nothing was interrupted.", "当前任务仍在运行，请等待完成后再试 /skills draft；未打断当前任务。"],

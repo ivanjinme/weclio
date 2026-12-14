@@ -31,6 +31,7 @@ export interface SessionLifecycleHost {
   readonly config: {
     cancelTimeoutMs: number;
     defaultCwd: string;
+    sessionRolloverHandoff?: boolean;
     geminiFallbackModel?: string;
     geminiFallbackEffort?: string;
   };
@@ -74,7 +75,7 @@ export class SessionLifecycle {
     } finally { clearTimeout(timer); }
   }
 
-  async ensure(r: Runtime, chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
+  async ensure(r: Runtime, chatKey: string, gen: number, assertLive?: () => void, shouldRoll?: () => boolean): Promise<void> {
     this.host.controls.checkGeneration(chatKey, gen);
     r.idleMs = 0;
     await this.host.client().ensureConnected(); this.host.controls.checkGeneration(chatKey, gen);
@@ -86,19 +87,35 @@ export class SessionLifecycle {
       this.host.save(chatKey, r);
     }
     if ((r.state.activeSessionProvider ?? "subscription") !== this.host.provider()) {
-      r.handoffPending ??= { fromProvider: r.state.activeSessionProvider ?? "subscription", previousSessionId: r.state.activeSessionId };
+      r.handoffPending ??= { reason: "provider_switch", fromProvider: r.state.activeSessionProvider ?? "subscription", previousSessionId: r.state.activeSessionId };
       delete r.state.activeSessionId; detachSession(r);
     }
     if (r.state.activeSessionId && this.isSessionInUse(chatKey, r.state.activeSessionId))
       throw new UiError(UiErrorCode.SessionInUse);
-    if (r.session) return;
+    const rolloverFrom = r.state.activeSessionId && shouldRoll?.() ? r.state.activeSessionId : undefined;
+    if (r.session && !rolloverFrom) return;
     const cwd = this.host.cwd(r.state.activeSessionCwd ?? r.state.defaultCwd);
+    if (rolloverFrom) {
+      // Unlike /new, never clear a queue or revoke interactions. Keep the durable
+      // binding until openSession has replayed preferences and saved its replacement.
+      if (r.session) {
+        detachSession(r);
+        this.host.asyncOutput.resetSession(chatKey);
+        await this.closeProviderSession(this.host.client(), rolloverFrom);
+      }
+      await this.openSession(chatKey, r, cwd, gen, { rolloverFrom });
+      this.host.controls.checkGeneration(chatKey, gen);
+      return;
+    }
     if (assertLive && (!r.state.activeSessionId || cwd !== r.state.activeSessionCwd)) throw new StaleChatOperation();
-    await this.openSession(chatKey, r, cwd, gen, r.state.activeSessionId, false, assertLive);
+    await this.openSession(chatKey, r, cwd, gen, { sessionId: r.state.activeSessionId, assertLive });
     this.host.controls.checkGeneration(chatKey, gen);
   }
 
-  private async openSession(chatKey: string, r: Runtime, cwd: string, gen: number, sessionId?: string, explicitResume = false, assertLive?: () => void): Promise<void> {
+  private async openSession(chatKey: string, r: Runtime, cwd: string, gen: number, options: {
+    sessionId?: string; explicitResume?: boolean; assertLive?: () => void; rolloverFrom?: string;
+  } = {}): Promise<void> {
+    const { sessionId, explicitResume, assertLive, rolloverFrom } = options;
     this.host.controls.checkGeneration(chatKey, gen);
     // Reserve synchronously before the RPC await: different chat queues may resume concurrently.
     if (sessionId) {
@@ -132,11 +149,15 @@ export class SessionLifecycle {
         // Read durable preferences after replay: locale/footer may change outside the queue.
         const state = { ...r.state, activeSessionId: session.sessionId, activeSessionCwd: cwd,
           activeSessionProvider: this.host.provider(), activeSessionBackend: this.host.backendCapabilities().kind };
+        // A new binding (including manual /resume) starts without an idle baseline.
+        if (!sessionId || explicitResume) delete state.lastInteractiveAt;
         if (explicitResume) delete state.sessionInstructionsPending;
         if (!sessionId && this.host.sessionInstructionsEnabled) state.sessionInstructionsPending = true;
         this.host.save(chatKey, { state });
         this.host.controls.checkGeneration(chatKey, gen);
         r.state = state; r.session = live; r.version++; r.sessionEpoch++; r.idleMs = 0;
+        if (rolloverFrom) r.handoffPending = this.host.config.sessionRolloverHandoff === false ? undefined :
+          { reason: "session_rollover", previousSessionId: rolloverFrom };
       } catch (error) {
         // The original binding was never changed: failed new stays unbound, failed
         // resume retains its retryable ID. Do not release another chat's live handle.
@@ -238,7 +259,7 @@ export class SessionLifecycle {
       const cwd = this.host.cwd(session.cwd ?? r.state.defaultCwd);
       await this.host.client().ensureConnected(); this.host.controls.checkGeneration(chatKey, gen);
       await this.closeCurrent(chatKey, r, gen, true); this.host.controls.checkGeneration(chatKey, gen);
-      await this.openSession(chatKey, r, cwd, gen, session.sessionId, true);
+      await this.openSession(chatKey, r, cwd, gen, { sessionId: session.sessionId, explicitResume: true });
     }, undefined);
   }
 

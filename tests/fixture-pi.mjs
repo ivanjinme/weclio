@@ -1,4 +1,4 @@
-// Deterministic offline Pi 1.8 RPC fixture. No model, network, auth or user profile access.
+// Deterministic offline Pi RPC fixture. No model, network, auth or user profile access.
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -45,6 +45,11 @@ function reply(req) {
   if (req.type === "set_thinking_level") { thinking = req.level; return response(req); }
   if (req.type === "get_session_stats") {
     if (mode === "compact-stats-failed") return error(req);
+    if (mode === "stats-unknown") used = null;
+    if (mode === "stats-race") {
+      output({ type: "compaction_start", reason: "overflow" });
+      output({ type: "compaction_end", reason: "overflow", aborted: false, willRetry: true, result: { estimatedTokensAfter: 300 } });
+    }
     return response(req, { sessionId, sessionFile: file, userMessages: 1, assistantMessages: 1, toolCalls: 1, toolResults: 1, totalMessages: 3,
       tokens: { input: 1000, output: 100, cacheRead: 50, cacheWrite: 50, total: 1200 }, cost: 0,
       contextUsage: { tokens: used, contextWindow: model.contextWindow, percent: used === null ? null : used / model.contextWindow * 100 } });
@@ -54,7 +59,12 @@ function reply(req) {
     if (mode === "compact-already") return error(req, "Already compacted");
     if (mode === "compact-error") return error(req, "unexpected backend error");
     used = mode === "compact-stats-null" ? null : mode === "compact-stats-zero" ? 0 : 200;
-    return response(req, { summary: "Short summary secret=PRIVATE", tokensBefore: 1200, estimatedTokensAfter: 175 });
+    const result = { summary: "Short summary secret=PRIVATE", tokensBefore: 1200, estimatedTokensAfter: 175 };
+    if (mode !== "compact-rpc-only") {
+      output({ type: "compaction_start", reason: "manual" });
+      output({ type: "compaction_end", reason: "manual", result, aborted: false, willRetry: false });
+    }
+    return response(req, result);
   }
   if (req.type === "clear_queue") return response(req, { steering: [], followUp: [] });
   if (req.type === "abort") {
@@ -115,7 +125,16 @@ function reply(req) {
   output({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "read", args: { path: "test.txt" } });
   if (!text.startsWith("unclosed")) output({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "read", isError: text === "tool-fail" });
   output({ type: "message_end", message: { role: "assistant", stopReason: /^(429|503|unknown)/.test(text) ? "error" : "stop",
-    errorMessage: text + " secret=FAKE_PRIVATE_BODY", usage: { input: 1000, output: 100, cacheRead: 50, cacheWrite: 50 } } });
+    errorMessage: text + " secret=FAKE_PRIVATE_BODY", usage: { input: text === "high-usage" || text.startsWith("auto-compact") ? 9000 : 1000,
+      output: 100, cacheRead: 50, cacheWrite: 50 } } });
+  if (text.startsWith("auto-compact")) {
+    output({ type: "compaction_start", reason: "threshold" });
+    const aborted = text === "auto-compact-aborted", failed = text === "auto-compact-failed";
+    const result = aborted || failed ? undefined : { tokensBefore: 1200,
+      estimatedTokensAfter: text === "auto-compact-unknown" ? undefined : 175 };
+    if (result) used = null;
+    output({ type: "compaction_end", reason: "threshold", aborted, result, willRetry: false, errorMessage: failed ? "failed" : undefined });
+  }
   if (text === "retry-fail") output({ type: "auto_retry_end", success: false, finalError: "503 secret=FAKE_PRIVATE_BODY" });
   if (text !== "unclosed-settled") output({ type: "turn_end" });
   if (text === "delayed-settled") setTimeout(() => settled(), 100);

@@ -26,7 +26,7 @@ export const sessionInfoSchema = z.object({
 });
 export type SessionInfo = z.infer<typeof sessionInfoSchema>;
 export type PromptContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
-export interface ContextUsage { used: number; size: number }
+export interface ContextUsage { used: number; size: number; estimated?: boolean }
 export type BackendNotice = (sessionId: string, code: import("../i18n.js").NoticeCode, values?: Record<string, number>) => void;
 export interface PromptResult { stopReason: string; interrupted?: boolean; usage?: unknown }
 export const elicitationSchema = z.object({

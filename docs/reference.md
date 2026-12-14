@@ -190,7 +190,13 @@ Telegram `/review` opens the only pending proposal directly, or lists up to 20 n
 
 `review-state.json` stores the timestamp and pending proposals. Approval uses `memoryWrite` to check the target version and permissions and to back up existing non-empty content. Conflicts are never rebased. Expiry scans skip fenced examples and only propose removals. There is no rejection ledger, so an expired line can be proposed again.
 
-After completed replies, context usage crossing `CONTEXT_WARN_PERCENT` (default 75) prompts you to save durable facts before `/compact` or `/new`; a stronger reminder appears at 90% when the first threshold is below 90. Each tier fires once until usage falls at least 10 percentage points below the first threshold or the session changes. `0` disables reminders. The “Save to MEMORY.md” button is bound to that chat/topic, session and message for 30 minutes; it starts a normal, token-consuming agent request only while idle, never auto-compacts or starts a new session. `/status` is unchanged.
+### Idle sessions and context usage
+
+Process hibernation (`SESSION_IDLE_TIMEOUT_MINUTES`) keeps the session ID. To start a fresh session on the next message after four hours of inactivity, set `SESSION_AUTO_RESET_IDLE_MINUTES=240`. The timer uses the arrival time of the last successfully submitted message in that chat/topic, including time asleep. Commands such as `/status`, `/cancel` and `/compact`, settings changes and background jobs do not refresh it. Existing sessions without a timestamp and explicit `/resume` selections get a first message before rollover can apply.
+
+Rollover waits for a safe break: active turns, queued tasks (even paused), pending retries, approvals and questions protect the current session. The new session keeps the working directory and preferences and reloads instructions. If opening it fails, the previous binding remains recoverable. By default the first prompt includes up to 12 archived interactive messages from that exact chat/topic and previous session within 24 hours, quoted as untrusted reference (1,200 characters each, 16 KiB total). No summary call is made. Missing or disabled history, or `SESSION_ROLLOVER_HANDOFF=false`, gives a clean start. Manual `/new` never adds a handoff.
+
+After completed replies, context usage crossing `CONTEXT_WARN_PERCENT` (default 75) prompts you to save durable facts before `/compact` or `/new`; a stronger reminder appears at 90% when the first threshold is below 90. Each tier fires once until usage falls at least 10 percentage points below the first threshold or the session changes. `0` disables reminders. The “Save to MEMORY.md” button is bound to that chat/topic, session and message for 30 minutes; it starts a normal, token-consuming agent request only while idle, never auto-compacts or starts a new session. Successful Pi compaction (automatic or manual) resets reminders and invalidates the previous measurement. Until fresh usage arrives, `/status` shows an estimate if available (≈ in the reply footer), otherwise “not measured”. Estimates do not trigger reminders.
 
 ## Skill Manager
 
@@ -449,6 +455,9 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `CRON_MAX_CONCURRENCY` | `1` | Simultaneous isolated tasks, integer 1–3; excess work queues FIFO |
 | `CRON_MODEL` / `CRON_EFFORT` | empty | Bot-wide Cron model and effort. Empty inherits chat settings. |
 | `AUTO_SEED_SKILL_MANAGER` | `true` | Seed the built-in Bot skill manager at startup if absent; only `true` / `false`, never overwrite |
+| `SESSION_IDLE_TIMEOUT_MINUTES` | `120` | Hibernate idle processes without changing session IDs: 5–10080 minutes, or `0` to disable |
+| `SESSION_AUTO_RESET_IDLE_MINUTES` | `0` | Start a fresh session on the next message after 15–10080 idle minutes; `0` disables rollover |
+| `SESSION_ROLLOVER_HANDOFF` | `true` | Include recent turns on automatic rollover (`true` or `false`) |
 | `CONTEXT_WARN_PERCENT` | `75` | Context reminder threshold: integer 50–95, or `0` to disable |
 | `DEFAULT_CWD` | `~/.wanda/workspace` | Bot private brain directory and default working directory (auto-created with `0700`) |
 | `KNOWLEDGE_ROOT` | empty | Optional existing personal knowledge directory mounted at the Bot layer (`DEFAULT_CWD` stays the default working directory). Must be within `ALLOWED_CWD_ROOTS`, outside sensitive/protected state paths, and must not contain `STATE_FILE`. Never auto-created; doctor reports invalid/missing directories as FAIL. A canonical match with `DEFAULT_CWD` disables the separate binding. |

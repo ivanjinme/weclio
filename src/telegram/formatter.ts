@@ -7,7 +7,7 @@ export function formatContextUsage(usage: ContextUsage | undefined, locale: Loca
   if (!usage) return t(locale, "contextUnknown");
   const tokens = (n: number) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
   const percent = (Math.min(usage.used / usage.size, Number.MAX_VALUE / 100) * 100).toFixed(1);
-  return t(locale, "context", { used: tokens(usage.used), size: tokens(usage.size), percent });
+  return t(locale, usage.estimated ? "contextEstimated" : "context", { used: tokens(usage.used), size: tokens(usage.size), percent });
 }
 export function formatReplyFooter(elapsedMs: number, metadata: { model?: string; effort?: string; contextUsage?: ContextUsage }, locale: Locale = "en"): string {
   const seconds = Math.max(0, elapsedMs) / 1000;
@@ -21,7 +21,7 @@ export function formatReplyFooter(elapsedMs: number, metadata: { model?: string;
   const model = label(metadata.model), effort = label(metadata.effort);
   if (model) parts.push(effort ? model + " (" + effort + ")" : model);
   const usage = metadata.contextUsage;
-  if (usage && usage.size > 0) parts.push(Math.round(usage.used / usage.size * 100) + "%");
+  if (usage && usage.size > 0) parts.push((usage.estimated ? "≈" : "") + Math.round(usage.used / usage.size * 100) + "%");
   return parts.join(" · ");
 }
 export const TELEGRAM_LIMIT = 4096;

@@ -143,6 +143,9 @@ const coreRuntimeEnvSchema = z.object({
   GEMINI_FALLBACK_EFFORT: z.string().trim().min(1).default(DEFAULT_GEMINI_EFFORT),
   SESSION_IDLE_TIMEOUT_MINUTES: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 5 && value <= 10080))).default(120),
+  SESSION_AUTO_RESET_IDLE_MINUTES: z.string().regex(/^\d+$/).transform(Number)
+    .pipe(z.number().int().refine(value => value === 0 || (value >= 15 && value <= 10080))).default(0),
+  SESSION_ROLLOVER_HANDOFF: z.enum(["true", "false"]).default("true"),
   CANCEL_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
   STARTUP_TIMEOUT_MS: z.coerce.number().int().positive().default(90000),
   QUIET_NOTICE_MS: z.coerce.number().int().nonnegative().default(0),
@@ -224,7 +227,7 @@ export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.P
 }
 
 type CoreBotSettings = ReturnType<typeof coreBotConfig>;
-type OptionalSettings = "cwdBookmarks" | "replyFooterEnabled" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" |
+type OptionalSettings = "sessionAutoResetIdleMs" | "sessionRolloverHandoff" | "cwdBookmarks" | "replyFooterEnabled" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" |
   "codexServiceTier" | "codexApprovalMode" | "piApprovalMode" |
   "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort" | "cronModel" | "cronEffort";
 export type CoreRuntimeConfig = CommonConfig & Omit<CoreBotSettings, OptionalSettings> & Partial<Pick<CoreBotSettings, OptionalSettings>>;
@@ -265,6 +268,8 @@ function coreBotConfig(e: CoreRuntimeEnv, { allowedCwdRoots, stateFile }: Shared
     geminiFallbackModel: e.GEMINI_FALLBACK_MODEL, geminiFallbackEffort: e.GEMINI_FALLBACK_EFFORT,
     processPerSession: e.AGY_PROCESS_PER_SESSION === "true", cancelTimeoutMs: e.CANCEL_TIMEOUT_MS,
     sessionIdleTimeoutMs: e.SESSION_IDLE_TIMEOUT_MINUTES * 60_000,
+    sessionAutoResetIdleMs: e.SESSION_AUTO_RESET_IDLE_MINUTES * 60_000,
+    sessionRolloverHandoff: e.SESSION_ROLLOVER_HANDOFF === "true",
     startupTimeoutMs: e.STARTUP_TIMEOUT_MS, quietNoticeMs: e.QUIET_NOTICE_MS,
     stallRecoveryEnabled: e.STALL_RECOVERY_ENABLED === "true", stallTimeoutMs: e.STALL_TIMEOUT_SECONDS * 1000,
     stallMaxRetries: e.STALL_MAX_RETRIES,

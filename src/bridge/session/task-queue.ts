@@ -13,10 +13,11 @@ export interface TaskQueueHost {
   isSwitching(): boolean;
   readonly runtimes: ReadonlyMap<string, Runtime>;
   runtime(chatKey: string): Runtime;
-  ensure(r: Runtime, chatKey: string, gen: number): Promise<void>;
+  now(): number;
+  ensure(r: Runtime, chatKey: string, gen: number, at?: number): Promise<void>;
   resetIdle(chatKey: string): void;
   userInput(chatKey: string): void;
-  startPrompt(chatKey: string, r: Runtime, text: string, options?: { origin?: HistoryOrigin }): void;
+  startPrompt(chatKey: string, r: Runtime, text: string, options?: { origin?: HistoryOrigin; interactiveAt?: number }): void;
   emit(event: BridgeEvent): void;
 }
 
@@ -31,16 +32,17 @@ export class SessionTaskQueue {
 
   enqueue(chatKey: string, text: string): Promise<{ position: number; item?: QueuedTask } | undefined> {
     if (!text.trim() || text.length > MAX_TASK_TEXT_CHARS) return Promise.reject(new UiError(UiErrorCode.TaskTextInvalid));
+    const createdAt = this.host.now();
     this.host.resetIdle(chatKey);
     return this.host.controls.guarded(chatKey, async gen => {
       const r = this.host.runtime(chatKey);
       if (!r.tracker.activeTurn && !r.compactFlushPending && !r.taskQueue.length && !r.queuePaused) {
-        await this.host.ensure(r, chatKey, gen); this.host.controls.checkGeneration(chatKey, gen);
-        this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, text);
+        await this.host.ensure(r, chatKey, gen, createdAt); this.host.controls.checkGeneration(chatKey, gen);
+        this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, text, { interactiveAt: createdAt });
         return { position: 0 };
       }
       if (r.taskQueue.length >= MAX_TASK_QUEUE_SIZE) throw new UiError(UiErrorCode.QueueFull);
-      const item = { id: randomBytes(4).toString("hex"), text, preview: redactSecrets(text).replace(/\s+/g, " ").slice(0, 80), createdAt: Date.now() };
+      const item = { id: randomBytes(4).toString("hex"), text, preview: redactSecrets(text).replace(/\s+/g, " ").slice(0, 80), createdAt };
       r.taskQueue.push(item); this.schedule(chatKey, r);
       return { position: r.taskQueue.length, item: { ...item } };
     }, undefined);
@@ -85,7 +87,7 @@ export class SessionTaskQueue {
         this.host.emit({ kind: "queue-dispatched", chatKey, item: { ...item }, remaining: r.taskQueue.length - 1 });
         if (r.queueDrain !== token || !ready() || r.taskQueue[0] !== item || r.inputRevision !== revision) return;
         r.taskQueue.shift();
-        try { this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, item.text, { origin: "interactive" }); }
+        try { this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, item.text, { origin: "interactive", interactiveAt: item.createdAt }); }
         catch (error) { r.taskQueue.unshift(item); throw error; }
       }, undefined).catch(() => this.pause(chatKey, r)).finally(() => {
         if (r.queueDrain === token) { r.queueDrain = undefined; this.schedule(chatKey, r); }

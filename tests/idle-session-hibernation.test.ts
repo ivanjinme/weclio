@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
@@ -24,6 +24,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
   let now = 0, rpc = 0, created = 0;
   const updates = new Set<(id: string, update: SessionUpdate) => void>();
   const closed: Array<{ id: string; options?: AcpCallOptions }> = [], resumed: string[] = [], configs: string[] = [], events: BridgeEvent[] = [];
+  const prompts: string[] = [];
   const requests: Array<ReturnType<typeof deferred<PromptResult>>> = [];
   const client: AgentBackend & Required<Pick<AgentBackend, "getSessionStats">> = {
     capabilities: kind === "pi" ? PI_CAPABILITIES : AGY_CAPABILITIES,
@@ -34,7 +35,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
     closeSession: async (id, options) => { closed.push({ id, options }); },
     listSessions: async () => [],
     setConfigOption: async (_id, key, value) => { configs.push(key + ":" + value); return options().map(o => o.id === key ? { ...o, currentValue: value } : o); },
-    prompt: (_id, _content, opts) => { opts?.onSent?.(); const job = deferred<PromptResult>(); requests.push(job); return { rpcId: ++rpc, promise: job.promise }; },
+    prompt: (_id, content, opts) => { prompts.push(String(content)); opts?.onSent?.(); const job = deferred<PromptResult>(); requests.push(job); return { rpcId: ++rpc, promise: job.promise }; },
     cancel: async () => { requests.at(-1)?.resolve({ stopReason: "cancelled" }); },
     compact: async () => ({}),
     getSessionStats: async sessionId => ({ sessionId, userMessages: 0, assistantMessages: 0, totalMessages: 0, toolCalls: 0, toolResults: 0,
@@ -55,7 +56,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
   const advance = async (count = 3) => { for (let i = 0; i < count; i++) { tick(); await drain(); } };
   const runtime = () => manager["runtimes"].get("1")!;
   const finish = async () => { requests.at(-1)!.resolve({ stopReason: "end_turn" }); await drain(); };
-  return { manager, client, store, cwd, stateFile, closed, resumed, configs, events, requests, tick, advance, runtime, finish,
+  return { manager, client, store, prompts, cwd, stateFile, closed, resumed, configs, events, requests, tick, advance, runtime, finish,
     created: () => created, update: (update: SessionUpdate) => updates.forEach(fn => fn(runtime().state.activeSessionId!, update)) };
 }
 
@@ -197,6 +198,137 @@ const gates: Record<string, (h: H) => () => void> = {
   switching: h => { h.manager["switching"] = Promise.resolve(true); return () => { h.manager["switching"] = undefined; }; },
   stopping: h => { h.manager["stopping"] = true; return () => { h.manager["stopping"] = false; }; },
 };
+const fourHours = 240 * 60_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+test("rollover config is opt-in, integer minutes only, with independent handoff", t => {
+  const root = temp(t);
+  const load = (minutes?: string, handoff?: string) => loadConfig({
+    TELEGRAM_BOT_TOKEN: "fake", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: resolve(root, "work"),
+    STATE_FILE: resolve(root, "state.json"), ALLOWED_CWD_ROOTS: root,
+    SESSION_AUTO_RESET_IDLE_MINUTES: minutes, SESSION_ROLLOVER_HANDOFF: handoff,
+  }, root, { readOnly: true });
+  assert.equal(load().sessionAutoResetIdleMs, 0); assert.equal(load().sessionRolloverHandoff, true);
+  for (const n of [0, 15, 240, 10080]) assert.equal(load(String(n)).sessionAutoResetIdleMs, n * 60_000);
+  assert.equal(load("240", "false").sessionRolloverHandoff, false);
+  for (const value of ["", "1", "14", "10081", "15.0", "-15", " 15", "15 ", "1e2", "true"]) assert.throws(() => load(value));
+  for (const value of ["", "0", "1", "yes", "TRUE", " false"]) assert.throws(() => load("0", value));
+});
+
+test("four hours idle: bypass hibernated resume, replay preferences, reload instructions and hand off once", async t => {
+  const h = harness(t, "agy", { sessionAutoResetIdleMs: fourHours, historyArchiveEnabled: true, sessionInstructions: true });
+  await h.manager.setConfig("1", "model", "saved");
+  for (let i = 0; i < 13; i++) {
+    await h.manager.prompt("1", "archived message #" + i + "!");
+    await h.finish(); h.tick(1);
+  }
+  await h.advance();
+  assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  h.tick(fourHours - 3001);
+  assert.equal(h.created(), 1);
+  await h.manager.prompt("1", "next");
+  assert.equal(h.store.get("1")!.activeSessionId, "s-2"); assert.deepEqual(h.resumed, []);
+  assert.deepEqual(h.configs, ["model:saved", "model:saved"]);
+  const prompt = h.prompts.at(-1)!;
+  assert.match(prompt, /automatic rollover/); assert.match(prompt, /Telegram Bridge Session Instructions/);
+  assert.equal(prompt.match(/archived message/g)?.length, 12);
+  assert.doesNotMatch(prompt, /#0!/); assert.match(prompt, /#12!/);
+  assert.equal(new StateStore(h.stateFile).get("1")!.lastInteractiveAt, iso(fourHours + 12));
+  await h.finish(); await h.manager.prompt("1", "follow-up");
+  assert.equal(h.prompts.at(-1), "follow-up"); await h.finish();
+});
+
+test("restart uses the persisted interaction timestamp, not updatedAt or the time spent opening", async t => {
+  for (const elapsed of [fourHours - 1, fourHours]) {
+    const h = harness(t, "agy", { sessionAutoResetIdleMs: fourHours });
+    h.store.set("1", { defaultCwd: h.cwd, activeSessionCwd: h.cwd, activeSessionId: "saved",
+      updatedAt: iso(elapsed), lastInteractiveAt: iso(0) });
+    h.manager["store"] = new StateStore(h.stateFile);
+    h.tick(elapsed);
+    h.client.ensureConnected = async () => { h.tick(1000); };
+    await h.manager.prompt("1", "next");
+    const saved = new StateStore(h.stateFile).get("1")!;
+    assert.equal(saved.activeSessionId, elapsed < fourHours ? "saved" : "s-1");
+    assert.equal(saved.lastInteractiveAt, iso(elapsed)); await h.finish();
+  }
+});
+
+test("legacy state establishes a baseline only on delivery; controls and maintenance neither rotate nor refresh it", async t => {
+  const h = harness(t, "pi", { sessionAutoResetIdleMs: fourHours });
+  h.store.set("1", { defaultCwd: h.cwd, activeSessionCwd: h.cwd, activeSessionId: "legacy",
+    activeSessionBackend: "pi", updatedAt: iso(0) });
+  h.tick(fourHours);
+  const send = h.client.prompt;
+  let ack!: () => void;
+  h.client.prompt = (id, msg, opts) => { ack = opts!.onSent!; return send(id, msg); };
+  await h.manager.prompt("1", "first");
+  assert.deepEqual(h.resumed, ["legacy"]); assert.equal(h.store.get("1")!.lastInteractiveAt, undefined);
+  h.tick(123); ack(); await h.finish(); h.client.prompt = send;
+  h.tick(fourHours - 124);
+  await h.manager.cancel("1"); h.manager.snapshot("1"); await h.manager.getSessionStats("1");
+  await h.manager.setConfig("1", "mode", "plan"); await h.manager.compact("1");
+  await h.manager.promptMemory("1", "legacy", "maintenance"); await h.finish();
+  assert.equal(h.store.get("1")!.lastInteractiveAt, iso(fourHours));
+  assert.equal(h.created(), 0); h.tick(1);
+  await h.manager.document("1", Buffer.from("data"), "data.txt", "text/plain");
+  assert.equal(h.created(), 1); assert.equal(h.store.get("1")!.lastInteractiveAt, iso(2 * fourHours));
+  assert.deepEqual(h.closed.map(c => c.id), ["legacy"]); await h.finish();
+});
+
+for (const action of ["new", "resume", "disabled", "no-handoff", "no-history", "empty", "corrupt"] as const)
+  test(`idle rollover respects ${action} without leaking earlier topics`, async t => {
+    const h = harness(t, "agy", { sessionAutoResetIdleMs: action === "disabled" ? 0 : fourHours,
+      historyArchiveEnabled: action !== "no-history", sessionRolloverHandoff: action !== "no-handoff" });
+    await h.manager.prompt("1", "old topic"); await h.finish(); h.tick(fourHours);
+    if (action === "new") await h.manager.newSession("1");
+    if (action === "resume") await h.manager.resumeSession("1", { sessionId: "restored", cwd: h.cwd });
+    if (action === "empty" || action === "corrupt") {
+      const dir = resolve(h.cwd, "history");
+      for (const name of readdirSync(dir).filter(n => n.endsWith(".jsonl")))
+        writeFileSync(resolve(dir, name), action === "empty" ? "" : "{broken\n");
+    }
+    await h.manager.prompt("1", "new topic");
+    assert.equal(h.store.get("1")!.activeSessionId, action === "resume" ? "restored" : action === "disabled" ? "s-1" : "s-2");
+    assert.equal(h.prompts.at(-1), "new topic"); await h.finish();
+  });
+
+for (const failure of ["create", "replay"] as const) test(`failed rollover ${failure} preserves the complete retryable binding`, async t => {
+  const h = harness(t, "agy", { sessionAutoResetIdleMs: fourHours });
+  await h.manager.setConfig("1", "model", "saved"); await h.manager.prompt("1", "old"); await h.finish();
+  const before = h.store.get("1"); h.tick(fourHours);
+  const fail = async () => { assert.deepEqual(new StateStore(h.stateFile).get("1"), before); throw new Error("open failed"); };
+  if (failure === "create") t.mock.method(h.client, "newSession", fail);
+  else t.mock.method(h.client, "setConfigOption", fail);
+  await assert.rejects(h.manager.prompt("1", "new"), /open failed/);
+  assert.deepEqual(h.manager.snapshot("1").state, before);
+  assert.deepEqual(new StateStore(h.stateFile).get("1"), before);
+  assert.equal(h.runtime().handoffPending, undefined); assert.equal(h.runtime().session, undefined);
+  t.mock.restoreAll(); await h.manager.ensureSession("1"); assert.deepEqual(h.resumed, ["s-1"]);
+});
+
+for (const gate of ["paused", "queued", "approval", "question", "turn", "retry"] as const)
+  test(`idle rollover defers for ${gate} and never discards pending work`, async t => {
+    const h = harness(t, "agy", { sessionAutoResetIdleMs: fourHours });
+    await h.manager.prompt("1", "old");
+    if (gate === "retry") {
+      h.requests.at(-1)!.resolve({ stopReason: "cancelled" }); await drain();
+      assert.ok(h.manager["failedInputs"].get("1"));
+    } else await h.finish();
+    if (gate === "paused" || gate === "queued") {
+      h.runtime().taskQueue.push({ id: "job", text: "task", preview: "task", createdAt: 0 });
+      h.runtime().queuePaused = gate === "paused";
+    }
+    const unblock = gates[gate]?.(h);
+    h.tick(fourHours); await h.manager.prompt("1", "continue");
+    assert.equal(h.closed.length, 0); assert.equal(h.created(), 1);
+    if (gate === "paused" || gate === "queued") {
+      assert.equal(h.runtime().taskQueue[0]?.id, "job"); assert.equal(h.runtime().queuePaused, gate === "paused");
+      h.manager.clearQueue("1");
+    }
+    if (gate === "approval" || gate === "question") assert.ok(h.manager["interactions"].hasForegroundPending("1"));
+    unblock?.(); await h.finish();
+  });
+
 for (const [gate, block] of Object.entries(gates)) for (const queued of [false, true])
   test(`safety gate ${gate}, ${queued ? "after queue admission" : "at tick"}`, async t => {
     const h = harness(t); await h.manager.ensureSession("1"); await h.advance(2);
