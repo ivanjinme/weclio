@@ -26,7 +26,6 @@ export interface BotEventsDeps {
   output: Pick<OutputQueue, "activity" | "forgetChat" | "trackFinal">;
   retryUi: ReturnType<typeof createRetryUi>;
   quotaProbe: QuotaProbe;
-  inboundFlights: Set<{ chatKey: string; invalidated: boolean }>;
   renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight; startedAt: number }>;
   claimPendingAck(chatKey: string): InitialAckHandle | undefined;
   clearRenderers(chatKey: string): void;
@@ -46,7 +45,7 @@ export interface BotEventsDeps {
 
 export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => void {
   const {
-    host, registry, output, quotaProbe, inboundFlights, renderers, batcher,
+    host, registry, output, quotaProbe, renderers, batcher,
     getScheduler, busyUi, cwdUi, cronUi, reviewUi, skillsUi,
     telegramRetry, typing, deleteMessage, noticeKey, editMessage,
   } = deps;
@@ -190,7 +189,6 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       registry.clearChat(e.chatKey);
       batcher.clearChat(e.chatKey);
       deps.clearRenderers(e.chatKey);
-      for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       getScheduler()?.clearChat(e.chatKey);
       cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
       output.forgetChat(e.chatKey); return;
