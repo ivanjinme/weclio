@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { registerSecret } from "../core/secrets.js";
 import type { BrainConfig } from "../config.js";
 import { readBoundedFile } from "../core/safe-fs.js";
 import type { AgentBackend } from "./types.js";
@@ -10,6 +11,25 @@ import { ClaudeCodeClient } from "./claude/client.js";
 import { claudeAuthEnvironment } from "./claude/environment.js";
 import { CodexAppServerClient } from "./codex/client.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
+
+export interface ReviewPromptOptions {
+  extraEnv?: Record<string, string>;
+  isolatedPiAgentDir?: boolean;
+  thinking?: string;
+  effort?: string;
+}
+
+// Accept provider credentials only, never arbitrary launch flags, paths or loader settings.
+function credentials(extra: Record<string, string>) {
+  const entries = Object.entries(extra);
+  for (const [key, value] of entries) {
+    if (!/^[A-Z][A-Z0-9_]*_(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|OAUTH_TOKEN)$/.test(key) ||
+        /^(?:WECHAT|TELEGRAM|XDG|WANDA|PI|NODE|GEMINI_FALLBACK)_/.test(key) ||
+        typeof value !== "string" || !value || /[\0\r\n]/.test(value)) throw new Error("invalid_review_env");
+  }
+  for (const [, value] of entries) registerSecret(value);
+  return Object.fromEntries(entries);
+}
 
 export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
@@ -23,23 +43,32 @@ export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): No
 }
 
 // No brain, runtime route, project directory or fallback API. Plan is not an OS sandbox.
-function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: string, cwd: string): AgentBackend {
-  const env = reviewChildEnvironment(source, root);
+function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: string, cwd: string, options: ReviewPromptOptions): AgentBackend {
+  const env = { ...reviewChildEnvironment(source, root), ...options.extraEnv };
   switch (config.agentBackend) {
-    case "pi": return new PiRpcClient({ env, binary: config.piBinary, stateFile: resolve(root, "state.json"),
-      model: config.piModel, thinking: config.piThinking, noTools: true });
-    case "claude": return new ClaudeCodeClient({ env: { ...env, ...claudeAuthEnvironment(source) },
-      binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort, noTools: true });
+    case "pi": {
+      if (options.isolatedPiAgentDir ?? (options.extraEnv !== undefined)) {
+        env.HOME = root;
+        env.PI_CODING_AGENT_DIR = resolve(root, "pi-agent");
+        mkdirSync(env.PI_CODING_AGENT_DIR, { mode: 0o700 });
+      }
+      return new PiRpcClient({ env, binary: config.piBinary, stateFile: resolve(root, "state.json"),
+        geminiApiKey: options.extraEnv?.GEMINI_API_KEY, model: config.piModel, thinking: options.thinking ?? config.piThinking, noTools: true });
+    }
+    case "claude": return new ClaudeCodeClient({ env: options.extraEnv ? env : { ...env, ...claudeAuthEnvironment(source) },
+      binary: config.claudeBinary, model: config.claudeModel, effort: options.effort ?? config.claudeEffort, noTools: true });
     case "codex": {
       // Don't load user plugins, hooks or MCP servers. A refresh only modifies this private copy.
       const home = resolve(root, "codex");
       mkdirSync(home, { mode: 0o700 });
-      const auth = readBoundedFile(resolve(source.CODEX_HOME || resolve(source.HOME || homedir(), ".codex"), "auth.json"),
-        256 * 1024, { noFollow: true, singleLink: true });
-      try {
-        if (auth.stat.mode & 0o077 || auth.stat.uid !== process.getuid?.()) throw new Error("unsafe_auth");
-        writeFileSync(resolve(home, "auth.json"), auth.data, { flag: "wx", mode: 0o600 });
-      } finally { auth.data.fill(0); }
+      if (!options.extraEnv) {
+        const auth = readBoundedFile(resolve(source.CODEX_HOME || resolve(source.HOME || homedir(), ".codex"), "auth.json"),
+          256 * 1024, { noFollow: true, singleLink: true });
+        try {
+          if (auth.stat.mode & 0o077 || auth.stat.uid !== process.getuid?.()) throw new Error("unsafe_auth");
+          writeFileSync(resolve(home, "auth.json"), auth.data, { flag: "wx", mode: 0o600 });
+        } finally { auth.data.fill(0); }
+      }
       writeFileSync(resolve(home, "config.toml"), `cli_auth_credentials_store = "file"
 web_search = "disabled"
 sandbox_mode = "read-only"
@@ -60,25 +89,29 @@ skill_mcp_dependency_install = false
 apps = false
 `, { mode: 0o600 });
       return new CodexAppServerClient({ binary: config.codexBinary, env: { ...env, HOME: root, CODEX_HOME: home },
-        model: config.codexModel, effort: config.codexEffort, toolsDisabledCwd: cwd });
+        model: config.codexModel, effort: options.effort ?? config.codexEffort, toolsDisabledCwd: cwd });
     }
-    default: return new AgyBackend(() => new StdioTransport({ cwd, env, binary: config.agyBinary ?? "agy",
+    default: return new AgyBackend(() => new StdioTransport({ cwd, env, binary: config.agyBinary ?? "agy", geminiApiKey: options.extraEnv?.GEMINI_API_KEY,
       args: ["acp", "--process-per-session", "--gemini-dir", resolve(root, "gemini"), "--app-data-dir", "wanda-review",
         "--include-default-customizations=false", "--disable-telemetry", "--sandbox", "--log-file", resolve(root, "agy.log")] }));
   }
 }
 
-export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv) {
+export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, options: ReviewPromptOptions = {}) {
+  if (options.thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(options.thinking))
+    throw new Error("invalid_review_thinking");
+  const settings = { ...options, extraEnv: options.extraEnv === undefined ? undefined : credentials(options.extraEnv) };
   return async (prompt: string, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (Buffer.byteLength(prompt) > 128 * 1024) throw new Error("review_input_too_large");
-    const root = realpathSync(mkdtempSync(resolve(tmpdir(), "wanda-review-"))), cwd = resolve(root, "work");
+    const temp = mkdtempSync(resolve(tmpdir(), "wanda-review-"));
     try {
+      const root = realpathSync(temp), cwd = resolve(root, "work");
       mkdirSync(cwd, { mode: 0o700 });
-      const backend = client(config, env, root, cwd);
+      const backend = client(config, env, root, cwd, settings);
       const blocked = new AbortController(), stop = AbortSignal.any([signal, blocked.signal]);
       const deny = () => blocked.abort(new Error("review_tool_denied"));
-      let id: string | undefined, output = "";
+      let id: string | undefined, output = "", bytes = 0;
       let disposing: Promise<void> | undefined;
       const dispose = () => { disposing ??= backend.dispose(); void disposing.catch(() => {}); };
       stop.addEventListener("abort", dispose, { once: true });
@@ -86,15 +119,17 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
         backend.onPermissionRequest(deny);
         backend.onElicitationRequest(deny);
         backend.onSessionUpdate((session, update) => {
-          if (session !== id) return;
           if (update.sessionUpdate.startsWith("tool_call")) return deny();
+          if (session !== id) return;
           const content = update.content as { text?: string } | undefined;
           if (update.sessionUpdate === "agent_message_chunk" && typeof content?.text === "string") {
+            bytes += Buffer.byteLength(content.text);
+            if (bytes > 128 * 1024) return blocked.abort(new Error("review_output_too_large"));
             output += content.text;
-            if (output.length > 128 * 1024) deny();
           }
         });
         await backend.ensureConnected();
+        stop.throwIfAborted();
         const session = await backend.newSession(cwd, { ephemeral: true, approvalMode: "plan", signal: stop });
         id = session.sessionId;
         const mode = session.configOptions.find(o => o.id === "mode");
@@ -106,10 +141,13 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
         stop.throwIfAborted();
         if (result.stopReason !== "end_turn" || result.interrupted) throw new Error("review_interrupted");
         return output;
+      } catch (e) {
+        stop.throwIfAborted();
+        throw e;
       } finally {
         stop.removeEventListener("abort", dispose);
         await (disposing ?? backend.dispose());
       }
-    } finally { rmSync(root, { recursive: true, force: true }); }
+    } finally { rmSync(temp, { recursive: true, force: true }); }
   };
 }

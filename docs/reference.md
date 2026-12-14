@@ -188,7 +188,11 @@ Telegram `/review` opens the only pending proposal directly, or lists up to 20 n
 
 `/review run` shows progress only when a model is called, replacing it with the result. If there are no new messages or only expired entries to clean up, you get the result directly. Use `/review show <id>` to reopen a proposal or `wanda review show <id> --json` to inspect the raw source anchors.
 
-`review-state.json` stores the timestamp and pending proposals. Approval uses `memoryWrite` to check the target version and permissions and to back up existing non-empty content. Conflicts are never rebased. Expiry scans skip fenced examples and only propose removals. There is no rejection ledger, so an expired line can be proposed again.
+`review-state.json` stores the timestamp and pending proposals. Approval uses `memoryWrite` to check the target version and permissions and to back up existing non-empty content. Conflicts are never rebased. Expiry scans skip fenced examples and only propose removals. Rejecting a proposal suppresses identical operations on that target for 30 days (up to 500 recent fingerprints, no rejected text). A full queue pauses review before calling the model.
+
+Automatic model attempts reserve their UTC daily quota and record the last attempt before dispatch, including interrupted calls. Restarts do not reset these limits. Transport errors back off. After three deterministic failures on the same input, automatic review isolates that window and continues with later messages. Inspect the failure code, timestamps and fingerprint in `review-state.json`; the archive is unchanged. A manual run can retry before later messages advance the cursor.
+
+Headless callers can import `reviewPrompt`, `ReviewService` and `autoReview` from `wanda/core`. Pass only explicitly selected provider credentials via `reviewPrompt(config, env, { extraEnv })`; Pi defaults to a private temporary profile in that mode. Set `thinking` (Pi) or `effort` (Claude/Codex) independently. Service options can omit topics, narrow prompt and queue limits, add trusted rules, filter history kinds, expire proposals and prune stale versions. Use `listValid()` before displaying proposals and call `approve(id)` only after explicit confirmation of the exact change. The optional fifth argument to `autoReview` sets event and user-message thresholds, a wait limit based on the oldest eligible user message and positive interval jitter. `abortActive()` cancels one job; `stop()` also stops the timer.
 
 ### Idle sessions and context usage
 

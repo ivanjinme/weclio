@@ -36,6 +36,14 @@ test("Codex uses the shared app server with private auth, disabled tools and rea
   assert.equal(thread.ephemeral, true); assert.equal(thread.sandbox, "read-only");
   assert.deepEqual(thread.environments, []); assert.deepEqual(thread.dynamicTools, []); f.verify();
 });
+test("Codex review effort overrides the session default", async t => {
+  const f = fixture(t, "review");
+  const run = reviewPrompt({ agentBackend: "codex", codexBinary: f.binary, codexModel: "large", codexEffort: "high" },
+    f.env, { effort: "low" });
+  await run("synthetic", AbortSignal.timeout(5000));
+  assert.equal(f.rows().find(r => r.method === "turn/start").params.effort, "low");
+  f.verify();
+});
 for (const scenario of ["tool", "error", "after-submit"]) test("Codex stops on " + scenario, async t => {
   const f = fixture(t, "review-" + scenario);
   await assert.rejects(f.run()); f.verify();

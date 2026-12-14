@@ -20,6 +20,10 @@ export {
 export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./backend/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
 export { createSessionClient } from "./backend/factory.js";
+export { reviewPrompt, type ReviewPromptOptions } from "./backend/review.js";
+export {
+  ReviewService, autoReview, type ReviewProposal, type ReviewResult, type ReviewServiceOptions, type AutoReviewOptions, type RunPrompt,
+} from "./bridge/review/review.js";
 
 export { singleCardOptions } from "./bridge/session/interactions.js";
 export { StateStore, type ChatState, type FrontendProvider } from "./bridge/state-store.js";

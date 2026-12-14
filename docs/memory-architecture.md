@@ -56,7 +56,7 @@ Check older files when upgrading: metadata is now ordinary text, not migrated au
 ### `/review` Anti-Entropy (`MEMORY.md` & `memory/<topic>.md`)
 
 - Time semantics: mutable snapshots carry `(as of YYYY-MM-DD)`; time-bounded items carry an end-of-line `· until YYYY-MM-DD` suffix.
-- `/review` proposes removing expired lines ending in `· until YYYY-MM-DD`, skipping fenced examples, ambiguous lines and oversized or safety-flagged topics. Scanning alone costs no model quota. Rejected lines can be proposed again.
+- `/review` proposes removing expired lines ending in `· until YYYY-MM-DD`, skipping fenced examples, ambiguous lines and oversized or safety-flagged topics. Scanning alone costs no model quota. Rejection suppresses the same operation on the same file for 30 days (up to 500 recent fingerprints).
 - Pointer over copy, coordinated `batch` cleanup for retired/migrated entities, blocking transient OTPs/receipt IDs, and non-blocking `assistantOnlyTokens` warnings for references appearing only in assistant replies.
 
 ### Atomic Pre-Write Plain-Text Backups & Safe Restore

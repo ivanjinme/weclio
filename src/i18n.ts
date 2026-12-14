@@ -151,6 +151,7 @@ const translations = {
   reviewOpened: ["Opened proposal details", "已展开提案详情"],
   reviewNoNew: ["No new messages. No model call needed.", "暂无新对话，未调用模型。"],
   reviewBudget: ["Input/scan budget reached; manually run again for the remainder.", "已达到输入/扫描预算，请再次手动运行以处理剩余内容。"],
+  reviewPendingFull: ["The review queue is full. Approve or reject pending proposals before running another review.", "待审提案已满，请先批准或拒绝已有提案，再运行复盘。"],
   reviewReadOnly: ["Review state is invalid/unreadable or full; read-only degradation. Inspect review-state.json locally. Nothing was cleared.", "复盘状态损坏、不可读或已满，已只读降级。请在本机检查 review-state.json，未清空任何记录。"],
   reviewFailed: ["Review failed safely. Check archive integrity, configuration and model access locally; no cursor was advanced for failed generation.", "复盘已安全停止，请在本机检查归档完整性、配置与模型访问；生成失败的批次未推进游标。"],
   reviewConflict: ["The target memory file changed since generation. Approval refused; review again. No automatic rebase.", "目标记忆文件在提案生成后已变更，拒绝批准；请重新审阅，不会自动 rebase。"],

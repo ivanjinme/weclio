@@ -89,6 +89,8 @@ export interface PiRpcClientOptions {
   /** Explicit approval mode. If omitted, only `options.env` is consulted
    * (never ambient `process.env`), falling back to `"default"`. */
   approvalMode?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting;
+  /** Explicit credential for a tool-free run. Never restore a key from the inherited environment. */
+  geminiApiKey?: string;
   startupTimeoutMs?: number; maxSessions?: number; gracefulExitMs?: number;
   /** Injectable process seams for deterministic offline fixtures; production uses Node spawn. */
   spawn?: typeof spawn;
@@ -144,6 +146,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     if (this.disposed) throw new Error("client_disposed");
     if (this.processes.size >= (this.options.maxSessions ?? 32)) throw new Error("pi_pool_full");
     const env = buildBackendChildEnv(this.options.env, this.options.runtimeRouting);
+    if (this.options.noTools && this.options.geminiApiKey) env.GEMINI_API_KEY = this.options.geminiApiKey;
     // Never inherit another bridge's private mount or unattended policy.
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;

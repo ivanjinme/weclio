@@ -14,7 +14,7 @@ export const LOG_EVENTS = [
   "stopped", "state_invalid", "state_commit_uncertain", "stall_detected", "stall_recovery",
   "provider_switched", "provider_fallback_key_missing", "session_hibernated", "restart_circuit_open",
   "restart_guard_state_invalid", "pid_reuse_avoided", "review_run_started", "review_run_completed",
-  "review_run_failed", "review_state_invalid", "review_auto_started", "review_auto_skipped_limit",
+  "review_run_failed", "review_window_quarantined", "review_state_invalid", "review_auto_started", "review_auto_skipped_limit",
   "review_auto_skipped_busy", "skill_proposal_state_invalid", "skill_ledger_state_invalid", "skill_usage_state_invalid",
   "cron_config_invalid", "cron_state_invalid", "cron_delivery_failed",
   "instance_already_running", "instance_lock_failed", "instance_lock_recovered",

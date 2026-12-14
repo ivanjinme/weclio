@@ -26,6 +26,7 @@ export type HistoryQueryResult = { kind: "error"; error: QueryError; budgetReach
   kind: "ok"; mode: "search" | "scroll" | "sessions"; budgetReached: boolean; unavailable: boolean;
   after?: string; before?: string; hasMore: boolean; hasBefore?: boolean; hasAfter?: boolean; relaxed?: boolean;
   messages?: QueryMessage[]; sessions?: QuerySession[];
+  oversizedGroupTs?: string;
   scope: "bounded_archive"; // Counts/edges describe the scanned, filtered archive, never a full ACP transcript.
 };
 function bound(raw: string | undefined, now: number): number | undefined {
@@ -86,7 +87,10 @@ const newest = "ts DESC,filename DESC,line DESC";
 const oldest = "ts,filename,line";
 
 /** The third argument is a local-only review window, never supplied by an MCP caller. */
-export function queryHistory(options: HistoryOptions, input: unknown, review?: { since?: string }): HistoryQueryResult {
+export function queryHistory(options: HistoryOptions, input: unknown, review?: {
+  since?: string; excludeKinds?: ("partial" | "async")[];
+  minEvents?: number; minUserMessages?: number; waitBefore?: string;
+}): HistoryQueryResult {
   const parsed = historyQuerySchema.safeParse(input);
   if (!parsed.success) return { kind: "error", error: "invalid_arguments" };
   if (options.historyArchiveEnabled === false) return { kind: "error", error: "disabled" };
@@ -122,13 +126,24 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
     return withHistory<HistoryQueryResult>(options, (db, unavailable): HistoryQueryResult => {
       base.unavailable = unavailable;
       if (review) {
-        const rows = db.prepare(`SELECT body FROM messages WHERE origin='interactive' AND kind!='scheduled'
-          AND ts>? ORDER BY ${oldest} LIMIT 81`).all(review.since ?? "").map(decode);
+        const excluded = ["scheduled", ...(review.excludeKinds ?? [])];
+        const condition = `origin='interactive' AND ts>? AND kind NOT IN (${excluded.map(() => "?")})`;
+        const params = [review.since ?? "", ...excluded];
+        // Probe the indexed backlog, not just the first prompt-sized page. Never count the entire archive.
+        const enough = (minimum = 0, user = false) => minimum <= 0 || !!db.prepare(
+          `SELECT 1 FROM messages WHERE ${condition}${user ? " AND role='user'" : ""} LIMIT 1 OFFSET ?`
+        ).get(...params, minimum - 1);
+        if ((!enough(review.minEvents) || !enough(review.minUserMessages, true)) &&
+            !(review.waitBefore && db.prepare(`SELECT 1 FROM messages WHERE ${condition} AND role='user' AND ts<=? LIMIT 1`)
+              .get(...params, review.waitBefore))) {
+          return { ...base, mode: "search" as const, messages: [], hasMore: false };
+        }
+        const rows = db.prepare(`SELECT body FROM messages WHERE ${condition} ORDER BY ${oldest} LIMIT 81`).all(...params).map(decode);
         // Never advance a timestamp-only cursor halfway through a group of simultaneous messages.
         const next = rows[80]?.ts;
         if (next) while (rows.at(-1)?.ts === next) rows.pop();
         return { ...base, mode: "search" as const, messages: rows.map(r => message(r, 0, 16000)), hasMore: !!next,
-          unavailable: unavailable || !!next && !rows.length };
+          ...(next && !rows.length ? { oversizedGroupTs: next } : {}) };
       }
       if (q.anchor) {
         const found = db.prepare("SELECT body FROM messages WHERE anchor=? LIMIT 2").all(q.anchor);

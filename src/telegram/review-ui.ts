@@ -14,7 +14,7 @@ type Action = BoundCardAction & (
   | { kind: "rejectAll"; ids: string[] }
 );
 const errors: Record<string, MessageKey> = { busy: "reviewBusy", conflict: "reviewConflict", missing: "reviewMissing",
-  state_invalid: "reviewReadOnly", approval_uncertain: "reviewUncertain" };
+  pending_full: "reviewPendingFull", state_invalid: "reviewReadOnly", approval_uncertain: "reviewUncertain" };
 
 export function createReviewUi(host: TelegramUiHost, review: ReviewService) {
   const actions = new CardActionStore<Action>(256, MENU_TTL);

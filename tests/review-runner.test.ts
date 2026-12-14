@@ -17,6 +17,44 @@ test("runner explicit environment allowlist rejects unrelated credentials, hooks
   assert.equal(e.HTTP_PROXY, "http://localhost:7890"); assert.equal(e.HTTPS_PROXY, undefined); assert.equal(e.ALL_PROXY, undefined);
   assert.deepEqual(Object.keys(e).sort(), ["HOME", "PATH", "LANG", "HTTP_PROXY", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"].sort());
 });
+test("review credentials are explicit, validated and confined to a private Pi profile", async t => {
+  const { root, binary } = fixture(t, "pi");
+  const script = pathToFileURL(resolve("tests/fixture-pi.mjs")).href;
+  writeFileSync(binary, `#!${process.execPath}
+import { statSync, writeFileSync } from "node:fs";
+const dir = process.env.PI_CODING_AGENT_DIR;
+writeFileSync(${JSON.stringify(resolve(root, "trace"))}, JSON.stringify({
+  dir, home: process.env.HOME, mode: dir && (statSync(dir).mode & 0o777),
+  deep: process.env.DEEPSEEK_API_KEY, unrelated: process.env.OTHER_API_KEY
+}));
+process.env.PI_FIXTURE_MODE = "missing-extension";
+await import(${JSON.stringify(script)});`, { mode: 0o700 });
+  const config = { agentBackend: "pi" as const, piBinary: binary, piThinking: "high" } as const;
+  const env = { HOME: root, PI_CODING_AGENT_DIR: root, OTHER_API_KEY: "not-forwarded" };
+  for (const key of ["HOME", "PATH", "TMPDIR", "XDG_STATE_HOME", "XDG_API_KEY", "PI_CODING_AGENT_DIR",
+    "CODEX_HOME", "HTTP_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY", "NODE_OPTIONS", "LD_PRELOAD",
+    "TELEGRAM_API_KEY", "WECHAT_AUTH_TOKEN", "bad-key", "X=Y_API_KEY", "1_API_KEY"]) {
+    assert.throws(() => reviewPrompt(config, env, { extraEnv: { [key]: "blocked" } }), /invalid_review_env/);
+  }
+  const trace = () => JSON.parse(readFileSync(resolve(root, "trace"), "utf8"));
+  const extraEnv = { GEMINI_API_KEY: "explicit-gemini", DEEPSEEK_API_KEY: "explicit-deep" };
+  const run = reviewPrompt(config, env, { extraEnv, thinking: "off" });
+  Object.assign(extraEnv, { HOME: root });
+  const result = JSON.parse(await run("env", AbortSignal.timeout(5000)));
+  assert.equal(result.gemini, "explicit-gemini");
+  assert.equal(result.args[result.args.indexOf("--thinking") + 1], "off");
+  const { home, dir, mode, deep, unrelated } = trace();
+  assert.notEqual(home, root); assert.equal(dir, resolve(home, "pi-agent"));
+  assert.equal(mode, 0o700); assert.equal(existsSync(home), false);
+  assert.equal(deep, "explicit-deep"); assert.equal(unrelated, undefined);
+  await assert.rejects(run("tool", AbortSignal.timeout(5000)), /review_tool_denied/);
+  assert.equal(existsSync(trace().home), false);
+  await reviewPrompt(config, env, { isolatedPiAgentDir: true })("env", AbortSignal.timeout(5000));
+  assert.equal(trace().mode, 0o700);
+  await reviewPrompt(config, env)("env", AbortSignal.timeout(5000));
+  assert.deepEqual(trace(), { home: root });
+});
+
 test("Agy requires plan, uses a private sandbox and omits fallback credentials", async t => {
   const f = fixture(t, "normal");
   const r = JSON.parse(await reviewPrompt({ agyBinary: f.binary }, { GEMINI_API_KEY: "fixture" })("review", AbortSignal.timeout(5000)));
@@ -56,6 +94,9 @@ for (const kind of ["pi", "claude"] as const) test(kind + " uses the normal clie
     assert.equal(r.mode, "plan"); assert.equal(existsSync(r.cwd), false);
     assert.ok(args.includes("--safe-mode") && args.includes("--no-session-persistence"));
     assert.equal(args[args.indexOf("--tools") + 1], "");
+    await reviewPrompt({ agentBackend: "claude", claudeBinary: binary, claudeEffort: "high" }, env,
+      { effort: "low" })("env", AbortSignal.timeout(5000));
+    assert.match(readFileSync(resolve(root, "trace"), "utf8"), /"effortLevel":"low"/);
     await assert.rejects(start("review-tools")("tool", AbortSignal.timeout(5000)));
   }
 });
