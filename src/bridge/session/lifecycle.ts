@@ -1,3 +1,4 @@
+import { orderedOptions } from "./session-options.js";
 import { isApprovalMode } from "../../policy/permission-policy.js";
 import type {
   AgentBackendKind, AgentBackend, SessionInfo,
@@ -199,10 +200,10 @@ export class SessionLifecycle {
   private async replay(r: LiveSession, sessionId: string, state: Runtime["state"], chatKey: string, gen: number, assertLive?: () => void): Promise<void> {
     const { model, effort } = this.host.runtimes.providerPreferences(state);
     // Model selection changes the available thought levels; inspect the refreshed options next.
-    for (const [id, value] of [["model", model], ["thought_level", effort], ["mode", state.preferredMode]]) {
+    for (const [id, value] of orderedOptions(model, effort, state.preferredMode)) {
       const option = r.options.find(o => o.id === id);
       if (value && option && option.currentValue !== value && option.options.some(o => o.value === value)) {
-        const options = await this.env.client().setConfigOption(sessionId, id!, value);
+        const options = await this.env.client().setConfigOption(sessionId, id, value);
         this.env.controls.checkGeneration(chatKey, gen); assertLive?.(); r.options = options;
       }
     }

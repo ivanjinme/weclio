@@ -21,12 +21,13 @@ import { prepareOutboundFile, extractOutboundFiles, type OutboundFile } from "..
 import type { MemoryOptions } from "../memory/memory.js";
 import { AsyncOutputBuffer } from "./async-output.js";
 import { InteractionCoordinator } from "./interactions.js";
+import { SideTasks } from "./side-tasks.js";
 import { IsolatedRunner, type IsolatedTaskOptions } from "./isolated-runner.js";
 import { ChatControl } from "./chat-control.js";
 import { SessionLifecycle } from "./lifecycle.js";
 import { SessionTaskQueue } from "./task-queue.js";
 import {
-  detachSession, MAX_TASK_TEXT_CHARS, StaleChatOperation, type BackgroundTaskInfo, type IsolatedTaskResult,
+  detachSession, StaleChatOperation, type BackgroundTaskInfo, type IsolatedTaskResult,
   type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask, type Runtime,
 } from "./types.js";
 export type { PendingQuestion } from "./questions.js";
@@ -50,6 +51,7 @@ export class SessionManager {
   private readOnlyInFlight = 0;
   private interactions: InteractionCoordinator;
   private isolatedRunner: IsolatedRunner;
+  private sideTasks: SideTasks;
   private taskQueue: SessionTaskQueue;
   private lifecycle: SessionLifecycle;
   private listeners = new Map<(event: BridgeEvent) => void, () => void>();
@@ -111,7 +113,8 @@ export class SessionManager {
       runtimes, subscriptionClient, retain: client => events.retain(client),
       clearEarlyMetadata: id => events.forget(id),
       invalidateApprovals: (key, status, respond, task) => interactions.invalidateApprovals(key, status, respond, task),
-    }, MAX_TASK_TEXT_CHARS);
+    });
+    this.sideTasks = new SideTasks(env, runtimes, subscriptionClient, this.isolatedRunner);
     this.lifecycle = new SessionLifecycle(env, {
       runtimes, events, interactions, queue, userInput, asyncOutput: this.asyncOutput,
       hasIsolatedRun: (client, id) => !!this.isolatedRunner.getRun(client, id),
@@ -434,7 +437,7 @@ export class SessionManager {
     if (turn && !force) return Promise.reject(new UiError(UiErrorCode.TaskRunning));
     if (turn) turn.cancelSource ??= "lifecycle";
     const finishDeletion = this.controls.beginDeletion(chatKey);
-    const sideDones = this.isolatedRunner.abortChatSideRuns(chatKey);
+    const sideDones = this.sideTasks.abortChatSideRuns(chatKey);
     this.userInput(chatKey);
     return this.control(chatKey, async () => {
       await Promise.allSettled(sideDones);
@@ -483,16 +486,16 @@ export class SessionManager {
     return this.interactions.approve(chatKey, token, index);
   }
   runSideQuestion(chatKey: string, question: string): Promise<IsolatedTaskResult> {
-    return this.isolatedRunner.runSideQuestion(chatKey, question);
+    return this.sideTasks.runSideQuestion(chatKey, question);
   }
   startBackgroundTask(chatKey: string, task: string): BackgroundTaskInfo {
-    return this.isolatedRunner.startBackgroundTask(chatKey, task);
+    return this.sideTasks.startBackgroundTask(chatKey, task);
   }
   listBackgroundTasks(chatKey: string): BackgroundTaskInfo[] {
-    return this.isolatedRunner.listBackgroundTasks(chatKey);
+    return this.sideTasks.listBackgroundTasks(chatKey);
   }
   cancelBackgroundTask(chatKey: string, id: string): number {
-    return this.isolatedRunner.cancelBackgroundTask(chatKey, id);
+    return this.sideTasks.cancelBackgroundTask(chatKey, id);
   }
   runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult> {
     return this.isolatedRunner.runIsolatedTask(options);

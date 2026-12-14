@@ -18,7 +18,7 @@ interface EventPorts {
   asyncOutput: Pick<AsyncOutputBuffer, "recordTurnUpdate" | "hasPending" | "observe" | "flush" | "resetSession">;
   interactions: Pick<InteractionCoordinator, "handlePermission" | "handleQuestion" | "withdraw" | "invalidateApprovals" | "invalidateQuestions">;
   queue: Pick<SessionTaskQueue, "pause">;
-  isolated(): Pick<IsolatedRunner, "getRun" | "abortForClient">;
+  isolated(): Pick<IsolatedRunner, "getRun" | "abortForClient" | "observe">;
   cancelRuntime(key: string, r: Runtime, source: "loop"): Promise<boolean>;
 }
 
@@ -96,33 +96,16 @@ export class BackendEvents {
         if (this.env.isStopping()) return;
         const run = this.host.isolated().getRun(client, id);
         if (run) return;
-        const match = (client === this.env.client()) && this.host.runtimes.findSession(id);
+        const match = client === this.env.client() && this.host.runtimes.findSession(id);
         if (match) this.env.emit({ kind: "notice", chatKey: match[0], code, values });
       }));
       subscriptions.push(client.onSessionUpdate((id, update) => {
         if (this.env.isStopping()) return;
         const isolated = this.host.isolated().getRun(client, id);
-        const match = (client === this.env.client()) && !isolated ? this.host.runtimes.findSession(id) : undefined;
+        if (isolated) return this.host.isolated().observe(isolated, update);
+        if (client !== this.env.client()) return;
+        const match = this.host.runtimes.findSession(id);
         if (!match) {
-          const run = isolated;
-          if (run) {
-            if (!run.active) return;
-            if (run.modeVerified && update.sessionUpdate === "config_option_update" && update.configOptions &&
-                update.configOptions.find(o => o.id === "mode")?.currentValue !== run.approvalMode) {
-              run.abort("error"); return;
-            }
-            const action = this.env.config.toolLoopGuardEnabled !== false ? run.guard.observe(update) : undefined;
-            if (action?.action === "abort") run.abort("error", "tool_loop");
-            else if (action) run.hint(action);
-            const content = update.content as { type?: unknown; text?: unknown } | undefined;
-            if (update.sessionUpdate === "agent_message_chunk" && content?.type === "text" && typeof content.text === "string") {
-              const remaining = Math.max(0, run.maxOutputChars - run.text.length);
-              run.text += content.text.slice(0, remaining);
-              if (content.text.length > remaining) run.textTruncated = true;
-            }
-            return;
-          }
-          if (!(client === this.env.client())) return;
           // session/new may send metadata before its response (and before we know its id).
           if (this.openingSessions && ["usage_update", "available_commands_update"].includes(update.sessionUpdate) &&
             (this.earlyMetadata.has(id) || this.earlyMetadata.size < 32)) {
@@ -159,7 +142,7 @@ export class BackendEvents {
       }));
       subscriptions.push(client.onPermissionRequest(req => this.host.interactions.handlePermission(req, client)));
       subscriptions.push(client.onElicitationRequest(req => {
-        if (!(client === this.env.client()) || this.host.isolated().getRun(client, req.sessionId))
+        if (client !== this.env.client() || this.host.isolated().getRun(client, req.sessionId))
           void client.respondElicitation(req.rpcId, { action: "decline" }).catch(() => {});
         else this.host.interactions.handleQuestion(req);
       }));
