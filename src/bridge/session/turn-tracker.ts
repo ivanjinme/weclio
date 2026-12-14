@@ -1,6 +1,7 @@
+import { joinOutputSegments } from "../agent-output.js";
 import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
-import { unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
+import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
@@ -36,10 +37,13 @@ export interface ActiveTurn {
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
 export function rawTurnText(turn: ActiveTurn): string {
-  return [...turn.completedSegments, turn.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
+  return joinOutputSegments(turn);
 }
 export function turnText(turn: ActiveTurn, streaming = false): string {
-  const text = rawTurnText(turn);
+  return viewTurnText(turn, streaming);
+}
+export function viewTurnText(turn: Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean }, streaming = false): string {
+  const text = joinOutputSegments(turn);
   return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
@@ -94,7 +98,7 @@ export class TurnTracker {
     const turn = this.activeTurn;
     if (!turn) return;
     turn.hadToolCalls = true;
-    turn.replayRisk ||= classifyReplayRisk(this.options.backendKind ?? "agy", tool) !== "readonly";
+    turn.replayRisk ||= classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, tool) !== "readonly";
   }
   private observeRisk(turn: ActiveTurn, update: SessionUpdate): void {
     turn.hadToolCalls = true;
@@ -104,7 +108,7 @@ export class TurnTracker {
     // Only a continuation may omit its identity. Never evict a known id and then assume safety.
     if (update.sessionUpdate === "tool_call_update" && update.name == null && this.readTools.has(id)) return;
     if ((!this.readTools.has(id) && this.readTools.size >= MAX_TOOL_IDS) ||
-      classifyReplayRisk(this.options.backendKind ?? "agy", update) !== "readonly") turn.replayRisk = true;
+      classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, update) !== "readonly") turn.replayRisk = true;
     else this.readTools.add(id);
   }
   update(update: SessionUpdate): void {

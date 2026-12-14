@@ -257,6 +257,77 @@ test("Cron quick run refuses changed jobs; run, cancel and disable are bound and
   assert.equal(s.listJobs().jobs[0]!.enabled, false);
 });
 
+test("Pi never reinterprets a missing saved provider as a local model ID during Cron discovery or execution", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "missing-inherited" } });
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "openai/gpt-4o", updatedAt: new Date().toISOString() });
+  const menu = await h.manager.listSubscriptionModelOptions("1");
+  const outcomes = [];
+  for (const cronModel of [undefined, "openrouter/other"]) {
+    const { status, errorKind } = await h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1", cronModel,
+      mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+    outcomes.push([status, errorKind]);
+  }
+  assert.deepEqual(outcomes, [["error", "provider_unavailable"], ["error", "provider_unavailable"]]);
+  assert.equal(menu, undefined);
+  assert.ok(!h.sent().some(r => r.type === "prompt" || r.type === "set_model"));
+});
+
+test("Pi rejects a successful model RPC when native state stays on another provider", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "ignore-model" } });
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });
+  const result = await h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1", cronModel: "two",
+    mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+  assert.equal(result.errorKind, "provider_unavailable");
+  assert.ok(h.sent().some(r => r.type === "set_model" && r.provider === "provider-b"));
+  assert.ok(!h.sent().some(r => r.type === "prompt"));
+});
+
+function piCron(h: ReturnType<typeof piSetup>, cronModel?: string) {
+  return h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1", cronModel,
+    mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+}
+
+test("Pi live discovery pins the exact slash provider for menus, probes and scheduled work", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "slash-models" } });
+  await h.manager.setConfig("1", "model", "alpha/beta/family/4");
+  const menu = await h.manager.listSubscriptionModelOptions("1");
+  assert.equal(menu?.provider, "alpha/beta");
+  assert.equal(menu?.models.length, 23);
+  assert.equal(menu?.modelIds?.get("alpha/beta/family/0"), "family/0");
+  assert.equal(await h.manager.listSubscriptionModelOptions("1", { model: "alpha/foreign" }), undefined);
+  assert.ok(!h.sent().some(r => r.type === "prompt" || r.type === "set_model" && r.provider !== "alpha/beta"));
+  assert.equal((await piCron(h)).status, "ok");
+  assert.equal((await piCron(h, "family/5")).status, "ok");
+  assert.equal(h.sent().filter(r => r.type === "prompt").length, 2);
+});
+
+for (const live of [true, false]) test("Pi rejects a rebound provider label with " + (live ? "live" : "cold") + " preferences", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "provider-rebound" } });
+  const value = "alpha/beta/family/4", override = "alpha/beta/family/5";
+  if (live) {
+    await h.manager.setConfig("1", "model", value);
+    assert.equal(h.store.get("1")?.preferredModel, value);
+  } else h.store.set("1", { defaultCwd: h.cwd, preferredModel: value, updatedAt: new Date().toISOString() });
+  const before = h.sent().length;
+  const menu = await h.manager.listSubscriptionModelOptions("1");
+  const probe = await h.manager.listSubscriptionModelOptions("1", { model: override });
+  const outcomes = [await piCron(h), await piCron(h, override)];
+  assert.deepEqual(outcomes.map(r => [r.status, r.errorKind]), [["error", "provider_unavailable"], ["error", "provider_unavailable"]]);
+  assert.equal(menu?.provider, live ? "alpha" : undefined);
+  if (!live) assert.equal(h.manager.snapshot("1").loaded, false);
+  assert.equal(probe, undefined);
+  assert.ok(!h.sent().slice(before).some(r => r.type === "set_model" || r.type === "prompt"));
+});
+
+test("Pi cold discovery accepts a single-segment provider with a slash-containing ID", async t => {
+  const h = piSetup(t);
+  h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-a/model/one", updatedAt: new Date().toISOString() });
+  assert.equal((await h.manager.listSubscriptionModelOptions("1"))?.provider, "provider-a");
+  assert.equal((await piCron(h)).status, "ok");
+  assert.equal(h.manager.snapshot("1").loaded, false);
+  assert.equal(h.sent().filter(r => r.type === "prompt").length, 1);
+});
+
 test("Pi native provider boundaries apply to cold and live Cron menus", async t => {
   const h = piSetup(t);
   const menu = () => h.manager.listSubscriptionModelOptions("1");

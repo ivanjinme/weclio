@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { redact } from "../../logger.js";
 import type { AcpConfigOption, PromptContentBlock, SessionUpdate, SessionUsageStats } from "../types.js";
-import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../permission-policy.js";
+import { APPROVAL_MODES as modes, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { nativeMode } from "./approvals.js";
 
 export const invalid = () => new Error("claude_invalid_response");

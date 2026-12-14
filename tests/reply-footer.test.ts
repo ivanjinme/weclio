@@ -8,7 +8,7 @@ import { loadConfig } from "../src/config.js";
 import { t as text } from "../src/i18n.js";
 import { formatReplyFooter, replyChunks, TELEGRAM_LIMIT } from "../src/telegram/formatter.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
-import { temp, until } from "./helpers.js";
+import { setup, temp, until } from "./helpers.js";
 import { emitUpdate, mockTelegram, TEST_TOKEN } from "./telegram-helpers.js";
 
 type Harness = ReturnType<typeof mockTelegram>;
@@ -54,10 +54,9 @@ test("legacy v1 state falls back to config; topics inherit only the initial pref
   h.store.set("1", { defaultCwd: h.cwd, updatedAt: new Date().toISOString() });
   assert.equal(new StateStore(h.stateFile).get("1")?.footerEnabled, undefined);
   assert.equal(h.manager.footerEnabled("1"), true);
-  Object.assign(h.config, { replyFooterEnabled: false });
-  assert.equal(h.manager.footerEnabled("1"), false);
-  Object.assign(h.config, { replyFooterEnabled: true });
-  assert.equal(h.manager.footerEnabled("1"), true);
+  const disabled = setup(t, { replyFooterEnabled: false });
+  disabled.store.set("1", { defaultCwd: disabled.cwd, updatedAt: new Date().toISOString() });
+  assert.equal(disabled.manager.footerEnabled("1"), false);
   await h.message("/footer off");
   assert.equal(h.manager.footerEnabled("1:10"), false);
   await h.message("/footer off", 1, "private", 10);

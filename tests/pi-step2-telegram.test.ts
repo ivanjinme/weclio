@@ -13,7 +13,7 @@ import { createTelegramBot, type BotServices } from "../src/telegram/bot.js";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { t as text, type Locale } from "../src/i18n.js";
 import { temp, until } from "./helpers.js";
-import { mockTelegram, type TelegramCall } from "./telegram-helpers.js";
+import { cardMessageId, mockTelegram, type TelegramCall } from "./telegram-helpers.js";
 import { piSetup } from "./pi-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 
@@ -91,7 +91,7 @@ function telegram(t: TestContext, manager: SessionManager, locale: Locale, servi
   const calls: TelegramCall[] = [];
   let next = 100, update = 1;
   ui.bot.api.config.use(async (_prev, method, payload) => {
-    calls.push({ method, payload: structuredClone(payload) as unknown as Record<string, unknown> });
+    calls.push({ method, payload: structuredClone(payload) as unknown as Record<string, unknown>, resultId: method === "sendMessage" ? next : undefined });
     return { ok: true, result: method === "sendMessage" ? { message_id: next++, date: 0,
       chat: { id: 1, type: "private" }, text: "text" } : true } as Awaited<ReturnType<typeof _prev>>;
   });
@@ -134,7 +134,7 @@ for (const locale of ["en", "zh"] as const) {
     assert.ok(h.lastText().includes(text(locale, "hibernatedOptions"))); assert.ok(!h.lastText().includes(text(locale, "notLoaded")));
     await h.message("/usage"); assert.equal(h.lastText(), text(locale, "piUsageNoSession"));
     assert.equal(h.statsCalls.length, before); assert.equal(h.resumed(), 0); assert.equal(h.created.length, 1);
-    h.manager["runtimes"].delete("1"); await h.message("/status");
+    h.manager["runtimes"]["byChat"].delete("1"); await h.message("/status");
     assert.ok(h.lastText().includes(text(locale, "sessionHibernated"))); assert.equal(h.resumed(), 0);
   });
   test(`Pi Telegram /usage is read-only for empty and saved-but-unloaded sessions (${locale})`, async t => {
@@ -207,6 +207,31 @@ for (const locale of ["en", "zh"] as const) {
   });
 }
 
+test("Pi /model crosses providers and groups native slash IDs; Cron stays on the inherited provider", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "slash-models" } });
+  const { message, buttons } = telegram(t, h.manager, "en");
+  await message("/model alpha/beta/family/22");
+  const id = h.manager.snapshot("1").state.activeSessionId!;
+  assert.deepEqual(h.client.getModelSnapshot(id).current, { provider: "alpha/beta", id: "family/22" });
+  await message("/model");
+  assert.equal(buttons().length, 20);
+  assert.equal(buttons()[0]!.text, "Nested 22 (alpha/beta)");
+  assert.ok(buttons().every(b => b.text.endsWith("(alpha/beta)")));
+  const count = h.launches.length;
+  const live = await h.manager.listSubscriptionModelOptions("1");
+  assert.equal(live?.models.length, 23);
+  assert.equal(h.launches.length, count);
+  const probe = await h.manager.listSubscriptionModelOptions("1", { model: "family/7" });
+  assert.equal(probe?.currentModel, "alpha/beta/family/7");
+  const run = (cronModel: string) => h.manager.runIsolatedTask({ id: "daily", name: "daily", chatKey: "1",
+    cronModel, mode: "plan", prompt: "inspect", source: "scheduled", cwd: h.cwd, timeoutSeconds: 10 });
+  assert.equal((await run("alpha/foreign")).status, "error");
+  assert.equal((await run("family/8")).status, "ok");
+  assert.ok(!h.sent().some(r => r.type === "set_model" && r.provider === "alpha"));
+  assert.ok(h.sent().some(r => r.type === "set_model" && r.provider === "alpha/beta" && r.modelId === "family/8"));
+  assert.equal(h.client.getModelSnapshot(id).current?.id, "family/22");
+});
+
 test("Pi /cron model rejects a cross-provider keyword and offers only same-provider choices", async t => {
   const h = piSetup(t), { ui, message, lastText, buttons } = telegram(t, h.manager, "zh");
   const scheduler = new CronScheduler({ ...h.config, allowedIds: new Set([1]), cronEnabled: false, cronMaxConcurrency: 1 },
@@ -242,13 +267,13 @@ for (const locale of ["en", "zh"] as const) test(`Pi real RPC approvals, forms a
   for (const choice of ["allow_once", "deny"] as const) {
     const id = "approve-" + choice;
     await ui.message("dialogs:" + JSON.stringify([{ id, method: "select", title: approvalTitle, options: ["allow_once", "deny"] }]));
-    await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === id && e.approval.messageId !== undefined));
+    await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === id && cardMessageId(ui, e.approval) !== undefined));
     const approval = h.events.findLast(e => e.kind === "approval")!.approval;
     assert.ok(approval.text.includes("echo offline"));
     const data = "p:" + approval.token + ":" + ["allow_once", "deny"].indexOf(choice);
-    await ui.callback(data, approval.messageId!, 2);
+    await ui.callback(data, cardMessageId(ui, approval)!, 2);
     assert.equal(h.sent().filter(f => f.type === "extension_ui_response" && f.id === id).length, 0);
-    await ui.callback(data, approval.messageId!); await ui.callback(data, approval.messageId!);
+    await ui.callback(data, cardMessageId(ui, approval)!); await ui.callback(data, cardMessageId(ui, approval)!);
     await until(() => !h.manager.snapshot("1").turn);
     assert.deepEqual(h.sent().filter(f => f.type === "extension_ui_response" && f.id === id), [{ type: "extension_ui_response", id, value: choice }]);
   }
@@ -256,18 +281,18 @@ for (const locale of ["en", "zh"] as const) test(`Pi real RPC approvals, forms a
     const id = "question-" + method;
     await ui.message("dialogs:" + JSON.stringify([{ id, method, title: "Fixture " + method,
       ...(method === "select" ? { options: ["first", "second"] } : {}) }]));
-    await until(() => h.events.some(e => e.kind === "question" && e.question.request.rpcId === id && e.question.messageId !== undefined));
+    await until(() => h.events.some(e => e.kind === "question" && e.question.request.rpcId === id && cardMessageId(ui, e.question) !== undefined));
     const q = h.events.findLast(e => e.kind === "question")!.question;
     if (method === "input" || method === "editor") await ui.message("fixture answer");
-    else await ui.callback("q:" + q.token + ":0", q.messageId!);
+    else await ui.callback("q:" + q.token + ":0", cardMessageId(ui, q)!);
     await until(() => !h.manager.snapshot("1").turn);
     assert.deepEqual(h.sent().filter(f => f.type === "extension_ui_response" && f.id === id), [{ type: "extension_ui_response", id,
       ...(method === "confirm" ? { confirmed: true } : { value: method === "select" ? "first" : "fixture answer" }) }]);
   }
   await ui.message("dialogs:" + JSON.stringify([{ id: "cancel-approval", method: "select", title: approvalTitle, options: ["allow_once", "deny"] }]));
-  await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === "cancel-approval" && e.approval.messageId !== undefined));
+  await until(() => h.events.some(e => e.kind === "approval" && e.approval.request.rpcId === "cancel-approval" && cardMessageId(ui, e.approval) !== undefined));
   const pending = h.events.findLast(e => e.kind === "approval")!.approval;
-  await ui.message("/cancel"); await ui.callback("p:" + pending.token + ":0", pending.messageId!);
+  await ui.message("/cancel"); await ui.callback("p:" + pending.token + ":0", cardMessageId(ui, pending)!);
   await until(() => h.sent().some(f => f.type === "extension_ui_response" && f.id === "cancel-approval"));
   assert.deepEqual(h.sent().filter(f => f.type === "extension_ui_response" && f.id === "cancel-approval"), [{ type: "extension_ui_response", id: "cancel-approval", cancelled: true }]);
   assert.equal(h.launches.length, 1);

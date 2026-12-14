@@ -1,3 +1,4 @@
+import { cardMessageId, type TelegramCall } from "./telegram-helpers.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
@@ -354,11 +355,11 @@ const botInfo: Bot["botInfo"] = { id: 42, is_bot: true, first_name: "fixture", u
 function mockTelegram(t: Parameters<typeof setup>[0]) {
   const h = setup(t), ui = createTelegramBot({ token: "42:offline-test-only", allowedIds: new Set([1]) }, h.manager,
     () => ({ version: "1.5.22", pid: h.client.pid, connected: h.client.connected }));
-  const calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  const calls: TelegramCall[] = [];
   let next = 100, updateId = 1;
   ui.bot.botInfo = botInfo;
   ui.bot.api.config.use(async (_prev, method, payload) => {
-    calls.push({ method, payload: payload as unknown as Record<string, unknown> });
+    calls.push({ method, payload: payload as unknown as Record<string, unknown>, resultId: method === "sendMessage" ? next : undefined });
     const result = method === "sendMessage" ? { message_id: next++, date: 0, chat: { id: 1, type: "private" }, text: (payload as { text?: string }).text }
       : true;
     return { ok: true, result } as Awaited<ReturnType<typeof _prev>>;
@@ -430,12 +431,13 @@ test("expired configuration menus cannot mutate a session", async t => {
 test("approval callback emits short data and single response via real bot handler", async t => {
   const h = mockTelegram(t);
   await h.message("permission");
-  await until(() => h.events.some(e => e.kind === "approval" && e.approval.messageId));
+  await until(() => h.events.some(e => e.kind === "approval" && cardMessageId(h, e.approval)));
   const event = h.events.find(e => e.kind === "approval")!;
   assert.equal(event.kind, "approval");
   const a = event.approval;
-  await h.callback("p:" + a.token + ":0", a.messageId!);
-  await h.callback("p:" + a.token + ":0", a.messageId!);
+  assert.equal("messageId" in a, false);
+  await h.callback("p:" + a.token + ":0", cardMessageId(h, a)!);
+  await h.callback("p:" + a.token + ":0", cardMessageId(h, a)!);
   assert.equal(h.sent.filter(f => f.id === a.request.rpcId && f.result).length, 1);
   assert.ok(h.calls.some(c => c.method === "answerCallbackQuery" && c.payload.text === "该审批已处理或已失效"));
 });
@@ -456,6 +458,9 @@ test("cancel while approval card send is delayed still removes its eventual keyb
   await until(() => h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes("操作已失效")));
   const edit = h.calls.find(c => c.method === "editMessageText" && String(c.payload.text).includes("操作已失效"))!;
   assert.deepEqual(edit.payload.reply_markup, { inline_keyboard: [] });
+  const approval = h.events.find(e => e.kind === "approval")!.approval;
+  assert.equal(edit.payload.message_id, cardMessageId(h, approval));
+  assert.equal("messageId" in approval, false);
 });
 test("logs are closed-schema and permission summaries redact common credentials", () => {
   const lines: string[] = [], original = console.log;

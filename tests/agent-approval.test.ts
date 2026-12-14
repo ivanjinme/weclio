@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runCli } from "../src/cli.js";
 import { buildBackendChildEnv } from "../src/backend/child-environment.js";
-import { isSensitiveCommand } from "../src/backend/permission-policy.js";
+import { isSensitiveCommand } from "../src/policy/permission-policy.js";
 import { temp } from "./helpers.js";
 
 test("approval redlines account for selectors, absolute paths, Node and dotenv flags", () => {

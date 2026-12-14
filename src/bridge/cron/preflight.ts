@@ -4,10 +4,10 @@ import { stopProcessGroup } from "../../backend/process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
 import { accessSync, constants, lstatSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";
-import { validateCwd } from "../../config.js";
-import { canonicalPath, within } from "../../path-utils.js";
-import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
+import { validateCwd } from "../../workspace-paths.js";
+import { canonicalPath, within } from "../../core/paths.js";
+import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { optionalStat } from "../../core/safe-fs.js";
 import { preflightSchema, type CronJob } from "./definition.js";
 

@@ -4,7 +4,7 @@ import fs, { mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, syml
 import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import { runCli } from "../src/cli.js";
-import { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult } from "../src/bridge/skills/cli.js";
+import { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult } from "../src/commands/cli/brain/skills.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { resolve, dirname } from "node:path";

@@ -1,5 +1,5 @@
 import type { BackendNotice, AcpCallOptions, SessionUpdate, PermissionRequest, ElicitationRequest, RpcId } from "./types.js";
-import { CONSECUTIVE_DENY_LIMIT } from "./permission-policy.js";
+import { CONSECUTIVE_DENY_LIMIT } from "../policy/permission-policy.js";
 import { DeliveryError } from "./stdio-process.js";
 
 export class DenyCircuitBreaker {

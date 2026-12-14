@@ -1,5 +1,6 @@
 import { argumentsFor, flag, value as str } from "../../core/args.js";
-import { BPA_PLUGIN_ID, BRAIN_PLUGIN_ID, runPaseoCommand, type ParsedPaseoArgs, type PaseoCommandResult } from "../paseo-sync.js";
+import { BPA_PLUGIN_ID, BRAIN_PLUGIN_ID, type ParsedPaseoArgs, type PaseoCommandResult } from "../paseo/planner.js";
+import { runPaseoCommand } from "../paseo/runner.js";
 import { ProfileError } from "../../profiles.js";
 import { resolveWandaHome } from "../../env-file.js";
 import { type CliContext, profileDeps } from "./context.js";

@@ -1,4 +1,5 @@
-export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+import { MAX_FRAME_BYTES } from "../core/ndjson.js";
+export { MAX_FRAME_BYTES };
 /** LF is the only delimiter. Decode UTF-8 only after a whole byte frame is present. */
 export class JsonlDecoder {
   private buffer = Buffer.alloc(0);

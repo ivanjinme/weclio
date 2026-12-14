@@ -1,10 +1,12 @@
 import { isAbsolute } from "node:path";
-import { protectedStatePaths } from "../../bridge/file-safety.js";
+import { BRAIN_TOOLS, brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
+import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import type { ApprovalMode as Mode } from "../permission-policy.js";
+import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { safePath, sensitiveShell } from "../approval-safety.js";
-import { object, validId, type Fields } from "./transport.js";
+import { isPlainObject as object } from "../../core/values.js";
+import { validId, type Fields } from "./transport.js";
 
 export const commandMethod = "item/commandExecution/requestApproval";
 export const patchMethod = "item/fileChange/requestApproval";
@@ -23,7 +25,6 @@ export function decision(method: string, allow: boolean) {
     : { decision: allow ? "accept" : "decline" };
 }
 type Verdict = "allow" | "deny" | { title: string; rawInput: Fields };
-const brainReads = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
 const pathSchema = (path: unknown): path is string => typeof path === "string" && !!path.trim() && path.length <= 4096 &&
   path === path.trim() && !/[\p{Cc}\p{Cf}]/u.test(path) && path.isWellFormed();
 
@@ -111,11 +112,8 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
         !validId(meta.tool_name) || meta.tool_params !== undefined && !object(meta.tool_params)) return "deny";
     const tool = meta.tool_name, name = p.serverName;
     if (mode === "auto" || name !== "wanda-brain" && mode === "default") return "allow";
-    if (name === "wanda-brain" && brain && brain.mcpEnabled !== false) {
-      if (brainReads.has(tool) && !(tool === "session_search" && brain.historyArchiveEnabled === false) &&
-          (!tool.startsWith("knowledge_") || brain.knowledgeRoot)) return "allow";
-      if (mode === "default" && (tool === "memory_write" || tool === "knowledge_capture" && brain.knowledgeRoot)) return "allow";
-    }
+    if (name === "wanda-brain" && brain && isBrainTool(tool) && brainToolEnabled(tool, brain) &&
+        (BRAIN_TOOLS[tool].readOnly || mode === "default")) return "allow";
     if (mode === "plan") return "deny";
     return { title: redact(`MCP: ${name}.${tool}`).slice(0, 160), rawInput: {} };
   }

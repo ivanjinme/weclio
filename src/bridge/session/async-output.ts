@@ -1,3 +1,4 @@
+import { joinOutputSegments } from "../agent-output.js";
 import type { SessionUpdate } from "../../backend/types.js";
 
 export interface AsyncOutputOptions {
@@ -148,7 +149,7 @@ export class AsyncOutputBuffer {
     if (!pending) return;
     if (pending.timer) clearTimeout(pending.timer);
     this.pending.delete(chatKey); // Clear first: callbacks may synchronously observe/reset/dispose.
-    const text = [...pending.completedSegments, pending.currentSegmentText].filter(s => s.trim().length > 0).join("\n\n");
+    const text = joinOutputSegments(pending);
     if (text) this.callbacks.onOutput(chatKey, pending.sessionId, text);
   }
   resetSession(chatKey: string): void {

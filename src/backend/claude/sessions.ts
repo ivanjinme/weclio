@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { optionalStat, PrivateJsonStore, readBoundedFile } from "../../core/safe-fs.js";
 import { transcript } from "../transcript.js";
-import { validateCwd } from "../../config.js";
+import { validateCwd } from "../../workspace-paths.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import type { SessionInfo } from "../types.js";

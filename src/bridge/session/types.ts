@@ -1,16 +1,35 @@
 import type {
-  AcpConfigOption, ContextUsage,
+  AcpConfigOption, ContextUsage, PermissionRequest,
 } from "../../backend/types.js";
 import type { RetryOffer } from "./failed-inputs.js";
-import type { NoticeCode } from "../../i18n.js";
+import type { NoticeCode } from "../../notice-code.js";
+import type { CardStatus } from "../../i18n.js";
 import type { HistoryOrigin } from "../memory/history.js";
 import type { SkillSnapshot } from "../skills/skills.js";
 import type { ChatState, FrontendProvider } from "../state-store.js";
-import type { PendingApproval } from "./interactions.js";
-import type { BackgroundTaskInfo, IsolatedTaskResult } from "./isolated-runner.js";
 import type { PendingQuestion } from "./questions.js";
 import type { ToolLoopGuard } from "./tool-loop-guard.js";
 import type { ActiveTurn, TurnOutcome, TurnTracker } from "./turn-tracker.js";
+
+export interface PendingApproval {
+  token: string; request: PermissionRequest; sessionId: string; chatId: string;
+  /** @deprecated Message IDs belong to the frontend and are no longer populated. */
+  messageId?: number;
+  text: string; status?: CardStatus; bgTaskId?: string;
+  sessionEpoch?: number; modeRevision?: number; turnId?: string;
+}
+
+export interface BackgroundTaskInfo {
+  id: string; chatKey: string; promptPreview: string; cwd: string; startedAt: number; sessionId?: string;
+}
+
+export type OptionErrorKind = "unsupported_model" | "unsupported_effort" | "provider_unavailable";
+export interface IsolatedTaskResult {
+  status: "ok" | "silent" | "timeout" | "cancelled" | "error"; text: string;
+  sessionId?: string; cwd: string; durationMs: number;
+  errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop" | "authentication_required" | OptionErrorKind;
+  errorCode?: number;
+}
 
 export interface QueuedTask { id: string; text: string; preview: string; createdAt: number }
 export const MAX_TASK_QUEUE_SIZE = 10;
@@ -44,6 +63,15 @@ export type BridgeEvent =
   | { kind: "question-update"; chatKey: string; question: PendingQuestion }
   | { kind: "question-end"; chatKey: string; question: PendingQuestion }
   | { kind: "notice"; chatKey: string; code: NoticeCode; values?: Record<string, string | number> };
+
+// Live references for in-process frontends, never a per-update snapshot.
+// Keep the public BridgeEvent contract for existing wanda/core consumers.
+type EventView<T> = T extends Map<infer K, infer V> ? ReadonlyMap<K, EventView<V>>
+  : T extends Set<infer V> ? ReadonlySet<V>
+  : T extends object ? { readonly [K in keyof T]: EventView<T[K]> } : T;
+export type BridgeEventView = EventView<BridgeEvent>;
+export type ActiveTurnView = EventView<ActiveTurn>;
+export type RetryOfferView = EventView<RetryOffer>;
 
 export interface Runtime {
   taskQueue: QueuedTask[]; queuePaused: boolean; queueDrain?: symbol;

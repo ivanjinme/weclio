@@ -4,7 +4,7 @@ import { executorFailure, isExecutorRateLimit, isRelayedToolUpdate, relayedSubag
 import { unwrapMcpTool } from "../src/backend/types.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { ToolLoopGuard, toolLoopHint } from "../src/bridge/session/tool-loop-guard.js";
-import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
+import { classifyAcpPermissionToolCall } from "../src/policy/permission-policy.js";
 
 for (const marker of ["429", "RESOURCE_EXHAUSTED", "quota exceeded", "quota reached", "rate_limit", "rate-limit", "weekly limit"]) {
   test(`executor rate-limit compatibility: ${marker}`, () => {

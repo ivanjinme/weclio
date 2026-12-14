@@ -4,7 +4,7 @@ import type { Readable } from "node:stream";
 import { z } from "zod";
 import { stopProcessGroup } from "../process-group.js";
 import { captureProcessFingerprint } from "../../core/process-fingerprint.js";
-import { sanitizeChildEnv } from "../../config.js";
+import { sanitizeChildEnv } from "../child-environment.js";
 import { redact } from "../../logger.js";
 
 export const USAGE_TIMEOUT_MS = 18000;

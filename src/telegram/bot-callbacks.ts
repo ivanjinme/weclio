@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { MEMORY_FILENAME } from "../bridge/memory/memory.js";
-import { sessionBackend, type FrontendProvider } from "../bridge/state-store.js";
+import { sessionBackend } from "../bridge/state-store.js";
 import { resolveLocale } from "../i18n.js";
 import { memoryConsolidationPrompt } from "../bridge/session/prompts.js";
 import { log } from "../logger.js";
@@ -55,12 +55,13 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       if (!valid || !live()) return;
       if (action.kind === "keep") { await reply(ctx, ct(ctx, "providerKept")); return; }
       if (action.kind === "retry") {
-        if (manager.activeProvider() !== "subscription" || manager.snapshot(chatKey).turn || !manager.canRetryLastFailed(chatKey)) {
+        if (!manager.recoveryTarget() || manager.snapshot(chatKey).turn || !manager.canRetryLastFailed(chatKey)) {
           await reply(ctx, ct(ctx, "providerChanged")); return;
         }
         await manager.retryLastFailed(chatKey); // Switch + replay is one guarded backend operation.
       } else {
-        const provider: FrontendProvider = action.kind === "api" ? "gemini_api" : "subscription";
+        const provider = action.kind === "api" ? manager.recoveryTarget() : "subscription";
+        if (!provider) { await reply(ctx, ct(ctx, "providerChanged")); return; }
         const changed = await manager.switchProvider(provider);
         await reply(ctx, ct(ctx, changed ? "providerSwitched" : "providerSame", { provider: providerName(chatKey, provider) }));
       }

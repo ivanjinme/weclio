@@ -1,3 +1,4 @@
+import { providerFallback, type ProviderSettings } from "../../config.js";
 import type { AgentBackend, BackendProvider, ProviderControl, ProviderLease } from "../types.js";
 
 /** Subscription stays available to scheduled work. API sessions share a reference-counted lease. */
@@ -5,7 +6,16 @@ export class AgyProviders implements ProviderControl {
   private api?: ProviderLease;
   private attach?: (backend: AgentBackend) => ProviderLease;
   active: BackendProvider = "subscription";
-  constructor(private subscription: AgentBackend, private create?: () => AgentBackend) {}
+  private readonly fallback: { model: string; effort: string };
+  constructor(private subscription: AgentBackend, private create?: () => AgentBackend, settings: Omit<ProviderSettings, "geminiFallbackApiKey"> = {}) {
+    this.fallback = providerFallback(settings);
+  }
+  defaults(provider: BackendProvider) {
+    return provider === "gemini_api" ? { ...this.fallback } : {};
+  }
+  recoveryTarget() {
+    return this.active === "subscription" && this.available ? "gemini_api" as const : undefined;
+  }
   get available() { return !!this.create; }
   bind(saved: BackendProvider, attach: (backend: AgentBackend) => ProviderLease) {
     this.attach = attach;

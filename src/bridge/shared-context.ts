@@ -2,12 +2,13 @@ import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalPath, expandPath } from "../path-utils.js";
+import { canonicalPath, expandPath } from "../core/paths.js";
 import { discoverProfiles, inferWandaHome, readProfileEnv, resolveSharedDir, type ProfileLayout } from "../profiles.js";
-import { isProtectedStatePath, protectedStatePaths } from "./file-safety.js";
+import { isProtectedStatePath, protectedStatePaths } from "../policy/state-paths.js";
 import { readBoundedFile } from "../core/safe-fs.js";
-import { cleanMemoryText, scanMemory, truncateUtf8Lines, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
-import { isSensitivePath } from "../sensitive-paths.js";
+import { truncateUtf8Lines } from "../core/utf8.js";
+import { cleanMemoryText, scanMemory, type MemoryOptions, type MemoryWarning } from "./memory/memory.js";
+import { isSensitivePath } from "../policy/sensitive-paths.js";
 
 export const SHARED_USER_FILENAME = "USER.md";
 export const MAX_SHARED_USER_BYTES = 8 * 1024;
@@ -24,20 +25,9 @@ export type SharedUserProfile =
 
 const TEMPLATE_PLACEHOLDER_RE = /replace with one-line role summary|describe this bot's single clear responsibility/i;
 
-export function resolveSharedUserPath(options: Pick<SharedContextOptions, "stateFile" | "wandaHome" | "defaultCwd">): string | undefined {
-  const home = inferWandaHome(options.stateFile, options.wandaHome, options.defaultCwd);
-  return home ? resolve(resolveSharedDir(home), SHARED_USER_FILENAME) : undefined;
-}
-
-export function resolveSharedSkillsPath(options: Pick<SharedContextOptions, "stateFile" | "wandaHome" | "sharedContextEnabled" | "defaultCwd">): string | undefined {
-  if (options.sharedContextEnabled === false) return undefined;
-  const home = inferWandaHome(options.stateFile, options.wandaHome, options.defaultCwd);
-  return home ? resolve(resolveSharedDir(home), "skills") : undefined;
-}
-
 const DEFAULT_APP_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-/** Resolve a bot's effective workspace from its .env DEFAULT_CWD when safely readable, matching service.ts relative-path base (repoRoot). */
+/** Resolve a bot's effective workspace from its .env DEFAULT_CWD when safely readable, using the same relative-path base as the service (repoRoot). */
 export function resolveBotWorkspace(profile: Pick<ProfileLayout, "profileDir" | "envFile" | "workspace">, home = homedir(), repoRoot?: string): string {
   try {
     const env = readProfileEnv(profile);

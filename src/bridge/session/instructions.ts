@@ -5,8 +5,8 @@ import { loadLongTermMemory, MEMORY_FILENAME } from "../memory/memory.js";
 import { buildTopicMemoryContext } from "../memory/topics.js";
 import { buildActiveBotsRoster, loadSharedUserProfile } from "../shared-context.js";
 import { buildCrossCwdSkillIndex } from "../skills/skills.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
+import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
 
 export const BOT_INSTRUCTIONS_FILENAME = "BOT.md";
 export const MAX_BOT_INSTRUCTIONS_BYTES = 32 * 1024;

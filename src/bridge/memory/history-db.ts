@@ -4,11 +4,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { closeQuietly, optionalStat } from "../../core/safe-fs.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { canonicalPath, within } from "../../path-utils.js";
+import { canonicalPath, within } from "../../core/paths.js";
 import { log } from "../../logger.js";
 import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
+import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
 
 export interface HistoryOptions {
   defaultCwd: string; allowedRoots: string[]; stateFile: string; historyArchiveEnabled?: boolean; now?: Date;

@@ -5,15 +5,6 @@ import { buildLinkIndex, extractMarkdownLinks, isValidRelativeKnowledgePath, ope
   resolveLinkTarget, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions, type ParsedLink } from "./fs.js";
 
 export type KnowledgeLinksOptions = KnowledgeBaseOptions;
-export type KnowledgeLinksDirection = "backlinks" | "outlinks" | "both";
-
-export interface KnowledgeLinksInput {
-  path: string;
-  direction?: KnowledgeLinksDirection;
-  includeArchive?: boolean;
-  limit?: number;
-}
-
 export interface KnowledgeOutlink {
   line: number;
   raw: string;

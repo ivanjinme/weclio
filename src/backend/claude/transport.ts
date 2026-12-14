@@ -8,7 +8,7 @@ import { JsonlDecoder, MAX_FRAME_BYTES } from "../jsonl.js";
 import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { BackendRpcError, type AcpCallOptions } from "../types.js";
 import { deniedInPlan, nativeMode, readTools, tools } from "./approvals.js";
-import type { ApprovalMode as Mode } from "../permission-policy.js";
+import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { decodeFrame, invalid, type Frame } from "./protocol.js";
 
 interface Options {

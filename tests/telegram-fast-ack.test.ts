@@ -6,7 +6,7 @@ import { t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
 import { until } from "./helpers.js";
-import { elicit, mockTelegram } from "./telegram-helpers.js";
+import { cardMessageId, elicit, mockTelegram } from "./telegram-helpers.js";
 
 type Harness = ReturnType<typeof mockTelegram>;
 const calls = (h: Harness, method: string) => h.calls.filter(c => c.method === method);
@@ -259,11 +259,11 @@ test("a foreground approval during ack keeps the card last and resumes without a
   const approval = await requestApproval(h, "approval-1"); gate.resolve();
   await until(() => calls(h, "editMessageText").some(c => String(c.payload.text).includes(text("zh", "waitingApproval"))));
   assert.equal(sends(h).length, 2); assert.equal(calls(h, "sendChatAction").length, 0);
-  await h.callback(`p:${approval.token}:0`, approval.messageId!);
+  await h.callback(`p:${approval.token}:0`, cardMessageId(h, approval)!);
   await until(() => sends(h).length === 3); assert.equal(calls(h, "deleteMessage")[0]?.payload.message_id, 100);
   assert.ok(!String(sends(h)[2]).includes(text("zh", "waitingApproval")));
   const sync = t.mock.method(ProgressRenderer.prototype, "syncInteractionState");
-  const bg = { ...approval, bgTaskId: "bg", messageId: undefined, status: undefined };
+  const bg = { ...approval, bgTaskId: "bg", status: undefined };
   h.manager["emit"]({ kind: "approval", chatKey: "1", approval: bg });
   h.manager["emit"]({ kind: "approval-end", chatKey: "1", approval: bg });
   assert.equal(sync.mock.callCount(), 0); assert.equal(turn.pendingApprovals.size, 0);

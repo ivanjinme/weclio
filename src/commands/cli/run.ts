@@ -1,11 +1,12 @@
 import * as fs from "node:fs";
 import { log, setLogStream } from "../../logger.js";
 import { argumentsFor, value } from "../../core/args.js";
-import { expandPath } from "../../path-utils.js";
+import { expandPath } from "../../core/paths.js";
 import { rememberSensitive } from "../../profiles.js";
 import { RestartGuard } from "../../runtime/restart-guard.js";
 import { acquireInstanceLock, inspectInstanceLock, type InstanceLock } from "../../runtime/instance-lock.js";
-import { type CliContext, loadCliLaunch, resolveEnvFile } from "./context.js";
+import { resolveEnvFile } from "../../env-file.js";
+import { type CliContext, loadCliLaunch } from "./context.js";
 
 export async function runForegroundCommand(args: string[], ctx: CliContext): Promise<number> {
   let explicitEnv: string | undefined;
@@ -26,7 +27,7 @@ export async function runForegroundCommand(args: string[], ctx: CliContext): Pro
   try {
     new RestartGuard(stateFile).reset();
     if (ctx.runForeground) { await ctx.runForeground(env); return 0; }
-    const { main } = await import("../../index.js");
+    const { main } = await import("../../app.js");
     return await main(lock, launch);
   } finally { lock.release(); }
 }

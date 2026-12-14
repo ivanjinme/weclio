@@ -15,6 +15,7 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
   const updates: Array<(id: string, u: SessionUpdate) => void> = [], requests: Array<(r: PermissionRequest) => void> = [];
   const disconnects: Array<(reason: string, id?: string) => void> = [];
   const prompts: Array<{ id: string; text: string; resolve(r: PromptResult): void; reject(e: unknown): void }> = [];
+  const piModel = { provider: "test", id: "model" };
   const client: AgentBackend = {
     capabilities,
     ensureConnected: async () => {}, newSession: async (_cwd, options) => {
@@ -27,7 +28,7 @@ export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCap
       const promise = new Promise<PromptResult>((resolve, reject) => prompts.push({ id, text: String(content), resolve, reject }));
       options?.onSent?.(); return { rpcId: prompts.length, promise };
     }, ...(capabilities?.kind === "pi" ? {
-      getModelSnapshot: () => ({ current: { provider: "test", id: "model" }, available: [] }),
+      getModelSnapshot: () => ({ current: piModel, available: [piModel] }),
       steer: async (_id: string, text: unknown) => { steers.push(String(text)); return { status: "delivered" as const, disposition: "queued" as const }; },
       compact: async (_id: string, instructions?: string) => { compacts.push(instructions ?? ""); return { tokensBefore: 100 }; },
     } : {}),

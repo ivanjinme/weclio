@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, rmdirSync, symlinkSync, unlinkSync, writeFileSyn
 import { resolve } from "node:path";
 import test from "node:test";
 import type { Update } from "grammy/types";
-import { loadBrainConfig, loadConfig, sanitizeChildEnv, validateBookmarkCwd, validateCwd, type CwdBookmark } from "../src/config.js";
+import { loadBrainConfig, loadConfig, type CwdBookmark } from "../src/config.js";
+import { sanitizeChildEnv } from "../src/backend/child-environment.js";
+import { validateBookmarkCwd, validateCwd } from "../src/workspace-paths.js";
 import { t as text } from "../src/i18n.js";
 import { redact } from "../src/logger.js";
 import { MENU_TTL } from "../src/telegram/ui-host.js";
@@ -231,7 +233,7 @@ test("deletion starting during ACK suppresses pending input even before chat-del
   const prompt = t.mock.method(h.manager, "prompt", async () => {});
   const pending = menu.click(1);
   await until(() => h.calls.some(c => c.method === "answerCallbackQuery"));
-  const blocker = h.manager["control"]("1:7", () => control.promise);
+  const blocker = h.manager["controls"]["control"]("1:7", () => control.promise);
   const deleting = h.manager.deleteChat("1:7");
   ack.resolve();
   try { await pending; assert.equal(prompt.mock.callCount(), 0); }
@@ -256,7 +258,7 @@ test("manager generation guard expires controls queued before, during and after 
 test("shutdown while a valid callback waits inside the control queue cancels its commit", async t => {
   const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true });
   const menu = await card(h), gate = Promise.withResolvers<void>();
-  const blocker = h.manager["control"]("1", () => gate.promise);
+  const blocker = h.manager["controls"]["control"]("1", () => gate.promise);
   const apply = t.mock.method(h.manager, "setCwdBookmark");
   const pending = menu.click(1); await until(() => apply.mock.callCount() === 1);
   h.ui.abortPendingOperations(); gate.resolve(); await blocker; await pending;

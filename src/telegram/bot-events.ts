@@ -1,11 +1,9 @@
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_EFFORT } from "../config.js";
+import { configuredModel } from "../backend/registry.js";
 import { InlineKeyboard } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
-import { extractOutboundFiles } from "../bridge/outbound-files.js";
-import type { RetryOffer } from "../bridge/session/failed-inputs.js";
-import { singleCardOptions } from "../bridge/session/interactions.js";
-import type { BridgeEvent, PendingApproval, PendingQuestion } from "../bridge/session/manager.js";
-import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
+import { parseAgentOutput } from "../bridge/agent-output.js";
+import { cardOptions } from "../bridge/session/interactions.js";
+import type { BridgeEventView as BridgeEvent, RetryOfferView as RetryOffer } from "../bridge/session/types.js";
 import type { QuotaProbe } from "../backend/registry.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
@@ -28,7 +26,6 @@ export interface BotEventsDeps {
   output: Pick<OutputQueue, "activity" | "forgetChat" | "trackFinal">;
   retryUi: ReturnType<typeof createRetryUi>;
   quotaProbe: QuotaProbe;
-  inboundFlights: Set<{ chatKey: string; invalidated: boolean }>;
   renderers: Map<string, { chatKey: string; renderer: ProgressRenderer; skillFlight: SkillFlight; startedAt: number }>;
   claimPendingAck(chatKey: string): InitialAckHandle | undefined;
   clearRenderers(chatKey: string): void;
@@ -48,7 +45,7 @@ export interface BotEventsDeps {
 
 export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => void {
   const {
-    host, registry, output, quotaProbe, inboundFlights, renderers, batcher,
+    host, registry, output, quotaProbe, renderers, batcher,
     getScheduler, busyUi, cwdUi, cronUi, reviewUi, skillsUi,
     telegramRetry, typing, deleteMessage, noticeKey, editMessage,
   } = deps;
@@ -60,32 +57,31 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     let effort = options.find(o => o.id === "thought_level")?.currentValue;
     // A loaded model without thought_level does not support effort. Don't show a stale preference.
     if (!options.length) {
-      if (manager.activeProvider() === "gemini_api") {
-        model = state.apiPreferredModel ?? config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL;
-        effort = state.apiPreferredEffort ?? config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT;
-      } else {
-        const defaults = {
-          agy: {}, pi: { model: config.piModel, effort: config.piThinking },
-          codex: { model: config.codexModel, effort: config.codexEffort },
-          claude: { model: config.claudeModel, effort: config.claudeEffort },
-        }[manager.backendKind()];
-        model = state.preferredModel ?? defaults.model;
-        effort = state.preferredEffort ?? defaults.effort;
-      }
+      const saved = manager.providerPreferences(state);
+      const defaults = configuredModel(manager.backendKind(), config);
+      model = saved.model ?? defaults.model;
+      effort = saved.effort ?? defaults.effort;
     }
     return formatReplyFooter(Date.now() - startedAt, { model, effort, contextUsage }, manager.locale(chatKey));
   };
 
-  const questionJobs = new Map<string, Promise<void>>();
+  type PendingApproval = Extract<BridgeEvent, { kind: "approval" }>["approval"];
+  type PendingQuestion = Extract<BridgeEvent, { kind: "question" }>["question"];
+  const approvalMessages = new WeakMap<PendingApproval, number>();
+  const questionMessages = new WeakMap<PendingQuestion, number>();
+  const questionJobs = new WeakSet<PendingQuestion>();
   const questionViews = new WeakMap<PendingQuestion, string>();
 
   const updateApproval = async (approval: PendingApproval) => {
-    if (isTopicDeleted(approval.chatId) || !approval.messageId) return;
+    const id = approvalMessages.get(approval);
+    if (id === undefined || shutdownSignal.aborted || isTopicDeleted(approval.chatId)) return;
     await telegramRetry(() => {
       assertTopicOpen(approval.chatId);
-      return editMessage(approval.chatId, approval.messageId!,
+      return editMessage(approval.chatId, id,
         (approval.bgTaskId ? tr(approval.chatId, "bgApproval", { id: approval.bgTaskId }) + "\n" : "") + (redact(approval.text, manager.locale(approval.chatId)).trim() || tr(approval.chatId, "approvalFallback")) + "\n\n" + formatCardStatus(approval.status, "approval", manager.locale(approval.chatId)), { reply_markup: { inline_keyboard: [] } });
     });
+    // A terminal event may also be queued behind the original send.
+    approvalMessages.delete(approval);
   };
 
   const questionView = (q: PendingQuestion) => {
@@ -108,31 +104,41 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
   };
 
   const refreshQuestion = (q: PendingQuestion) => {
-    if (questionJobs.has(q.token) || shutdownSignal.aborted) return;
-    const job = ordered(q.chatId, async () => {
-      if (isTopicDeleted(q.chatId)) return;
-      do {
+    if (questionJobs.has(q) || shutdownSignal.aborted) return;
+    questionJobs.add(q);
+    void ordered(q.chatId, async () => {
+      while (!shutdownSignal.aborted && !isTopicDeleted(q.chatId)) {
         const view = questionView(q), signature = JSON.stringify(view);
-        if (q.messageId === undefined) {
-          if (q.status) return;
-          q.messageId = (await send(q.chatId, view.text, view.keyboard)).message_id;
-          questionViews.set(q, signature);
-        } else if (questionViews.get(q) !== signature) {
-          await telegramRetry(() => editMessage(q.chatId, q.messageId!, view.text, { reply_markup: view.keyboard }));
-          questionViews.set(q, signature);
+        if (questionViews.get(q) === signature) break;
+        const id = questionMessages.get(q);
+        if (id === undefined) {
+          if (q.status) break;
+          questionMessages.set(q, (await send(q.chatId, view.text, view.keyboard)).message_id);
+        } else {
+          const terminal = !!q.status;
+          try {
+            await telegramRetry(() => editMessage(q.chatId, id, view.text, { reply_markup: view.keyboard }));
+          } catch (error) {
+            // A failed selection edit must not swallow a concurrent terminal event.
+            if (terminal || !q.status) throw error;
+            deliveryError(error);
+            continue;
+          }
         }
-        // Coalesce updates received during the API wait rather than growing a promise chain.
-      } while (!shutdownSignal.aborted && !isTopicDeleted(q.chatId) && questionViews.get(q) !== JSON.stringify(questionView(q)));
-    }).catch(deliveryError);
-    questionJobs.set(q.token, job);
-    void job.finally(() => { if (questionJobs.get(q.token) === job) questionJobs.delete(q.token); });
+        questionViews.set(q, signature);
+        // Re-read the live selection/status after each API wait, coalescing rapid clicks.
+      }
+      // Release before ordered() resolves: a later event must be able to enqueue a fresh edit.
+      questionJobs.delete(q);
+    }).catch(error => { questionJobs.delete(q); deliveryError(error); });
   };
 
   // Both paths capture this turn's final job synchronously. Waiting inside ordered()
   // would deadlock the renderer when its last edit or file send needs the same lock.
   const deliverRecovery = (chatKey: string, offer?: RetryOffer, rate?: Extract<BridgeEvent, { kind: "rate-limit-detected" }>) => {
     const final = getFinalJob(chatKey), epoch = registry.getProviderEpoch();
-    const probe = rate && config.geminiFallbackApiKey && manager.activeProvider() === "subscription" ? rate : undefined;
+    const target = rate && manager.recoveryTarget();
+    const probe = target ? rate : undefined;
     if (!probe && !offer) return;
     const live = () => !shutdownSignal.aborted && !isTopicDeleted(chatKey) && epoch === registry.getProviderEpoch() &&
       (!probe || (manager.isRateLimitCurrent(chatKey, probe.revision) && (probe.expiresAt === undefined || probe.expiresAt > Date.now())));
@@ -155,9 +161,10 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
           return;
         }
         const canRetry = !probe.hadToolCalls && manager.canRetryLastFailed(chatKey);
+        const defaults = manager.providerPreferences(undefined, target);
         const text = tr(chatKey, quota.status === "exhausted" ? "providerExhausted" : "providerUnknown", {
-          reset: quota.reset ?? tr(chatKey, "notProvided"), model: config.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL,
-          effort: config.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT, background: tr(chatKey, "providerBackground"),
+          reset: quota.reset ?? tr(chatKey, "notProvided"), model: defaults.model ?? tr(chatKey, "notProvided"),
+          effort: defaults.effort ?? tr(chatKey, "notProvided"), background: tr(chatKey, "providerBackground"),
         }) + (canRetry ? "" : "\n" + tr(chatKey, "providerNoReplay"));
         if (expiresAt !== undefined) {
           await deps.retryUi.show(chatKey, offer, { text, revision, expiresAt, api: canRetry ? "retry" : "switch" });
@@ -182,7 +189,6 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       registry.clearChat(e.chatKey);
       batcher.clearChat(e.chatKey);
       deps.clearRenderers(e.chatKey);
-      for (const flight of inboundFlights) if (flight.chatKey === e.chatKey) flight.invalidated = true;
       getScheduler()?.clearChat(e.chatKey);
       cwdUi.clearChat(e.chatKey, false); busyUi.clearChat(e.chatKey); cronUi.clearChat(e.chatKey); reviewUi.clearChat(e.chatKey); skillsUi.clearChat(e.chatKey);
       output.forgetChat(e.chatKey); return;
@@ -216,8 +222,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     if (e.kind === "async-output") {
       // Capture cwd before queuing: /new or /resume may switch sessions during delivery.
       const baseCwd = manager.outboundBaseCwd(e.chatKey);
-      const proposals = extractSkillProposalDirectives(redactSecrets(e.text));
-      const { text: cleanText, requests, truncated } = extractOutboundFiles(proposals.text);
+      const { proposals, outbound: { text: cleanText, requests, truncated } } = parseAgentOutput(redactSecrets(e.text));
       deliver(async () => {
         const flight = skillsUi.createFlight(e.chatKey, shutdownSignal);
         try {
@@ -246,11 +251,11 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         const a = e.approval;
         if (a.status) return;
         const keyboard = new InlineKeyboard();
-        for (const { option, index } of singleCardOptions(a.request))
+        for (const { option, index } of cardOptions(a.request.options))
           keyboard.text(redact(option.name, manager.locale(e.chatKey)).slice(0, 100), "p:" + a.token + ":" + index).row();
         const message = await send(e.chatKey, (a.bgTaskId ? tr(e.chatKey, "bgApproval", { id: a.bgTaskId }) + "\n" : "") +
           (redact(a.text, manager.locale(e.chatKey)).trim() || tr(e.chatKey, "approvalFallback")), keyboard);
-        a.messageId = message.message_id;
+        approvalMessages.set(a, message.message_id);
         // Cancellation can happen while Telegram sendMessage is in flight.
         if (a.status) await updateApproval(a);
       })); return;

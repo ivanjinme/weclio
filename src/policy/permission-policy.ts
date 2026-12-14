@@ -1,5 +1,7 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
-import { isSensitivePath } from "../sensitive-paths.js";
+import { isPlainObject as isRecord } from "../core/values.js";
+import { BRAIN_TOOLS, isBrainTool, type BrainToolName } from "./brain-tools.js";
+import { isSensitivePath } from "./sensitive-paths.js";
 import { FAIL_CLOSED_CMD, MAX_SHELL_PARSE_DEPTH, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
 
 export const APPROVAL_MODES = ["default", "auto", "plan"] as const;
@@ -167,10 +169,6 @@ export function isSensitiveCommand(value?: string, depth = 0): boolean {
   return depth > MAX_SHELL_PARSE_DEPTH || !value?.trim() || shellRisk(value, depth);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 const COMMAND_KEYS = ["command", "commandline", "cmd"];
 const PATH_KEYS = ["path", "file_path", "filepath", "targetfile", "target_file", "absolutepath", "destination", "dest", "source", "src", "from", "to"];
 
@@ -185,8 +183,6 @@ const READ_TOOL_NAMES = new Set(["list_dir", "find_by_name", "grep_search", "gre
   "read_resource", "list_resources"]);
 const NETWORK_TOOL_NAMES = new Set(["fetch", "search_web"]);
 
-const brainReads = ["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"] as const;
-export type BrainToolName = typeof brainReads[number] | "memory_write" | "knowledge_capture";
 export interface ToolPermissionClassification {
   sensitive: boolean;
   allowInDefault: boolean;
@@ -210,10 +206,9 @@ function classifyMcp(call: Record<string, unknown>): ToolPermissionClassificatio
       args.Arguments !== undefined && !isRecord(args.Arguments))) return gate("mismatched_mcp_args");
   if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool");
   if (server !== "wanda-brain") return gate("spoofed_brain_server");
-  const read = brainReads.find(name => name === tool);
-  if (read) return { ...ordinary("brain_read", true), brainTool: read };
-  if (tool === "memory_write" || tool === "knowledge_capture") return { ...ordinary("brain_write"), brainTool: tool };
-  return gate("unknown_brain_tool");
+  if (!isBrainTool(tool)) return gate("unknown_brain_tool");
+  const read = BRAIN_TOOLS[tool].readOnly;
+  return { ...ordinary(read ? "brain_read" : "brain_write", read), brainTool: tool };
 }
 
 const lower = (v: unknown) => typeof v === "string" ? v.trim().toLowerCase() : "";

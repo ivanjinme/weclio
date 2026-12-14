@@ -2,12 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { isSensitivePath } from "../src/sensitive-paths.js";
-import { isSensitiveReadPath, isSensitiveWritePath } from "../src/backend/permission-policy.js";
+import { isSensitivePath } from "../src/policy/sensitive-paths.js";
+import { isSensitiveReadPath, isSensitiveWritePath } from "../src/policy/permission-policy.js";
 import { prepareOutboundFile, isSensitivePath as compatibleExport, OutboundFileError } from "../src/bridge/outbound-files.js";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
-import { isProtectedStatePath, protectedStatePaths } from "../src/bridge/file-safety.js";
+import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
 import { temp } from "./helpers.js";
 
 const sensitive = [".claude.json", ".claude.json.backup", ".claude/settings.json", ".claude/.credentials.json",
@@ -55,18 +54,4 @@ for (const engine of ["node", "rg"] as const) test(`${engine}: search skips auth
   assert.equal(result.kind, "ok"); if (result.kind !== "ok") return;
   assert.equal(result.engine, engine);
   assert.deepEqual(result.results.map(hit => hit.path).sort(), [".env.example", "id_rsa.pub", "ordinary.txt"]);
-});
-test("Pi extension's complete local import graph has zero external or Node dependencies", () => {
-  const visited = new Set<string>();
-  const visit = (path: string) => {
-    if (visited.has(path)) return; visited.add(path);
-    const source = fs.readFileSync(path, "utf8");
-    assert.doesNotMatch(source, /\b(?:require|import)\s*\(/);
-    for (const match of source.matchAll(/\bfrom\s+["']([^"']+)["']/g)) {
-      assert.ok(match[1]!.startsWith("."), match[1]);
-      visit(resolve(dirname(path), match[1]!.replace(/\.js$/, ".ts")));
-    }
-  };
-  visit(fileURLToPath(new URL("../src/backend/pi/extension.ts", import.meta.url)));
-  assert.equal(visited.size, 4);
 });

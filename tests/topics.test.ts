@@ -17,7 +17,7 @@ import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, sleep, until, fixture } from "./helpers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
-import { mockTelegram, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
+import { cardMessageId, mockTelegram, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
 const deleted = { error_code: 400, description: "Bad Request: message thread not found" };
 const lifecycle = ["forum_topic_created", "forum_topic_edited", "forum_topic_closed", "forum_topic_reopened",
@@ -318,21 +318,21 @@ test("approval and question cards reject cross-topic callbacks and edit only pla
   await until(() => h.events.filter(e => e.kind === "approval").length === 2 && sends(h).filter(c => c.payload.reply_markup).length === 2);
   const approvals = h.events.filter(e => e.kind === "approval");
   for (const e of approvals) {
-    const id = parseChatKey(e.chatKey).threadId!; await until(() => e.approval.messageId !== undefined);
+    const id = parseChatKey(e.chatKey).threadId!; await until(() => cardMessageId(h, e.approval) !== undefined);
     const other = id === 10 ? 20 : 10;
-    await h.callback("p:" + e.approval.token + ":0", e.approval.messageId!, 1, undefined, other);
+    await h.callback("p:" + e.approval.token + ":0", cardMessageId(h, e.approval)!, 1, undefined, other);
     assert.equal(h.calls.at(-1)?.payload.text, text("zh", "approvalExpired")); assert.equal(e.approval.status, undefined);
-    await h.callback("p:" + e.approval.token + ":0", e.approval.messageId!, 1, undefined, id);
+    await h.callback("p:" + e.approval.token + ":0", cardMessageId(h, e.approval)!, 1, undefined, id);
     assert.deepEqual(e.approval.status, { code: "selected", value: "Allow" });
   }
   for (const key of ["1:10", "1:20"]) await elicit(h, { kind: "single", message: "Question-" + key }, key);
   await until(() => h.events.filter(e => e.kind === "question").length === 2);
   for (const e of h.events.filter(e => e.kind === "question")) {
-    await until(() => e.question.messageId !== undefined);
+    await until(() => cardMessageId(h, e.question) !== undefined);
     const id = parseChatKey(e.chatKey).threadId!, other = id === 10 ? 20 : 10;
-    await h.callback("q:" + e.question.token + ":0", e.question.messageId!, 1, undefined, other);
+    await h.callback("q:" + e.question.token + ":0", cardMessageId(h, e.question)!, 1, undefined, other);
     assert.equal(h.calls.at(-1)?.payload.text, text("zh", "questionExpired")); assert.equal(e.question.status, undefined);
-    await h.callback("q:" + e.question.token + ":0", e.question.messageId!, 1, undefined, id);
+    await h.callback("q:" + e.question.token + ":0", cardMessageId(h, e.question)!, 1, undefined, id);
     assert.deepEqual(e.question.status, { code: "selected", value: "a" });
   }
   await Promise.all(["1:10", "1:20"].map(k => finish(h, k))); await h.ui.dispose();
@@ -705,8 +705,8 @@ test("force delete confirms Telegram first, then silently cancels, invalidates c
   t.mock.method(h.client, "closeSession", async (id: string) => { order.push("close"); await close(id); });
   t.mock.method(h.client, "cancel", async (id: string) => { order.push("cancel"); await cancel(id); });
   await h.message("permission", 1, "private", 10);
-  await until(() => h.events.some(e => e.kind === "approval" && e.approval.messageId));
-  await elicit(h, {}, "1:10"); await until(() => h.events.some(e => e.kind === "question" && e.question.messageId));
+  await until(() => h.events.some(e => e.kind === "approval" && cardMessageId(h, e.approval)));
+  await elicit(h, {}, "1:10"); await until(() => h.events.some(e => e.kind === "question" && cardMessageId(h, e.question)));
   await h.message("silent-hold", 1, "private", 20); await until(() => sends(h).some(c => c.payload.message_thread_id === 20));
   const other = h.manager.snapshot("1:20").turn;
   h.calls.length = 0; await h.message("/topic delete force", 1, "private", 10);

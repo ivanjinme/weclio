@@ -1,3 +1,4 @@
+import { localFileReason, reportLocalDiagnostic } from "../core/diagnostics.js";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { PrivateJsonStore, type FileIO } from "../core/safe-fs.js";
@@ -35,7 +36,11 @@ export class RestartGuard {
       if (!update || (!create && !state)) return current;
       const next = update(current);
       return next === current ? current : store.write(next).value;
-    } catch { this.invalid = true; this.emit("restart_guard_state_invalid"); }
+    } catch (error) {
+      this.invalid = true;
+      this.emit("restart_guard_state_invalid");
+      reportLocalDiagnostic("restart guard", error instanceof z.ZodError ? "invalid schema" : localFileReason(error));
+    }
   }
   inspect() { return this.access(); }
   begin(): boolean {

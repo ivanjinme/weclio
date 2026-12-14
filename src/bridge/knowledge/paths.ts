@@ -1,14 +1,7 @@
-import { homedir } from "node:os";
-import { isAbsolute, resolve, win32 } from "node:path";
-export { canonicalPath, within } from "./core/paths.js";
+import { isAbsolute, win32 } from "node:path";
 
-export const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const KNOWLEDGE_BASE_EXCLUDED = [".git", ".obsidian", ".trash", ".stversions", "node_modules", ".telegram-uploads", ".wanda-uploads"] as const;
 export const KNOWLEDGE_TOOL_EXCLUDED = [...KNOWLEDGE_BASE_EXCLUDED, ".agents", ".claude", ".stfolder", ".wrangler"] as const;
-
-export function expandPath(path: string, home = homedir()): string {
-  return resolve(path === "~" ? home : path.startsWith("~/") ? resolve(home, path.slice(2)) : path);
-}
 
 export function isValidInboxRelativePath(value: string): boolean {
   const trimmed = value.trim().replace(/\/+$/, "");

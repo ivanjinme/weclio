@@ -1,14 +1,15 @@
 import { lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { protectedStatePaths } from "../../bridge/file-safety.js";
+import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import { MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, SESSION_SEARCH_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../../mcp/tools.js";
+  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../../brain-tool-schemas.js";
+import { brainToolEnabled } from "../../policy/brain-tools.js";
 import { safePath, sensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import { within } from "../../path-utils.js";
-import type { ApprovalMode as Mode } from "../permission-policy.js";
+import { within } from "../../core/paths.js";
+import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import type { ElicitationRequest, ElicitationResult } from "../types.js";
 
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
@@ -21,9 +22,8 @@ export const deniedInPlan = brainTools.filter(t => !t.annotations.readOnlyHint).
 const schemas = new Map(brainTools.map(t => [prefix + t.name, z.fromJSONSchema(t.inputSchema as z.core.JSONSchema.BaseSchema)]));
 export function availableTools(mode: Mode, brain?: BrainMcpOptions) {
   const allowed = new Set(mode === "plan" ? readTools : tools);
-  if (brain && brain.mcpEnabled !== false) for (const t of brainTools) {
-    if (mode === "plan" && !t.annotations.readOnlyHint || t.name.startsWith("knowledge_") && !brain.knowledgeRoot ||
-        t.name === "session_search" && brain.historyArchiveEnabled === false) continue;
+  if (brain) for (const t of brainTools) {
+    if (mode === "plan" && !t.annotations.readOnlyHint || !brainToolEnabled(t.name, brain)) continue;
     allowed.add(prefix + t.name);
   }
   return allowed;

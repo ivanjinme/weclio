@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { writeFileAtomic } from "../../core/safe-fs.js";
 import { basename, dirname, resolve } from "node:path";
 import { type CoreRuntimeConfig } from "../../config.js";
-import { within } from "../../path-utils.js";
+import { within } from "../../core/paths.js";
 import type { RuntimeBotRouting } from "../child-environment.js";
 import { StdioTransport } from "./transport.js";
 
@@ -73,7 +73,7 @@ export function prepareGeminiApiProfile(config: GeminiProfileConfig): string {
   } catch { return unsafe(); }
 }
 
-export function createGeminiApiTransport(config: CoreRuntimeConfig, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
+export function createGeminiApiTransport(config: GeminiProfileConfig & Pick<CoreRuntimeConfig, "geminiFallbackApiKey" | "agyBinary" | "processPerSession">, runtimeRouting?: RuntimeBotRouting, env?: NodeJS.ProcessEnv): StdioTransport {
   if (!config.geminiFallbackApiKey?.trim()) throw new Error("gemini_fallback_key_missing");
   const profile = prepareGeminiApiProfile(config);
   return new StdioTransport({

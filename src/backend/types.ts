@@ -1,5 +1,21 @@
 import { z } from "zod";
-import type { BrainMcpOptions } from "./brain-mcp.js";
+import type { AgentBackendKind } from "./kind.js";
+import type { NoticeCode } from "../notice-code.js";
+export { AGENT_BACKENDS, DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "./kind.js";
+
+export interface BrainMcpOptions {
+  defaultCwd: string;
+  stateFile: string;
+  allowedCwdRoots: string[];
+  mcpEnabled?: boolean;
+  historyArchiveEnabled?: boolean;
+  knowledgeRoot?: string;
+  knowledgeInbox?: string;
+  knowledgeSkills?: string[];
+  wandaHome?: string;
+  sharedContextEnabled?: boolean;
+  rosterEnabled?: boolean;
+}
 
 export type RpcId = number | string;
 export type JsonRpcMessage = {
@@ -27,7 +43,7 @@ export const sessionInfoSchema = z.object({
 export type SessionInfo = z.infer<typeof sessionInfoSchema>;
 export type PromptContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export interface ContextUsage { used: number; size: number; estimated?: boolean }
-export type BackendNotice = (sessionId: string, code: import("../i18n.js").NoticeCode, values?: Record<string, number>) => void;
+export type BackendNotice = (sessionId: string, code: NoticeCode, values?: Record<string, number>) => void;
 export interface PromptResult { stopReason: string; interrupted?: boolean; usage?: unknown }
 export const elicitationSchema = z.object({
   sessionId: z.string(), mode: z.string(), message: z.string(), requestedSchema: z.unknown(),
@@ -47,7 +63,7 @@ export const permissionSchema = z.object({
   toolCall: z.object({ title: z.string().nullish(), kind: z.string().nullish(), rawInput: z.unknown() }).passthrough(),
   options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string().nullish() })).max(1000),
 });
-export type PermissionRequest = z.infer<typeof permissionSchema> & { rpcId: RpcId };
+export type PermissionRequest = z.infer<typeof permissionSchema> & { rpcId: RpcId; summary?: string };
 export type PermissionOutcome = { outcome: "cancelled" } | { outcome: "selected"; optionId: string };
 
 /** Observation only: never normalize protocol frames used for permission checks. */
@@ -63,15 +79,10 @@ export function unwrapMcpTool(update: Readonly<Record<string, unknown>>): {
   return { server: ServerName, tool: ToolName, qualifiedName: `${ServerName}.${ToolName}`, arguments: Arguments ?? {} };
 }
 
-export const AGENT_BACKENDS = ["agy", "pi", "codex", "claude"] as const;
-export type AgentBackendKind = typeof AGENT_BACKENDS[number];
-export const DEFAULT_BACKEND = "agy" satisfies AgentBackendKind;
-export function isAgentBackendKind(value: unknown): value is AgentBackendKind {
-  return AGENT_BACKENDS.some(kind => kind === value);
-}
 export interface BackendCapabilities {
   kind: AgentBackendKind;
   steer: boolean;
+  indexLocalSkills?: boolean;
   usageQuery: "quota" | "session_stats" | "rate_limits" | "none";
   // Recovery boundary, not process topology: even --process-per-session shares one ACP transport.
   cancelResetScope: "transport" | "session";
@@ -97,7 +108,7 @@ export const CODEX_CAPABILITIES = Object.freeze({
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
-  kind: "claude", steer: false, usageQuery: "session_stats",
+  kind: "claude", steer: false, indexLocalSkills: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "cwd",
   approval: "guarded",
 } satisfies BackendCapabilities);
@@ -111,6 +122,22 @@ const capabilitiesByKind = {
 
 export function capabilitiesFor(backend: AgentBackendKind | BackendCapabilities): Readonly<BackendCapabilities> {
   return typeof backend === "string" ? capabilitiesByKind[backend] : backend;
+}
+
+export function indexesLocalSkills(backend: AgentBackendKind | BackendCapabilities): boolean {
+  const caps = capabilitiesFor(backend);
+  try {
+    const value = caps.indexLocalSkills;
+    if (typeof value === "boolean") return value;
+  } catch { /* Older injected clients may expose an unreadable optional capability. */ }
+  return caps.kind === "claude";
+}
+
+// Injected capabilities may be inherited or accessor-backed. Only an explicit
+// opt-in allows the legacy unattended full mode without separate approval.
+export function isGuardedApproval(backend: AgentBackendKind | BackendCapabilities): boolean {
+  try { return capabilitiesFor(backend).approval !== "explicit"; }
+  catch { return true; }
 }
 export type BackendErrorKind = "overloaded" | "rate_limited" | "unknown";
 function errorText(message: string, data?: unknown): string {
@@ -170,14 +197,32 @@ export interface SessionOpenOptions extends AcpCallOptions {
   requireExisting?: boolean; ephemeral?: boolean; approvalMode?: string; interactive?: boolean; approvedFull?: boolean;
 }
 export type NativeModel = Readonly<{ provider: string; id: string }>;
+export interface ModelSelection {
+  provider: string;
+  currentModel?: string;
+  selectedModel?: string;
+  sameProvider: boolean;
+  /** Qualified menu value to native ID, restricted to the inherited provider. */
+  models: ReadonlyMap<string, string>;
+}
+export interface ModelSelectionInput { inheritedModel?: string; inheritedProvider?: string; requestedModel?: string }
 export type BackendProvider = "subscription" | "gemini_api";
 export interface ProviderLease { client: AgentBackend; release(): Promise<void> }
 export interface ProviderControl {
   readonly current: AgentBackend; readonly active: BackendProvider; readonly available: boolean;
+  defaults?(provider: BackendProvider): { model?: string; effort?: string };
+  recoveryTarget?(): BackendProvider | undefined;
   bind(saved: BackendProvider, attach: (backend: AgentBackend) => ProviderLease): void;
   switchTo(provider: BackendProvider, commit: () => Promise<void>[]): Promise<void>;
   dispose(): Promise<void>;
 }
+/** v2.4 provider controls relied on the host for API model and effort defaults. */
+export function providerDefaultsFor(client: AgentBackend, fallback: { model: string; effort: string }): ProviderControl["defaults"] {
+  const control = client.providerControl;
+  if (control?.defaults) return control.defaults.bind(control);
+  if (control && client.capabilities.kind === "agy") return provider => provider === "gemini_api" ? fallback : {};
+}
+
 export interface AgentBackend {
   hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
   onNotice?(handler: BackendNotice): () => void;
@@ -194,6 +239,7 @@ export interface AgentBackend {
   listSessions(cwd?: string): Promise<SessionInfo[]>;
   /** Latest native state and menu; select labels need not uniquely identify a model. */
   getModelSnapshot?(sessionId: string): { current?: NativeModel; available: readonly NativeModel[] };
+  resolveModelSelection?(sessionId: string, input: ModelSelectionInput): ModelSelection | undefined;
   setConfigOption(sessionId: string, configId: string, value: string, options?: AcpCallOptions): Promise<AcpConfigOption[]>;
   prompt(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): { rpcId: number; promise: Promise<PromptResult> };
   steer?(sessionId: string, content: string | PromptContentBlock[], options?: AcpCallOptions): Promise<SteerResult>;

@@ -49,7 +49,7 @@ for (const cancellation of ["stop", "cancelJob"] as const)
       assert.equal(scheduler.listJobs().jobs[0]!.lastStatus, "cancelled");
       assert.equal(existsSync(resolve(h.cwd, "history")), false);
       assert.equal(h.calls.length, before); assert.ok(!h.calls.some(c => c.method === "sendDocument"));
-      assert.ok(!logs.slice(logStart).some(line => JSON.parse(line).event === "telegram_error"));
+      assert.ok(!logs.slice(logStart).some(line => ["telegram_error", "cron_delivery_failed", "cron_state_invalid"].includes(JSON.parse(line).event)));
       // A late, non-cooperative API response cannot restart any later file/chunk/archive.
       release(); await sleep(10);
       assert.ok(!h.calls.some(c => c.method === "sendDocument")); assert.equal(existsSync(resolve(h.cwd, "history")), false);

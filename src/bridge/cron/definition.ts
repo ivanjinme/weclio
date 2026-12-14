@@ -1,12 +1,12 @@
 import { redactDiagnostics } from "../../core/diagnostics.js";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { validateCwd } from "../../config.js";
+import { validateCwd } from "../../workspace-paths.js";
 import { hash, canonicalReview } from "../../core/canonical-hash.js";
 import { optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
-import { capabilitiesFor, type AgentBackendKind } from "../../backend/types.js";
-import { isProtectedStatePath, protectedStatePaths } from "../file-safety.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
+import { isGuardedApproval, type AgentBackendKind } from "../../backend/types.js";
+import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { isValidTimeZone, parseCronExpression } from "./expr.js";
 
 export const MAX_SCHEDULES_BYTES = 128 * 1024, SCHEDULES_FILENAME = "schedules.json";
@@ -48,7 +48,10 @@ export const toCronExecutionMode = (mode: CronJob["mode"]) =>
 export const jobHash = (job: CronJob, agentBackend: AgentBackendKind, preflightTarget: string | undefined) =>
   hash(canonicalReview({ agentBackend, job, ...(job.mode === "auto" && { approvalScope: agentBackend }), ...(job.preflight && { preflightTarget: preflightTarget ?? null }) }));
 
-export class ScheduleError extends Error {}
+export class ScheduleError extends Error {
+  constructor(message: string, readonly reason: "invalid JSON or UTF-8" | "invalid schema" | "invalid destination" |
+    "invalid working directory" = "invalid schema") { super(message); }
+}
 const removedFields = new Set(["backend", "model", "provider", "effort", "contextFrom", "approvalScope", "backendDefaults", "mirrorToSession"]);
 function jobLabel(raw: unknown, i: number) {
   const id = idSchema.safeParse((raw as { jobs?: { id?: unknown }[] })?.jobs?.[i]?.id);
@@ -65,7 +68,7 @@ export function schedules(options: CronOptions) {
   });
   let raw;
   try { raw = file ? JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(file.data)) : { version: 1, jobs: [] }; }
-  catch { throw new ScheduleError("schedules.json: invalid JSON or UTF-8"); }
+  catch { throw new ScheduleError("schedules.json: invalid JSON or UTF-8", "invalid JSON or UTF-8"); }
   const parsed = schedulesSchema.safeParse(raw);
   if (!parsed.success) {
     // Never print rejected values, Zod input snippets or arbitrary unknown key names.
@@ -77,13 +80,13 @@ export function schedules(options: CronOptions) {
     });
     throw new ScheduleError("schedules.json: " + details.join("; "));
   }
-  const guarded = capabilitiesFor(options.agentBackend ?? "agy").approval === "guarded";
+  const guarded = isGuardedApproval(options.agentBackend ?? "agy");
   const jobs: CronJob[] = parsed.data.jobs.map((j, i) => {
     const chatId = j.chatId ?? allowedIds.values().next().value;
-    if (!chatId || !allowedIds.has(chatId)) throw new ScheduleError("schedules.json: " + jobLabel(raw, i) + ".chatId: invalid_destination");
+    if (!chatId || !allowedIds.has(chatId)) throw new ScheduleError("schedules.json: " + jobLabel(raw, i) + ".chatId: invalid_destination", "invalid destination");
     let cwd;
     try { cwd = validateCwd(j.cwd ?? defaultCwd, allowedRoots, stateFile); }
-    catch { throw new ScheduleError("schedules.json: " + jobLabel(raw, i) + ".cwd: invalid or outside allowed roots"); }
+    catch { throw new ScheduleError("schedules.json: " + jobLabel(raw, i) + ".cwd: invalid or outside allowed roots", "invalid working directory"); }
     return { ...j, chatId, name: j.name ?? j.id, prompt: j.prompt ?? "", mode: j.mode ?? (guarded ? "plan" : "full"),
       cwd };
   });

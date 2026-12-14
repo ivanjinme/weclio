@@ -20,7 +20,8 @@ const quota = (remaining = 0): UsageResult => ({ kind: "success", groups: [{ id:
 ] }] });
 function harness(t: TestContext, options: { configured?: boolean; locale?: Locale; query?: () => Promise<UsageResult>;
   intercept?: (method: string, payload: Record<string, unknown>) => Promise<void> } = {}) {
-  const h = setup(t), locale = options.locale ?? "en";
+  const h = setup(t, { geminiFallbackApiKey: options.configured === false ? undefined : "offline-placeholder",
+    geminiFallbackModel: "gemini-test-model" }), locale = options.locale ?? "en";
   let provider: FrontendProvider = "subscription", revision = 1, retryable = true, busy = false, queries = 0;
   let event!: (event: BridgeEvent) => void;
   t.mock.method(h.manager, "onEvent", (listener: typeof event) => { event = listener; return () => {}; });
@@ -28,7 +29,7 @@ function harness(t: TestContext, options: { configured?: boolean; locale?: Local
   t.mock.method(h.manager, "isRateLimitCurrent", (_key: string, r: number) => r === revision && provider === "subscription");
   t.mock.method(h.manager, "canRetryLastFailed", () => retryable);
   const switches: FrontendProvider[] = [], retries: string[] = [];
-  const change = (p: FrontendProvider) => { provider = p; event({ kind: "provider-switched", provider }); };
+  const change = (p: FrontendProvider) => { provider = p; h.client.providerControl.active = p; event({ kind: "provider-switched", provider }); };
   t.mock.method(h.manager, "switchProvider", async (p: FrontendProvider) => {
     switches.push(p);
     if (p === "gemini_api" && options.configured === false) throw new UiError(UiErrorCode.ProviderUnavailable);
@@ -38,8 +39,7 @@ function harness(t: TestContext, options: { configured?: boolean; locale?: Local
   });
   t.mock.method(h.manager, "retryLastFailed", async (chatKey: string) => { retries.push(chatKey); change("gemini_api"); });
   const ui = createTelegramBot({ token: TEST_TOKEN, allowedIds: new Set([1, 2]), locale,
-    agyBinary: "offline-never-spawn", geminiFallbackApiKey: options.configured === false ? undefined : "offline-placeholder",
-    geminiFallbackModel: "gemini-test-model", geminiFallbackEffort: "medium" }, h.manager,
+    agyBinary: "offline-never-spawn" }, h.manager,
     () => ({ version: "fixture", pid: provider === "gemini_api" ? 222 : 111, connected: true }), {
       queryUsage: async () => { queries++; return options.query ? options.query() : quota(); },
       fetch: async () => { throw new Error("external fetch forbidden"); },

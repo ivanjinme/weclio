@@ -5,12 +5,26 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { reviewPrompt, reviewChildEnvironment } from "../src/backend/review.js";
+import { reviewPrompt, reviewChildEnvironment, reviewSourceEnvironment } from "../src/backend/review.js";
 function fixture(t: TestContext, mode: string) {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-review-fixture-")), binary = resolve(root, "agy-" + mode + ".mjs");
   writeFileSync(binary, `#!${process.execPath}\nimport ${JSON.stringify(pathToFileURL(resolve("tests/fixture-review.mjs")).href)};\n`, { mode: 0o700 });
   t.after(() => rmSync(root, { recursive: true, force: true })); return { root, binary };
 }
+test("assembled reviews retain only their own auth inputs and safe base environment", () => {
+  const env = { HOME: "/work", TELEGRAM_BOT_TOKEN: "hidden", GEMINI_API_KEY: "hidden",
+    CLAUDE_CONFIG_DIR: "/auth", ANTHROPIC_API_KEY: "fixture", CODEX_HOME: "/codex", NODE_OPTIONS: "--inspect" };
+  for (const kind of ["pi", "agy", "codex", "claude"] as const) {
+    const source = reviewSourceEnvironment(kind, env);
+    assert.deepEqual(Object.keys(source).sort(), kind === "claude" ? ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME"]
+      : kind === "codex" ? ["CODEX_HOME", "HOME"] : ["HOME"]);
+    const child = reviewChildEnvironment(source, "/sandbox");
+    assert.equal(child.HOME, env.HOME);
+    assert.equal(child.ANTHROPIC_API_KEY, undefined);
+    assert.equal(child.CODEX_HOME, undefined);
+  }
+});
+
 test("runner explicit environment allowlist rejects unrelated credentials, hooks and proxy userinfo", () => {
   const e = reviewChildEnvironment({ HOME: "/home/user", PATH: "/bin", LANG: "en", TELEGRAM_BOT_TOKEN: "hidden", CLOUD_SECRET: "hidden", NODE_OPTIONS: "--import evil",
     AGY_API_KEY: "hidden", HTTPS_PROXY: "http://user:pass@proxy.invalid", HTTP_PROXY: "http://localhost:7890", ALL_PROXY: "http://proxy.invalid?token=secret" }, "/tmp/runtime");

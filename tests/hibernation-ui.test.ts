@@ -90,7 +90,7 @@ for (const locale of ["en", "zh"] as const) test(`agy /status ${locale}: none, r
   assert.match(lastText(h), /mode[:：] ?plan/);
   assert.ok(!lastText(h).includes(text(locale, "notLoaded"))); assert.equal(h.sent.length, before);
   assert.equal(h.manager.outboundBaseCwd("1"), h.other);
-  h.manager["runtimes"].delete("1"); await h.message("/status");
+  h.manager["runtimes"]["byChat"].delete("1"); await h.message("/status");
   assert.ok(lastText(h).includes(text(locale, "sessionHibernated"))); assert.equal(h.sent.length, before);
   assert.match(lastText(h), /mode[:：] ?plan/);
 });

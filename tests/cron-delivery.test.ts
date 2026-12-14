@@ -27,10 +27,16 @@ function fixture(t: TestContext, deliver: CronDelivery, extra = {}) {
 
 for (const success of [false, true]) test("deliver retries without rerunning, archives once even on permanent failure: " + success, async t => {
   let count = 0;
-  const h = fixture(t, async () => { if (++count === 3 && success) return "ok"; throw new Error("offline"); });
+  const logs: string[] = [], diagnostics: string[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  t.mock.method(process.stderr, "write", ((line: string) => { diagnostics.push(line); return true; }) as typeof process.stderr.write);
+  const h = fixture(t, async () => { if (++count === 3 && success) return "ok"; throw new Error("private-error"); });
   await h.tick(0);
   assert.deepEqual(h.delays, [5000, 20000]); assert.equal(count, 3); assert.equal(h.calls.length, 1);
   assert.equal(h.scheduler.listJobs().jobs[0]?.lastStatus, success ? "ok" : "error");
+  assert.deepEqual(logs.map(line => JSON.parse(line).event), success ? [] : ["cron_delivery_failed"]);
+  assert.doesNotMatch(logs.join(""), /private-error/);
+  assert.deepEqual(diagnostics, []);
   const dir = resolve(h.cwd, "history");
   assert.equal(readFileSync(resolve(dir, readdirSync(dir).find(f => f.endsWith(".jsonl"))!), "utf8").trim().split("\n").length, 1);
 });

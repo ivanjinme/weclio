@@ -1,15 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Config } from "../../config.js";
-import { redactDiagnostics } from "../../core/diagnostics.js";
+import { redactDiagnostics, reportLocalDiagnostic } from "../../core/diagnostics.js";
 import { log } from "../../logger.js";
 import { encodeChatKey } from "../chat-key.js";
 import { appendHistory, redactHistory } from "../memory/history.js";
-import { extractOutboundFiles } from "../outbound-files.js";
+import { extractOutboundFiles } from "../agent-output.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/isolated-runner.js";
-import { jobHash, schedules, toCronExecutionMode, type CronJob } from "./definition.js";
+import { jobHash, ScheduleError, schedules, toCronExecutionMode, type CronJob } from "./definition.js";
 import { matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./expr.js";
 import { runCronPreflight, validatePreflightCommand } from "./preflight.js";
-import { CronState, modelSchema, type CronJobState, type CronModel, type CronRunStatus } from "./state.js";
+import { CronState, CronStateError, modelSchema, type CronJobState, type CronModel, type CronRunStatus } from "./state.js";
 
 export type { CronJob };
 type Settings = Pick<Config, "defaultCwd" | "allowedCwdRoots" | "stateFile" | "allowedIds" | "cronEnabled" | "cronMaxConcurrency" | "cronModel" | "cronEffort"> & Partial<Pick<Config, "agentBackend" | "historyArchiveEnabled" | "knowledgeRoot">>;
@@ -28,6 +28,7 @@ export class CronScheduler {
   private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private backoff = 0;
   private strikes = 0;
+  private lastProblem?: string;
   constructor(private config: Settings, private manager: {
     runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult>;
     backendCapabilities?(): { kind: NonNullable<Settings["agentBackend"]> };
@@ -47,6 +48,18 @@ export class CronScheduler {
     };
     return { ...defs, state, agentBackend, identity };
   }
+  // The same corrupt file may be observed on every tick and by several queued jobs.
+  // Only locally classified failures have a diagnostic; never format a task exception.
+  private reportProblem(error: unknown, fallback: "cron_config_invalid" | "cron_state_invalid" = "cron_state_invalid") {
+    if (this.stopped) return;
+    const event = error instanceof CronStateError ? "cron_state_invalid" : error instanceof ScheduleError ? "cron_config_invalid" : fallback;
+    const reason = error instanceof CronStateError || error instanceof ScheduleError ? error.reason : undefined;
+    const problem = event + ":" + (reason ?? "");
+    if (problem === this.lastProblem) return;
+    this.lastProblem = problem;
+    log(event);
+    if (reason) reportLocalDiagnostic(event === "cron_config_invalid" ? "schedules.json" : "cron-state.json", reason);
+  }
   modelSettings() {
     const override = this.state.read().modelOverride;
     const defaults = { model: this.config.cronModel || undefined, effort: this.config.cronEffort || undefined };
@@ -56,12 +69,12 @@ export class CronScheduler {
   setModel(value?: CronModel) { this.state.update(s => { s.modelOverride = value && modelSchema.parse(value); }); }
   lookupReply(chatKey: string, messageId: number) {
     try { return this.state.read().recentBroadcasts.findLast(b => b.chatKey === chatKey && b.messageIds.includes(messageId)); }
-    catch { log("cron_state_invalid"); return; }
+    catch (error) { this.reportProblem(error); return; }
   }
   clearChat(chatKey: string) {
     try { if (this.state.read().recentBroadcasts.some(b => b.chatKey === chatKey))
       this.state.update(s => { s.recentBroadcasts = s.recentBroadcasts.filter(b => b.chatKey !== chatKey); }); }
-    catch { log("cron_state_invalid"); }
+    catch (error) { this.reportProblem(error); }
   }
   start() {
     if (this.timer || this.stopped) return;
@@ -136,13 +149,15 @@ export class CronScheduler {
         if (due) this.queue.push({ job, expected: key, source: "scheduled", slot });
       }
       this.pump();
-    } catch { log("cron_config_invalid"); }
+      this.lastProblem = undefined;
+    } catch (error) { this.reportProblem(error, "cron_config_invalid"); }
   }
   private pump() {
     while (!this.stopped && this.queue.length && this.active.size < this.config.cronMaxConcurrency) {
       const run = this.queue.shift()!, id = run.job.id, controller = new AbortController();
-      const done = Promise.resolve().then(() => this.execute(run, controller.signal)).catch(() => log("cron_state_invalid"))
-        .finally(() => { this.active.delete(id); this.pump(); });
+      const done = Promise.resolve().then(() => this.execute(run, controller.signal)).catch(error => {
+        if (!controller.signal.aborted) this.reportProblem(error);
+      }).finally(() => { this.active.delete(id); this.pump(); });
       this.active.set(id, { controller, done });
     }
   }
@@ -182,17 +197,20 @@ export class CronScheduler {
     let status: CronRunStatus = result.status, notified = false;
     const messageIds: number[] = [];
     if (!signal.aborted && status !== "cancelled" && !muted && (status !== "silent" || source === "manual")) {
+      let deliveryFailed = true;
       for (const ms of [0, 5000, 20000]) {
         try {
           if (ms) await (this.options.delay?.(ms, signal) ?? sleep(ms, undefined, { signal }));
           if (signal.aborted) break;
           const sent = await this.deliver(job, result, { signal, source, sourceChatKey, messageIds });
           if (sent !== "error") {
+            deliveryFailed = false;
             notified = sent === "ok"; status = notified ? result.status : sent; break;
           }
         } catch { if (signal.aborted) break; }
-        status = "error"; log("cron_delivery_failed");
+        status = "error";
       }
+      if (deliveryFailed && !signal.aborted) log("cron_delivery_failed");
     }
     if (signal.aborted) status = "cancelled";
     if (status !== "cancelled" && status !== "silent" && summary) appendHistory({ ...this.config, allowedRoots: this.config.allowedCwdRoots }, {

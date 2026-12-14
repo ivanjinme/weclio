@@ -4,16 +4,18 @@ import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
-import type { BrainMcpOptions } from "../brain-mcp.js";
-import { migrateApprovalMode, type ApprovalMode as Mode } from "../permission-policy.js";
+import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
+import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionInfo, type SessionOpenOptions, type SessionUpdate, type SteerResult } from "../types.js";
 import { classify, commandMethod, decision, mcpMethod, patchMethod, PatchIndex, policy, sandboxPolicy, validMcpServer } from "./approvals.js";
-import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, skillRoots, threadConfig, type Model, type Settings } from "./protocol.js";
-import { CodexServer, object, startServer, validId, type EventFrame, type Fields } from "./transport.js";
+import { configOptions, inputBlocks, listPages, loadModels, parseRateLimits, threadConfig, type Model, type Settings } from "./protocol.js";
+import { isPlainObject as object } from "../../core/values.js";
+import { CodexServer, startServer, validId, type EventFrame, type Fields } from "./transport.js";
 
 interface Options {
+  resolveSkillRoots?: (brain: BrainMcpOptions) => string[];
   toolsDisabledCwd?: string;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number;
   model?: string; effort?: string; serviceTier?: string; approvalMode?: Mode;
@@ -45,7 +47,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
   constructor(private options: Options = {}) { super();}
   get pid() { return this.server?.pid; }
   get connected() { return this.server?.alive ?? false; }
-  configureBrain(options: BrainMcpOptions) { this.brain = options; }
+  configureBrain(options: BrainMcpOptions) { this.brain = brainMcpOptions(options); }
   private emit(id: string, update: SessionUpdate) { for (const fn of this.updates) fn(id, update); }
   async ensureConnected() {
     if (this.disposed) throw new Error("codex_disposed");
@@ -62,7 +64,7 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
       cwd: this.options.toolsDisabledCwd ?? this.brain?.defaultCwd, spawn: this.options.spawn, signal, timeoutMs: this.options.startupTimeoutMs ?? 90_000,
       onFrame: (s, f) => this.frame(s, f), onDisconnect: s => this.detach(s, "disconnected"),
     }, async (s, ready) => {
-      const extraRoots = skillRoots(this.brain);
+      const extraRoots = this.brain ? this.options.resolveSkillRoots?.(this.brain) ?? [] : [];
       if (extraRoots.length) await s.call("skills/extraRoots/set", { extraRoots }, { signal: ready });
       this.models = await loadModels(s, ready);
     });

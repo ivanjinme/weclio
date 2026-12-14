@@ -1,9 +1,25 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { sanitizeChildEnv, type CoreRuntimeConfig } from "../config.js";
+import { sanitizeChildEnv } from "./child-environment.js";
+import type { CoreRuntimeConfig } from "../config.js";
 import { backendRequirements, parseSemverAtLeast } from "../version.js";
 import { claudeEnvironment } from "./claude/environment.js";
-import type { AgentBackendKind } from "./types.js";
+import type { AcpConfigOption, AgentBackendKind, ModelSelection } from "./types.js";
+
+export const backendDisplayName = { agy: "Antigravity", pi: "Pi", claude: "Claude Code", codex: "Codex" } as const;
+
+export function configuredModel(kind: AgentBackendKind, config: Pick<CoreRuntimeConfig,
+  "piModel" | "piThinking" | "claudeModel" | "claudeEffort" | "codexModel" | "codexEffort">) {
+  if (kind === "agy") return {};
+  return { model: config[`${kind}Model`], effort: kind === "pi" ? config.piThinking : config[`${kind}Effort`] };
+}
+
+/** Prefer a native group. Unstructured menus retain their legacy first-segment grouping. */
+export function modelGroup(option: AcpConfigOption, selection?: ModelSelection) {
+  if (selection) return option.options.filter(o => selection.models.has(o.value));
+  const prefix = option.currentValue.split("/", 1)[0] + "/";
+  return option.options.filter(o => o.value.startsWith(prefix));
+}
 
 const requirements = backendRequirements();
 const loose = /\b(\d+\.\d+\.\d+(?:-[\w.-]+)?)\b/;

@@ -1,52 +1,19 @@
-import { mkdirSync, statSync, existsSync } from "node:fs";
+import { mkdirSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute } from "node:path";
+import { basename } from "node:path";
 import { z } from "zod";
-import { canonicalPath, expandPath, isValidInboxRelativePath, SKILL_NAME_PATTERN, within } from "./path-utils.js";
-import { isSensitivePath } from "./sensitive-paths.js";
-import { isProtectedStatePath, protectedStatePaths, validateInboxPrefixChain } from "./bridge/file-safety.js";
-import { UiError, UiErrorCode } from "./i18n.js";
+import { reportLocalDiagnostic } from "./core/diagnostics.js";
+import { canonicalPath, expandPath, within } from "./core/paths.js";
+import { isValidInboxRelativePath } from "./bridge/knowledge/paths.js";
+import { SKILL_NAME_PATTERN } from "./bridge/skills/paths.js";
+import { validateBookmarkCwd, validateCwd, validateCwdStateIsolation, validateInboxPrefixChain, validateKnowledgeRoot } from "./workspace-paths.js";
 import { log, registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
-import { APPROVAL_MODES, migrateApprovalMode } from "./backend/permission-policy.js";
-import { AGENT_BACKENDS, DEFAULT_BACKEND } from "./backend/types.js";
-
-export { expandPath, canonicalPath, within };
-function validateCwdStateIsolation(raw: string, stateFile: string): void {
-  const cwd = canonicalPath(raw), states = protectedStatePaths(stateFile);
-  if (states.some(state => within(state, cwd))) throw new UiError(UiErrorCode.CwdContainsState);
-  if (isSensitivePath(raw) || isSensitivePath(cwd) || isProtectedStatePath(cwd, states) || isProtectedStatePath(raw, states)) throw new UiError(UiErrorCode.CwdNotAllowed);
-}
-export function validateCwd(path: string, roots: string[], stateFile: string, home = homedir()): string {
-  const raw = expandPath(path, home), cwd = canonicalPath(raw);
-  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new UiError(UiErrorCode.CwdNotDirectory);
-  if (!roots.some(root => within(cwd, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
-  validateCwdStateIsolation(raw, stateFile);
-  return cwd;
-}
-/** Strict workspace policy checks both the lexical alias and its target without creating either. */
-function validateWorkspace(raw: string, roots: string[], stateFile: string, allowMissing = false): string {
-  const canonical = canonicalPath(raw);
-  if (!roots.some(root => within(canonical, canonicalPath(root)))) throw new UiError(UiErrorCode.CwdNotAllowed);
-  const states = protectedStatePaths(stateFile);
-  if (states.some(state => within(state, canonical) || within(state, raw))) throw new UiError(UiErrorCode.CwdContainsState);
-  if ([raw, canonical].some(p => isSensitivePath(p) || isProtectedStatePath(p, states)))
-    throw new UiError(UiErrorCode.CwdNotAllowed);
-  if ((!allowMissing || existsSync(canonical)) && (!existsSync(canonical) || !statSync(canonical).isDirectory()))
-    throw new UiError(UiErrorCode.CwdNotDirectory);
-  return canonical;
-}
-export function validateKnowledgeRoot(path: string, roots: string[], stateFile: string, home = homedir(), readOnly = false): string {
-  return validateWorkspace(expandPath(path.trim(), home), roots, stateFile, readOnly);
-}
+import { APPROVAL_MODES, migrateApprovalMode } from "./policy/permission-policy.js";
+import { AGENT_BACKENDS, DEFAULT_BACKEND } from "./backend/kind.js";
 
 export interface CwdBookmark { label: string; rawPath: string; path: string }
 export const MAX_CWD_BOOKMARKS = 20;
-
-export function validateBookmarkCwd(path: string, roots: string[], stateFile: string, home = homedir()): string {
-  if (!isAbsolute(path) && path !== "~" && !path.startsWith("~/")) throw new UiError(UiErrorCode.CwdNotAllowed);
-  return validateWorkspace(expandPath(path, home), roots, stateFile);
-}
 
 function configuredBookmarks(value: string, roots: string[], stateFile: string, home: string): CwdBookmark[] {
   const bookmarks = new Map<string, CwdBookmark>();
@@ -215,17 +182,6 @@ function sharedConfig(e: Omit<BrainEnv, "ACP_PROXY_SOURCE">, env: NodeJS.Process
     autoSeedSkillManager: e.AUTO_SEED_SKILL_MANAGER === "true",
   };
 }
-export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const clean = { ...env };
-  delete clean.TELEGRAM_BOT_TOKEN;
-  delete clean.TELEGRAM_ALLOWED_USER_IDS;
-  delete clean.CWD_BOOKMARKS;
-  delete clean.PERMISSION_POLICY;
-  delete clean.GEMINI_FALLBACK_API_KEY;
-  delete clean.GEMINI_API_KEY;
-  return clean;
-}
-
 type CoreBotSettings = ReturnType<typeof coreBotConfig>;
 type OptionalSettings = "sessionAutoResetIdleMs" | "sessionRolloverHandoff" | "cwdBookmarks" | "replyFooterEnabled" | "toolLoopGuardEnabled" | "bgTimeoutSeconds" |
   "codexServiceTier" | "codexApprovalMode" | "piApprovalMode" |
@@ -234,6 +190,11 @@ export type CoreRuntimeConfig = CommonConfig & Omit<CoreBotSettings, OptionalSet
 export function configuredApprovalMode(config: Pick<CoreRuntimeConfig, "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode">,
   backend: typeof AGENT_BACKENDS[number]) {
   return (backend === "agy" ? undefined : config[`${backend}ApprovalMode`]) ?? "default";
+}
+// Retain these optional fields on the public SessionManagerOptions input for existing callers.
+export type ProviderSettings = Pick<CoreRuntimeConfig, "geminiFallbackApiKey" | "geminiFallbackModel" | "geminiFallbackEffort">;
+export function providerFallback(settings: Omit<ProviderSettings, "geminiFallbackApiKey">) {
+  return { model: settings.geminiFallbackModel ?? DEFAULT_GEMINI_MODEL, effort: settings.geminiFallbackEffort ?? DEFAULT_GEMINI_EFFORT };
 }
 export type Config = CoreRuntimeConfig & { token: string; allowedIds: Set<number> };
 export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): CoreRuntimeConfig {
@@ -247,7 +208,12 @@ export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home
 }
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): Config {
   const parsed = envSchema.safeParse(env);
-  if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+  if (!parsed.success) {
+    // Only a schema-owned name, never a rejected value, unknown key or Zod message.
+    const field = Object.keys(envSchema.shape).find(key => key === parsed.error.issues[0]?.path[0]);
+    if (!options.readOnly) reportLocalDiagnostic("configuration", "invalid setting", field);
+    throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+  }
   const e = parsed.data;
   registerSecret(e.GEMINI_FALLBACK_API_KEY);
   registerSecret(env.GEMINI_API_KEY);

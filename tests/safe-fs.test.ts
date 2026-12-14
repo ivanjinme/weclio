@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { acquireLock, readBoundedFile, writeFileAtomic } from "../src/core/safe-fs.js";
+import { acquireLock } from "../src/core/file-lock.js";
+import { readBoundedFile, writeFileAtomic } from "../src/core/safe-fs.js";
 import { temp } from "./helpers.js";
 
 for (const code of ["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]) test("directory sync unsupported: " + code, t => {

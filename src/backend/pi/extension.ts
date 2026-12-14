@@ -1,9 +1,11 @@
 // Loaded directly by Pi as well as imported by the RPC client. Keep this module
 // dependency-free: importing the client/logger here would pull in app packages.
+import { isPlainObject as isRecord } from "../../core/values.js";
+import { BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
   APPROVAL_MODES, type ApprovalMode, isApprovalMode, migrateApprovalMode,
   isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath,
-} from "../permission-policy.js";
+} from "../../policy/permission-policy.js";
 
 export const APPROVAL_PREFIX = "[WANDA_APPROVAL] ";
 export const INTERNAL_MODE_COMMAND = "wanda-internal-mode";
@@ -41,13 +43,6 @@ const BASE_READ_ONLY_TOOLS = new Set([
 ]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
-const MEMORY_READ = "mcp__wanda_brain__memory_read";
-const SESSION_SEARCH = "mcp__wanda_brain__session_search";
-const KNOWLEDGE_SEARCH = "mcp__wanda_brain__knowledge_search";
-const KNOWLEDGE_OVERVIEW = "mcp__wanda_brain__knowledge_overview";
-const KNOWLEDGE_LINKS = "mcp__wanda_brain__knowledge_links";
-const KNOWLEDGE_HEALTH = "mcp__wanda_brain__knowledge_health";
-const MEMORY_WRITE = "mcp__wanda_brain__memory_write";
 const KNOWLEDGE_CAPTURE = "mcp__wanda_brain__knowledge_capture";
 const EXTERNAL_MCP_TOOL_PATTERN = /^mcp__(?!wanda[-_]brain__)[a-z0-9_-]+__[a-z0-9_-]+$/i;
 const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url"] as const;
@@ -59,9 +54,6 @@ function ownString(input: unknown, field: string): string | undefined {
   return descriptor && "value" in descriptor && typeof descriptor.value === "string" ? descriptor.value : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 function brainConfig(raw: string | undefined): BrainConfig | undefined {
   if (!raw) return;
   try {
@@ -157,15 +149,11 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   const brainReadTools = new Set<string>();
   const brainWriteTools = new Set<string>();
   if (config) {
-    brainReadTools.add(MEMORY_READ);
-    brainWriteTools.add(MEMORY_WRITE);
-    if (config.env?.HISTORY_ARCHIVE_ENABLED !== "false") brainReadTools.add(SESSION_SEARCH);
-    if (config.env?.KNOWLEDGE_ROOT) {
-      brainReadTools.add(KNOWLEDGE_SEARCH);
-      brainReadTools.add(KNOWLEDGE_OVERVIEW);
-      brainReadTools.add(KNOWLEDGE_LINKS);
-      brainReadTools.add(KNOWLEDGE_HEALTH);
-      brainWriteTools.add(KNOWLEDGE_CAPTURE);
+    const enabled = { historyArchiveEnabled: config.env?.HISTORY_ARCHIVE_ENABLED !== "false", knowledgeRoot: config.env?.KNOWLEDGE_ROOT };
+    for (const name of Object.keys(BRAIN_TOOLS) as BrainToolName[]) {
+      if (!brainToolEnabled(name, enabled)) continue;
+      const tools = BRAIN_TOOLS[name].readOnly ? brainReadTools : brainWriteTools;
+      tools.add("mcp__wanda_brain__" + name);
     }
   }
   let revision = 0;

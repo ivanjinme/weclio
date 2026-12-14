@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setup, until } from "./helpers.js";
-import { mockTelegram, elicit } from "./telegram-helpers.js";
+import { cardMessageId, mockTelegram, elicit } from "./telegram-helpers.js";
 import { parseQuestionForm } from "../src/bridge/session/questions.js";
 import { Watch } from "../src/bridge/session/watch.js";
 
@@ -11,13 +11,13 @@ const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method ===
 for (const kind of ["single", "single-oneof"]) test("single-choice form " + kind + " accepts once with chat-bound short buttons", async t => {
   const h = mockTelegram(t);
   await h.message("question:" + kind);
-  await until(() => latestQuestion(h)?.messageId);
+  await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
   assert.match(q.token, /^[a-f0-9]{8}$/);
   assert.equal(h.manager.snapshot("1").turn?.pendingQuestions.size, 1);
   assert.equal(h.manager["watch"]["entries"].get(q.sessionId)?.busy, true);
   assert.equal(await h.manager.answerQuestion("2", q.token, "0"), "expired");
-  await Promise.all([h.callback("q:" + q.token + ":1", q.messageId!), h.callback("q:" + q.token + ":1", q.messageId!)]);
+  await Promise.all([h.callback("q:" + q.token + ":1", cardMessageId(h, q)!), h.callback("q:" + q.token + ":1", cardMessageId(h, q)!)]);
   assert.deepEqual(responses(h, q.request.rpcId).map(f => f.result), [{ action: "accept", content: { choice: "b" } }]);
   assert.ok(h.calls.some(c => c.method === "answerCallbackQuery" && c.payload.text === "该提问已处理或已失效"));
   assert.equal(h.manager.snapshot("1").turn?.pendingQuestions.size ?? 0, 0);
@@ -28,7 +28,7 @@ for (const kind of ["single", "single-oneof"]) test("single-choice form " + kind
 });
 for (const kind of ["other", "text"]) test("ordinary text fills " + kind + " instead of steering", async t => {
   const h = mockTelegram(t);
-  await h.message("question:" + kind); await until(() => latestQuestion(h)?.messageId);
+  await h.message("question:" + kind); await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
   if (kind === "text") {
     assert.equal(await h.manager.answerQuestionText("1", ""), true);
@@ -41,35 +41,35 @@ for (const kind of ["other", "text"]) test("ordinary text fills " + kind + " ins
 });
 for (const kind of ["multi", "multi-oneof"]) test("multi-select " + kind + " toggles, enforces limits, deduplicates callbacks and submits", async t => {
   const h = mockTelegram(t);
-  await h.message("question:" + kind); await until(() => latestQuestion(h)?.messageId);
+  await h.message("question:" + kind); await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
-  await h.callback("q:" + q.token + ":submit", q.messageId!);
+  await h.callback("q:" + q.token + ":submit", cardMessageId(h, q)!);
   assert.equal(responses(h, q.request.rpcId).length, 0); // minItems: 1
-  await h.callback("q:" + q.token + ":t:0", q.messageId!, 1, "same-callback");
-  await h.callback("q:" + q.token + ":t:0", q.messageId!, 1, "same-callback");
+  await h.callback("q:" + q.token + ":t:0", cardMessageId(h, q)!, 1, "same-callback");
+  await h.callback("q:" + q.token + ":t:0", cardMessageId(h, q)!, 1, "same-callback");
   assert.deepEqual([...q.selected], [0]);
-  await h.callback("q:" + q.token + ":t:1", q.messageId!);
-  await h.callback("q:" + q.token + ":t:2", q.messageId!);
-  await h.callback("q:" + q.token + ":submit", q.messageId!);
+  await h.callback("q:" + q.token + ":t:1", cardMessageId(h, q)!);
+  await h.callback("q:" + q.token + ":t:2", cardMessageId(h, q)!);
+  await h.callback("q:" + q.token + ":submit", cardMessageId(h, q)!);
   assert.equal(responses(h, q.request.rpcId).length, 0); // maxItems: 2
-  await h.callback("q:" + q.token + ":t:0", q.messageId!);
+  await h.callback("q:" + q.token + ":t:0", cardMessageId(h, q)!);
   await until(() => h.calls.some(c => c.method === "editMessageText" && JSON.stringify(c.payload.reply_markup).includes("✅")));
-  await Promise.all([h.callback("q:" + q.token + ":submit", q.messageId!), h.callback("q:" + q.token + ":submit", q.messageId!)]);
+  await Promise.all([h.callback("q:" + q.token + ":submit", cardMessageId(h, q)!), h.callback("q:" + q.token + ":submit", cardMessageId(h, q)!)]);
   assert.deepEqual(responses(h, q.request.rpcId).map(f => f.result), [{ action: "accept", content: { choices: ["b", "c"] } }]);
 });
 test("cancel button consumes a pending form once and returns action cancel", async t => {
   const h = mockTelegram(t);
-  await h.message("question:text"); await until(() => latestQuestion(h)?.messageId);
+  await h.message("question:text"); await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
-  await h.callback("q:" + q.token + ":cancel", q.messageId!);
-  await h.callback("q:" + q.token + ":cancel", q.messageId!);
+  await h.callback("q:" + q.token + ":cancel", cardMessageId(h, q)!);
+  await h.callback("q:" + q.token + ":cancel", cardMessageId(h, q)!);
   assert.deepEqual(responses(h, q.request.rpcId).map(f => f.result), [{ action: "cancel" }]);
   assert.deepEqual(q.status, { code: "questionCancelled" });
 });
 test("/cancel and /new force invalidate form tokens, clear busy and reply cancel while connected", async t => {
   const h = mockTelegram(t);
   for (const command of ["/cancel", "/new force"]) {
-    await h.message("question:text"); await until(() => latestQuestion(h)?.messageId && !latestQuestion(h)?.status);
+    await h.message("question:text"); await until(() => cardMessageId(h, latestQuestion(h)) && !latestQuestion(h)?.status);
     const q = latestQuestion(h)!;
     await h.message(command);
     assert.deepEqual(responses(h, q.request.rpcId).map(f => f.result), [{ action: "cancel" }]);
@@ -80,7 +80,7 @@ test("/cancel and /new force invalidate form tokens, clear busy and reply cancel
 });
 test("disconnect invalidates questions without responding on a replacement connection", async t => {
   const h = mockTelegram(t);
-  await h.message("question:single"); await until(() => latestQuestion(h)?.messageId);
+  await h.message("question:single"); await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
   await h.client.forceReset("test_disconnect");
   assert.deepEqual(q.status, { code: "reset" });
@@ -94,7 +94,7 @@ test("turn completion cancels an unanswered form and removes its buttons", async
   const h = mockTelegram(t);
   await h.message("hold");
   const rpcId = await elicit(h, { kind: "text" });
-  await until(() => latestQuestion(h)?.messageId);
+  await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
   await h.transports[0]!.send({ jsonrpc: "2.0", id: "finish-test", method: "test/finish", params: { sessionId: q.sessionId } });
   await until(() => responses(h, rpcId).length);
@@ -139,6 +139,29 @@ test("pending questions suppress quiet notices and released forms restore observ
   assert.equal(h.manager.snapshot("1").turn?.pendingQuestions.size, 0);
   assert.equal(responses(h, q.request.rpcId).length, 1);
 });
+test("multi-select coalesces changes and closes the original card during an in-flight edit", async t => {
+  const gate = Promise.withResolvers<void>();
+  let editing = false;
+  const h = mockTelegram(t, {}, "phase2", { api: async (method, payload) => {
+    if (method === "editMessageText" && JSON.stringify(payload.reply_markup).includes("✅")) {
+      editing = true; await gate.promise;
+    }
+  } });
+  await h.message("question:multi"); await until(() => cardMessageId(h, latestQuestion(h)));
+  const q = latestQuestion(h)!, id = cardMessageId(h, q)!;
+  try {
+    await h.callback("q:" + q.token + ":t:0", id);
+    await until(() => editing);
+    await Promise.all([1, 0].map(i => h.callback("q:" + q.token + ":t:" + i, id)));
+    await h.callback("q:" + q.token + ":submit", id);
+  } finally { gate.resolve(); }
+  const edits = () => h.calls.filter(c => c.method === "editMessageText" && c.payload.message_id === id);
+  await until(() => edits().length >= 2);
+  assert.deepEqual(edits().at(-1)!.payload.reply_markup, { inline_keyboard: [] });
+  assert.deepEqual(responses(h, q.request.rpcId).map(f => f.result), [{ action: "accept", content: { choices: ["b"] } }]);
+  assert.equal("messageId" in q, false);
+});
+
 test("question send/cancel race removes the keyboard even when Telegram is slow", async t => {
   const h = mockTelegram(t);
   let unblock!: () => void, waiting = false;
@@ -159,11 +182,11 @@ test("empty question messages and choice labels still produce valid Telegram car
   const h = mockTelegram(t);
   await h.message("hold");
   const rpcId = await elicit(h, { message: "", schema: { type: "object", properties: { choice: { type: "string", enum: [""] } } } });
-  await until(() => latestQuestion(h)?.messageId);
+  await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
   const card = h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("Agent 提问"))!;
   assert.ok(card); assert.ok(JSON.stringify(card.payload.reply_markup).includes("空值"));
-  await h.callback("q:" + q.token + ":0", q.messageId!);
+  await h.callback("q:" + q.token + ":0", cardMessageId(h, q)!);
   assert.deepEqual(responses(h, rpcId)[0]!.result, { action: "accept", content: { choice: "" } });
 });
 test("form schema validation rejects ambiguous or unsafe fields and preserves choice labels", () => {

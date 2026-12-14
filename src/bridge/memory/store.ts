@@ -2,7 +2,8 @@ import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { canonicalPath, within } from "../../core/paths.js";
 import { hash } from "../../core/canonical-hash.js";
-import { acquireLock, LockError, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock, LockError } from "../../core/file-lock.js";
+import { writeFileAtomic } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
 import { TOPIC_NAME_RE, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, scanMemory, truncateMemory,
   type MemoryOptions, type MemoryWarning, type RawMemory } from "./memory.js";

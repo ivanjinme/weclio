@@ -16,25 +16,41 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-const options = (): AcpConfigOption[] => ["model", "thought_level", "mode"].map(id => ({
-  id, name: id, type: "select", currentValue: "default", options: ["default", id === "mode" ? "plan" : "saved"].map(value => ({ value, name: value })),
-}));
+const piModels = ["default", "saved"].map(id => ({ provider: "test", id }));
 function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<ConstructorParameters<typeof SessionManager>[2]> = {}) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
   let now = 0, rpc = 0, created = 0;
+  const sessions = new Map<string, AcpConfigOption[]>();
+  const open = (sessionId: string) => {
+    const configOptions = ["model", "thought_level", "mode"].map(id => {
+      const values = id === "model" && kind === "pi" ? piModels.map(m => m.provider + "/" + m.id)
+        : ["default", id === "mode" ? "plan" : "saved"];
+      return { id, name: id, type: "select" as const, currentValue: values[0]!, options: values.map(value => ({ value, name: value })) };
+    });
+    sessions.set(sessionId, configOptions);
+    return { sessionId, configOptions };
+  };
   const updates = new Set<(id: string, update: SessionUpdate) => void>();
   const closed: Array<{ id: string; options?: AcpCallOptions }> = [], resumed: string[] = [], configs: string[] = [], events: BridgeEvent[] = [];
   const prompts: string[] = [];
   const requests: Array<ReturnType<typeof deferred<PromptResult>>> = [];
   const client: AgentBackend & Required<Pick<AgentBackend, "getSessionStats">> = {
     capabilities: kind === "pi" ? PI_CAPABILITIES : AGY_CAPABILITIES,
-    getModelSnapshot: () => ({ current: { provider: "test", id: "default" }, available: [] }),
+    ...(kind === "pi" && { getModelSnapshot: (id: string) => {
+      const value = sessions.get(id)?.find(o => o.id === "model")?.currentValue;
+      return { current: piModels.find(m => m.provider + "/" + m.id === value), available: piModels };
+    } }),
     ensureConnected: async () => {},
-    newSession: async () => ({ sessionId: `s-${++created}`, configOptions: options() }),
-    resumeSession: async id => { resumed.push(id); return { sessionId: id, configOptions: options() }; },
+    newSession: async () => open(`s-${++created}`),
+    resumeSession: async id => { resumed.push(id); return open(id); },
     closeSession: async (id, options) => { closed.push({ id, options }); },
     listSessions: async () => [],
-    setConfigOption: async (_id, key, value) => { configs.push(key + ":" + value); return options().map(o => o.id === key ? { ...o, currentValue: value } : o); },
+    setConfigOption: async (id, key, value) => {
+      configs.push(key + ":" + value);
+      const options = sessions.get(id)!.map(o => o.id === key ? { ...o, currentValue: value } : o);
+      sessions.set(id, options);
+      return options;
+    },
     prompt: (_id, content, opts) => { prompts.push(String(content)); opts?.onSent?.(); const job = deferred<PromptResult>(); requests.push(job); return { rpcId: ++rpc, promise: job.promise }; },
     cancel: async () => { requests.at(-1)?.resolve({ stopReason: "cancelled" }); },
     compact: async () => ({}),
@@ -52,7 +68,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
     historyArchiveEnabled: false, sessionInstructions: false, ...overrides });
   manager.onEvent(e => events.push(e));
   t.after(() => manager.dispose());
-  const tick = (delta = 1000) => { now += delta; manager["idleTick"](); };
+  const tick = (delta = 1000) => { now += delta; manager["lifecycle"]["idleTick"](); };
   const advance = async (count = 3) => { for (let i = 0; i < count; i++) { tick(); await drain(); } };
   const runtime = () => manager["runtimes"].get("1")!;
   const finish = async () => { requests.at(-1)!.resolve({ stopReason: "end_turn" }); await drain(); };
@@ -70,22 +86,22 @@ test("idle timeout config defaults to 120 minutes, accepts 0/5/10080 and rejects
 });
 for (const timeout of [undefined, 0, -1]) test(`standalone manager idle timeout ${timeout} is disabled`, async t => {
   const h = harness(t, "agy", { sessionIdleTimeoutMs: timeout }); await h.manager.ensureSession("1");
-  assert.equal(h.manager["idleTimer"], undefined); await h.advance(20); assert.equal(h.closed.length, 0);
+  assert.equal(h.manager["lifecycle"]["idleTimer"], undefined); await h.advance(20); assert.equal(h.closed.length, 0);
 });
 test("tick timer is unref'ed and disposed; awake intervals accumulate but clock jumps do not", async t => {
   const h = harness(t); await h.manager.ensureSession("1");
-  assert.equal(h.manager["idleTimer"]!.hasRef(), false);
+  assert.equal(h.manager["lifecycle"]["idleTimer"]!.hasRef(), false);
   await h.advance(); assert.equal(h.closed.length, 1);
   await h.manager.ensureSession("1"); h.tick(); await drain();
   for (const delta of [60 * 60_000, -5000, 5001]) { h.tick(delta); await drain(); assert.equal(h.runtime().idleMs, 1000); }
   await h.advance(); assert.equal(h.closed.length, 2);
-  await h.manager.dispose(); assert.equal(h.manager["idleTimer"], undefined);
+  await h.manager.dispose(); assert.equal(h.manager["lifecycle"]["idleTimer"], undefined);
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hibernation and transparent resume/preference replay`, async t => {
   const h = harness(t, kind), logs: string[] = [];
   t.mock.method(console, "log", (line: string) => logs.push(line));
   await h.manager.ensureSession("1");
-  const r = h.runtime(); Object.assign(r.state, { preferredModel: "saved", preferredEffort: "saved", preferredMode: "plan",
+  const r = h.runtime(); Object.assign(r.state, { preferredModel: kind === "pi" ? "test/saved" : "saved", preferredEffort: "saved", preferredMode: "plan",
     apiPreferredModel: "private-model", apiPreferredEffort: "private-effort", sessionInstructionsPending: true });
   r.handoffPending = { fromProvider: "gemini_api", previousSessionId: "previous" };
   h.store.set("1", r.state);
@@ -98,14 +114,14 @@ for (const kind of ["agy", "pi"] as const) test(`${kind}: lossless, silent hiber
   assert.equal(JSON.parse(logs[0]!).event, "session_hibernated"); assert.doesNotMatch(logs.join(""), /s-1|private|previous/);
   await h.manager.prompt("1", "continue");
   assert.deepEqual(h.resumed, [state.activeSessionId]); assert.equal(h.created(), 1);
-  assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:plan"]);
+  assert.deepEqual(h.configs, [kind === "pi" ? "model:test/saved" : "model:saved", "thought_level:saved", "mode:plan"]);
   assert.equal(h.manager.snapshot("1").sessionStatus, "running"); await h.finish();
 });
 for (const kind of ["agy", "pi"] as const) test(`${kind}: read-only queries and isolated tasks neither wake nor reset interaction idle time`, async t => {
   const h = harness(t, kind); await h.manager.ensureSession("1"); await h.advance(1);
   const listGate = deferred<[]>(); t.mock.method(h.client, "listSessions", () => listGate.promise);
   const listing = h.manager.listSessions("1"); await drain();
-  assert.equal(h.manager["queues"].has("1"), false);
+  assert.equal(h.manager["controls"]["queues"].has("1"), false);
   h.manager.snapshot("1"); h.manager.outboundBaseCwd("1"); await h.manager.getSessionStats("1");
   assert.equal(h.runtime().idleMs, 1000); await h.advance(2); listGate.resolve([]); await listing;
   const before = h.created();
@@ -125,7 +141,7 @@ for (const race of ["hibernate", "delete", "rewake", "session", "real-error"] as
     t.mock.method(h.client, "getSessionStats", async () => { called = true; await gate.promise; throw error; });
     const query = h.manager.getSessionStats("1"); await drain();
     assert.equal(called, true); assert.equal(h.manager["readOnlyInFlight"], 1);
-    assert.equal(h.manager["queues"].size, 0); assert.equal(h.runtime().idleMs, 2000);
+    assert.equal(h.manager["controls"]["queues"].size, 0); assert.equal(h.runtime().idleMs, 2000);
     if (race === "hibernate") {
       // The close and stats rejection occur in the same tick, with no wall-clock wait.
       t.mock.method(h.client, "closeSession", async () => { gate.resolve(); });
@@ -142,13 +158,13 @@ for (const kind of ["agy", "pi"] as const) for (const action of ["draft", "memor
   test(`${kind}: direct ${action} after restart loads the saved binding without a prior snapshot`, async t => {
     const h = harness(t, kind);
     h.store.set("1", { defaultCwd: h.cwd, activeSessionCwd: h.cwd, activeSessionId: "saved", activeSessionBackend: kind,
-      activeSessionProvider: "subscription", preferredModel: "saved", preferredEffort: "saved", preferredMode: "plan", updatedAt: "2026-01-01" });
+      activeSessionProvider: "subscription", preferredModel: kind === "pi" ? "test/saved" : "saved", preferredEffort: "saved", preferredMode: "plan", updatedAt: "2026-01-01" });
     h.manager["store"] = new StateStore(h.stateFile); // Re-read the durable state as on process restart.
     assert.equal(h.manager["runtimes"].has("1"), false);
     const result = action === "draft" ? await h.manager.promptSkillDraft("1", "saved", "draft", "draft") :
       await h.manager.promptMemory("1", "saved", "memory");
     assert.equal(result, "started"); assert.deepEqual(h.resumed, ["saved"]); assert.equal(h.created(), 0);
-    assert.deepEqual(h.configs, ["model:saved", "thought_level:saved", "mode:plan"]); await h.finish();
+    assert.deepEqual(h.configs, [kind === "pi" ? "model:test/saved" : "model:saved", "thought_level:saved", "mode:plan"]); await h.finish();
   });
 for (const action of ["draft", "memory"] as const) for (const binding of ["missing", "session", "backend", "provider", "wake-error"] as const)
   test(`direct ${action} after restart rejects ${binding} safely`, async t => {
@@ -194,7 +210,7 @@ const gates: Record<string, (h: H) => () => void> = {
   tool: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "tool_call", toolCallId: "t", status: "in_progress" }); return () => h.manager["asyncOutput"].resetSession("1"); },
   buffer: h => { h.manager["asyncOutput"].observe("1", "s-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffer" } }); return () => h.manager["asyncOutput"].resetSession("1"); },
   instructions: h => { h.runtime().session!.instructionsInFlight = Symbol(); return () => { h.runtime().session!.instructionsInFlight = undefined; }; },
-  queue: h => { h.manager["queues"].set("1", Promise.resolve()); return () => { h.manager["queues"].delete("1"); }; },
+  queue: h => { h.manager["controls"]["queues"].set("1", Promise.resolve()); return () => { h.manager["controls"]["queues"].delete("1"); }; },
   switching: h => { h.manager["switching"] = Promise.resolve(true); return () => { h.manager["switching"] = undefined; }; },
   stopping: h => { h.manager["stopping"] = true; return () => { h.manager["stopping"] = false; }; },
 };
@@ -360,7 +376,7 @@ for (const race of ["unloaded", "missing-id"] as const) test(`hibernation rechec
 });
 for (const race of ["busy", "unloaded", "session"] as const) test(`draft/memory recheck ${race} after wake`, async t => {
   const h = harness(t); await h.manager.ensureSession("1"); const live = h.runtime().session; await h.advance();
-  h.manager["ensure"] = async () => {
+  h.manager["lifecycle"]["ensure"] = async () => {
     h.runtime().session = race !== "unloaded" ? live : undefined;
     if (race === "session") h.runtime().state.activeSessionId = "other";
     if (race === "busy") h.runtime().tracker.register("s-1", 123);
@@ -387,7 +403,7 @@ for (const close of ["hang", "reject", "throw"] as const) test(`bounded close ${
   });
   await h.advance(); assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
   t.mock.timers.tick(51); await drain();
-  assert.equal(h.manager["queues"].size, 0);
+  assert.equal(h.manager["controls"]["queues"].size, 0);
   await h.manager.ensureSession("1"); assert.equal(h.manager.snapshot("1").sessionStatus, "running");
 });
 for (const action of ["prompt", "draft", "memory"] as const) for (const kind of ["agy", "pi"] as const)

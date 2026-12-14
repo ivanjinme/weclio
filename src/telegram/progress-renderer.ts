@@ -1,11 +1,10 @@
-import { displayWidth } from "./markdown.js";
 import { getSecretRegistryRevision } from "../core/secrets.js";
-import { fenceScanner } from "../core/fences.js";
-import { extractSkillProposalDirectives } from "../bridge/skills/store.js";
-import { log, redact } from "../logger.js";
-import { extractOutboundFiles, type OutboundFileRequest } from "../bridge/outbound-files.js";
-import { turnText, type ActiveTurn, type TurnOutcome } from "../bridge/session/turn-tracker.js";
-import { abortable, sendFormatted, replyChunks, telegramError, type FormattedChunk } from "./formatter.js";
+import type { OutboundFileRequest } from "../bridge/agent-output.js";
+import { log } from "../logger.js";
+import type { ActiveTurnView as ActiveTurn } from "../bridge/session/types.js";
+import type { TurnOutcome } from "../bridge/session/turn-tracker.js";
+import { abortable, sendFormatted, telegramError, type FormattedChunk } from "./formatter.js";
+import { formatFinalReply, formatPreview, formatProgress, transitionKey } from "./progress-format.js";
 import { t, type Locale } from "../i18n.js";
 import { isThreadNotFoundError } from "./topics.js";
 import { DeletedTopicError } from "./ui-host.js";
@@ -37,42 +36,9 @@ export interface ProgressPort {
   sendSkillProposals?: (proposalIds: string[], signal?: AbortSignal, truncated?: number) => Promise<void>;
   sendFiles?: (requests: OutboundFileRequest[], truncated: number, signal?: AbortSignal) => Promise<void>;
 }
-// Hide an unfinished trailing control line while streaming, but never execute it.
-// Keep fenced examples untouched, including longer backtick and tilde fences.
-function hidePartialControlDirectives(text: string): string {
-  const lines = text.split("\n");
-  const fenced = fenceScanner();
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (fenced(line) || i !== lines.length - 1) continue;
-    const value = line.trim().toLowerCase(), prefix = "[[skill-proposal:";
-    if (value.length >= 2 && (prefix.startsWith(value) || "[[send-file:".startsWith(value) ||
-      (value.startsWith("[[send-file:") && !value.endsWith("]]")) || /^\[\[skill-proposal:\s*[a-f0-9]{0,8}\s*\]?$/.test(value)))
-      lines[i] = "";
-  }
-  return lines.join("\n");
-}
-const PROGRESS_TITLE_MAX_COLS = 30;
-export function truncateProgressTitle(raw: string, maxCols = PROGRESS_TITLE_MAX_COLS): string {
-  const text = raw.replace(/\s+/g, " ").trim();
-  if (!text) return "";
-  if (displayWidth(text) <= maxCols) return text;
-  const budget = Math.max(1, maxCols - 1);
-  let out = "", cols = 0, lastSpaceOut = "", nextCh = "";
-  for (const ch of text) {
-    const w = displayWidth(ch);
-    if (cols + w > budget) { nextCh = ch; break; }
-    if (ch === " " && cols >= Math.floor(budget * 0.6)) lastSpaceOut = out;
-    out += ch;
-    cols += w;
-  }
-  return (nextCh === " " ? out : lastSpaceOut || out).trimEnd() + "…";
-}
-function transitionKey(turn: ActiveTurn): string {
-  return [turn.canceling, !!turn.pendingQuestions.size, !!turn.pendingApprovals.size, turn.activeTools.size,
-    turn.completedTools + turn.failedTools + turn.cancelledTools + turn.launchedAgents, turn.steerCount,
-    !!turn.thoughtChars, !!(turn.completedSegments.length || turn.currentSegmentText.length)].join(":");
-}
+
+export { truncateProgressTitle } from "./progress-format.js";
+
 interface StreamingPreviewCache {
   secretRevision: number;
   completedCount: number;
@@ -206,56 +172,15 @@ export class ProgressRenderer {
     if (cached && cached.secretRevision === secretRevision && cached.completedCount === completedCount &&
       cached.lastCompletedSegment === lastCompletedSegment && cached.currentSegmentText === currentSegmentText &&
       cached.textTruncated === textTruncated) return cached.previewBody;
-    // turnText redacts rawTurnText once, before directive extraction or tail slicing.
-    const clean = hidePartialControlDirectives(turnText(turn, true));
-    const previewBody = extractOutboundFiles(extractSkillProposalDirectives(clean).text).text.slice(-3200);
+    const previewBody = formatPreview(turn);
     this.preview = { secretRevision, completedCount, lastCompletedSegment, currentSegmentText, textTruncated, previewBody };
     return previewBody;
   }
   private formatFlushText(turn: ActiveTurn): string {
-    const locale = this.locale();
-    const active = [...turn.activeTools.values()];
-    const latestTool = active.at(-1);
-    const extraCount = Math.max(0, active.length - 1);
-    const extraSuffix = extraCount > 0 ? " " + t(locale, "moreToolsProgress", { count: extraCount }) : "";
-    const activeLine = latestTool ? t(locale, latestTool.category === "agent" ? "agentProgress" : "toolProgress", {
-      title: truncateProgressTitle(redact(latestTool.title, locale), Math.max(12, PROGRESS_TITLE_MAX_COLS - displayWidth(extraSuffix))) || t(locale, "tool"),
-    }) + extraSuffix : undefined;
-    const elapsedMs = Math.max(0, this.now() - this.startedAt);
-    const step = elapsedMs < 30000 ? 5 : 10;
-    const elapsed = Math.floor(elapsedMs / (step * 1000)) * step;
-    this.heartbeatAt = this.startedAt + (elapsed + step) * 1000;
-    const delay = this.options.thinkingDelayMs ?? 2000;
-    const hasCurrent = !!turn.currentSegmentText.trim();
-    const silent = !latestTool && !hasCurrent && !turn.completedSegments.length;
-    const thinking = silent && (turn.thoughtChars > 0 || elapsedMs >= delay);
-    if (silent && !thinking) this.heartbeatAt = Math.min(this.heartbeatAt, this.startedAt + delay);
-    let status = turn.canceling ? t(locale, "cancellingProgress") : turn.pendingQuestions.size ? t(locale, "waitingQuestion") :
-      turn.pendingApprovals.size ? t(locale, "waitingApproval") : activeLine ?? t(locale, thinking ? "thinking" : "processing");
-    if (!turn.canceling && !turn.pendingApprovals.size && !turn.pendingQuestions.size &&
-      (turn.launchedAgents > 0 || turn.completedTools + turn.failedTools + turn.cancelledTools > 0 || turn.activeTools.size > 1 || elapsed >= 5)) {
-      if (!hasCurrent) {
-        const recent = turn.recentTools ?? [];
-        const lastStep = recent.at(-1) ?? (turn.lastFinishedTool ? { title: turn.lastFinishedTool, status: "completed" as const } : undefined);
-        if (lastStep) {
-          const title = truncateProgressTitle(redact(lastStep.title, locale));
-          if (title) {
-            status += "\n" + (lastStep.status === "completed"
-              ? t(locale, "lastFinishedProgress", { title })
-              : `${lastStep.status === "failed" ? "✗" : "⊘"} ${title}`);
-          }
-        }
-      }
-      const summary: string[] = [];
-      if (turn.launchedAgents) summary.push(t(locale, "agentsSummary", { count: turn.launchedAgents }));
-      if (turn.completedTools) summary.push(t(locale, "completedToolsSummary", { done: turn.completedTools }));
-      if (turn.failedTools) summary.push(t(locale, "failedToolsSummary", { failed: turn.failedTools }));
-      if (turn.cancelledTools) summary.push(t(locale, "cancelledToolsSummary", { count: turn.cancelledTools }));
-      if (elapsed >= 5) summary.push(t(locale, "elapsedProgress", { seconds: elapsed }));
-      if (summary.length) status += "\n" + summary.join(" · ");
-    }
-    const steer = turn.steerCount ? t(locale, "steerProgress", { count: turn.steerCount }) : "";
-    return status + steer + "\n\n" + this.previewBody(turn);
+    const { status, nextHeartbeatMs } = formatProgress(turn, this.locale(),
+      Math.max(0, this.now() - this.startedAt), this.options.thinkingDelayMs);
+    this.heartbeatAt = this.startedAt + nextHeartbeatMs;
+    return status + "\n\n" + this.previewBody(turn);
   }
   update(turn: ActiveTurn): void {
     if (this.ended) return;
@@ -371,22 +296,10 @@ export class ProgressRenderer {
     this.stopTimers();
     this.work = this.work.then(async () => {
       if (this.terminated) return;
-      const proposals = extractSkillProposalDirectives(turnText(turn, outcome !== "completed"));
-      const text = proposals.text;
-      const outbound = outcome === "completed" ? extractOutboundFiles(text) : undefined;
-      const locale = this.locale(), status = t(locale, turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
-        outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
-        outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
-      const result = outbound ? (outbound.text.trim() ? outbound.text : outbound.requests.length
-        ? t(locale, "outboundCompleted", { count: outbound.requests.length }) : status) : status + (text ? "\n\n" + text : "");
-      const chunks = replyChunks(result, outcome === "completed" ? footer : undefined);
-      const summary = () => t(locale, "progressSummary", {
-        status, seconds: Math.max(0, Math.round((this.now() - this.startedAt) / 1000)), chunks: chunks.length,
-      });
-      const single = chunks.length === 1 ? chunks[0] : undefined;
+      const { proposals, outbound, chunks, single, summary } = formatFinalReply(turn, outcome, this.locale(), footer);
       if (single && single.plain.length <= 3800 && (!footer || (single.html?.length ?? 0) <= 3800)) {
         const deliverAtBottom = async () => {
-          await this.retirePlaceholder(summary());
+          await this.retirePlaceholder(summary(this.now() - this.startedAt));
           if (this.terminated) return;
           await sendFormatted(single, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);
         };
@@ -407,7 +320,7 @@ export class ProgressRenderer {
         for (const [index, chunk] of chunks.entries()) {
           if (this.terminated) return;
           await sendFormatted(chunk, (body, mode) => this.port.send(body, mode, this.signal), undefined, this.signal);
-          if (!index && !this.terminated) await this.retirePlaceholder(summary());
+          if (!index && !this.terminated) await this.retirePlaceholder(summary(this.now() - this.startedAt));
         }
       }
       if (!this.terminated && outcome === "completed" && (proposals.proposalIds.length || proposals.truncated))

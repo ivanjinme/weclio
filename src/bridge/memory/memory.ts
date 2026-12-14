@@ -1,9 +1,10 @@
 import { lstatSync, realpathSync, type Stats } from "node:fs";
+import { truncateUtf8Lines } from "../../core/utf8.js";
 import { hash } from "../../core/canonical-hash.js";
 import { resolve } from "node:path";
-import { canonicalPath, within } from "../../path-utils.js";
-import { isSensitivePath } from "../../sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath } from "../file-safety.js";
+import { canonicalPath, within } from "../../core/paths.js";
+import { isSensitivePath } from "../../policy/sensitive-paths.js";
+import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
 import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
 
@@ -39,16 +40,6 @@ export function isValidCalendarDate(ymd: string): boolean {
   const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
   const dt = new Date(Date.UTC(year, month - 1, day));
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
-}
-
-export function truncateUtf8Lines(text: string, maxBytes: number): string {
-  const data = Buffer.from(text);
-  if (data.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (data[end]! & 0xC0) === 0x80) end--;
-  const prefix = data.subarray(0, end).toString("utf8");
-  const newline = prefix.lastIndexOf("\n");
-  return newline > 0 ? prefix.slice(0, newline) : prefix;
 }
 
 export function truncateMemory(text: string): string {

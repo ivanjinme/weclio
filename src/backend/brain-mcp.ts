@@ -1,11 +1,18 @@
+import { isPlainObject as object } from "../core/values.js";
 import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isAbsolute } from "node:path";
-import type { BrainConfig } from "../config.js";
+import type { BrainMcpOptions } from "./types.js";
 import { log } from "../logger.js";
 
-export type BrainMcpOptions = Pick<BrainConfig, "defaultCwd" | "stateFile" | "allowedCwdRoots"> &
-  Partial<Pick<BrainConfig, "mcpEnabled" | "historyArchiveEnabled" | "knowledgeRoot" | "knowledgeInbox" | "knowledgeSkills">>;
+export type { BrainMcpOptions } from "./types.js";
+// Callers may supply a structurally compatible runtime config. Never retain it in a backend.
+export function brainMcpOptions({ defaultCwd, stateFile, allowedCwdRoots, mcpEnabled, historyArchiveEnabled,
+  knowledgeRoot, knowledgeInbox, knowledgeSkills, wandaHome, sharedContextEnabled, rosterEnabled }: BrainMcpOptions): BrainMcpOptions {
+  return { defaultCwd, stateFile, allowedCwdRoots: [...allowedCwdRoots], mcpEnabled, historyArchiveEnabled,
+    knowledgeRoot, knowledgeInbox, knowledgeSkills: knowledgeSkills?.slice(), wandaHome, sharedContextEnabled, rosterEnabled };
+}
+
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
   if (config.mcpEnabled === false) return;
@@ -26,7 +33,6 @@ export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefin
     ] };
   } catch { log("mcp_mount_unavailable"); return; }
 }
-function object(v: unknown): v is Record<string, unknown> { return !!v && typeof v === "object" && !Array.isArray(v); }
 function pairs(value: unknown): value is Array<{ name: string; value: string }> {
   return Array.isArray(value) && value.every(e => object(e) && typeof e.name === "string" && !!e.name && !/[\0=]/.test(e.name) && typeof e.value === "string" && !e.value.includes("\0"));
 }

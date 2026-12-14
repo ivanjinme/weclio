@@ -5,7 +5,7 @@ import extension, {
 } from "../src/backend/pi/extension.js";
 import { classify as claude } from "../src/backend/claude/approvals.js";
 import { classify as codex, commandMethod, PatchIndex } from "../src/backend/codex/approvals.js";
-import { classifyAcpPermissionToolCall } from "../src/backend/permission-policy.js";
+import { classifyAcpPermissionToolCall } from "../src/policy/permission-policy.js";
 
 type API = Parameters<typeof extension>[0];
 type Handler = Parameters<API["on"]>[1];

@@ -1,9 +1,9 @@
-import { fenceScanner } from "../../core/fences.js";
 import { randomBytes } from "node:crypto";
 import { chmodSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { acquireLock, LockError, PrivateJsonStore, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock, LockError } from "../../core/file-lock.js";
+import { PrivateJsonStore, writeFileAtomic } from "../../core/safe-fs.js";
 import { canonicalPath, within } from "../../core/paths.js";
 import { hash } from "../../core/canonical-hash.js";
 import { enumerateSkillSupportingFiles, isValidSkillSupportingPath, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
@@ -22,7 +22,6 @@ const file = z.strictObject({ path, action, content: z.string().optional(), exec
 const input = z.strictObject({ name, action, rationale: z.string().trim().min(1).max(1000),
   content: z.string().optional(), files: z.array(file).min(1).max(MAX_SKILL_PROPOSAL_FILES).optional() });
 export type SkillProposalInput = z.infer<typeof input>;
-export type SkillProposalAction = SkillProposalInput["action"];
 const value = z.strictObject({ content: z.string().max(MAX_SKILL_FILE_BYTES), executable: z.boolean().optional() }).nullable();
 const snapshot = z.strictObject({ files: z.record(z.union([z.literal(main), path]), value) });
 type Snapshot = z.infer<typeof snapshot>;
@@ -314,40 +313,4 @@ export class SkillProposalService {
   }
 }
 
-export const MAX_SKILL_PROPOSALS_PER_TURN = 5;
-
-/** Extract and strip `[[skill-proposal: <8-hex-id>]]` lines outside fenced code blocks. */
-export function extractSkillProposalDirectives(text: string): { text: string; proposalIds: string[]; truncated: number } {
-  const proposalIds: string[] = [];
-  const seen = new Set<string>();
-  const lines: Array<{ raw: string; blank: boolean; removed?: boolean }> = [];
-  const fenced = fenceScanner();
-  let truncated = 0, removed = false;
-  for (const raw of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
-    const line = raw.replace(/\r?\n$/, "");
-    if (fenced(line)) { lines.push({ raw, blank: false }); continue; }
-    const match = /^\[\[skill-proposal:\s*([a-f0-9]{8})\s*\]\]$/i.exec(line.trim());
-    if (match) {
-      const id = match[1]!.toLowerCase();
-      if (!seen.has(id)) {
-        seen.add(id);
-        if (proposalIds.length < MAX_SKILL_PROPOSALS_PER_TURN) proposalIds.push(id);
-        else truncated++;
-      }
-      lines.push({ raw: "", blank: true, removed: true }); removed = true;
-    } else lines.push({ raw, blank: !line.trim() });
-  }
-  if (!removed) return { text, proposalIds, truncated };
-  let clean = "";
-  for (let i = 0; i < lines.length;) {
-    if (!lines[i]!.blank) { clean += lines[i++]!.raw; continue; }
-    let end = i;
-    while (end < lines.length && lines[end]!.blank) end++;
-    const run = lines.slice(i, end);
-    clean += run.some(l => l.removed)
-      ? (i > 0 && end < lines.length ? run.find(l => !l.removed)?.raw ?? "" : "")
-      : run.map(l => l.raw).join("");
-    i = end;
-  }
-  return { text: clean, proposalIds, truncated };
-}
+export { extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN } from "../agent-output.js";

@@ -1,76 +1,25 @@
 import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
-import { z } from "zod";
+import { assistantResult, commandUpdate, commandsSchema, compactSchema, configOptions, eventUpdate, levelsSchema, modelsSchema,
+  promptContent, record, stateSchema, statsSchema, type PiModel, type PiState } from "./protocol.js";
+import { nativeModel, resolveModelSelection } from "../model-selection.js";
 import type { AcpConfigOption, ElicitationResult, PermissionOutcome,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
 import { type GroupStopOptions } from "../process-group.js";
 import { type ProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
-import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
-import { piExtensionPath, piSkillPaths } from "./resources.js";
-import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
-import { isApprovalMode, migrateApprovalMode } from "../permission-policy.js";
+import { brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
+import { piExtensionPath } from "./resources.js";
+import { INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
+import { isApprovalMode, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
 import { redact } from "../../logger.js";
 import { MAX_FRAME_BYTES, typedJsonl, type TypedFrame } from "../jsonl.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./sessions.js";
 import { BackendRpcError, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
-  type CompactResult, type SessionUsageStats, type SteerResult } from "../types.js";
+  type CompactResult, type ModelSelectionInput, type SessionUsageStats, type SteerResult } from "../types.js";
 
-const number = z.number().finite().nonnegative();
-const modelSchema = z.object({ provider: z.string().min(1), id: z.string().min(1), name: z.string(), contextWindow: number.optional() });
-const stateSchema = z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), model: modelSchema.optional(), thinkingLevel: z.string() });
-const levelsSchema = z.object({ levels: z.array(z.string()).max(32) });
-const statsSchema = z.object({ sessionFile: z.string().optional(), sessionId: z.string(),
-  userMessages: number, assistantMessages: number, toolCalls: number, toolResults: number, totalMessages: number,
-  tokens: z.object({ input: number, output: number, cacheRead: number, cacheWrite: number, total: number }), cost: number,
-  contextUsage: z.object({ tokens: number.nullable(), contextWindow: number, percent: number.nullable() }).optional(),
-});
-const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
-const singleLine = (value: string, max: number): string => {
-  const cleaned = redact(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
-  return cleaned.length > max ? cleaned.slice(0, max - 1) + "…" : cleaned;
-};
-const shortPath = (value: string): string => {
-  const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
-  return singleLine(parts.length > 2 ? parts.slice(-2).join("/") : value, 60);
-};
-export function formatPiToolTitle(toolName: string, args: unknown): string {
-  const input = record(args);
-  const str = (key: string) => typeof input[key] === "string" && input[key].trim() ? input[key] as string : undefined;
-  if (toolName === "bash" || toolName === "powershell") {
-    const command = str("command");
-    if (command) {
-      const first = command.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? command;
-      const preview = singleLine(first, 64);
-      if (preview) return `${toolName}: ${preview}`;
-    }
-  } else if (toolName === "read" || toolName === "write" || toolName === "edit") {
-    const path = str("path") ?? str("file_path");
-    if (path) {
-      const preview = shortPath(path);
-      if (preview) return `${toolName}: ${preview}`;
-    }
-  } else if (toolName === "grep" || toolName === "find") {
-    const pattern = str("pattern") ?? str("query");
-    const path = str("path");
-    if (pattern) return `${toolName}: ${singleLine(pattern, 48)}${path ? " (" + shortPath(path) + ")" : ""}`;
-    if (path) return `${toolName}: ${shortPath(path)}`;
-  } else if (toolName === "ls") {
-    const path = str("path");
-    if (path) return `ls: ${shortPath(path)}`;
-  } else if (toolName.startsWith("mcp__wanda_brain__")) {
-    const sub = toolName.slice("mcp__wanda_brain__".length);
-    const query = str("query");
-    return query ? `wanda-brain: ${sub} (${singleLine(query, 40)})` : `wanda-brain: ${sub}`;
-  } else if (toolName.startsWith("mcp__")) {
-    const rest = toolName.slice(5);
-    const split = rest.indexOf("__");
-    if (split > 0 && split < rest.length - 2) return `${rest.slice(0, split)}: ${rest.slice(split + 2)}`;
-  }
-  return toolName;
-}
 interface Turn {
   rpcId: number; promise: Promise<PromptResult>; resolve(result: PromptResult): void; reject(error: Error): void;
   failure?: BackendRpcError; retryFailure?: BackendRpcError; aborted?: boolean; usage?: unknown; cleanup(): void;
@@ -81,10 +30,11 @@ interface ProcessSession {
   proc: JsonlProcess<TypedFrame>; rpc: RpcChannel; sessionId?: string;
   alive: boolean; closing?: Promise<void>;
   compacting?: boolean; usageRevision: number; awaitingUsage?: boolean;
-  state?: z.infer<typeof stateSchema>; models: z.infer<typeof modelSchema>[]; levels: string[];
+  state?: PiState; models: PiModel[]; levels: string[];
   turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
+  resolveSkillPaths?: (brain: BrainMcpOptions) => string[];
   binary?: string; stateFile: string; noTools?: boolean; model?: string; thinking?: string;
   /** Explicit approval mode. If omitted, only `options.env` is consulted
    * (never ambient `process.env`), falling back to `"default"`. */
@@ -108,7 +58,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   private nextId = 1;
   private brain?: BrainMcpOptions;
   private uiRequests = new Map<string, { process: ProcessSession; dialog: PiDialog; timer?: ReturnType<typeof setTimeout> }>();
-  configureBrain(options: BrainMcpOptions): void { this.brain = { ...options, allowedCwdRoots: [...options.allowedCwdRoots] }; }
+  configureBrain(options: BrainMcpOptions): void { this.brain = brainMcpOptions(options); }
   get connected(): boolean { return !this.disposed; }
   constructor(private options: PiRpcClientOptions) {
     super();
@@ -203,40 +153,17 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       // Pi also emits end on failure/cancellation, sometimes without a start.
       if (!frame.aborted && !frame.errorMessage && frame.result && typeof frame.result === "object" && !Array.isArray(frame.result))
         this.compacted(p, record(frame.result).estimatedTokensAfter);
-    } else if (frame.type === "message_update") {
-      const event = record(frame.assistantMessageEvent);
-      if ((event.type === "text_delta" || event.type === "thinking_delta") && typeof event.delta === "string")
-        this.emit(p, { sessionUpdate: event.type === "text_delta" ? "agent_message_chunk" : "agent_thought_chunk", content: { type: "text", text: event.delta } });
-    } else if (frame.type === "tool_execution_start" && typeof frame.toolCallId === "string" && typeof frame.toolName === "string") {
-      if (p.tools.size >= 2048) { this.emit(p, { sessionUpdate: "tool_call" }); this.fail(p, "invalid_protocol"); return; }
-      const title = formatPiToolTitle(frame.toolName, frame.args);
-      p.tools.set(frame.toolCallId, { name: frame.toolName, title });
-      this.emit(p, { sessionUpdate: "tool_call", toolCallId: frame.toolCallId, title, name: frame.toolName, status: "in_progress", rawInput: frame.args });
-    } else if (frame.type === "tool_execution_end" && typeof frame.toolCallId === "string") {
-      const tracked = p.tools.get(frame.toolCallId);
-      const name = typeof frame.toolName === "string" ? frame.toolName : tracked?.name;
-      const title = tracked?.title ?? name;
-      p.tools.delete(frame.toolCallId);
-      this.emit(p, { sessionUpdate: "tool_call_update", toolCallId: frame.toolCallId, title, name, status: frame.isError ? "failed" : "completed" });
-    } else if (frame.type === "tool_execution_start" || frame.type === "tool_execution_end") {
-      // Malformed identity still counts as tool activity for replay safety.
-      this.emit(p, { sessionUpdate: "tool_call" });
     } else if (frame.type === "message_end") {
-      const message = record(frame.message);
-      if (message.role !== "assistant") return;
+      const result = assistantResult(frame);
+      if (!result) return;
       if (p.turn) {
-        p.turn.aborted = message.stopReason === "aborted";
-        p.turn.failure = message.stopReason === "error" ? BackendRpcError.from(-32000, typeof message.errorMessage === "string" ? message.errorMessage : "") : undefined;
+        p.turn.aborted = result.aborted;
+        p.turn.failure = result.failure;
+        if (result.usage) p.turn.usage = result.usage;
       }
-      const usage = record(message.usage);
-      const values = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];
-      if (values.every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) {
-        const used = (values as number[]).reduce((a, b) => a + b, 0);
-        if (p.turn) p.turn.usage = { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite };
-        if (!p.awaitingUsage || (used > 0 && message.stopReason !== "aborted" && message.stopReason !== "error")) {
-          p.usageRevision++;
-          this.usage(p, used, p.state?.model?.contextWindow);
-        }
+      if (result.used !== undefined && (!p.awaitingUsage || (result.used > 0 && !result.aborted && !result.failure))) {
+        p.usageRevision++;
+        this.usage(p, result.used, p.state?.model?.contextWindow);
       }
     } else if (frame.type === "auto_retry_end" && p.turn) {
       p.turn.retryFailure = frame.success === false ? BackendRpcError.from(-32000, typeof frame.finalError === "string" ? frame.finalError : "") : undefined;
@@ -253,6 +180,12 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
         else turn.resolve({ stopReason: "end_turn", ...(turn.usage ? { usage: turn.usage } : {}) });
       };
       if (turn.buffered) setImmediate(() => { this.flushTurn(p, turn); finish(); }); else finish();
+    } else {
+      if (frame.type === "tool_execution_start" && typeof frame.toolCallId === "string" && typeof frame.toolName === "string" && p.tools.size >= 2048) {
+        this.emit(p, { sessionUpdate: "tool_call" }); this.fail(p, "invalid_protocol"); return;
+      }
+      const update = eventUpdate(frame, p.tools);
+      if (update) this.emit(p, update);
     }
   }
   private routeUi(p: ProcessSession, frame: TypedFrame): void {
@@ -306,16 +239,13 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   }
   getModelSnapshot(sessionId: string) {
     const p = this.get(sessionId), current = p.state?.model;
-    // Preserve both RPC fields. Either may contain '/', so config() is for display only.
+    // Preserve both RPC fields. Either may contain '/', so configOptions() is for display only.
     return { current: current && { provider: current.provider, id: current.id },
       available: p.models.map(({ provider, id }) => ({ provider, id })) };
   }
-  private config(p: ProcessSession): AcpConfigOption[] {
-    return [{ id: "model", name: "Model", type: "select", currentValue: p.state?.model ? `${p.state.model.provider}/${p.state.model.id}` : "",
-      options: p.models.map(m => ({ value: `${m.provider}/${m.id}`, name: `${m.name} (${m.provider})` })) },
-    { id: "thought_level", name: "Thinking level", type: "select", currentValue: p.state?.thinkingLevel ?? "off", options: p.levels.map(level => ({ value: level, name: level })) },
-    { id: "mode", name: "Approval mode", type: "select", currentValue: p.approvalMode,
-      options: APPROVAL_MODES.map(value => ({ value, name: value })) }];
+  resolveModelSelection(sessionId: string, input: ModelSelectionInput) {
+    const p = this.get(sessionId);
+    return resolveModelSelection(p.state?.model, p.models, input);
   }
   async newSession(cwd: string, options?: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean }) {
     return this.open(cwd, undefined, options);
@@ -336,7 +266,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     if (sessionId && !file) throw new Error("pi_session_not_found");
     const mode = migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default")?.mode;
     if (!mode) throw new BackendRpcError(-32602);
-    const skillPaths = !options.ephemeral && this.brain ? piSkillPaths(this.brain) : [];
+    const skillPaths = !options.ephemeral && this.brain ? this.options.resolveSkillPaths?.(this.brain) ?? [] : [];
     const args = ["--mode", "rpc", ...(this.options.noTools
       ? ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"]
       : ["-e", piExtensionPath()]),
@@ -354,17 +284,14 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       if (sessionId && p.state.sessionId !== sessionId) throw new Error("pi_session_mismatch");
       if (this.sessions.has(p.state.sessionId)) throw new Error("pi_session_in_use");
       p.sessionId = p.state.sessionId;
-      p.models = z.object({ models: z.array(modelSchema).max(4096) }).parse(models).models;
+      p.models = modelsSchema.parse(models).models;
       p.levels = levelsSchema.parse(levels).levels;
-      const commands = z.object({ commands: z.array(z.object({ name: z.string(), description: z.string().optional() })).max(4096) })
-        .parse(menu).commands;
+      const commands = commandsSchema.parse(menu).commands;
       if (!this.options.noTools && !commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
       if (!p.alive || this.disposed || options.signal?.aborted) throw new Error("backend_unavailable");
       this.sessions.set(p.sessionId, p);
-      this.emit(p, { sessionUpdate: "available_commands_update", availableCommands: commands
-        .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && c.name !== INTERNAL_MODE_COMMAND)
-        .map(c => ({ name: c.name, ...(c.description ? { description: redact(c.description).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 120) } : {}) })) });
-      return { sessionId: p.sessionId, configOptions: this.config(p) };
+      this.emit(p, commandUpdate(commands));
+      return { sessionId: p.sessionId, configOptions: configOptions(p) };
     } catch (error) {
       await this.shutdown(p).catch(() => {});
       if (options.ephemeral && error instanceof BackendRpcError && error.authenticationRequired) throw error;
@@ -385,26 +312,18 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       p.approvalMode = value;
       p.turn?.denies.reset();
       this.clearUi(p, true, true);
-      return this.config(p);
+      return configOptions(p);
     }
     if (id === "model") {
-      const slash = value.indexOf("/");
-      if (slash <= 0 || slash === value.length - 1) throw new BackendRpcError(-32602);
-      await this.request(p, "set_model", { provider: value.slice(0, slash), modelId: value.slice(slash + 1) }, options).promise;
+      const model = nativeModel(p.models, value);
+      if (!model) throw new BackendRpcError(-32602);
+      await this.request(p, "set_model", { provider: model.provider, modelId: model.id }, options).promise;
     } else if (id === "thought_level") await this.request(p, "set_thinking_level", { level: value }, options).promise;
     else throw new BackendRpcError(-32602);
     p.levels = levelsSchema.parse(await this.request(p, "get_available_thinking_levels", {}, options).promise).levels;
     p.state = stateSchema.parse(await this.request(p, "get_state", {}, options).promise);
     if (p.state.sessionId !== sessionId) { this.fail(p, "invalid_protocol"); throw new BackendRpcError(-32603); }
-    return this.config(p);
-  }
-  private content(content: string | PromptContentBlock[]): Record<string, unknown> {
-    const message = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-    // Only setConfigOption may execute this command and commit the matching local state.
-    if (new RegExp(`^/${INTERNAL_MODE_COMMAND}(?:\\s|$)`).test(message.trimStart())) throw new BackendRpcError(-32602);
-    if (typeof content === "string") return { message };
-    const images = content.filter(b => b.type === "image").map(b => ({ type: "image", data: b.data, mimeType: b.mimeType }));
-    return { message, ...(images.length ? { images } : {}) };
+    return configOptions(p);
   }
   private startTurn(p: ProcessSession, rpcId: number, buffered: boolean, options: AcpCallOptions): Turn {
     if (p.turn) throw new Error("pi_turn_in_use");
@@ -425,7 +344,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   prompt(sessionId: string, content: string | PromptContentBlock[], options: AcpCallOptions = {}) {
     const rpcId = this.nextId++, p = this.get(sessionId);
     let turn: Turn | undefined, handled = false;
-    const request = this.request(p, "prompt", this.content(content), options, data => {
+    const request = this.request(p, "prompt", promptContent(content), options, data => {
       const disposition = record(data).disposition;
       if (disposition === "handled") handled = true;
       else if (disposition === "started") turn = this.startTurn(p, rpcId, false, options);
@@ -438,7 +357,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     try {
       const p = this.get(sessionId);
       const rpcId = this.nextId++;
-      const result = await this.request(p, "prompt", { ...this.content(content), streamingBehavior: "steer" }, options, data => {
+      const result = await this.request(p, "prompt", { ...promptContent(content), streamingBehavior: "steer" }, options, data => {
         const disposition = record(data).disposition;
         if (disposition === "started") turn = this.startTurn(p, rpcId, true, options);
         else if (disposition !== "queued" && disposition !== "handled") throw new Error("invalid_disposition");
@@ -475,8 +394,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     }).promise;
     const skipped = record(raw).skippedReason;
     if (skipped === "already_compacted" || skipped === "nothing_to_compact") return { skippedReason: skipped };
-    const result = z.object({ summary: z.string().optional(), tokensBefore: number.optional(), estimatedTokensAfter: number.optional() })
-      .parse(raw);
+    const result = compactSchema.parse(raw);
     // Pi 1.10 emits compaction_end before replying. Older peers may only reply.
     if (p.alive && p.usageRevision === revision) this.compacted(p, result.estimatedTokensAfter);
     let estimatedTokensAfter = result.estimatedTokensAfter;

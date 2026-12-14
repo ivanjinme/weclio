@@ -313,7 +313,7 @@ test("another chat can push while resume is opening; replay and closing-session 
   });
   const opening = h.manager.resumeSession("2", { sessionId: "other-history", cwd: h.cwd });
   await until(() => entered);
-  assert.equal(h.manager["openingSessions"], 1); assert.equal(h.manager.snapshot("2").loaded, false);
+  assert.equal(h.manager["events"]["openingSessions"], 1); assert.equal(h.manager.snapshot("2").loaded, false);
   await emitUpdate(h, message("chat one live"));
   await until(() => asyncEvents(h).length === 1);
   assert.equal(asyncEvents(h)[0]?.chatKey, "1");

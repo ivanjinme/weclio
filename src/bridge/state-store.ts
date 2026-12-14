@@ -1,15 +1,19 @@
 import { resolve } from "node:path";
+import { localFileReason, reportLocalDiagnostic } from "../core/diagnostics.js";
 import { PrivateJsonStore } from "../core/safe-fs.js";
 import { z } from "zod";
 import type { Locale } from "../i18n.js";
-import { AGENT_BACKENDS, type AgentBackendKind } from "../backend/types.js";
+import { AGENT_BACKENDS, type AgentBackendKind, type BackendProvider } from "../backend/types.js";
 import { log, redactSecrets } from "../logger.js";
 
 export const MAX_STATE_BYTES = 4 * 1024 * 1024;
 export type StateCommit = "not_committed" | "committed" | "uncertain";
 
-export type FrontendProvider = "subscription" | "gemini_api";
+export type FrontendProvider = BackendProvider;
 const providerSchema = z.enum(["subscription", "gemini_api"]);
+export function isFrontendProvider(value: unknown): value is FrontendProvider {
+  return providerSchema.safeParse(value).success;
+}
 export interface ChatState {
   activeSessionBackend?: AgentBackendKind;
   locale?: Locale;
@@ -19,8 +23,38 @@ export interface ChatState {
   activeSessionId?: string; activeSessionCwd?: string; activeSessionProvider?: FrontendProvider; defaultCwd: string;
   apiPreferredModel?: string; apiPreferredEffort?: string;
   preferredModeBackend?: AgentBackendKind;
+  // Native provider of preferredModel, independent of the frontend subscription/API channel.
+  preferredModelProvider?: string;
   preferredModel?: string; preferredEffort?: string; preferredMode?: string; updatedAt: string;
 }
+const preferenceKeys = {
+  subscription: { model: "preferredModel", thought_level: "preferredEffort" },
+  gemini_api: { model: "apiPreferredModel", thought_level: "apiPreferredEffort" },
+} as const;
+export function providerPreferences(state: ChatState | undefined, provider: FrontendProvider,
+  defaults: { model?: string; effort?: string } = {}) {
+  const keys = preferenceKeys[provider];
+  return { model: state?.[keys.model] ?? defaults.model, effort: state?.[keys.thought_level] ?? defaults.effort };
+}
+export function savedModelProvider(state: ChatState | undefined, provider: FrontendProvider) {
+  return provider === "subscription" && state?.preferredModel ? state.preferredModelProvider : undefined;
+}
+export function setProviderPreference(state: ChatState, provider: FrontendProvider, id: "model" | "thought_level", value: string,
+  modelProvider?: string) {
+  state[preferenceKeys[provider][id]] = value;
+  if (provider === "subscription" && id === "model") {
+    if (modelProvider) state.preferredModelProvider = modelProvider;
+    else delete state.preferredModelProvider;
+  }
+}
+export function inheritPreferences(state: ChatState, parent: ChatState) {
+  for (const field of ["locale", "footerEnabled", "preferredModel", "preferredModelProvider", "preferredEffort",
+    "preferredMode", "preferredModeBackend", "apiPreferredModel", "apiPreferredEffort"] as const) {
+    // Copy only initial preferences, never session ownership or cwd.
+    Object.assign(state, parent[field] !== undefined ? { [field]: parent[field] } : {});
+  }
+}
+
 /** Untagged v1 sessions belong to agy, regardless of the configured default. Never rewrite them on read. */
 export function sessionBackend(state: ChatState): AgentBackendKind {
   return state.activeSessionBackend ?? "agy";
@@ -36,6 +70,7 @@ const chatSchema = z.object({
   apiPreferredModel: z.string().optional(), apiPreferredEffort: z.string().optional(),
   activeSessionId: z.string().optional(), activeSessionCwd: z.string().optional(), defaultCwd: z.string(),
   preferredModeBackend: z.enum(AGENT_BACKENDS).optional(),
+  preferredModelProvider: z.string().optional(),
   preferredModel: z.string().optional(), preferredEffort: z.string().optional(), preferredMode: z.string().optional(),
   updatedAt: z.string(),
 });
@@ -51,7 +86,8 @@ export class StateStore {
     this.store = new PrivateJsonStore(resolve(file), stateSchema, MAX_STATE_BYTES, { privateDirectory: true });
     try {
       this.state = this.store.read() ?? { version: 1, chats: {} };
-    } catch {
+    } catch (error) {
+      reportLocalDiagnostic("session state", error instanceof z.ZodError ? "invalid schema" : localFileReason(error));
       throw new Error("状态文件无效，已拒绝覆盖；请在本机检查");
     }
   }

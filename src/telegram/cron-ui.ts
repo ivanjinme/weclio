@@ -1,10 +1,11 @@
+import { truncateUtf8 } from "../core/utf8.js";
 import { isValidTimeZone, slotKeyAt } from "../bridge/cron/expr.js";
 import { isFullCronMode, ScheduleError } from "../bridge/cron/definition.js";
 import { InlineKeyboard, type Context } from "grammy";
 import type { CronScheduler, CronDelivery } from "../bridge/cron/scheduler.js";
 import { redactDiagnostics } from "../core/diagnostics.js";
 import { encodeChatKey, isThreadNotFoundError } from "./topics.js";
-import { extractOutboundFiles } from "../bridge/outbound-files.js";
+import { extractOutboundFiles } from "../bridge/agent-output.js";
 import type { MessageKey } from "../i18n.js";
 import { cardChunks, type CardBlock, checkAbort, splitText, renderTables } from "./formatter.js";
 import { CardActionStore, type BoundCardAction, clearCardButtons, sendCard } from "./action-store.js";
@@ -20,9 +21,7 @@ export function cronReferenceBlock(title: string, data: unknown, limit: number):
   const bytes = Buffer.from(body), budget = limit - Buffer.byteLength(head + tail);
   if (bytes.length <= budget) return head + body + tail;
   const marker = "\n[reference data truncated]";
-  let end = budget - Buffer.byteLength(marker);
-  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
-  return head + bytes.subarray(0, end).toString("utf8") + marker + tail;
+  return head + truncateUtf8(bytes, budget - Buffer.byteLength(marker)) + marker + tail;
 }
 type ModelMenu = Awaited<ReturnType<TelegramUiHost["manager"]["listSubscriptionModelOptions"]>>;
 const runStatus = { ok: "cronOk", error: "cronFailed", timeout: "cronTimedOut", silent: "cronSkipped",
@@ -208,7 +207,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
         inherited ? redactDiagnostics(inherited) + " (" + inherit + ")" : inherit;
       const text = tr("cronModel", { model: field(effective.model, options?.inheritedModel),
         effort: field(effective.effort, options?.inheritedEffort), source }) +
-        (host.manager.activeProvider() === "gemini_api" ? "\n" + tr("cronSubscription") : "");
+        (host.manager.activeProvider() !== "subscription" ? "\n" + tr("cronSubscription") : "");
       return { ...settings, text };
     }
     function save(model?: string, effort?: string, editId?: number) {
@@ -221,7 +220,7 @@ export function createCronUi(host: TelegramUiHost, getScheduler: () => CronSched
       const { text, effective, overridden, hasDefaults } = status(options);
       const list = options?.models ?? [];
       const active = effective.model ?? options?.inheritedModel ?? options?.currentModel;
-      const selected = list.find(m => m.value === active || options?.provider && m.value === options.provider + "/" + active);
+      const selected = active === undefined ? undefined : list.find(m => m.value === active) ?? list.find(m => options?.modelIds?.get(m.value) === active);
       const visible = list.slice(0, 20);
       if (list.length > 20 && selected) {
         const index = visible.indexOf(selected);

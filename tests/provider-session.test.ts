@@ -110,7 +110,7 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   t.mock.method(Watch.prototype, "start", () => {});
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
   const factory = () => { const api = new FakeClient(`api${apis.length + 1}`, true); apis.push(api); return api; };
-  subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined);
+  subscription.providerControl = new AgyProviders(subscription, config.geminiFallbackApiKey ? factory : undefined, config);
   const manager = new SessionManager(subscription, store, config);
   manager.onEvent(event => events.push(event));
   t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });
@@ -247,12 +247,12 @@ for (const queryKind of ["list", "stats"] as const) for (const outcome of ["succ
           tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 };
       } });
     }
-    const control = h.manager["control"]("1", () => controlGate.promise);
+    const control = h.manager["controls"]["control"]("1", () => controlGate.promise);
     const query = queryKind === "list" ? h.manager.listSessions("1") : h.manager.getSessionStats("1");
     assert.equal(h.manager["readOnlyInFlight"], 1); assert.equal(called, false);
     await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
     controlGate.resolve(); await control; await until(() => called);
-    assert.equal(h.manager["queues"].size, 0); await idle(1);
+    assert.equal(h.manager["controls"]["queues"].size, 0); await idle(1);
     assert.equal(h.manager["runtimes"].get("1")!.idleMs, 1000);
     await assert.rejects(h.manager.switchProvider("subscription"), ui(UiErrorCode.TaskRunning));
     assert.equal(api.disposed, 0); assert.equal(h.manager.activeProvider(), "gemini_api");

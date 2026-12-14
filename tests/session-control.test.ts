@@ -38,7 +38,7 @@ test("resume reservation and early metadata are scoped to the candidate; adoptio
   assert.equal(manager["lifecycle"]["resumingSessions"].get("shared"), "1");
   await assert.rejects(manager.resumeSession("2", session), { code: UiErrorCode.SessionInUse });
   assert.equal(manager["lifecycle"]["resumingSessions"].get("shared"), "1");
-  manager["earlyMetadata"].set("shared", new Map([["usage_update", { sessionUpdate: "usage_update", used: 8, size: 80 }]]));
+  manager["events"]["earlyMetadata"].set("shared", new Map([["usage_update", { sessionUpdate: "usage_update", used: 8, size: 80 }]]));
   manager.userInput("1");
   const revision = r.inputRevision, drain = Symbol();
   r.queueDrain = drain;
@@ -49,7 +49,7 @@ test("resume reservation and early metadata are scoped to the candidate; adoptio
   assert.equal(r.inputRevision, revision);
   assert.equal(r.queueDrain, drain);
   assert.deepEqual(r.session.contextUsage, { used: 8, size: 80 });
-  assert.equal(manager["earlyMetadata"].size, 0);
+  assert.equal(manager["events"]["earlyMetadata"].size, 0);
   assert.equal(manager["lifecycle"]["resumingSessions"].size, 0);
 });
 

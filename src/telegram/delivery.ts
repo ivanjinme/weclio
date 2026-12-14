@@ -1,0 +1,102 @@
+import type { Bot, Context, InlineKeyboard } from "grammy";
+import type { SessionManager } from "../bridge/session/manager.js";
+import { backendMessageKeys, t, resolveLocale, UiError, formatUiError, type MessageKey } from "../i18n.js";
+import { log, redactSecrets } from "../logger.js";
+import { AttachmentError } from "./attachments.js";
+import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
+import type { OutputQueue } from "./output-queue.js";
+import { redactTelegramText } from "./provider-actions.js";
+import { chatKeyFromContext, isThreadNotFoundError, parseChatKey, threadOption } from "./topics.js";
+import { DeletedTopicError, type TelegramBotConfig } from "./ui-host.js";
+
+export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: SessionManager, output: OutputQueue) {
+  const { ordered, deliveryError, withShutdownSignal, shutdownSignal, isTopicDeleted, assertTopicOpen, bumpActivity } = output;
+  const telegramRetry: typeof retry = (action, delay, signal) => withShutdownSignal(signal, combined => retry(action, delay, combined));
+  const sendFormatted: typeof formatted = (text, action, delay, signal) => withShutdownSignal(signal, combined => formatted(text, action, delay, combined));
+  // Cover Context helpers and administrative APIs too, including grammY's polyfill polling signals.
+  bot.api.config.use((prev, method, payload, signal) => withShutdownSignal(signal, combined => {
+    checkAbort(combined);
+    return abortable(prev(method, redactTelegramText(payload), combined as unknown as typeof signal), combined);
+  }));
+  const key = chatKeyFromContext;
+  const tr = (chatKey: string, name: MessageKey, values?: Record<string, string | number>) => {
+    assertTopicOpen(chatKey);
+    return t(resolveLocale(undefined, config.locale ?? "auto", manager.locale(chatKey)), name, values);
+  };
+  const ct = (ctx: Context, name: MessageKey, values?: Record<string, string | number>) => {
+    assertTopicOpen(key(ctx));
+    return t(resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx))), name, values);
+  };
+  const argument = (ctx: Context) => typeof ctx.match === "string" ? ctx.match.trim() : "";
+  const sendText = (chatKey: string, text: string, options: { parse_mode?: "HTML"; reply_markup?: InlineKeyboard } = {}, signal?: AbortSignal) => withShutdownSignal(signal, async signal => {
+    checkAbort(signal); assertTopicOpen(chatKey);
+    const { chatId, threadId } = parseChatKey(chatKey);
+    const message = await abortable(bot.api.sendMessage(chatId, text, { ...threadOption(threadId), ...options },
+      signal as unknown as Parameters<typeof bot.api.sendMessage>[3]), signal);
+    bumpActivity(chatKey);
+    return message;
+  });
+  const deleteMessage = (chatKey: string, messageId: number, extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, async signal => {
+    checkAbort(signal); assertTopicOpen(chatKey);
+    try {
+      await abortable(bot.api.deleteMessage(parseChatKey(chatKey).chatId, messageId,
+        signal as unknown as Parameters<typeof bot.api.deleteMessage>[2]), signal);
+      return true;
+    } catch (error) {
+      const code = telegramError(error).error_code;
+      // Only unclaimed ack cleanup retries 429s. Renderer deletes stay best-effort.
+      if (signal.aborted || error instanceof DeletedTopicError || isThreadNotFoundError(error) || code === 429) throw error;
+      if (code !== 400) log("telegram_error");
+      return false;
+    }
+  });
+  const typing = (chatKey: string, extraSignal?: AbortSignal) => ordered(chatKey, () => withShutdownSignal(extraSignal, async signal => {
+    const { chatId, threadId } = parseChatKey(chatKey);
+    await abortable(bot.api.sendChatAction(chatId, "typing", threadOption(threadId),
+      signal as unknown as Parameters<typeof bot.api.sendChatAction>[3]), signal);
+  }), { signal: extraSignal, priority: "best-effort" });
+  const editText = (chatKey: string, messageId: number, text: string,
+    options?: Parameters<typeof bot.api.editMessageText>[3], extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal => {
+    checkAbort(signal); assertTopicOpen(chatKey);
+    return abortable(bot.api.editMessageText(parseChatKey(chatKey).chatId, messageId, text, options,
+      signal as unknown as Parameters<typeof bot.api.editMessageText>[4]), signal);
+  });
+  const send = (chatKey: string, text: string, keyboard?: InlineKeyboard, extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal =>
+    telegramRetry(() => sendText(chatKey, text, { reply_markup: keyboard }, signal), undefined, signal));
+  const sendChunks = async (chatKey: string, text: string, keyboard?: InlineKeyboard, split = splitText, signal?: AbortSignal) => {
+    let id = 0;
+    const chunks = split(redactSecrets(text));
+    for (let index = 0; index < chunks.length; index++)
+      id = (await send(chatKey, chunks[index]!, index === chunks.length - 1 ? keyboard : undefined, signal)).message_id;
+    return id;
+  };
+  const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => sendChunks(chatKey, text, keyboard, splitPlainText, signal);
+  const reply = (ctx: Context, text: string, keyboard?: InlineKeyboard) => sendChunks(key(ctx), text, keyboard);
+  const genericErrorKey = () => backendMessageKeys(manager.backendKind()).genericError;
+  const noticeKey = (code: MessageKey): MessageKey => code === "authNotice" || code === "resetNotice"
+    ? backendMessageKeys(manager.backendKind())[code] : code;
+  const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
+    try { await handler(ctx); }
+    catch (error) {
+      if (shutdownSignal.aborted || isTopicDeleted(key(ctx))) return;
+      if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
+      log("telegram_error");
+      // Error messages are never trusted, including ones that resemble former Chinese UI prefixes.
+      const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx)));
+      const message = error instanceof UiError || error instanceof AttachmentError
+        ? formatUiError(error.code, locale, manager.backendKind()) : t(locale, genericErrorKey());
+      try { await reply(ctx, message); } catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
+    }
+  };
+  const removeProviderButtons = async (chatKey: string, messageId: number) => {
+    try { await bot.api.editMessageReplyMarkup(parseChatKey(chatKey).chatId, messageId, { reply_markup: { inline_keyboard: [] } }); }
+    catch (error) { deliveryError(error); }
+  };
+
+  return {
+    key, tr, ct, argument, safe, reply, send, sendText, editText, deleteMessage, sendPlainChunks, sendFormatted,
+    removeProviderButtons, typing, telegramRetry, noticeKey, genericErrorKey,
+  };
+}
+
+export type Delivery = ReturnType<typeof createDelivery>;

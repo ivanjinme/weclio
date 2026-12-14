@@ -8,7 +8,7 @@ import type { AgentBackend } from "./types.js";
 import { AgyBackend } from "./agy/client.js";
 import { StdioTransport } from "./agy/transport.js";
 import { ClaudeCodeClient } from "./claude/client.js";
-import { claudeAuthEnvironment } from "./claude/environment.js";
+import { CLAUDE_AUTH_KEYS, claudeAuthEnvironment } from "./claude/environment.js";
 import { CodexAppServerClient } from "./codex/client.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
 
@@ -31,7 +31,7 @@ function credentials(extra: Record<string, string>) {
   return Object.fromEntries(entries);
 }
 
-export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv {
+function baseEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const key of ["HOME", "PATH", "LANG", "LC_ALL"]) if (env[key] !== undefined) result[key] = env[key];
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]) {
@@ -39,7 +39,22 @@ export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): No
     if (/no_proxy/i.test(key)) { if (/^[\w.*,:\-\[\] ]+$/.test(value)) result[key] = value; continue; }
     try { const u = new URL(value); if (["http:", "https:", "socks5:", "socks5h:"].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash) result[key] = value; } catch { /* No credential-bearing proxy forwarding. */ }
   }
-  return { ...result, TMPDIR: root, XDG_CONFIG_HOME: resolve(root, "config"), XDG_CACHE_HOME: resolve(root, "cache"), XDG_DATA_HOME: resolve(root, "data") };
+  return result;
+}
+
+// Keep the runner independent of the interactive client's launch environment.
+// Provider-specific validation and private auth copies still happen per sandbox.
+export function reviewSourceEnvironment(kind: BrainConfig["agentBackend"], env: NodeJS.ProcessEnv) {
+  const source = baseEnvironment(env);
+  if (kind === "codex") source.CODEX_HOME = env.CODEX_HOME;
+  if (kind === "claude") {
+    for (const key of ["CLAUDE_CONFIG_DIR", ...CLAUDE_AUTH_KEYS]) if (env[key]) source[key] = env[key];
+  }
+  return source;
+}
+
+export function reviewChildEnvironment(env: NodeJS.ProcessEnv, root: string): NodeJS.ProcessEnv {
+  return { ...baseEnvironment(env), TMPDIR: root, XDG_CONFIG_HOME: resolve(root, "config"), XDG_CACHE_HOME: resolve(root, "cache"), XDG_DATA_HOME: resolve(root, "data") };
 }
 
 // No brain, runtime route, project directory or fallback API. Plan is not an OS sandbox.
@@ -100,6 +115,10 @@ apps = false
 export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, options: ReviewPromptOptions = {}) {
   if (options.thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(options.thinking))
     throw new Error("invalid_review_thinking");
+  const { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
+    codexBinary, codexModel, codexEffort } = config;
+  const backendOptions = { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
+    codexBinary, codexModel, codexEffort };
   const settings = { ...options, extraEnv: options.extraEnv === undefined ? undefined : credentials(options.extraEnv) };
   return async (prompt: string, signal: AbortSignal) => {
     signal.throwIfAborted();
@@ -108,7 +127,7 @@ export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEn
     try {
       const root = realpathSync(temp), cwd = resolve(root, "work");
       mkdirSync(cwd, { mode: 0o700 });
-      const backend = client(config, env, root, cwd, settings);
+      const backend = client(backendOptions, env, root, cwd, settings);
       const blocked = new AbortController(), stop = AbortSignal.any([signal, blocked.signal]);
       const deny = () => blocked.abort(new Error("review_tool_denied"));
       let id: string | undefined, output = "", bytes = 0;

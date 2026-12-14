@@ -1,8 +1,9 @@
-import { acquireLock, optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
+import { acquireLock } from "../../core/file-lock.js";
+import { optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { z } from "zod";
-import { canonicalPath, within } from "../../path-utils.js";
+import { canonicalPath, within } from "../../core/paths.js";
 import { log } from "../../logger.js";
 import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
 import { isValidSkillSupportingPath, readBotSkill, SKILL_NAME_PATTERN, type SkillOptions } from "./skills.js";

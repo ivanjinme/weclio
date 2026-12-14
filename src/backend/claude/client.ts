@@ -3,8 +3,8 @@ import type { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import type { BrainMcpOptions } from "../brain-mcp.js";
-import { migrateApprovalMode, type ApprovalMode as Mode } from "../permission-policy.js";
+import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
+import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions } from "../types.js";
@@ -52,7 +52,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
   get connected() { return !this.disposed; }
   configureBrain(brain: BrainMcpOptions) {
     if (this.sessions.size) throw new Error("claude_busy");
-    this.brain = brain; this.store = new ClaudeSessions(this.env, brain);
+    this.brain = brainMcpOptions(brain); this.store = new ClaudeSessions(this.env, this.brain);
   }
   async ensureConnected() { if (this.disposed) throw unavailable(); }
   async listSessions(cwd?: string) { return this.store.list(cwd); }

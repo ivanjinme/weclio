@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { resolve } from "node:path";
 import test from "node:test";
 import * as core from "../src/core-runtime.js";
+import { createCore } from "../src/runtime/create-core.js";
+import type { BridgeEventView } from "../src/bridge/session/types.js";
 import { loadConfig } from "../src/config.js";
-import { isValidInboxRelativePath } from "../src/path-utils.js";
+import { isValidInboxRelativePath } from "../src/bridge/knowledge/paths.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { knowledgeSearch } from "../src/bridge/knowledge/search.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
@@ -70,6 +72,111 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
   }
   const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {});
   assert.equal(client.capabilities.kind, "pi");
+});
+
+test("internal core assembly is neutral, cold and independent of Telegram services", async t => {
+  const root = temp(t);
+  const config = core.loadCoreRuntimeConfig({ DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state/state.json"),
+    AGENT_BACKEND: "pi" }, root);
+  assert.ok(!("createCore" in core));
+  for (const channel of [undefined, "telegram"]) {
+    const runtime = createCore(config, { kind: "unresolved" }, { HOME: root }, channel ? { channel } : undefined);
+    try {
+      assert.equal(runtime.manager.client, runtime.client);
+      assert.equal(runtime.client.pid, undefined);
+      assert.equal(runtime.manager["config"].channel, channel ?? "headless");
+      assert.equal(runtime.manager["config"].uploadDirName, channel ? undefined : core.CORE_UPLOAD_DIR_NAME);
+      assert.equal(runtime.manager["runtimes"].size, 0);
+      assert.ok(runtime.review instanceof core.ReviewService);
+      assert.equal(runtime.review.options.agentBackend, "pi");
+      assert.equal(typeof runtime.skillProposals.approve, "function");
+      assert.ok(!existsSync(config.stateFile));
+    } finally { await runtime.dispose(); }
+  }
+});
+
+test("frontend event views accept live events but cannot mutate their collections", () => {
+  const inspect = (event: BridgeEventView) => {
+    if (event.kind === "turn-update") {
+      // @ts-expect-error Live turn properties are read-only.
+      event.turn.currentSegmentText = "";
+      // @ts-expect-error ReadonlyMap does not allow deletion.
+      event.turn.activeTools.clear();
+      // @ts-expect-error ReadonlySet does not allow insertion.
+      event.turn.pendingQuestions.add("token");
+      // @ts-expect-error Segments must not be consumed by the renderer.
+      event.turn.completedSegments.pop();
+    } else if (event.kind === "question") {
+      // @ts-expect-error Only the interaction coordinator may change selections.
+      event.question.selected.clear();
+    } else if (event.kind === "approval") {
+      // @ts-expect-error Only the public compatibility type retains a writable field.
+      event.approval.messageId = 1;
+    }
+  };
+  const listener: (event: core.BridgeEvent) => void = inspect;
+  assert.equal(listener, inspect);
+});
+
+test("headless session, brain and review options retain workspace settings without wider runtime fields", async t => {
+  const root = temp(t);
+  const workspace = { defaultCwd: resolve(root, "work"), stateFile: resolve(root, "state/state.json"), wandaHome: root,
+    knowledgeRoot: resolve(root, "notes"), knowledgeInbox: "inbox", knowledgeSkills: ["research"],
+    sharedContextEnabled: true, rosterEnabled: true };
+  const brain = { ...workspace, allowedCwdRoots: [root], historyArchiveEnabled: false, mcpEnabled: false };
+  const wide = { ...brain, token: "fixture", allowedIds: new Set([1]), geminiFallbackApiKey: "fixture", agyBinary: "offline",
+    cancelTimeoutMs: 100, quietNoticeMs: 0, channel: "custom", uploadDirName: core.CORE_UPLOAD_DIR_NAME } as const;
+  const config = core.loadCoreRuntimeConfig({ DEFAULT_CWD: workspace.defaultCwd, STATE_FILE: workspace.stateFile }, root);
+  const client = core.createSessionClient("pi", config, { kind: "unresolved" }, { HOME: root });
+  const configure = t.mock.fn<NonNullable<AgentBackend["configureBrain"]>>();
+  client.configureBrain = configure;
+  const manager = new core.SessionManager(client, new core.StateStore(workspace.stateFile), wide);
+  t.after(() => manager.dispose());
+  const received = configure.mock.calls[0]!.arguments[0];
+  assert.deepEqual(received, brain);
+  assert.notEqual(received.allowedCwdRoots, wide.allowedCwdRoots);
+  assert.notEqual(received.knowledgeSkills, wide.knowledgeSkills);
+  assert.deepEqual(manager.memoryOptions(), { ...workspace, allowedRoots: [root] });
+  const review = new core.ReviewService({ ...wide, allowedRoots: [root], includeTopics: false, maxProposals: 2 });
+  assert.equal(review.options.includeTopics, false);
+  assert.equal(review.options.maxProposals, 2);
+  assert.equal(review.options.historyArchiveEnabled, false);
+  assert.equal(review.options.rosterEnabled, true);
+  for (const field of ["token", "allowedIds", "geminiFallbackApiKey", "agyBinary", "mcpEnabled", "channel"])
+    assert.equal(field in review.options, false, field);
+});
+
+test("headless clients resolve skills after configuration at Pi open and Codex connect", async t => {
+  const root = temp(t), cwd = resolve(root, "work"), knowledge = resolve(root, "knowledge");
+  mkdirSync(knowledge);
+  const pi = resolve(root, "pi.mjs"), codex = resolve(root, "codex.mjs");
+  const args = resolve(root, "args"), trace = resolve(root, "trace");
+  writeFileSync(pi, `#!${process.execPath}
+    import { writeFileSync } from "node:fs";
+    writeFileSync(${JSON.stringify(args)}, JSON.stringify(process.argv.slice(2)));
+    await import(${JSON.stringify(new URL("./fixture-pi.mjs", import.meta.url).href)});`, { mode: 0o700 });
+  writeFileSync(codex, `#!${process.execPath}
+    process.argv.splice(2, 0, ${JSON.stringify(trace)}, "normal");
+    await import(${JSON.stringify(new URL("./fixture-codex.mjs", import.meta.url).href)});`, { mode: 0o700 });
+  const config = core.loadCoreRuntimeConfig({ DEFAULT_CWD: cwd, KNOWLEDGE_ROOT: knowledge, ALLOWED_CWD_ROOTS: root,
+    STATE_FILE: resolve(root, "state/state.json"), PI_BINARY: pi, CODEX_BINARY: codex }, root);
+  const create = (kind: "pi" | "codex") => {
+    const client = core.createSessionClient(kind, config, { kind: "unresolved" }, { HOME: root });
+    t.after(() => client.dispose());
+    client.configureBrain!(config);
+    return client;
+  };
+  const piClient = create("pi"), codexClient = create("codex");
+  const privateRoot = resolve(cwd, ".agents/skills"), visible = resolve(knowledge, ".agents/skills/visible");
+  mkdirSync(privateRoot, { recursive: true });
+  mkdirSync(visible, { recursive: true });
+  writeFileSync(resolve(visible, "SKILL.md"), "---\nname: visible\ndescription: fixture\n---\n");
+  await piClient.newSession(cwd);
+  const argv: string[] = JSON.parse(readFileSync(args, "utf8"));
+  assert.equal(argv[argv.indexOf("--skill") + 1], privateRoot);
+  await codexClient.ensureConnected();
+  const rows = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(rows.find(row => row.method === "skills/extraRoots/set")?.params.extraRoots, [visible]);
 });
 
 test("buildSessionInstructions supports neutral default for custom channels, custom intro, label sanitization, and cron toggle", t => {

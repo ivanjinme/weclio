@@ -1,10 +1,21 @@
 import { homedir } from "node:os";
-import { sanitizeChildEnv, WANDA_CONFIG_KEYS } from "../config.js";
+import { WANDA_CONFIG_KEYS } from "../config.js";
 import { resolveWandaHome } from "../env-file.js";
 import { encodeRuntimeRouting, type RuntimeBotRouting } from "../runtime-routing.js";
 import { claudeEnvironment } from "./claude/environment.js";
 
 export type { RuntimeBotRouting };
+
+export function sanitizeChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const clean = { ...env };
+  delete clean.TELEGRAM_BOT_TOKEN;
+  delete clean.TELEGRAM_ALLOWED_USER_IDS;
+  delete clean.CWD_BOOKMARKS;
+  delete clean.PERMISSION_POLICY;
+  delete clean.GEMINI_FALLBACK_API_KEY;
+  delete clean.GEMINI_API_KEY;
+  return clean;
+}
 
 /** Only session backends get a route. Standalone clients retain their original environment policy. */
 export function buildBackendChildEnv(env: NodeJS.ProcessEnv = process.env, routing?: RuntimeBotRouting, policy: "claude" | "standard" = "standard"): NodeJS.ProcessEnv {

@@ -1,7 +1,8 @@
 import { readdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { optionalStat } from "../../core/safe-fs.js";
-import { TOPIC_NAME_RE, cleanMemoryText, MAX_MEMORY_BYTES, memoryLocation, readMemoryFile, scanMemory, truncateUtf8Lines,
+import { truncateUtf8Lines } from "../../core/utf8.js";
+import { TOPIC_NAME_RE, cleanMemoryText, MAX_MEMORY_BYTES, memoryLocation, readMemoryFile, scanMemory,
   type MemoryOptions, type MemoryWarning } from "./memory.js";
 
 export const MAX_TOPIC_INDEX_BYTES = 2048, MAX_AUTO_LOADED_TOPIC_BYTES = 8192;

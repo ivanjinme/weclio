@@ -18,6 +18,30 @@ const collision = mode.startsWith("provider-collision");
 let model = collision ? { provider: "alpha/beta", id: "model", name: "Native default" } : { provider: "provider-a", id: "model/one", name: "Model One", contextWindow: 10000 };
 let used = 1200, pendingUi = new Set(), worker;
 const models = [model, { provider: "provider-b", id: "two", name: "Model Two", contextWindow: 20000 }];
+const liveRebound = mode === "catalog-live-rebound";
+if (mode === "catalog-simple" || mode.startsWith("catalog-nested") || liveRebound) {
+  const nested = mode.startsWith("catalog-nested") || (liveRebound && args.includes("--no-session"));
+  model = { provider: "alpha", id: "default", name: "Default" };
+  models.splice(0, models.length, model, ...[4, 5].map(n => ({
+    provider: nested ? "alpha/beta" : "alpha", id: (nested ? "" : "beta/") + "family/" + n, name: "Model " + n,
+  })));
+  if (!nested && args.includes("--no-session")) { models.shift(); model = models[0]; }
+}
+if (mode === "provider-rebound") {
+  const isolated = args.includes("--no-session");
+  model = isolated ? { provider: "alpha/beta", id: "family/4", name: "Other provider" }
+    : { provider: "alpha", id: "beta/family/4", name: "Main provider" };
+  models.splice(0, models.length, model);
+  if (isolated) models.push({ provider: "alpha/beta", id: "family/5", name: "Alternative" });
+}
+if (mode === "missing-inherited") {
+  model = { provider: "openrouter", id: "other", name: "Other" };
+  models.splice(0, models.length, model, { provider: "openrouter", id: "openai/gpt-4o", name: "Routed GPT" });
+}
+if (mode === "slash-models") {
+  models.push({ provider: "alpha", id: "foreign", name: "Other group" });
+  for (let i = 0; i < 23; i++) models.push({ provider: "alpha/beta", id: "family/" + i, name: "Nested " + i });
+}
 if (collision && mode !== "provider-collision-missing") models.push({ provider: "alpha", id: "beta/model", name: "Approved" });
 const delta = (text, type = "text_delta") => output({ type: "message_update", assistantMessageEvent: { type, delta: text } });
 function settled(aborted = false) { active = false; output({ type: "agent_settled", aborted }); }
@@ -27,6 +51,9 @@ function reply(req) {
     if (mode === "hang-state") return;
     if (mode === "crash-state") return process.exit(2);
     if (mode === "bad-state") return response(req, { sessionId });
+    if (mode === "catalog-nested-missing" && model.id === "family/4") return response(req, { sessionId, thinkingLevel: thinking });
+    if (liveRebound && model.id === "beta/family/4")
+      return response(req, { sessionId, model: { ...model, provider: "alpha/beta", id: "family/4" }, thinkingLevel: thinking });
     return response(req, { sessionId, model, thinkingLevel: thinking });
   }
   if (req.type === "get_available_models") {
@@ -35,7 +62,8 @@ function reply(req) {
   }
   if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
   if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "note" }, { name: "FOOTER" }, { name: "compact" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
-  if (req.type === "set_model" && mode === "ignore-model") return response(req, model);
+  if (req.type === "set_model" && (mode === "ignore-model" || mode === "catalog-nested-ignore" && req.modelId === "family/4"))
+    return response(req, model);
   if (req.type === "set_model" && (mode === "provider-collision-ignored" || mode === "provider-collision-wrong-id")) {
     // Successful ack for the requested pair, but get_state still disagrees.
     if (mode === "provider-collision-wrong-id") model = { ...model, provider: "alpha" };

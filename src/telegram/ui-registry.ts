@@ -34,7 +34,7 @@ export function createUiRegistry(host: RegistryHost) {
       seen.add(id); deliver(() => removeProviderButtons(card.chatKey, card.messageId));
     }
   };
-  const providerName = (chatKey: string, provider = manager.activeProvider()) => tr(chatKey, provider === "gemini_api" ? "providerApi" : "providerSubscription");
+  const providerName = (chatKey: string, provider = manager.activeProvider()) => tr(chatKey, provider === "subscription" ? "providerSubscription" : "providerApi");
   const providerCard = async (chatKey: string, text: string, kinds: ProviderActionKind[], live: () => boolean, revision?: number) => {
     if (!live()) return;
     const provider = manager.activeProvider(), epoch = providerEpoch;

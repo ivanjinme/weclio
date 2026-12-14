@@ -44,6 +44,16 @@ export function redactHistory(text: string): string {
   return redacted.replace(new RegExp(pattern, "g"), "[credential hidden]");
 }
 
+export function containsHighRiskSecret(text: string) {
+  if (redactSecrets(text) !== text) return true;
+  // Ordinary note headings and example placeholders are not credentials.
+  const checked = text.replace(/^(?:key|session):[ \t]+/gim, "")
+    .replace(/\b(?:password|token|api[_-]?key)\s*[:=]\s*<[^>\n]+>/gi, "");
+  return redactHistory(checked) !== checked ||
+    /\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|github_pat_[\w]{12,}|xox[baprs]-[\w-]{10,}|AKIA[A-Z0-9]{16}|\d{6,}:[\w-]{20,})\b/.test(text) ||
+    /\bprivate[_-]?key["']?\s*[:=]\s*\S/i.test(text);
+}
+
 export function cleanHistoryField(value: string): string {
   return redactHistory(value.replace(/[\p{Cc}\p{Cf}]/gu, c => c === "\n" || c === "\t" ? c : ""));
 }

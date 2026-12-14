@@ -182,7 +182,7 @@ test("an approved high-risk request is evidence even without a subsequent tool u
 
 test("ordinary absolute paths survive a failure and retry without command filtering", async t => {
   const h = busySetup(t), path = "/Users/robbin/a.txt 帮我看看";
-  h.manager["sessionInstructionsEnabled"] = false;
+  h.manager["config"]["sessionInstructions"] = false;
   await h.manager.prompt("1", path);
   h.prompts[0]!.reject(new BackendRpcError(503, "overloaded")); await flush();
   const offer = last(h).retryOffer; assert.ok(offer);
@@ -260,7 +260,7 @@ for (const race of [false, true]) test(`queued interactive retry preserves pause
 });
 
 test("byte budget counts archive and base64, rejects >10 MiB and evicts oldest above 32 MiB", async t => {
-  const h = busySetup(t); h.manager["config"].historyArchiveEnabled = false; h.manager["sessionInstructionsEnabled"] = false;
+  const h = busySetup(t); h.manager["config"].historyArchiveEnabled = false; h.manager["config"]["sessionInstructions"] = false;
   const mib = 1024 * 1024;
   const fail = async (key: string, size: number) => {
     await h.manager.prompt(key, [{ type: "image", mimeType: "image/png", data: "A".repeat(size - mib - 9) }], "b".repeat(mib));

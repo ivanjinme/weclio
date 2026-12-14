@@ -1,5 +1,5 @@
 import { loadBrainConfig } from "../../config.js";
-import { canonicalPath, expandPath } from "../../path-utils.js";
+import { canonicalPath, expandPath } from "../../core/paths.js";
 import { redactProfileOutput, rememberSensitive } from "../../profiles.js";
 import { log, registerSecret, setLogStream } from "../../logger.js";
 import { argumentsFor, brainFlags, value, flag } from "../../core/args.js";
@@ -78,7 +78,7 @@ export async function runHistoryCommand(args: string[], ctx: CliContext, help: b
   const {
     parseHistoryArgs, parseHistoryAppendArgs, parseHistoryAppendPayload,
     formatHistoryResult, HISTORY_USAGE,
-  } = await import("../../bridge/memory/history-cli.js");
+  } = await import("./brain/history.js");
   if (help) { ctx.stdout(HISTORY_USAGE); return 0; }
   if (args[0] === "index") {
     try {
@@ -143,7 +143,7 @@ function refuseSelfApproval(ctx: CliContext, json = false) {
 }
 
 export async function runMemoryCommand(args: string[], ctx: CliContext, help: boolean): Promise<number> {
-  const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("../../bridge/memory/cli.js");
+  const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./brain/memory.js");
   if (help) { ctx.stdout(MEMORY_USAGE); return 0; }
   let parsed;
   try { parsed = parseMemoryArgs(args); }
@@ -171,7 +171,7 @@ export async function runMemoryCommand(args: string[], ctx: CliContext, help: bo
 }
 
 export async function runSkillsCommand(args: string[], ctx: CliContext, help: boolean): Promise<number> {
-  const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("../../bridge/skills/cli.js");
+  const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("./brain/skills.js");
   if (help) { ctx.stdout(SKILLS_USAGE); return 0; }
   let parsed;
   try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
@@ -208,7 +208,10 @@ export async function runReviewCommand(args: string[], ctx: CliContext, help: bo
     const { ReviewService } = await import("../../bridge/review/review.js");
     const { formatProposalDetails, formatProposalSummary } = await import("../../bridge/review/format.js");
     const { reviewPrompt } = await import("../../backend/review.js");
-    const review = new ReviewService(options, reviewPrompt(options, env));
+    const { defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled, wandaHome, sharedContextEnabled,
+      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills } = options;
+    const review = new ReviewService({ defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled,
+      wandaHome, sharedContextEnabled, rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills }, reviewPrompt(options, env));
     const result = action === "run" ? await review.run() : action === "show" ? review.show(id)
       : action === "approve" ? review.approve(id) : action === "reject" ? review.reject(id)
       : action === "reject-all" ? review.rejectAll() : review.list();
