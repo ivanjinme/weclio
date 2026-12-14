@@ -1,8 +1,8 @@
-import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
-import { readFdBounded } from "../../core/safe-fs.js";
-import type { Locale } from "../../i18n.js";
-import { details, summary } from "./format.js";
-import type { SkillProposalResult, SkillProposalService } from "./store.js";
+import { argumentsFor, brainFlags, flag, value } from "../../../core/args.js";
+import { readFdBounded } from "../../../core/safe-fs.js";
+import type { Locale } from "../../../i18n.js";
+import { details, summary } from "../../../bridge/skills/format.js";
+import type { SkillProposalResult, SkillProposalService } from "../../../bridge/skills/store.js";
 
 export const SKILLS_USAGE = `Usage: wanda skills propose '<JSON>' [--json] [--env-file <path>]
        wanda skills propose --stdin [--json] [--env-file <path>]

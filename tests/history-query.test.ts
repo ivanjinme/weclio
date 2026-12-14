@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { queryHistory, type HistoryQueryResult } from "../src/bridge/memory/history-query.js";
 import { type HistoryOptions } from "../src/bridge/memory/history.js";
-import { formatHistoryResult, parseHistoryArgs } from "../src/bridge/memory/history-cli.js";
+import { formatHistoryResult, parseHistoryArgs } from "../src/commands/cli/brain/history.js";
 import { runCli } from "../src/cli.js";
 
 function setup(t: TestContext) {

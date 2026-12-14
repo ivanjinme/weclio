@@ -101,7 +101,7 @@ function cycles(graph: Graph) {
 function violations(graph: Graph) {
   const result: string[] = [];
   for (const [from, imports] of graph) for (const to of imports) {
-    const entry = from === "cli.ts" || from === "index.ts" || from === "core-runtime.ts" || from.startsWith("commands/");
+    const entry = from === "cli.ts" || from === "index.ts" || from === "app.ts" || from === "core-runtime.ts" || from.startsWith("commands/");
     const sourceAdapter = /^backend\/([^/]+)\//.exec(from)?.[1];
     const targetAdapter = /^backend\/([^/]+)\//.exec(to)?.[1];
     if ((!entry && to.startsWith("commands/")) ||
@@ -113,7 +113,7 @@ function violations(graph: Graph) {
         (sourceAdapter && targetAdapter && sourceAdapter !== targetAdapter) ||
         (from.startsWith("mcp/") && targetAdapter === "agy") ||
         (from.startsWith("telegram/") && targetAdapter) ||
-        (from.startsWith("bridge/") && to.startsWith("telegram/")) ||
+        (from.startsWith("bridge/") && (to.startsWith("telegram/") || to === "core/args.ts")) ||
         (from.startsWith("bridge/session/") && targetAdapter) ||
         (/^bridge\/(memory|knowledge|skills|review)\//.test(from) && to.startsWith("bridge/session/")) ||
         (from.startsWith("bridge/skills/") && to.startsWith("bridge/review/")) ||
@@ -203,9 +203,12 @@ test("src dependency boundaries and cycles including types", t => {
   assert.deepEqual(nonPortable.get("policy/brain-tools.ts"), new Set());
   assert.deepEqual(piViolations(all, nonPortable), []);
   const headless = closure(all, "core-runtime.ts");
-  assert.deepEqual([...headless].filter(path => /^(telegram|commands)\//.test(path) || path === "index.ts"), []);
+  assert.deepEqual([...headless].filter(path => /^(telegram|commands)\//.test(path) || path === "index.ts" || path === "app.ts"), []);
+  assert.deepEqual([...all.keys()].filter(path => /^bridge\/.*(?:\/|-)cli(?:\.ts|\/)/.test(path)), []);
+  assert.ok(runtime.get("commands/cli/run.ts")?.has("app.ts"));
+  assert.ok(!eager.get("commands/cli/run.ts")?.has("app.ts"));
   // --help and --version must not eagerly load command implementations, even via barrels.
   const startup = closure(eager, "cli.ts");
   assert.deepEqual([...startup].filter(path => path.startsWith("commands/") && path !== "commands/cli/context.ts"), []);
-  assert.ok(!startup.has("index.ts") && !startup.has("core-runtime.ts") && !startup.has("mcp/entry.ts"));
+  assert.ok(!startup.has("index.ts") && !startup.has("app.ts") && !startup.has("core-runtime.ts") && !startup.has("mcp/entry.ts"));
 });

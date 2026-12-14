@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { runCli } from "../src/cli.js";
-import { parseSkillsArgs } from "../src/bridge/skills/cli.js";
+import { parseSkillsArgs } from "../src/commands/cli/brain/skills.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { BUILTIN_SKILL_MANAGER_MD } from "../src/bridge/skills/skills.js";
 import { recordSkillUsage } from "../src/bridge/skills/usage.js";

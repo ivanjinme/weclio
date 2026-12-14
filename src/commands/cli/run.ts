@@ -26,7 +26,7 @@ export async function runForegroundCommand(args: string[], ctx: CliContext): Pro
   try {
     new RestartGuard(stateFile).reset();
     if (ctx.runForeground) { await ctx.runForeground(env); return 0; }
-    const { main } = await import("../../index.js");
+    const { main } = await import("../../app.js");
     return await main(lock, launch);
   } finally { lock.release(); }
 }

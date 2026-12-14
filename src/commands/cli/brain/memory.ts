@@ -1,7 +1,7 @@
-import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
-import type { BackupEntry } from "./backups.js";
-import type { MemoryFailure, MemoryReadResult, MemoryRestoreResult, MemoryWriteResult } from "./store.js";
-import type { TopicMemorySummary } from "./topics.js";
+import { argumentsFor, brainFlags, flag, value } from "../../../core/args.js";
+import type { BackupEntry } from "../../../bridge/memory/backups.js";
+import type { MemoryFailure, MemoryReadResult, MemoryRestoreResult, MemoryWriteResult } from "../../../bridge/memory/store.js";
+import type { TopicMemorySummary } from "../../../bridge/memory/topics.js";
 
 export const MEMORY_USAGE = `Usage: wanda memory read [--topic <slug>] [--json] [--env-file <path>]
        wanda memory write '<JSON>' [--topic <slug>] [--json] [--env-file <path>]

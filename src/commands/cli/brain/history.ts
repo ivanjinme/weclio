@@ -1,7 +1,7 @@
-import { argumentsFor, brainFlags, flag, value } from "../../core/args.js";
+import { argumentsFor, brainFlags, flag, value } from "../../../core/args.js";
 import { z } from "zod";
-import type { HistoryEntry } from "./history-db.js";
-import type { HistoryQuery, HistoryQueryResult } from "./history-query.js";
+import type { HistoryEntry } from "../../../bridge/memory/history-db.js";
+import type { HistoryQuery, HistoryQueryResult } from "../../../bridge/memory/history-query.js";
 
 export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --context --chat-key KEY --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
 

@@ -6,9 +6,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { scanHistory } from "../src/bridge/memory/history.ts";
-import { syncHistoryIndex } from "../src/bridge/memory/history-index.ts";
-import { queryHistory } from "../src/bridge/memory/history-query.ts";
+import { scanHistory, syncHistoryIndex, queryHistory } from "../src/bridge/memory/history.ts";
 
 const keyword = { query: "Wanda 历史" }, miss = { query: "/never_seen_314159/" };
 const rare = { query: "wanda 独家稀缺针眼" };

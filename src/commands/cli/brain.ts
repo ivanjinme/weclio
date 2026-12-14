@@ -78,7 +78,7 @@ export async function runHistoryCommand(args: string[], ctx: CliContext, help: b
   const {
     parseHistoryArgs, parseHistoryAppendArgs, parseHistoryAppendPayload,
     formatHistoryResult, HISTORY_USAGE,
-  } = await import("../../bridge/memory/history-cli.js");
+  } = await import("./brain/history.js");
   if (help) { ctx.stdout(HISTORY_USAGE); return 0; }
   if (args[0] === "index") {
     try {
@@ -143,7 +143,7 @@ function refuseSelfApproval(ctx: CliContext, json = false) {
 }
 
 export async function runMemoryCommand(args: string[], ctx: CliContext, help: boolean): Promise<number> {
-  const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("../../bridge/memory/cli.js");
+  const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./brain/memory.js");
   if (help) { ctx.stdout(MEMORY_USAGE); return 0; }
   let parsed;
   try { parsed = parseMemoryArgs(args); }
@@ -171,7 +171,7 @@ export async function runMemoryCommand(args: string[], ctx: CliContext, help: bo
 }
 
 export async function runSkillsCommand(args: string[], ctx: CliContext, help: boolean): Promise<number> {
-  const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("../../bridge/skills/cli.js");
+  const { parseSkillsArgs, executeSkillsArgs, formatSkillsCliResult, SKILLS_USAGE } = await import("./brain/skills.js");
   if (help) { ctx.stdout(SKILLS_USAGE); return 0; }
   let parsed;
   try { parsed = parseSkillsArgs(args); } catch { ctx.stderr(SKILLS_USAGE); return 1; }
