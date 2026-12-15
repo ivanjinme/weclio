@@ -77,7 +77,7 @@ export class TurnTracker {
         canceling: false, replayRisk: false, hadToolCalls: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
         completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined, recentTools: [],
         usedSkills: new Set(), explicitSkills: new Set(), activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };
-      this.failed = false; this.readTools.clear(); this.finishedToolIds.clear(); this.agentToolIds.clear();
+      this.failed = false; this.readTools.clear(); this.finishedToolIds.clear(); this.agentToolIds.clear(); this.brainWrites.clear();
       this.done = new Promise(resolve => { this.resolveDone = resolve; });
     } else this.activeTurn.steerCount++;
     this.activeTurn.inFlightPrompts.add(rpcId);
@@ -142,7 +142,12 @@ export class TurnTracker {
     const draft = update.sessionUpdate === "tool_call_update" ? update.brainWriteReceipt : undefined;
     const verified = draft && draft.tool === pending.tool && draft.targetKind === pending.targetKind &&
       !(status === "failed" && draft.outcome === "ok" || status === "completed" && draft.outcome === "error");
-    this.appendWrite(turn, verified ? draft : { ...pending, outcome: cancelled ? "cancelled" : "uncertain" });
+    if (cancelled) {
+      const outcome = !draft || (verified && draft.outcome === "cancelled") ? "cancelled" : "uncertain";
+      this.appendWrite(turn, verified && draft.outcome === "uncertain" ? draft : { ...pending, outcome });
+      return;
+    }
+    this.appendWrite(turn, verified ? draft : { ...pending, outcome: "uncertain" });
   }
   update(update: SessionUpdate): void {
     const t = this.activeTurn;

@@ -63,7 +63,7 @@ export function parseBrainWriteReceipt(call: BrainWriteCall, text: unknown, isEr
   let result: unknown;
   try { result = JSON.parse(text); } catch { return uncertain; }
   if (!isPlainObject(result)) return uncertain;
-  const target = tool === "knowledge_capture" ? undefined : call.topic ? "memory/" + call.topic + ".md" : "MEMORY.md";
+  const target = tool === "knowledge_capture" || targetKind === "unknown" ? undefined : call.topic ? "memory/" + call.topic + ".md" : "MEMORY.md";
   if (result.target !== undefined && result.target !== target ||
       result.topic !== undefined && result.topic !== call.topic ||
       result.mode !== undefined && result.mode !== call.mode) return uncertain;

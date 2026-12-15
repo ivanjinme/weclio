@@ -32,7 +32,7 @@ export function scanTopics(options: MemoryOptions, visit?: VisitTopic) {
   let unreadable = 0, skipped = false;
   for (const name of files.slice(0, 256)) {
     const topic = name.slice(0, -3);
-    if (!validTopicSlug(topic)) { skipped = true; continue; }
+    if (!validTopicSlug(topic)) { unreadable++; skipped = true; continue; }
     try {
       readTopic(options, topic, (slug, text, bytes, warnings) => {
         const first = cleanMemoryText(text.split(/\r?\n/, 1)[0]!).replace(/^#+\s+/, "");
@@ -69,10 +69,13 @@ export function buildTopicMemoryContext(options: MemoryOptions & { firstUserText
     if (order.size === 32) break;
   }
   const loaded: LoadedTopic[] = [];
-  let skipped = false;
+  // Directory order may visit a lower-priority unsafe mention before both winners.
+  const cutoff = () => loaded.length === 2 ? order.get(loaded[1]!.topic)! : order.size;
+  let firstSkipped = Infinity;
   const load: VisitTopic = (topic, body, bytes, warnings) => {
-    if (!order.has(topic)) return;
-    if (warnings.includes("credential_pattern")) { skipped = true; return; }
+    const rank = order.get(topic);
+    if (rank === undefined || rank > cutoff()) return;
+    if (warnings.includes("credential_pattern")) { firstSkipped = Math.min(firstSkipped, rank); return; }
     const text = cleanMemoryText(body), truncated = Buffer.byteLength(text) > MAX_AUTO_LOADED_TOPIC_BYTES;
     loaded.push({ topic, text: truncated ? truncateUtf8Lines(text, MAX_AUTO_LOADED_TOPIC_BYTES) : text,
       bytes, limit: MAX_MEMORY_BYTES, truncated, warnings });
@@ -82,12 +85,13 @@ export function buildTopicMemoryContext(options: MemoryOptions & { firstUserText
   const listed = scanTopics(options, load);
   // Explicit references outside the directory scan cap are still addressable.
   if (listed.truncated) {
-    for (const topic of order.keys()) {
+    for (const [topic, rank] of order) {
+      if (rank > cutoff()) break;
       if (topic + ".md" <= listed.lastCandidate!) continue;
-      try { readTopic(options, topic, load); } catch { skipped = true; }
+      try { readTopic(options, topic, load); } catch { firstSkipped = Math.min(firstSkipped, rank); }
     }
   }
   let { index, omitted } = fitTopicIndex(listed.topics);
   if (omitted || listed.truncated) index += "[… " + omitted + (listed.truncated ? "+" : "") + " more topics omitted]";
-  return { index: index.trim() || undefined, loaded, skipped: skipped || listed.skipped };
+  return { index: index.trim() || undefined, loaded, skipped: listed.skipped || firstSkipped < cutoff() };
 }

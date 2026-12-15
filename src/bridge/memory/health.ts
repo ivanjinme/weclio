@@ -47,7 +47,7 @@ export function inspectMemoryHealth(options: MemoryOptions,
   const backups = listMemoryBackups(options);
   return {
     softLimitBytes, hardLimitBytes: MAX_MEMORY_BYTES, maxFileBytes: MAX_MEMORY_FILE_BYTES, core,
-    topics: { unavailable: scan.unavailable, total: scan.topics.length + scan.unreadable, indexed: count, omitted,
+    topics: { unavailable: scan.unavailable, total: scan.topics.length, indexed: count, omitted,
       dirTruncated: scan.truncated, softWarn, oversized, wouldAutoLoadTruncate, unsafe, unreadable: scan.unreadable, totalBytes },
     backups: backups.kind === "error" ? { unavailable: true, total: 0, oversized: 0 } :
       { unavailable: false, total: backups.backups.length, oversized: backups.backups.filter(b => b.bytes > MAX_MEMORY_BYTES).length },

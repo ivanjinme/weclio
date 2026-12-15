@@ -44,6 +44,10 @@ test("errors use a closed vocabulary and stopRetry is literal true only", () => 
 });
 
 test("malformed, oversized, incomplete, mismatched and contradictory results never attest success", () => {
+  const invalid = brainWriteCall(memory, { topic: "UPPERCASE" })!;
+  const error = JSON.stringify({ kind: "error", error: "conflict", target: "MEMORY.md", stopRetry: true });
+  assert.deepEqual(parseBrainWriteReceipt(invalid, error, true),
+    { tool: "memory_write", targetKind: "unknown", outcome: "uncertain" });
   const body = JSON.stringify(saved(123));
   const exact = body.padEnd(65536);
   assert.equal(parseBrainWriteReceipt(core, exact, false).outcome, "ok");
@@ -137,6 +141,25 @@ test("bounded write IDs cover both completed calls and outstanding calls; next t
   assert.equal(next.brainWriteReceiptsOverflow, undefined);
 });
 
+test("cancellation keeps retry metadata only from a matching uncertain receipt", () => {
+  const tr = tracker(), turn = tr.register("s", 1);
+  const identity = { tool: "memory_write", targetKind: "core" } as const;
+  const uncertain = { ...identity, outcome: "uncertain", errorCode: "uncertain", stopRetry: true } as const;
+  const drafts = [verified, { ...uncertain, outcome: "error", errorCode: "conflict" }, uncertain,
+    { ...uncertain, targetKind: "topic" }, { ...uncertain, outcome: "cancelled" }] as const;
+  for (const [i, draft] of drafts.entries()) {
+    tr.update(start(String(i)));
+    tr.update(end(String(i), i % 2 ? "canceled" : "cancelled", draft));
+  }
+  assert.deepEqual(turn.brainWriteReceipts, [
+    { ...identity, seq: 1, outcome: "uncertain" },
+    { ...identity, seq: 2, outcome: "uncertain" },
+    { ...uncertain, seq: 3 },
+    { ...identity, seq: 4, outcome: "uncertain" },
+    { ...identity, seq: 5, outcome: "cancelled" },
+  ]);
+});
+
 for (const finish of ["normal", "cancel", "abort"]) test("unsettled writes are cancelled before publishing turn-end: " + finish, () => {
   let outcomes: BrainWriteOutcome[] | undefined;
   const tr = new TurnTracker(() => {}, turn => { outcomes = turn.brainWriteReceipts?.map(r => r.outcome); });
@@ -146,6 +169,6 @@ for (const finish of ["normal", "cancel", "abort"]) test("unsettled writes are c
   tr.update(start("pending", capture));
   if (finish === "abort") tr.abort();
   else { if (finish === "cancel") tr.cancel(); tr.settle(1, false, finish === "cancel"); }
-  assert.deepEqual(outcomes, ["cancelled", "cancelled", "ok", "cancelled"]);
+  assert.deepEqual(outcomes, ["cancelled", "cancelled", "uncertain", "cancelled"]);
   assert.equal(turn.cancelledTools, 3);
 });
