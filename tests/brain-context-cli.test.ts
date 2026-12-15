@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.js";
@@ -166,7 +167,7 @@ test("wanda history append redacts secrets with full main-repo rules and dedupli
   assert.equal(rawHistory.length, 1);
   assert.doesNotMatch(rawHistory[0]!, /supersecret999|mySecretPass123|TOP_SECRET_BOT_TOKEN_DO_NOT_LEAK/);
 
-  // Cross-month retry with the same idempotencyKey must still deduplicate via .idempotency.json (B8).
+  // Stable JSONL anchors deduplicate across months through the rebuildable SQLite index.
   const { appendHistoryChecked } = await import("../src/bridge/memory/history.js");
   const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 15, 12, 0, 0);
   const crossMonth = appendHistoryChecked(
@@ -258,3 +259,62 @@ test("wanda brain-context rejects symlinked --env-file and history append reject
   assert.equal(symCode, 1);
   assert.deepEqual(JSON.parse(symOut.join("\n")), { kind: "error", status: "target_mismatch" });
 });
+
+const appendArgs = ["-p", "karen", "history", "append", "--stdin", "--json"];
+function appendCli(t: test.TestContext) {
+  const { home, workspace, wandaHome } = setupBotHome(t);
+  const append = async (stdinText: string) => {
+    const out: string[] = [], err: string[] = [];
+    const code = await runCli(appendArgs, { home, cwd: home, env: { WANDA_HOME: wandaHome }, stdinText,
+      stdout: line => out.push(line), stderr: line => err.push(line) });
+    return { code, out: out.join(""), err: err.join("") };
+  };
+  return { append, history: join(workspace, "history") };
+}
+
+test("history append accepts exactly 512 KiB on a real CLI pipe, including a split multibyte character", t => {
+  const { home, wandaHome, workspace } = setupBotHome(t);
+  const prefix = '{"role":"user","text":"', text = "中文🙂";
+  const json = prefix.padStart(65535) + text + '"}';
+  const exact = json + " ".repeat(512 * 1024 - Buffer.byteLength(json));
+  const pipe = (input: string) => spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", ...appendArgs],
+    { input, env: { HOME: home, WANDA_HOME: wandaHome }, encoding: "utf8", timeout: 15000 });
+  const rejected = pipe(exact + " ");
+  assert.equal(rejected.status, 1); assert.match(rejected.stderr, /History append failed/);
+  const dir = join(workspace, "history"); assert.ok(!existsSync(dir));
+  const saved = pipe(exact); assert.equal(saved.status, 0, saved.stderr); assert.equal(JSON.parse(saved.stdout).status, "appended");
+  const [month] = readdirSync(dir).filter(file => file.endsWith(".jsonl"));
+  assert.equal(JSON.parse(readFileSync(join(dir, month!), "utf8")).text, text);
+});
+
+test("history append enforces 512 KiB on injected stdin before parsing, including UTF-8", async t => {
+  const { append, history } = appendCli(t);
+  const payload = JSON.stringify({ role: "user", text: "中文🙂", idempotencyKey: "a".repeat(256) });
+  const exact = payload + " ".repeat(512 * 1024 - Buffer.byteLength(payload));
+  const rejected = await append(exact + " ");
+  assert.equal(rejected.code, 1); assert.match(rejected.err, /History append failed/); assert.equal(existsSync(history), false);
+  const result = await append(exact); assert.equal(result.code, 0); assert.equal(JSON.parse(result.out).status, "appended");
+});
+
+test("readStdinText preserves split UTF-8 on a real pipe and rejects one byte over its 256 KiB default", t => {
+  const { home } = setupBotHome(t);
+  const payload = "界".repeat(87380) + "🙂";
+  assert.equal(Buffer.byteLength(payload), 256 * 1024);
+  const program = [
+    'import { readStdinText } from "./src/commands/cli/brain.ts";',
+    'try { process.stdout.write(await readStdinText({})); }',
+    'catch (e) { process.stderr.write(e.message); process.exitCode = 1; }',
+  ].join("\n");
+  const pipe = (input: string) => spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program],
+    { input, env: { HOME: home }, encoding: "utf8", timeout: 15000 });
+  const exact = pipe(payload); assert.equal(exact.status, 0, exact.stderr); assert.equal(exact.stdout, payload);
+  const over = pipe(payload + "x"); assert.equal(over.status, 1); assert.equal(over.stdout, ""); assert.match(over.stderr, /stdin_too_large/);
+});
+
+for (const [key, value] of Object.entries({ role: "system", kind: "tool", origin: "external", unknown: true, idempotencyKey: "k".repeat(257) }))
+  test("history append rejects invalid " + key + " without touching the archive", async t => {
+    const { append, history } = appendCli(t);
+    const result = await append(JSON.stringify({ role: "assistant", text: "private payload", [key]: value }));
+    assert.equal(result.code, 1); assert.equal(result.out, ""); assert.match(result.err, /History append failed/);
+    assert.doesNotMatch(result.err, /private payload/); assert.equal(existsSync(history), false);
+  });

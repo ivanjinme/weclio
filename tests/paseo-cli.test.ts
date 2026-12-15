@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -818,4 +818,98 @@ for (const mode of ["acp", "plugin", "pi", "claude", "codex"]) test("v2.2 exact 
   const state = (await run("status")).bots[0]; assert.equal(state.status, "drift"); assert.match(state.note, /disabled/);
   await run("sync"); assert.equal(read(config).agents.providers[id].enabled, false);
   await run("unlink"); assert.ok(!(id in read(config).agents.providers));
+});
+
+function commitSandbox(t: test.TestContext) {
+  const h = setupSandbox(t, { pluginsEnabled: true }), calls: string[][] = [];
+  const config = join(h.paseoHome, "config.json"), map = join(h.wandaHome, "paseo-providers.json");
+  writeFileSync(map, "{}\n");
+  const run = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
+    const out: string[] = [], err: string[] = [];
+    const code = await runCli(["-p", "karen", "paseo", ...args, "--json"], {
+      home: h.home, cwd: h.home, appRoot: h.appRoot, env: { WANDA_HOME: h.wandaHome, ...env },
+      execPaseo: (_bin, argv) => { calls.push(argv); return { status: 0, stdout: "", stderr: "" }; },
+      stdout: line => out.push(line), stderr: line => err.push(line),
+    });
+    assert.deepEqual(err, []); const result = JSON.parse(out.join(""));
+    assert.equal(code, result.exitCode); assert.equal(result.kind, code === 0 ? "ok" : "error");
+    return result;
+  };
+  const bytes = () => [readFileSync(config, "utf8"), readFileSync(map, "utf8")];
+  return { ...h, config, map, calls, bytes, run };
+}
+
+for (const action of ["sync", "unlink"]) for (const slot of [0, 1]) for (const fault of ["rename", "uncertain"])
+  test("Paseo " + action + ": " + fault + " at publication " + (slot + 1) + " stops side effects and retries converge", async t => {
+    const h = commitSandbox(t);
+    if (action === "unlink") assert.equal((await h.run(["sync"])).kind, "ok");
+    const order = action === "sync" ? [h.map, h.config] : [h.config, h.map];
+    const args = action === "sync" ? ["sync", "--install-plugin", "--reload"] : ["unlink", "--reload"];
+    const before = h.bytes(), attempted: string[] = [], rename = fs.renameSync, sync = fs.fsyncSync;
+    t.mock.method(fs, "renameSync", (...params: Parameters<typeof rename>) => {
+      attempted.push(String(params[1]));
+      if (fault === "rename" && params[1] === order[slot]) throw new Error("publish_failed");
+      rename(...params);
+    });
+    t.mock.method(fs, "fsyncSync", (fd: number) => {
+      if (fault === "uncertain" && fs.fstatSync(fd).isDirectory() && attempted.at(-1) === order[slot])
+        throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
+      sync(fd);
+    });
+    const failed = await h.run(args);
+    t.mock.restoreAll();
+    assert.equal(failed.exitCode, 1); assert.match(failed.error, fault === "rename" ? /publish_failed/ : /Commit uncertain/);
+    assert.deepEqual(attempted, order.slice(0, slot + 1)); assert.deepEqual(h.calls, []);
+    const committed = order.slice(0, slot + Number(fault === "uncertain"));
+    for (const [i, path] of [h.config, h.map].entries()) assert.equal(h.bytes()[i] !== before[i], committed.includes(path));
+    assert.equal((await h.run(args)).exitCode, 0);
+    assert.deepEqual(h.calls, action === "sync" ? [["plugin", "install", h.pluginDir], ["reload"]] : [["reload"]]);
+    const after = h.bytes(), config = JSON.parse(after[0]!), map = JSON.parse(after[1]!);
+    for (const entries of [config.agents.providers, map.providers, map.managedProviders ?? {}])
+      assert.equal(Object.hasOwn(entries, "wanda-karen"), action === "sync");
+    assert.equal((await h.run([action])).exitCode, 0); assert.deepEqual(h.bytes(), after);
+  });
+
+test("Paseo refuses config and provider map aliases before any mutation", async t => {
+  const h = commitSandbox(t), before = h.bytes();
+  const result = await h.run(["sync", "--reload"], { WANDA_PASEO_PROVIDERS_FILE: h.config });
+  assert.equal(result.error, "unsafe_config_file"); assert.deepEqual(h.bytes(), before); assert.deepEqual(h.calls, []);
+});
+
+for (const [target, limit] of [["config", 2 * 1024 * 1024], ["map", 64 * 1024]] as const)
+  test("Paseo " + target + " caps raw bytes and preflights formatted growth before either publish", async t => {
+    const h = commitSandbox(t);
+    const base = JSON.stringify({ label: "中文🙂", padding: "" });
+    const exact = base.replace('""', '"' + "x".repeat(limit - Buffer.byteLength(base)) + '"');
+    writeFileSync(h[target], exact); assert.equal((await h.run(["status"])).exitCode, 0);
+    const before = h.bytes();
+    assert.equal((await h.run(["sync", "--reload"])).error, "configuration_too_large");
+    assert.deepEqual(h.bytes(), before);
+    writeFileSync(h[target], exact + " ");
+    const over = h.bytes();
+    assert.equal((await h.run(["sync", "--reload"])).error, "file_read_limit");
+    assert.deepEqual(h.bytes(), over); assert.deepEqual(h.calls, []);
+  });
+
+test("Paseo rejects remote install and reload without disclosing PASEO_HOST or committing locally", async t => {
+  const h = commitSandbox(t), before = h.bytes();
+  for (const flag of ["--install-plugin", "--reload"]) {
+    const result = await h.run(["sync", flag], { PASEO_HOST: "private-remote" });
+    assert.match(result.error, /non-default Paseo daemon/); assert.doesNotMatch(JSON.stringify(result), /private-remote/);
+    assert.deepEqual(h.bytes(), before); assert.deepEqual(h.calls, []);
+  }
+});
+
+test("explicit --paseo-home wins for local files; only the ambient PASEO_HOME may trigger a reload", async t => {
+  const h = commitSandbox(t), explicit = join(h.home, "explicit"), ambient = join(h.home, "ambient");
+  const env = { PASEO_HOME: ambient }, before = h.bytes();
+  const args = ["sync", "--paseo-home", explicit];
+  assert.match((await h.run([...args, "--reload"], env)).error, /non-default Paseo daemon/);
+  assert.deepEqual(h.calls, []); assert.deepEqual(h.bytes(), before);
+  assert.equal((await h.run(args, env)).configPath, join(explicit, "config.json"));
+  assert.ok(existsSync(join(explicit, "config.json"))); assert.ok(!existsSync(join(ambient, "config.json")));
+  assert.equal((await h.run(["unlink", "--paseo-home", explicit], env)).exitCode, 0);
+  const result = await h.run(["sync", "--reload"], env);
+  assert.equal(result.exitCode, 0); assert.equal(result.configPath, join(ambient, "config.json"));
+  assert.ok(existsSync(result.configPath)); assert.deepEqual(h.calls, [["reload"]]); assert.equal(h.bytes()[0], before[0]);
 });

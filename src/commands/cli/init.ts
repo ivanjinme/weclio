@@ -71,6 +71,15 @@ export async function runInit(args: string[], ctx: CliContext): Promise<number> 
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
   fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
+  const ask = async (key: "TELEGRAM_BOT_TOKEN" | "TELEGRAM_ALLOWED_USER_IDS") => {
+    const token = key === "TELEGRAM_BOT_TOKEN";
+    const raw = await askProfile(ctx, token ? "Telegram Bot Token (from @BotFather, leave blank to fill later): "
+      : "Allowed Telegram User ID(s), comma-separated (leave blank to fill later): ", true);
+    const value = raw.trim();
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(raw) || value && (token ? /[\s'"#]/u.test(value) : !/^[1-9]\d*(\s*,\s*[1-9]\d*)*$/.test(value)))
+      throw new ProfileError("Invalid credential format (value omitted).");
+    return value;
+  };
   const exists = optionalStat(envFile) ?? null;
   if (exists && (!exists.isFile() || exists.nlink !== 1)) throw new ProfileError("Refusing to write to a symlink, hardlink or non-file .env path.");
   if (exists && !force) {
@@ -85,14 +94,13 @@ export async function runInit(args: string[], ctx: CliContext): Promise<number> 
       ctx.stdout(`[OK] Existing .env kept: ${envFile} (pass --force to recreate)`);
       return 0;
     }
-    const ask = (question: string) => askProfile(ctx, question, true);
     let updated = existing;
     if (missingToken) {
-      const token = (await ask("Telegram Bot Token (from @BotFather, leave blank to fill later): ")).trim();
+      const token = await ask("TELEGRAM_BOT_TOKEN");
       if (token) updated = setEnvValue(updated, "TELEGRAM_BOT_TOKEN", token);
     }
     if (missingUsers) {
-      const userIds = (await ask("Allowed Telegram User ID(s), comma-separated (leave blank to fill later): ")).trim();
+      const userIds = await ask("TELEGRAM_ALLOWED_USER_IDS");
       if (userIds) updated = setEnvValue(updated, "TELEGRAM_ALLOWED_USER_IDS", userIds);
     }
     if (updated !== existing) {
@@ -114,9 +122,8 @@ export async function runInit(args: string[], ctx: CliContext): Promise<number> 
   }
 
   if (!nonInteractive) {
-    const ask = (question: string) => askProfile(ctx, question, true);
-    const token = (await ask("Telegram Bot Token (from @BotFather, leave blank to fill later): ")).trim();
-    const userIds = (await ask("Allowed Telegram User ID(s), comma-separated (leave blank to fill later): ")).trim();
+    const token = await ask("TELEGRAM_BOT_TOKEN");
+    const userIds = await ask("TELEGRAM_ALLOWED_USER_IDS");
     if (token) content = setEnvValue(content, "TELEGRAM_BOT_TOKEN", token);
     if (userIds) content = setEnvValue(content, "TELEGRAM_ALLOWED_USER_IDS", userIds);
   }

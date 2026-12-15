@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmSync,
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmdirSync, rmSync,
   statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -116,4 +116,27 @@ test("moving or rewriting the winning idem month exposes the next physical copy 
   renameSync(jan, jan + ".away"); verify("02");
   renameSync(jan + ".away", jan); verify("01");
   writeFileSync(jan, ""); verify("02");
+});
+
+test("persistent SQLite outage preserves plaintext retries; recovery deduplicates by the first stable anchor", t => {
+  const h = fixture(t), backup = h.db + ".saved";
+  renameSync(h.db, backup); mkdirSync(h.db);
+  const entry = { role: "assistant", kind: "message", origin: "interactive", chatKey: "paseo",
+    text: "offlinefirst", idempotencyKey: "paseo:agent:turn:assistant" } as const;
+  const first = appendHistoryChecked(h.o, entry);
+  assert.equal(first.status, "appended"); assert.match(first.id!, /^idem-[a-f0-9]{32}$/);
+  assert.deepEqual(appendHistoryChecked(h.o, { ...entry, text: "offlinesecond" }), first);
+  const unavailable = queryHistory(h.o, { query: "offlinefirst" });
+  assert.equal(unavailable.kind, "ok"); assert.equal(unavailable.unavailable, true); assert.deepEqual(unavailable.messages, []);
+  assert.equal(syncHistoryIndex(h.o), false);
+  const raw = readFileSync(h.file, "utf8");
+  assert.deepEqual(raw.trimEnd().split("\n").slice(1).map(row => JSON.parse(row).id), [first.id, first.id]);
+  rmdirSync(h.db); renameSync(backup, h.db);
+  for (const rebuild of [false, true]) {
+    assert.equal(syncHistoryIndex(h.o, rebuild), true);
+    assert.deepEqual(h.search("offlinefirst").map(m => m.anchor), [first.id]);
+    assert.deepEqual(h.search("offlinesecond"), []);
+    assert.deepEqual(appendHistoryChecked(h.o, entry), { status: "duplicate", id: first.id });
+    assert.equal(readFileSync(h.file, "utf8"), raw);
+  }
 });

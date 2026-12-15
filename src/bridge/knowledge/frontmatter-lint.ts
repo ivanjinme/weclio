@@ -15,6 +15,7 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
   const close = lines.findIndex((l, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(l));
   if (close < 0) return "unclosed_frontmatter";
   const empty = (s: string) => /^(?:null|~|""|'')?$/i.test(s.trim());
+  const emptyItem = (line: string) => empty(line.trimStart().slice(1).replace(/\s+#.*$/, ""));
   let tags = false, block = false, list = false, indent = 0;
   for (let i = 1; i < close; i++) {
     const line = lines[i]!;
@@ -22,7 +23,7 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
     if (/^ *\t/.test(line)) return "invalid_yaml";
     const pad = line.length - line.trimStart().length;
     if (!pad && list && /^-(?:\s|$)/.test(line)) {
-      if (tags && empty(line.slice(1).replace(/\s+#.*$/, ""))) return "empty_tag";
+      if (tags && emptyItem(line)) return "empty_tag";
       indent = 0;
       continue;
     }
@@ -30,7 +31,7 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
       if (block) continue;
       if (indent && pad < indent) return "invalid_yaml";
       indent ||= pad;
-      if (tags && /^\s*-(?:\s|$)/.test(line) && empty(line.trim().slice(1))) return "empty_tag";
+      if (tags && /^\s*-(?:\s|$)/.test(line) && emptyItem(line)) return "empty_tag";
       continue;
     }
     const m = KEY_LINE_PATTERN.exec(line);

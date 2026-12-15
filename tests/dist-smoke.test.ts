@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execSync, spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
 import { temp } from "./helpers.js";
+import { defaultWandaCliRunner as runner, type HistoryAppendRequest } from "../plugins/paseo-wanda-brain/server/wanda-cli.js";
 
 test("clean release entry points run offline without source, loaders or protocol noise", async t => {
   // Release CI runs tests before build. Exercise the actual build command in isolation,
@@ -172,6 +173,70 @@ void boot;
   assert.equal(append.kind, "ok"); assert.equal(append.status, "appended");
   const ping = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n";
   assert.deepEqual(JSON.parse(run(["dist/mcp/entry.js"], ping)), { jsonrpc: "2.0", id: 1, result: {} });
+
+  const wandaBinary = join(app, "dist/cli.js");
+  chmodSync(wandaBinary, 0o700); // execFile uses the release shebang, without a loader or shell wrapper.
+  const pluginHome = join(root, "plugin-home"), wandaHome = join(pluginHome, ".wanda");
+  const oldHome = process.env.HOME;
+  process.env.HOME = pluginHome;
+  t.after(() => { if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome; });
+  function binding(enabled: boolean) {
+    const dir = enabled ? join(wandaHome, "bots", "reader") : join(pluginHome, "external");
+    const cwd = join(dir, "workspace"), state = join(dir, "state/state.json"), file = join(dir, ".env");
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(join(cwd, "BOT.md"), "Offline contract marker. 123456:OFFLINE_PRIVATE_FIXTURE 987654321\n");
+    writeFileSync(file, ["DEFAULT_CWD=" + cwd, "ALLOWED_CWD_ROOTS=" + pluginHome, "STATE_FILE=" + state,
+      "WANDA_MCP_ENABLED=" + enabled, "HISTORY_ARCHIVE_ENABLED=" + enabled, "ACP_PROXY_SOURCE=contract",
+      "TELEGRAM_BOT_TOKEN=123456:OFFLINE_PRIVATE_FIXTURE", "TELEGRAM_ALLOWED_USER_IDS=987654321", "AUTO_SEED_SKILL_MANAGER=false"].join("\n"),
+      { mode: 0o600 });
+    const selector = enabled ? { profile: "reader", bindingKey: "profile:reader" } : { envFile: file, bindingKey: "env:" + file };
+    return { cwd, state, target: { providerId: "wanda-reader", wandaBinary, wandaHome, ...selector } };
+  }
+  const named = binding(true), external = binding(false);
+  for (const [enabled, { cwd, state, target }] of [[true, named], [false, external]] as const)
+    await t.test("Paseo runner reads release brain-context via " + (enabled ? "-p" : "--env-file"), async () => {
+      const payload = await runner.fetchBrainContext(target, cwd);
+      assert.doesNotMatch(JSON.stringify(payload), /OFFLINE_PRIVATE_FIXTURE|987654321|TELEGRAM_/);
+      assert.match(payload.instructions, /Offline contract marker/);
+      assert.deepEqual(payload, {
+        profile: enabled ? "reader" : "default", defaultCwd: cwd, proxySource: "contract", instructions: payload.instructions,
+        historyArchiveEnabled: enabled, mcpEnabled: enabled,
+        mcpServer: enabled ? { name: "wanda-brain", type: "stdio", command: realpathSync(process.execPath),
+          args: [join(app, "dist/mcp/entry.js")], env: { DEFAULT_CWD: cwd, ALLOWED_CWD_ROOTS: pluginHome, STATE_FILE: state,
+            HISTORY_ARCHIVE_ENABLED: "true", WANDA_MCP_ENABLED: "true" } } : null,
+      });
+    });
+
+  await t.test("Paseo runner round-trips history statuses, multibyte input and a 256-character turn key", async () => {
+    const agentId = "a".repeat(120), turnId = "t".repeat(119);
+    const input = { role: "assistant", kind: "partial", origin: "interactive", chatKey: "contract", sessionId: agentId,
+      cwd: named.cwd, expectedDefaultCwd: named.cwd, text: "多字节🙂".repeat(512),
+      idempotencyKey: "paseo:" + agentId + ":" + turnId + ":assistant" } satisfies HistoryAppendRequest;
+    assert.equal(input.idempotencyKey.length, 256);
+    const append = (patch: Partial<HistoryAppendRequest>) => runner.appendHistory(named.target, { ...input, ...patch });
+    const saved = await append({});
+    assert.match(saved.id!, /^idem-[a-f0-9]{32}$/); assert.deepEqual(saved, { kind: "ok", status: "appended", id: saved.id });
+    assert.deepEqual(await append({ text: "retry" }), { kind: "ok", status: "duplicate", id: saved.id });
+    assert.deepEqual(await append({ text: " \r\n" }), { kind: "ok", status: "empty" });
+    assert.deepEqual(await append({ expectedDefaultCwd: external.cwd }), { kind: "error", status: "target_mismatch" });
+    assert.deepEqual(await runner.appendHistory(external.target, { ...input, cwd: external.cwd, expectedDefaultCwd: external.cwd }),
+      { kind: "ok", status: "disabled" });
+    assert.ok(!existsSync(join(external.cwd, "history")));
+    await assert.rejects(append({ idempotencyKey: input.idempotencyKey + "x" }), { message: "wanda_cli_failed" });
+    const history = join(named.cwd, "history"), files = readdirSync(history).filter(name => name.endsWith(".jsonl"));
+    assert.equal(files.length, 1);
+    const row = JSON.parse(readFileSync(join(history, files[0]!), "utf8"));
+    assert.deepEqual([row.id, row.role, row.kind, row.origin, row.chatKey, row.sessionId, row.text],
+      [saved.id, input.role, input.kind, input.origin, input.chatKey, agentId, input.text]);
+
+    // Unlike target_mismatch, a failed write exits nonzero and is converted to the runner's closed error.
+    renameSync(history, history + ".saved"); writeFileSync(history, "not a directory");
+    const raw = spawnSync(wandaBinary, ["-p", "reader", "history", "append", "--stdin", "--json"],
+      { env: { HOME: pluginHome, WANDA_HOME: wandaHome, PATH: process.env.PATH }, input: JSON.stringify(input), encoding: "utf8", timeout: 15000 });
+    assert.equal(raw.status, 1); assert.deepEqual(JSON.parse(raw.stdout), { kind: "error", status: "failed" });
+    await assert.rejects(append({}), { message: "wanda_cli_failed" });
+    assert.equal(readFileSync(history, "utf8"), "not a directory");
+  });
 
   // A real ACP pipe, but a local Node echo in place of agy. Keep stdin open until
   // the response drains: upstream EOF is intentionally a shutdown signal.

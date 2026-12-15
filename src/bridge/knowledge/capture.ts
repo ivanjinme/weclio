@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { z } from "zod";
 import { hash } from "../../core/canonical-hash.js";
@@ -167,7 +167,17 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
           let fd;
           try { fd = openSync(file, "wx", 0o600); }
           catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") continue; throw e; }
-          try { writeFileSync(fd, data); fsyncSync(fd); } finally { closeSync(fd); }
+          let written = false;
+          try {
+            writeFileSync(fd, data);
+            written = true;
+            fsyncSync(fd);
+          } catch (error) {
+            if (written) return { kind: "error", error: "uncertain", stopRetry: true,
+              message: "Note was written but durability is uncertain. Check the file before retrying." };
+            unlinkSync(file);
+            throw error;
+          } finally { closeSync(fd); }
           return done(file, data.length, true);
         }
         return failure("conflict", "Use a distinct note title.");
