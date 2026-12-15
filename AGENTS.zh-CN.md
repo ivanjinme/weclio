@@ -95,8 +95,8 @@ Bot 之间的协作必须严格保持点对点和极简：
 
 在相关领域工作时按需阅读，而不是把内容重复塞进本文件：
 
-- 产品哲学：`PHILOSOPHY.md`
-- 路线图与非目标：`TODO.md`
+- 产品哲学：`docs/PHILOSOPHY.zh-CN.md`
+- 路线图与非目标：`docs/TODO.zh-CN.md`
 - 多 Bot 设计与协作模式：`docs/multi-bot-philosophy.md`
 - 记忆架构：`docs/memory-architecture.md`
 - 权限与安全模型：`docs/permissions.md`

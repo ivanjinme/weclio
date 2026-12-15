@@ -101,23 +101,26 @@ The executable, argument list and `extends` must match exactly. Overrides in `en
 
 ## Installing `paseo-wanda-brain` Independently
 
-You do not need the Paseo Plugin Registry to install `paseo-wanda-brain`. Three installation sources work out of the box:
+`paseo-wanda-brain` is listed in the Paseo Plugin Marketplace as `robbin/wanda-brain`, and also supports local and Git installation sources:
 
-1. Bundled local copy (recommended, used automatically by `wanda paseo sync --install-plugin`):
+1. From the Paseo Plugin Marketplace (recommended for standalone install):
+   - Open `Settings -> Plugins` in Paseo, search for `wanda-brain` (or `robbin/wanda-brain`), and install it with one click.
+
+2. Bundled local copy (used automatically by `wanda paseo sync --install-plugin`):
 
 ```sh
 paseo plugin install ~/.wanda/app/plugins/paseo-wanda-brain
 paseo reload
 ```
 
-2. Directly from GitHub (works even without running `wanda paseo sync`):
+3. Directly from GitHub (works even without running `wanda paseo sync`):
 
 ```sh
-paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v1.3.0
+paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v2.5.2
 paseo reload
 ```
 
-3. From a local source checkout (for plugin development or testing):
+4. From a local source checkout (for plugin development or testing):
 
 ```sh
 cd /path/to/wanda/plugins/paseo-wanda-brain
@@ -126,8 +129,6 @@ pnpm run typecheck && pnpm test
 paseo plugin install /path/to/wanda/plugins/paseo-wanda-brain
 paseo reload
 ```
-
-Once published to the Paseo Plugin Registry, users will also be able to install it directly from Paseo's `Settings -> Plugins` UI.
 
 ## Manual Configuration Reference
 

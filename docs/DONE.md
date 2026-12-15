@@ -1,8 +1,8 @@
 # Wanda Delivered Milestones (DONE)
 
-English | [简体中文](./DONE.zh-CN.md) · [README](../README.md) · [Design Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
+English | [简体中文](./DONE.zh-CN.md) · [README](../README.md) · [Design Philosophy](./PHILOSOPHY.md) · [Roadmap](./TODO.md)
 
-This document archives delivered milestones for Wanda. For upcoming work, see [TODO.md](../TODO.md).
+This document archives delivered milestones for Wanda. For upcoming work, see [TODO.md](./TODO.md).
 
 Formerly `agy-telegram-bot`, now renamed to Wanda with standalone `~/.wanda` installation and a `pnpm`-free `wanda` CLI.
 

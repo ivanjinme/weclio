@@ -95,7 +95,7 @@
           <p class="hero-sub">模型与客户端每隔几个月就会换代，真正持续产生复利的只有你的个人数据资产。Wanda 不重复造轮子，只用极致简洁的 Telegram / Paseo 界面，对接本地 Agent CLI，把记忆、技能、历史与知识库以明文文件牢牢留在你自己的硬盘里。</p>
           <div class="hero-cta">
             <a class="btn-primary" href="#quickstart">三分钟快速开始</a>
-            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">阅读设计哲学</a>
+            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">阅读设计哲学</a>
           </div>
           <div class="install-cmd">
             <span class="prompt">$</span>
@@ -205,9 +205,9 @@
             <p>长期记忆、闪电历史检索、专属技能、定时提醒、多角色分身与安全确认，全部安静收口在 <span class="inline-code">~/.wanda</span> 文件夹里。</p>
           </div>
           <div class="card">
-            <span class="card-tag">上层 · 双场景入口</span>
+            <span class="card-tag">上层 · 双场景入口与通道扩展</span>
             <h3>Telegram + Paseo</h3>
-            <p>手机端日常聊天、收主动推送走 Telegram（Bot 模式）；电脑端专注干重活走 Paseo（Agent 模式），双端共享同一大脑。</p>
+            <p>手机端日常聊天、收主动推送走内置 Telegram（Bot 模式）；电脑端深度工作走原生 Paseo（Agent 模式），同时开放无头核心 <span class="inline-code">wanda/core</span> 与标准 ACP 代理供其他通道和客户端扩展。</p>
           </div>
         </div>
 
@@ -304,7 +304,7 @@
           <div class="card highlight">
             <div class="card-num">设计边界</div>
             <h3>明确不做</h3>
-            <p>不自建 Web／桌面 UI、不做几十家模型的复杂路由、不做语音转写链路、不做全平台大杂烩与多人团队看板。</p>
+            <p>不自建 Web／桌面 UI、不做几十家模型的复杂路由、不做语音转写与向量数据库、不做技能市场和重型插件框架，也不做全平台大杂烩与多人团队看板。</p>
           </div>
         </div>
       </div>
@@ -354,7 +354,7 @@
         <div class="quickstart-extra">
           <div class="quickstart-extra-copy">
             <h3>可选：一键接入 Paseo 桌面端（Agent 模式）</h3>
-            <p>自动把本机所有 <span class="inline-code">agy</span> / <span class="inline-code">claude</span> / <span class="inline-code">codex</span> / <span class="inline-code">pi</span> 分身同步到 Paseo，并按需安装内置 <span class="inline-code">paseo-wanda-brain</span> 插件，双端共享同一颗大脑。</p>
+            <p>自动把本机所有 <span class="inline-code">agy</span> / <span class="inline-code">claude</span> / <span class="inline-code">codex</span> / <span class="inline-code">pi</span> 分身同步到 Paseo，并按需安装已上架 Paseo 插件市场（<span class="inline-code">robbin/wanda-brain</span>）的 <span class="inline-code">paseo-wanda-brain</span> 插件，双端共享同一颗大脑。</p>
           </div>
           <div class="code-block">
             <code>wanda paseo sync --all --install-plugin --reload</code>
@@ -380,12 +380,20 @@
             <p>不需要。Wanda 直接跑在你自己手头开机的 Mac 或 Linux 电脑上，通过 Telegram 长轮询收发消息，无需公网 IP 或反向代理，你的文件也完全留在本地。</p>
           </details>
           <details class="faq-item">
+            <summary>Wanda 支持哪些底层 Agent？<span class="faq-plus">+</span></summary>
+            <p>目前原生支持四款本机 Agent CLI：Claude Code（<span class="inline-code">claude</span>）、Codex CLI（<span class="inline-code">codex</span>）、Google Antigravity CLI（<span class="inline-code">agy</span>）以及 Pi Agent（<span class="inline-code">pi</span>），其他 Agent CLI 不在支持列表中。这四款引擎已经覆盖几乎所有主流模型与生态，而且每个 Bot 分身都可以自由独立选配。</p>
+          </details>
+          <details class="faq-item">
+            <summary>支持微信、飞书、钉钉等其他聊天工具，或者 Zed 这类桌面客户端吗？<span class="faq-plus">+</span></summary>
+            <p>Wanda 坚持内核极简，项目本体只内置 Telegram 通道，不直接内置微信、飞书、钉钉、企业微信或 Discord 等适配器。但 Wanda 提供了无头核心接口 <span class="inline-code">wanda/core</span>，支持在独立项目中复用完整的会话、记忆、历史、知识库与安全内核来接入其他平台——实战中已经基于该接口跑通了微信通道，飞书、钉钉等也可以用同样的方式接入。桌面端除原生支持的 Paseo 外，Wanda 还提供标准 stdio ACP 代理（<span class="inline-code">wanda acp-proxy</span>），任何支持自定义 ACP 命令的第三方客户端（如 Zed）都可以通过纯配置直接使用你的 Wanda 大脑。详见<a href="https://github.com/robbin/wanda/blob/main/docs/channels.zh-CN.md" target="_blank" rel="noopener">通道与客户端接入指南</a>。</p>
+          </details>
+          <details class="faq-item">
             <summary>需要额外买各家大模型的 API Key 吗？<span class="faq-plus">+</span></summary>
             <p>Wanda 不内置模型 SDK，而是直接调用你本机已经完成登录认证的原生 Agent CLI——Google Antigravity CLI（<span class="inline-code">agy</span>）、Claude Code（<span class="inline-code">claude</span>）、Codex CLI（<span class="inline-code">codex</span>）或 Pi Agent（<span class="inline-code">pi</span>），自然复用你现有的模型订阅或配置。</p>
           </details>
           <details class="faq-item">
             <summary>安全吗？Bot 会不会乱改我电脑上的文件或擅自修改大脑？<span class="faq-plus">+</span></summary>
-            <p>凭据保存在工作区外权限为 <span class="inline-code">0600</span> 的 <span class="inline-code">.env</span>；高危操作弹出单次确认，离线复盘、技能修订与无人值守定时任务均须经完整的 64 位 SHA-256 摘要审批才会生效，且写入记忆前自动留存纯文本快照。同时我们诚实说明：Wanda 提供的是纵深防护，并非操作系统级容器沙箱。</p>
+            <p>凭据保存在工作区外权限为 <span class="inline-code">0600</span> 的 <span class="inline-code">.env</span>；高危操作弹出单次确认，离线复盘、技能修订与无人值守定时任务均须展示清晰变更并经人工确认卡片（或短 ID 命令）批准才会生效，且写入记忆前自动留存纯文本快照。同时我们诚实说明：Wanda 提供的是纵深防护，并非操作系统级容器沙箱。</p>
           </details>
           <details class="faq-item">
             <summary>和重型全栈平台或封闭托管 Bot 有什么区别？<span class="faq-plus">+</span></summary>
@@ -431,12 +439,14 @@
           <ul class="footer-links">
             <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub 仓库</a></li>
             <li><a href="https://fankai.me/p/why-i-built-wanda-bot" target="_blank" rel="noopener">开源故事文章</a></li>
-            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">设计哲学</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">设计哲学</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/multi-bot-philosophy.zh-CN.md" target="_blank" rel="noopener">多 Bot 设计哲学</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/channels.zh-CN.md" target="_blank" rel="noopener">通道与客户端接入</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/paseo.zh-CN.md" target="_blank" rel="noopener">Paseo 接入指南</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/memory-architecture.zh-CN.md" target="_blank" rel="noopener">记忆架构指南</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/usage-guide.zh-CN.md" target="_blank" rel="noopener">日常工作流指南</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/permissions.zh-CN.md" target="_blank" rel="noopener">权限策略指南</a></li>
-            <li><a href="https://github.com/robbin/wanda/blob/main/TODO.zh-CN.md" target="_blank" rel="noopener">演进路线</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/TODO.zh-CN.md" target="_blank" rel="noopener">演进路线</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.zh-CN.md" target="_blank" rel="noopener">参考手册</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT 开源协议</a></li>
           </ul>

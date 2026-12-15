@@ -1,8 +1,8 @@
 # Wanda 已完成里程碑（DONE）
 
-[English](./DONE.md) | 简体中文 · [README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
+[English](./DONE.md) | 简体中文 · [README](../README.zh-CN.md) · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [演进路线](./TODO.zh-CN.md)
 
-本文档归档 Wanda 已完成交付的阶段性里程碑；接下来的待办规划见 [TODO.zh-CN.md](../TODO.zh-CN.md)。
+本文档归档 Wanda 已完成交付的阶段性里程碑；接下来的待办规划见 [TODO.zh-CN.md](./TODO.zh-CN.md)。
 
 项目原名 `agy-telegram-bot`，已更名为 Wanda，并支持 `~/.wanda` 独立安装与无 `pnpm` 的 `wanda` CLI。
 

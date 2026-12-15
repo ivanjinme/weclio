@@ -8,12 +8,12 @@
     English | <a href="./README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    <a href="./PHILOSOPHY.md">Design Philosophy</a> ·
+    <a href="./docs/PHILOSOPHY.md">Design Philosophy</a> ·
     <a href="./docs/channels.md">Channels &amp; Clients</a> ·
     <a href="./docs/memory-architecture.md">Memory Architecture</a> ·
     <a href="./docs/permissions.md">Permissions &amp; Safety</a> ·
     <a href="./docs/usage-guide.md">Usage Guide</a> ·
-    <a href="./TODO.md">Roadmap</a> ·
+    <a href="./docs/TODO.md">Roadmap</a> ·
     <a href="./docs/reference.md">Detailed Reference</a>
   </p>
 </div>
@@ -61,7 +61,7 @@ Paseo (claude / codex / pi)     <-- hook plugin  -->  paseo-wanda-brain    <-- w
 
 Wanda focuses on Telegram (Bot Mode) and Paseo (Agent Mode), without building a multi-platform chat gateway or an in-process channel plugin framework. Third parties can build independent integrations using the headless `wanda/core` entry point—supplying their own transport, interaction layer, scheduling, and explicit `channel` / `channelInstructions` / `CORE_UPLOAD_DIR_NAME` options—or connect any stdio ACP client via `wanda acp-proxy`. Issues and PRs addressing general-purpose gaps in `wanda/core` are welcome. See the [Channel & Client Integration Guide](./docs/channels.md) for the full map.
 
-Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
+Read [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
 
 ## Core Capabilities
 
@@ -274,14 +274,17 @@ Full environment variables, service options, and migration steps from `agy-teleg
 
 | Document | Purpose |
 | --- | --- |
-| [PHILOSOPHY.md](./PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
+| [docs/PHILOSOPHY.md](./docs/PHILOSOPHY.md) | Product philosophy, three-layer boundaries, and engineering tenets |
+| [docs/multi-bot-philosophy.md](./docs/multi-bot-philosophy.md) | Multi-bot design trade-offs and minimalist peer-to-peer collaboration philosophy |
+| [docs/channels.md](./docs/channels.md) | Bot Mode / Agent Mode integration guide and headless `wanda/core` overview |
 | [docs/paseo.md](./docs/paseo.md) | One-command Paseo provider sync (`agy` + `pi` + `claude` + `codex`) and `paseo-wanda-brain` plugin setup |
 | [docs/memory-architecture.md](./docs/memory-architecture.md) | Three-tier progressive disclosure memory (`USER.md` / `MEMORY.md` / `memory/<topic>.md`) and atomic backups |
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/permissions.md](./docs/permissions.md) | The three `/mode` settings, high-risk redlines, and circuit breakers |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
-| [TODO.md](./TODO.md) | Upcoming P0 / P1 / P2 roadmap, backlog, and non-goals |
+| [docs/TODO.md](./docs/TODO.md) | Roadmap (performance, core modules, UX, multi-bot collaboration), backlog, and non-goals |
 | [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones |
+| [AGENTS.md](./AGENTS.md) | Repository engineering charter for developing and contributing to Wanda |
 
 ## Security & Development
 

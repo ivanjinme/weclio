@@ -1,6 +1,6 @@
 # Wanda Bot Design Philosophy
 
-English | [简体中文](./multi-bot-philosophy.zh-CN.md) · [Back to README](../README.md) · [Product Philosophy](../PHILOSOPHY.md) · [Paseo Setup](./paseo.md) · [Memory Architecture](./memory-architecture.md)
+English | [简体中文](./multi-bot-philosophy.zh-CN.md) · [Back to README](../README.md) · [Product Philosophy](./PHILOSOPHY.md) · [Paseo Setup](./paseo.md) · [Memory Architecture](./memory-architecture.md)
 
 This document captures Wanda's design stance on multi-bot architecture and multi-bot collaboration, serving as a guiding reference when implementing inter-bot communication.
 

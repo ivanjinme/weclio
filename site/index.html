@@ -95,7 +95,7 @@
           <p class="hero-sub">Models and apps change every few months—only your personal data assets truly compound. Wanda never reinvents the wheel: it pairs clean Telegram and Paseo interfaces with your local Agent CLI, keeping your memory, skills, history, and knowledge base as plain files on your own computer.</p>
           <div class="hero-cta">
             <a class="btn-primary" href="#quickstart">Get Started in 3 Minutes</a>
-            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Read Philosophy</a>
+            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.md" target="_blank" rel="noopener">Read Philosophy</a>
           </div>
           <div class="install-cmd">
             <span class="prompt">$</span>
@@ -205,9 +205,9 @@
             <p>Long-term memory, instant history recall, personal skills, scheduled alerts, specialist bots, and clear confirmations—all neatly inside <span class="inline-code">~/.wanda</span>.</p>
           </div>
           <div class="card">
-            <span class="card-tag">Top · Dual-Mode Interfaces</span>
+            <span class="card-tag">Top · Dual-Mode Interfaces &amp; Channels</span>
             <h3>Telegram + Paseo</h3>
-            <p>Telegram for quick mobile chats, threads, and alerts (Bot Mode); Paseo for focused desktop work (Agent Mode)—sharing one brain.</p>
+            <p>Built-in Telegram for mobile chats, threads, and alerts (Bot Mode); native Paseo for focused desktop work (Agent Mode)—plus the headless <span class="inline-code">wanda/core</span> SDK and generic ACP proxy for other channels and clients.</p>
           </div>
         </div>
 
@@ -304,7 +304,7 @@
           <div class="card highlight">
             <div class="card-num">Non-Goals</div>
             <h3>Deliberately Out of Scope</h3>
-            <p>No custom Web UI, no bloated multi-model router, no heavy voice pipeline, no kitchen-sink chat gateway, and no team collaboration boards.</p>
+            <p>No custom Web UI, no bloated multi-model router, no voice pipeline or vector database, no skill marketplace or in-process plugin framework, and no team collaboration boards.</p>
           </div>
         </div>
       </div>
@@ -354,7 +354,7 @@
         <div class="quickstart-extra">
           <div class="quickstart-extra-copy">
             <h3>Optional: Connect Paseo on Desktop (Agent Mode)</h3>
-            <p>Sync all local <span class="inline-code">agy</span>, <span class="inline-code">claude</span>, <span class="inline-code">codex</span>, and <span class="inline-code">pi</span> bots into Paseo and install the bundled <span class="inline-code">paseo-wanda-brain</span> hook plugin in one command.</p>
+            <p>Sync all local <span class="inline-code">agy</span>, <span class="inline-code">claude</span>, <span class="inline-code">codex</span>, and <span class="inline-code">pi</span> bots into Paseo and install the <span class="inline-code">paseo-wanda-brain</span> hook plugin (also on the Paseo Plugin Marketplace as <span class="inline-code">robbin/wanda-brain</span>) in one command.</p>
           </div>
           <div class="code-block">
             <code>wanda paseo sync --all --install-plugin --reload</code>
@@ -380,12 +380,20 @@
             <p>No. Wanda runs directly on your own Mac or Linux machine and talks to Telegram over outbound long polling. Your files never need to be uploaded to a third-party bot server.</p>
           </details>
           <details class="faq-item">
+            <summary>Which local Agent CLIs does Wanda support?<span class="faq-plus">+</span></summary>
+            <p>Wanda natively supports four local Agent CLIs: Claude Code (<span class="inline-code">claude</span>), Codex CLI (<span class="inline-code">codex</span>), Google Antigravity CLI (<span class="inline-code">agy</span>), and Pi Agent (<span class="inline-code">pi</span>). Other Agent CLIs are not on the supported list—these four already cover virtually all major models and ecosystems, and each bot profile can pick its own backend independently.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Does Wanda support WeChat, Feishu, DingTalk, or desktop clients like Zed?<span class="faq-plus">+</span></summary>
+            <p>To stay radically simple, Wanda bundles only Telegram as its built-in chat channel and does not include adapters for WeChat, Feishu, DingTalk, WeCom, or Discord. Instead, it exposes the headless <span class="inline-code">wanda/core</span> SDK so external repositories can reuse the full session, memory, history, knowledge, and safety core—WeChat is already running on this path in practice, and other platforms can integrate the same way. On desktop, beyond first-class Paseo support, Wanda provides a standard stdio ACP proxy (<span class="inline-code">wanda acp-proxy</span>) so any third-party client with custom ACP support (such as Zed) can connect directly through configuration. See the <a href="https://github.com/robbin/wanda/blob/main/docs/channels.md" target="_blank" rel="noopener">Channels &amp; Clients Guide</a>.</p>
+          </details>
+          <details class="faq-item">
             <summary>Do I need separate API keys to use Wanda?<span class="faq-plus">+</span></summary>
             <p>Wanda embeds no LLM SDKs. It delegates directly to the native local CLI you already authenticated—Google Antigravity CLI (<span class="inline-code">agy</span>), Claude Code (<span class="inline-code">claude</span>), Codex CLI (<span class="inline-code">codex</span>), or Pi Agent (<span class="inline-code">pi</span>)—so your existing subscriptions and model setups work out of the box.</p>
           </details>
           <details class="faq-item">
             <summary>How does Wanda protect my files, secrets, and brain integrity?<span class="faq-plus">+</span></summary>
-            <p>Secrets live in <span class="inline-code">~/.wanda/.env</span> (<span class="inline-code">0600</span>) isolated from the workspace. Risky actions prompt for confirmation, offline reviews and skill edits require explicit approval, unattended cron definitions are bound to 64-character SHA-256 digests, and every memory overwrite saves a plain-text backup first. We also clearly document that Wanda is defense-in-depth, not an OS container sandbox.</p>
+            <p>Secrets live in <span class="inline-code">~/.wanda/.env</span> (<span class="inline-code">0600</span>) isolated from the workspace. Risky actions prompt for confirmation; offline reviews, skill edits, and unattended cron definitions show clear changes and require explicit approval via confirmation cards or short-ID commands; and every memory overwrite saves a plain-text backup first. We also clearly document that Wanda is defense-in-depth, not an OS container sandbox.</p>
           </details>
           <details class="faq-item">
             <summary>How is Wanda different from all-in-one agent platforms or hosted bots?<span class="faq-plus">+</span></summary>
@@ -431,12 +439,14 @@
           <ul class="footer-links">
             <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub</a></li>
             <li><a href="https://fankai.me/p/why-i-built-wanda-bot" target="_blank" rel="noopener">Why I Built Wanda (ZH)</a></li>
-            <li><a href="https://github.com/robbin/wanda/blob/main/PHILOSOPHY.md" target="_blank" rel="noopener">Design Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.md" target="_blank" rel="noopener">Design Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/multi-bot-philosophy.md" target="_blank" rel="noopener">Multi-Bot Philosophy</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/channels.md" target="_blank" rel="noopener">Channels &amp; Clients</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/paseo.md" target="_blank" rel="noopener">Paseo Setup</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/memory-architecture.md" target="_blank" rel="noopener">Memory Architecture</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/usage-guide.md" target="_blank" rel="noopener">Usage Guide</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/permissions.md" target="_blank" rel="noopener">Permissions</a></li>
-            <li><a href="https://github.com/robbin/wanda/blob/main/TODO.md" target="_blank" rel="noopener">Roadmap</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/TODO.md" target="_blank" rel="noopener">Roadmap</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.md" target="_blank" rel="noopener">Reference</a></li>
             <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a></li>
           </ul>

@@ -101,23 +101,26 @@ wanda paseo status --all --json
 
 ## 独立安装 `paseo-wanda-brain` 插件
 
-即使不通过 Paseo 插件市场，目前也支持三种安装方式：
+`paseo-wanda-brain` 已上架 Paseo 插件市场（注册 ID：`robbin/wanda-brain`），同时支持以下安装方式：
 
-1. 本机随 Wanda 安装包自带（推荐，`wanda paseo sync --install-plugin` 默认走这条路）：
+1. 通过 Paseo 插件市场安装（推荐独立安装方式）：
+   - 在 Paseo 客户端 `Settings -> Plugins` 页面搜索 `wanda-brain`（或 `robbin/wanda-brain`）一键安装并启用。
+
+2. 本机随 Wanda 安装包自带（`wanda paseo sync --install-plugin` 默认走这条路）：
 
 ```sh
 paseo plugin install ~/.wanda/app/plugins/paseo-wanda-brain
 paseo reload
 ```
 
-2. 直接从 GitHub 仓库安装（不跑 `wanda paseo sync` 也可单独安装）：
+3. 直接从 GitHub 仓库安装（不跑 `wanda paseo sync` 也可单独安装）：
 
 ```sh
-paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v1.3.0
+paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v2.5.2
 paseo reload
 ```
 
-3. 源码开发目录安装（适合本地调试与跑插件测试）：
+4. 源码开发目录安装（适合本地调试与跑插件测试）：
 
 ```sh
 cd /path/to/wanda/plugins/paseo-wanda-brain
@@ -126,8 +129,6 @@ pnpm run typecheck && pnpm test
 paseo plugin install /path/to/wanda/plugins/paseo-wanda-brain
 paseo reload
 ```
-
-待后续上架 Paseo 插件市场后，也可直接在 Paseo 客户端 Settings -> Plugins 页面搜索一键安装。
 
 ## 手动配置参考
 

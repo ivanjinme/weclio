@@ -1,6 +1,6 @@
 # Wanda Detailed Reference
 
-English | [简体中文](./reference.zh-CN.md) · [Back to README](../README.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
+English | [简体中文](./reference.zh-CN.md) · [Back to README](../README.md) · [Philosophy](./PHILOSOPHY.md) · [Roadmap](./TODO.md)
 
 This document holds the full behavioral specifications, security boundaries, environment variables, and service deployment details for Wanda.
 
@@ -585,7 +585,7 @@ Child-process cleanup compares `(pid, start_time)` before TERM/KILL, logging `pi
 - Cross-bot shared skills `<WANDA_HOME>/shared/skills/`: strict precedence `bot > shared > knowledge` with no fallthrough when a higher-precedence entry exists (even if incomplete or unsafe). Applies consistently across `/skills`, reads, cross-cwd index, read-only `audit` (checks shared tree integrity and skips per-bot `never_used`/`stale` findings), `doctor` checks, and per-skill filtered Pi mounting. Allowing `<WANDA_HOME>/shared` in `ALLOWED_CWD_ROOTS` suffices without exposing all of `~/.wanda`.
 - Dynamic bots roster: when 2+ configured bots exist, Wanda reads each bot's effective workspace `BOT.md` summary at session start into a compact read-only list (up to 20 bots / 2 KiB, marking `(current)`). If truncated, the roster always keeps the current bot. Single-bot installs stay 0 bytes; removing a bot clears it immediately with no tombstones. Disable independently with `ROSTER_ENABLED=false`.
 
-Cross-Bot communication (Relay / Mailbox) remains a separate follow-up in [TODO.md](../TODO.md).
+Cross-Bot communication (Relay / Mailbox) remains a separate follow-up in [TODO.md](./TODO.md).
 
 ## Keep It Running
 

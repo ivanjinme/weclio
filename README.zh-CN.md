@@ -8,12 +8,12 @@
     <a href="./README.md">English</a> | 简体中文
   </p>
   <p>
-    <a href="./PHILOSOPHY.zh-CN.md">产品设计哲学</a> ·
+    <a href="./docs/PHILOSOPHY.zh-CN.md">产品设计哲学</a> ·
     <a href="./docs/channels.zh-CN.md">通道与客户端接入</a> ·
     <a href="./docs/memory-architecture.zh-CN.md">记忆架构</a> ·
     <a href="./docs/permissions.zh-CN.md">权限与安全</a> ·
     <a href="./docs/usage-guide.zh-CN.md">日常工作流</a> ·
-    <a href="./TODO.zh-CN.md">演进路线</a> ·
+    <a href="./docs/TODO.zh-CN.md">演进路线</a> ·
     <a href="./docs/reference.zh-CN.md">详细参考手册</a>
   </p>
 </div>
@@ -61,7 +61,7 @@ Paseo（claude / codex / pi）  <-- 钩子插件  --> paseo-wanda-brain    <-- w
 
 Wanda 官方聚焦 Telegram（Bot 模式）与 Paseo（Agent 模式），不在本体内建设多平台聊天网关或进程内渠道插件框架。第三方可在独立项目中通过 `wanda/core` 无头入口复用核心能力，自行负责渠道接入、交互与调度（构造 `SessionManager` 时显式传入自定义 `channel`、`channelInstructions` 与 `CORE_UPLOAD_DIR_NAME`），或通过 `wanda acp-proxy` 直接接入任意 stdio ACP 客户端。如遇到通用能力缺口，欢迎提交聚焦 `wanda/core` 的 Issue 或 PR。完整接入方式见 [通道与客户端接入指南](./docs/channels.zh-CN.md)。
 
-完整的设计理念、复利个人资产视角与边界定义见 [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md)。
+完整的设计理念、复利个人资产视角与边界定义见 [docs/PHILOSOPHY.zh-CN.md](./docs/PHILOSOPHY.zh-CN.md)。
 
 ## 核心能力速览
 
@@ -274,14 +274,17 @@ wanda mcp
 
 | 文档 | 内容说明 |
 | --- | --- |
-| [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
+| [docs/PHILOSOPHY.zh-CN.md](./docs/PHILOSOPHY.zh-CN.md) | 产品设计哲学、三层边界与工程铁律 |
+| [docs/multi-bot-philosophy.zh-CN.md](./docs/multi-bot-philosophy.zh-CN.md) | 多 Bot 形态取舍与点对点极简协作哲学 |
+| [docs/channels.zh-CN.md](./docs/channels.zh-CN.md) | Bot Mode / Agent Mode 通道接入指南与无头核心 `wanda/core` 说明 |
 | [docs/paseo.zh-CN.md](./docs/paseo.zh-CN.md) | Paseo 多 Bot 一键接入（`agy` + `pi` + `claude` + `codex`）与 `paseo-wanda-brain` 插件安装指南 |
 | [docs/memory-architecture.zh-CN.md](./docs/memory-architecture.zh-CN.md) | 三级渐进加载长期记忆（`USER.md` / `MEMORY.md` / `memory/<topic>.md`）与改前原子轻备份 |
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | `/mode` 三档权限、高危红线与熔断说明 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
-| [TODO.zh-CN.md](./TODO.zh-CN.md) | 接下来要实现的 P0 / P1 / P2 演进路线、远期观察与边界 |
+| [docs/TODO.zh-CN.md](./docs/TODO.zh-CN.md) | 演进路线（性能优化、核心模块提升、交互体验、多 Bot 协作）、远期观察与设计边界 |
 | [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md) | 已完成交付的历史里程碑归档 |
+| [AGENTS.zh-CN.md](./AGENTS.zh-CN.md) | 仓库自身开发与贡献的工程宪章（架构分层、安全边界与测试规范） |
 
 ## 安全边界与开发测试
 

@@ -1,6 +1,6 @@
 # Wanda Bot 设计哲学
 
-[English](./multi-bot-philosophy.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [Paseo 接入指南](./paseo.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md)
+[English](./multi-bot-philosophy.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [产品设计哲学](./PHILOSOPHY.zh-CN.md) · [Paseo 接入指南](./paseo.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md)
 
 本文记录 Wanda 对多 Bot 形态取舍与多 Bot 协作的核心判断，作为后续设计与实现多 Bot 通信机制的参考依据。
 

@@ -75,10 +75,19 @@ wanda paseo status --all
 
 ### 3. Install the plugin and reload Paseo
 
+From the Paseo Plugin Marketplace (listed as `robbin/wanda-brain`): open `Settings -> Plugins` in Paseo, search for `wanda-brain`, and install it directly.
+
 From a Wanda release install (no `pnpm install` required at runtime):
 
 ```bash
 paseo plugin install ~/.wanda/app/plugins/paseo-wanda-brain
+paseo reload
+```
+
+Or directly from GitHub:
+
+```bash
+paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v2.5.2
 paseo reload
 ```
 

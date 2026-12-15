@@ -93,8 +93,8 @@ Explicitly forbidden:
 
 Read on demand when working in these areas rather than duplicating them here:
 
-- Product philosophy: `PHILOSOPHY.md`
-- Roadmap & Non-Goals: `TODO.md`
+- Product philosophy: `docs/PHILOSOPHY.md`
+- Roadmap & Non-Goals: `docs/TODO.md`
 - Multi-bot design & collaboration patterns: `docs/multi-bot-philosophy.md`
 - Memory architecture: `docs/memory-architecture.md`
 - Permissions & safety model: `docs/permissions.md`

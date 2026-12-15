@@ -1,6 +1,6 @@
 # Wanda 详细参考手册
 
-[English](./reference.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
+[English](./reference.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [设计哲学](./PHILOSOPHY.zh-CN.md) · [演进路线](./TODO.zh-CN.md)
 
 本文档收录 Wanda 的完整行为细则、安全边界、环境变量表与后台服务部署说明。
 
@@ -584,7 +584,7 @@ wanda bot remove writing [--yes|-y] [--force]       # 别名：wanda profile rem
 - 跨 Bot 共享技能库 `<WANDA_HOME>/shared/skills/`：严格按 `bot > shared > knowledge` 优先级合并，高优先级同名（含不完整占位目录）绝不穿透回退；覆盖 `/skills`、读取、跨目录索引、只读 `audit`（校验共享树完整性并跳过按单 Bot 统计的 `never_used`/`stale` 误报）、`doctor` 依赖与安全检查，以及 Pi 后端逐项筛选挂载。只需将目标 `<WANDA_HOME>/shared` 纳入 `ALLOWED_CWD_ROOTS`，无需开放整个 `~/.wanda`。
 - 动态花名册：当发现 2 个及以上已配置 Bot 时，首轮自动聚合各 Bot 实际工作区 `BOT.md` 顶部 `summary:`（或首段摘要），生成最多 20 项 / 2 KiB 的只读名录并标出 `(current)`。截断时始终保留当前 Bot。单 Bot 下零字节静默；删除 Bot 后自动消失无墓碑残留。可用 `ROSTER_ENABLED=false` 独立关闭。
 
-跨 Bot 通信（Relay / Mailbox）仍为独立后续任务，详见 [TODO.zh-CN.md](../TODO.zh-CN.md)。
+跨 Bot 通信（Relay / Mailbox）仍为独立后续任务，详见 [TODO.zh-CN.md](./TODO.zh-CN.md)。
 
 ## 后台常驻部署
 
