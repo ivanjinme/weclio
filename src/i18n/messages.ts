@@ -249,7 +249,7 @@ const translations = {
   outboundBlocked: ["protected state or sensitive file.", "受保护的状态文件或敏感文件。"],
   outboundEmpty: ["file is empty.", "文件为空。"],
   outboundTooLarge: ["file exceeds 50MB.", "文件超过 50MB。"],
-  outboundSendFailed: ["Telegram delivery failed.", "Telegram 发送失败。"],
+  outboundSendFailed: ["Delivery failed.", "发送失败。"],
   imagesPrompt: ["Please look at these {count} images.", "请查看这 {count} 张图片。"],
   contextReplyTo: ["Reply to {sender}:", "回复 {sender}："],
   contextQuotedFrom: ["Quoted from {sender}:", "引用自 {sender}："],

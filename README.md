@@ -58,6 +58,8 @@ Paseo (claude / codex / pi)     <-- hook plugin  -->  paseo-wanda-brain    <-- w
 └── bots/           # Optional named bots: <name>/.env, state/, workspace/
 ```
 
+Wanda focuses on Telegram (Bot Mode) and Paseo (Agent Mode), without building a multi-platform chat gateway or an in-process channel plugin framework. Third parties can build independent integrations using the headless `wanda/core` entry point—supplying their own transport, interaction layer, scheduling, and explicit `channel` / `channelInstructions` / `CORE_UPLOAD_DIR_NAME` options. Issues and PRs addressing general-purpose gaps in `wanda/core` are welcome.
+
 Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
 
 ## Core Capabilities

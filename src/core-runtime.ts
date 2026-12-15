@@ -19,8 +19,8 @@ export type { BrainWriteReceipt, BrainWriteTool, BrainWriteTargetKind, BrainWrit
 export {
   DEFAULT_BACKEND, AGENT_BACKENDS,
   type AgentBackend, type AgentBackendKind,
-  type PromptContentBlock, type SessionUsageStats, type AcpConfigOption,
-  type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits,
+  type PromptContentBlock, type SessionInfo, type SessionUsageStats, type AcpConfigOption, type PermissionRequest,
+  type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits, type RateLimitWindow,
 } from "./backend/types.js";
 export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./policy/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
@@ -38,7 +38,10 @@ export { StateStore, type ChatState, type FrontendProvider } from "./bridge/stat
 export {
   SessionManager, type SessionManagerOptions, MEMORY_FLUSH_PROMPT,
   type BridgeEvent, type PendingApproval, type PendingQuestion, type InboundBatch, type QueuedTask,
+  type AvailableCommand, type BackgroundTaskInfo, type IsolatedTaskOptions, type IsolatedTaskResult,
 } from "./bridge/session/manager.js";
+export type { RetryOffer } from "./bridge/session/failed-inputs.js";
+export type { QuestionForm, QuestionOption } from "./bridge/session/questions.js";
 export { turnText, rawTurnText, type ActiveTurn, type TurnOutcome } from "./bridge/session/turn-tracker.js";
 export { encodeChatKey, parseChatKey } from "./bridge/chat-key.js";
 export { type InstructionsOptions, type ChannelInstructions } from "./bridge/session/instructions.js";
@@ -50,7 +53,7 @@ export { inspectMemoryHealth, type MemoryHealthOptions, type MemoryHealthSummary
 export { loadLongTermMemory, MAX_MEMORY_BYTES, type MemoryWarning, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
 export { listMemoryBackups, type BackupEntry } from "./bridge/memory/backups.js";
 export { inspectMemoryBackup, type MemoryBackupInspectResult, type MemoryBackupBlockedReason } from "./bridge/memory/store.js";
-export { queryHistory, type HistoryOptions } from "./bridge/memory/history.js";
+export { queryHistory, type HistoryOptions, type HistoryOrigin } from "./bridge/memory/history.js";
 export type { HistoryQuery, HistoryQueryResult, QueryMessage, QuerySession, QueryError } from "./bridge/memory/history-query.js";
 export {
   knowledgeCapture,
@@ -71,5 +74,5 @@ export {
 // Localized messages and errors.
 export {
   UiError, UiErrorCode, t, resolveLocale, documentPrompt, formatUiError,
-  type Locale, type LocalePreference, type MessageKey,
+  type Locale, type LocalePreference, type MessageKey, type NoticeCode, type CardStatus, type AttachmentErrorCode,
 } from "./i18n.js";

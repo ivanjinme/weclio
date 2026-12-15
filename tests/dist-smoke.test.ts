@@ -81,11 +81,53 @@ for (const name of ["loadCoreRuntimeConfig", "backendCli", "createSessionClient"
   }) + "\n");
   writeFileSync(join(consumer, "check.ts"), `import {
   CORE_UPLOAD_DIR_NAME, DEFAULT_BACKEND, SessionManager, StateStore,
-  backendCli, createSessionClient, knowledgeCapture,
+  backendCli, createSessionClient, formatUiError, knowledgeCapture, singleCardOptions,
   loadCoreRuntimeConfig, loadLongTermMemory, normalizeLaunchEnv,
   resolveRuntimeBotRouting, runGuardedRuntime, RestartGuard, queryHistory,
   type CoreRuntimeConfig, type UploadDirName,
+  type AccountRateLimits, type RateLimitWindow, type SessionInfo, type PermissionRequest,
+  type BridgeEvent, type AvailableCommand, type BackgroundTaskInfo, type IsolatedTaskOptions, type IsolatedTaskResult,
+  type HistoryOrigin, type RetryOffer, type QuestionForm, type QuestionOption,
+  type NoticeCode, type CardStatus, type AttachmentErrorCode,
 } from "wanda/core";
+
+async function checkContracts(manager: SessionManager, chatKey: string, options: IsolatedTaskOptions, err: AttachmentErrorCode) {
+  manager.onEvent((event: BridgeEvent) => {
+    switch (event.kind) {
+      case "notice":
+        event.code satisfies NoticeCode;
+        break;
+      case "bg-done":
+        event.task satisfies BackgroundTaskInfo;
+        event.result satisfies IsolatedTaskResult;
+        break;
+      case "turn-end":
+        event.origin satisfies HistoryOrigin | undefined;
+        event.retryOffer satisfies RetryOffer | undefined;
+        break;
+      case "approval": {
+        const request: PermissionRequest = event.approval.request;
+        singleCardOptions(request);
+        break;
+      }
+      case "approval-end":
+        event.approval.status satisfies CardStatus | undefined;
+        break;
+      case "question": {
+        const form: QuestionForm = event.question.form;
+        if (form.kind !== "text") form.options[0] satisfies QuestionOption | undefined;
+        break;
+      }
+    }
+  });
+  await manager.listNativeCommands(chatKey) satisfies AvailableCommand[];
+  await manager.listSessions(chatKey) satisfies SessionInfo[];
+  await manager.runIsolatedTask(options) satisfies IsolatedTaskResult;
+  const limits: AccountRateLimits = await manager.getRateLimits();
+  limits.primary satisfies RateLimitWindow | undefined;
+  limits.secondary satisfies RateLimitWindow | undefined;
+  formatUiError(err, manager.locale(chatKey)) satisfies string;
+}
 
 async function boot(env: NodeJS.ProcessEnv, home: string): Promise<number> {
   const launch = { baseDir: home, home, env: normalizeLaunchEnv(env, home, home) };

@@ -58,6 +58,8 @@ Paseo（claude / codex / pi）  <-- 钩子插件  --> paseo-wanda-brain    <-- w
 └── bots/           # 可选命名 Bot：<name>/.env、state/、workspace/
 ```
 
+Wanda 官方聚焦 Telegram（Bot 模式）与 Paseo（Agent 模式），不在本体内建设多平台聊天网关或进程内渠道插件框架。第三方可在独立项目中通过 `wanda/core` 无头入口复用核心能力，自行负责渠道接入、交互与调度（构造 `SessionManager` 时显式传入自定义 `channel`、`channelInstructions` 与 `CORE_UPLOAD_DIR_NAME`）。如遇到通用能力缺口，欢迎提交聚焦 `wanda/core` 的 Issue 或 PR。
+
 完整的设计理念、复利个人资产视角与边界定义见 [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md)。
 
 ## 核心能力速览
