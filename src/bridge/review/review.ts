@@ -21,6 +21,7 @@ export interface ReviewServiceOptions extends MemoryOptions {
   historyArchiveEnabled?: boolean;
   agentBackend?: AgentBackendKind;
   includeTopics?: boolean;
+  includeExpired?: boolean;
   maxPromptBytes?: number;
   maxProposals?: number;
   extraRules?: string;
@@ -62,10 +63,10 @@ export class ReviewService {
   readonly options: ReviewServiceOptions;
   constructor(options: ReviewServiceOptions, private readonly runPrompt?: RunPrompt, private readonly now = () => new Date()) {
     const { defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled, wandaHome, sharedContextEnabled,
-      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills, includeTopics, maxPromptBytes, maxProposals, extraRules,
+      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills, includeTopics, includeExpired, maxPromptBytes, maxProposals, extraRules,
       proposalTtlDays, maxPending, replaceStaleSameTarget, excludeHistoryKinds, maxFailureAttempts } = options;
     this.options = { defaultCwd, allowedRoots, stateFile, agentBackend, historyArchiveEnabled, wandaHome, sharedContextEnabled,
-      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills, includeTopics, maxPromptBytes, maxProposals, extraRules,
+      rosterEnabled, knowledgeRoot, knowledgeInbox, knowledgeSkills, includeTopics, includeExpired, maxPromptBytes, maxProposals, extraRules,
       proposalTtlDays, maxPending, replaceStaleSameTarget, excludeHistoryKinds, maxFailureAttempts };
     this.dir = dirname(resolve(options.stateFile));
     for (const [value, max] of [[options.maxPending, 500], [options.maxProposals, 8], [options.maxPromptBytes, 128 * 1024],
@@ -212,7 +213,9 @@ export class ReviewService {
       if (history.kind === "error" || history.unavailable) return error("history_invalid");
       const events = history.messages!;
       const core = memoryRead(this.options);
-      if (core.kind === "error" || core.truncated || core.warnings?.length) return error("memory_invalid");
+      if (core.kind === "error" || core.warnings?.length || core.truncated)
+        return { kind: "error", error: "memory_invalid",
+          reason: core.kind === "error" ? "unreadable" : core.warnings?.length ? "unsafe_content" : "oversized" };
       const targets = new Map<string, MemoryReadResult>([["", core]]);
       let remaining = 32 * 1024;
       for (const { topic } of this.options.includeTopics === false ? [] : listTopicMemories(this.options).topics) {
@@ -221,7 +224,7 @@ export class ReviewService {
           targets.set(topic, value); remaining -= value.bytes;
         }
       }
-      const expired = [...targets].flatMap(([topic, value]) => findExpiredMemoryEntries(value.text, today, !!topic)
+      const expired = this.options.includeExpired === false ? [] : [...targets].flatMap(([topic, value]) => findExpiredMemoryEntries(value.text, today, !!topic)
         .map(oldText => ({ topic, oldText })));
       const timeout = AbortSignal.timeout(120000), stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
       if (stop.aborted) return error("cancelled");
@@ -254,7 +257,7 @@ export class ReviewService {
           while (events.at(-1)!.ts > previous.through) { events.pop(); history.hasMore = true; }
         }
         const topics = Object.fromEntries([...targets].filter(([key]) => key).map(([key, value]) => [key, value.text]));
-        const entries = expired.map(e => e.oldText);
+        const entries = this.options.includeExpired === false ? undefined : expired.map(e => e.oldText);
         const build = (rows: QueryMessage[]) => promptFor(rows, core.text, today, topics, entries, maxProposals, this.options.extraRules);
         const budget = this.options.maxPromptBytes ?? 128 * 1024;
         const available = budget - Buffer.byteLength(build([]));
@@ -301,7 +304,11 @@ export class ReviewService {
       }
       const preview = previewProposals(changes, targets, () => randomBytes(4).toString("hex"));
       if (typeof preview === "string") return failWindow(preview);
-      const proposals = preview.filter(allowed);
+      const proposals = preview.filter(p => {
+        const key = fingerprint(p);
+        return !rejected.has(key) && !state.pending.some(other => (other.topic ?? "") === (p.topic ?? "") &&
+          other.expectedVersion === p.expectedVersion && fingerprint(other) === key);
+      });
       if (!events.length && !proposals.length) return { kind: "ok", noNew: true, proposals: [] };
       // Do not hold the writer lock across model I/O. Revalidate the model's
       // entire input snapshot (even a no-op response can consume history).
