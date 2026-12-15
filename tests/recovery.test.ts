@@ -108,7 +108,7 @@ for (const code of ["stallRecovering", "stallContinuing"]) test("synchronous inp
 test("read-only Telegram queries do not supersede the active prompt; unauthorized input is ignored", async t => {
   const h = mockTelegram(t, {}, "normal",
     { stallRecoveryEnabled: true, stallTimeoutMs: 1000 });
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   const owner = h.client.sessions.turns.values().next().value!.recovery!;
   for (const query of ["/status", "/help", "/sessions", "/cwd", "/model"]) await h.message(query);
   await h.message("new text", 2);

@@ -136,7 +136,7 @@ async function finish(h: ReturnType<typeof setup>) {
   await until(() => !h.manager.snapshot("1").turn);
 }
 async function idle(h: ReturnType<typeof mockTelegram>) {
-  await h.message("silent-hold"); await finish(h);
+  await h.startHeldTurn(); await finish(h);
   await until(() => h.calls.some(c => c.method === "editMessageText"));
   h.calls.length = 0;
 }
@@ -218,7 +218,7 @@ for (const locale of ["en", "zh"] as const) test("async files use safe validatio
 });
 test("late ordinary-turn message/thought/tool echoes, user input and metadata do not push or block new output", async t => {
   const h = mockTelegram(t, {}, "normal", { asyncOutput: fast });
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, message("original", "old-message")); await emitUpdate(h, thought("old", "old-thought"));
   await emitUpdate(h, tool("old-tool", "completed")); await finish(h);
   await until(() => h.calls.some(c => c.method === "editMessageText")); h.calls.length = 0;
@@ -339,7 +339,7 @@ test("slow async Telegram delivery does not block /send, /new, /resume or a new 
     await emitUpdate(h, message("slow output")); await until(() => entered);
     await h.message("/send manual.pdf");
     assert.ok(h.calls.some(c => c.method === "sendDocument"));
-    await h.message("/new"); await h.message("/resume history-1"); await h.message("silent-hold");
+    await h.message("/new"); await h.message("/resume history-1"); await h.startHeldTurn();
     assert.equal(h.manager.snapshot("1").turn?.sessionId, "history-1");
     assert.ok(!sends(h).some(c => c.payload.text === "slow output"));
   } finally { release(); }

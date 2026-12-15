@@ -445,6 +445,7 @@ const translations = {
   resetNotice: ["Backend connection reset. Send another message to restore the session. For authentication issues, run \"agy\" or \"agy acp --login\" in your host terminal.", "后端连接已重置，发送下一条消息将自动恢复会话；若认证失败，请在宿主机终端运行 agy 或 agy acp --login。"],
   piResetNotice: ["Backend connection reset. Send another message to restore the session. For authentication issues, check your Pi configuration and credentials on the host.", "后端连接已重置，发送下一条消息将自动恢复会话；若为认证问题，请在宿主机检查 Pi 配置与凭据。"],
   answerLength: ["The answer length does not meet the form requirements. Please try again.", "回答长度不符合表单要求，请重新输入。"],
+  inboundQueueFull: ["Too many messages are pending. Please resend this batch later.", "待处理消息过多，请稍后重新发送这批消息。"],
   processing: ["Processing…", "处理中…"],
   cancellingProgress: ["Canceling…", "正在取消…"],
   waitingQuestion: ["Waiting for an answer…", "等待回答提问…"],

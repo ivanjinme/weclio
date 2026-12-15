@@ -130,7 +130,7 @@ test("turn-end freezes options, usage and the switch before pending delivery, mo
   } });
   h.manager.setFooterEnabled("1", true);
   try {
-    await h.message("hold");
+    await h.startHeldTurn("hold");
     await until(() => messages(h).includes(text("en", "processing")));
     await emitUpdate(h, { sessionUpdate: "usage_update", used: 37, size: 100 });
     await finish(h);
@@ -156,7 +156,7 @@ test("unloaded preferences are used, but a loaded model without thought_level ne
   assert.match(last(h), / · gpt_5&lt;&gt;&amp; \(low\)<\/i>$/);
   await h.manager.newSession("1");
   await h.manager.setConfig("1", "model", "orchestrator");
-  await h.message("hold"); await finish(h);
+  await h.startHeldTurn("hold"); await finish(h);
   await until(() => last(h)?.startsWith("partial"));
   assert.match(last(h), / · orchestrator<\/i>$/);
 });
@@ -191,7 +191,7 @@ test("file-only completed turn appends the footer to the placeholder before send
   const h = mockTelegram(t);
   h.manager.setFooterEnabled("1", true);
   writeFileSync(join(h.cwd, "report.txt"), "report");
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[[send-file: report.txt]]" } });
   await finish(h);
   await until(() => h.calls.some(c => c.method === "sendDocument"));

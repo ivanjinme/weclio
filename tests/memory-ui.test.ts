@@ -170,7 +170,7 @@ test("memory/history queries and invalid callbacks preserve guarded recovery and
   t.mock.method(Watch.prototype, "start", () => {});
   const h = mockTelegram(t, {}, "normal", { stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0 });
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   const turn = h.manager.snapshot("1").turn!, entry = watch["entries"].get(turn.sessionId)!, activity = entry.activity;
   now += 900;
   for (const command of ["/memory", "/history", "/history keyword", "/history /[/"]) {
@@ -248,7 +248,7 @@ test("busy action waits without consuming token or invalidating recovery", async
   t.mock.method(Watch.prototype, "start", () => {});
   const h = mockTelegram(t, {}, "normal", { stallRecoveryEnabled: true, stallTimeoutMs: 1000 });
   await h.message("/new"); const { data, id } = await card(h);
-  await h.message("silent-hold"); const turn = h.manager.snapshot("1").turn!;
+  await h.startHeldTurn(); const turn = h.manager.snapshot("1").turn!;
   const entry = h.manager["watch"]["entries"].get(turn.sessionId)!, activity = entry.activity;
   await h.callback(data, id);
   assert.equal(answers(h).at(-1)?.payload.text, text("zh", "memoryBusy"));
@@ -278,7 +278,7 @@ test("warning waits for every final chunk before entering the ordered output que
   const h = mockTelegram(t, {}, "normal", { api: async (method, payload) => {
     if (method === "sendMessage" && String(payload.text).includes("FINAL_FIRST")) { blocked = true; await gate; }
   } });
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   const turn = h.manager.snapshot("1").turn!;
   h.manager["emit"]({ kind: "turn-end", chatKey: "1", outcome: "completed", turn: {
     ...turn, completedSegments: [], currentSegmentText: "FINAL_FIRST\n" + "x".repeat(9000) + "\nFINAL_LAST",

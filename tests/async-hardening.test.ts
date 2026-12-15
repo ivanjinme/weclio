@@ -11,6 +11,8 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText } from "../src/bridge/session/turn-tracker.js";
 import { AsyncOutputBuffer, MAX_ASYNC_ACTIVE_TOOLS } from "../src/bridge/session/async-output.js";
+import { createDelivery } from "../src/telegram/delivery.js";
+import { createOutputQueue } from "../src/telegram/output-queue.js";
 import { InboundBatcher } from "../src/telegram/inbound-batcher.js";
 import { telegramRetry } from "../src/telegram/formatter.js";
 import { setup, sleep, until } from "./helpers.js";
@@ -294,16 +296,25 @@ test("isolated default output cap bounds all accumulated chunks", async t => {
   h.wire.reply(frame, { stopReason: "end_turn" }); const result = await run;
   assert.equal(result.text, "x".repeat(MAX_TURN_TEXT_CHARS) + "\n\n[output truncated]");
 });
-test("typing cache expires entries, evicts oldest at 512, clearChat cancels pending flush", t => {
+test("foreground typing expires after 4s and evicts the oldest chat at 512", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const h = mockTelegram(t), output = createOutputQueue();
+  const { typing } = createDelivery(h.ui.bot, { token: h.ui.bot.token, allowedIds: new Set([1]) }, h.manager, output);
+  for (let i = 1; i <= 513; i++) await typing(String(i));
+  await typing("513"); assert.equal(h.calls.length, 513);
+  await typing("1"); assert.equal(h.calls.length, 514);
+  t.mock.timers.tick(3999); await typing("513"); assert.equal(h.calls.length, 514);
+  t.mock.timers.tick(1); await typing("513"); assert.equal(h.calls.length, 515);
+  assert.ok(h.calls.every(c => c.method === "sendChatAction"));
+});
+test("clearChat cancels pending flush", t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   let flushed = 0;
   const b = new InboundBatcher({ messageBatchMs: 1000, albumDebounceMs: 1000, onFlush: () => { flushed++; } }); t.after(() => b.dispose());
   const item = { messageId: 1, textLength: 1 };
   for (let i = 0; i < 600; i++) { b.enqueue(String(i), item); b.drop(String(i)); }
-  assert.equal(b["typing"].size, 512); assert.equal(b["typing"].has("0"), false); assert.equal(b["typing"].has("599"), true);
-  t.mock.timers.tick(60_001); b.enqueue("fresh", item);
-  assert.deepEqual([...b["typing"].keys()], ["fresh"]); b.clearChat("fresh");
-  t.mock.timers.tick(10000); assert.equal(flushed, 0); assert.equal(b["pending"].size, 0); assert.equal(b["typing"].size, 0);
+  b.enqueue("fresh", item); b.clearChat("fresh");
+  t.mock.timers.tick(10000); assert.equal(flushed, 0); assert.equal(b["pending"].size, 0);
 });
 test("Telegram long retry sleeps are unref'd and abort immediately without retrying", async t => {
   const controller = new AbortController(), logs: unknown[] = [];

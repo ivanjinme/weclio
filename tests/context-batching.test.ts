@@ -1,5 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate as tick } from "node:timers/promises";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Message, MessageOrigin, User } from "grammy/types";
@@ -95,12 +96,12 @@ test("legacy forwarding is read-only fallback; modern origin takes precedence", 
 
 function batching(t: TestContext, options: Partial<InboundBatcherOptions<InboundEntry>> = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
-  const flushed: Array<{ chat: string; items: InboundEntry[] }> = [], typing: string[] = [], starts: string[] = [];
+  const flushed: Array<{ chat: string; items: InboundEntry[] }> = [], typing: string[] = [];
   const b = new InboundBatcher<InboundEntry>({ messageBatchMs: 0, albumDebounceMs: 800,
     onFlush: (chat, items) => { flushed.push({ chat, items }); }, onTyping: chat => { typing.push(chat); },
-    onPendingStart: chat => { starts.push(chat); }, ...options });
+    ...options });
   t.after(() => b.dispose());
-  return { b, flushed, typing, starts, tick: (ms: number) => t.mock.timers.tick(ms),
+  return { b, flushed, typing, tick: (ms: number) => t.mock.timers.tick(ms),
     add: (messageId: number, mediaGroupId?: string, textLength = 1, chat = "1") => b.enqueue(chat, { messageId, mediaGroupId, textLength }) };
 }
 test("album debounce reorders only adjacent same-group segments and records arrival sequence", t => {
@@ -109,7 +110,7 @@ test("album debounce reorders only adjacent same-group segments and records arri
   h.tick(799); assert.equal(h.flushed.length, 0); h.tick(1);
   assert.deepEqual(h.flushed[0]!.items.map(i => i.messageId), [1, 3, 9, 7, 8, 5]);
   assert.deepEqual(h.flushed[0]!.items.map(i => i.seq), [1, 0, 2, 4, 3, 5]);
-  assert.equal(h.typing.length, 1); assert.equal(h.starts.length, 1); assert.equal(h.b.hasPending("1"), false);
+  assert.equal(h.typing.length, 6); assert.equal(h.b.hasPending("1"), false);
 });
 test("zero batching flushes album A before B, then immediately delivers ordinary text without timers", async t => {
   const h = batching(t);
@@ -120,13 +121,12 @@ test("zero batching flushes album A before B, then immediately delivers ordinary
   assert.equal(h.b.hasPending("1"), false); await delivered;
   h.tick(10000); assert.equal(h.flushed.length, 3);
 });
-test("short-message debounce, independent chats and 4-second cross-batch typing throttle", t => {
+test("short-message debounce signals typing to delivery independently per chat", t => {
   const h = batching(t, { messageBatchMs: 1200 });
   h.add(1); h.tick(1000); h.add(2); h.add(3, undefined, 1, "2");
   h.tick(1199); assert.equal(h.flushed.length, 0); h.tick(1);
   assert.deepEqual(h.flushed.map(f => [f.chat, f.items.length]), [["1", 2], ["2", 1]]);
-  h.add(4); assert.deepEqual(h.typing, ["1", "2"]); h.tick(1800); h.add(5);
-  assert.deepEqual(h.typing, ["1", "2", "1"]);
+  assert.deepEqual(h.typing, ["1", "1", "2"]);
 });
 test("maxItems immediately flushes; maxChars flushes before overflow and accepts a single oversized item", t => {
   const h = batching(t, { messageBatchMs: 100, maxItems: 2, maxChars: 5 });
@@ -183,6 +183,7 @@ test("slash paths reach ordinary inbound handling even with a leading command en
   await h.message("/Users/robbin/a.txt 帮我看看");
   await h.message("/etc/hosts");
   await h.media({ text: "/help/index", entities: [{ type: "bot_command", offset: 0, length: 5 }] });
+  await until(() => prompts(h).length === 3);
   assert.deepEqual(prompts(h).map((_, i) => promptText(h, i)), ["/Users/robbin/a.txt 帮我看看", "/etc/hosts", "/help/index"]);
   const count = h.calls.length;
   await h.message("/help@OtherBot");
@@ -195,9 +196,12 @@ test("slash paths reach ordinary inbound handling even with a leading command en
 for (const locale of ["en", "zh"] as const) test("integration: reply/forward context and forwarded slash commands remain user text: " + locale, async t => {
   const h = mockTelegram(t, {}, "phase2", { languageCode: locale });
   await h.media({ text: "current", reply_to_message: { from: user, text: "old" } });
+  await until(() => prompts(h).length === 1);
   assert.equal(promptText(h), applyMessageContext("current", context({ reply_to_message: { from: user, text: "old" } }, locale)));
   for (const body of ["/usr/local/bin", "/new force", "/compact"]) {
+    const count = prompts(h).length;
     await h.media({ text: body, forward_origin: origins[0], entities: [{ type: "bot_command", offset: 0, length: body.split(" ")[0]!.length }] });
+    await until(() => prompts(h).length === count + 1);
     assert.equal(promptText(h, prompts(h).length - 1), applyMessageContext(body, context({ forward_origin: origins[0] }, locale)));
   }
   assert.equal(h.sent.filter(f => f.method === "session/new").length, 1);
@@ -293,14 +297,53 @@ for (const kind of ["texts", "forward", "image"] as const) test("short batching 
   if (kind === "forward") assert.ok(promptText(h).includes("Hidden"));
   if (kind === "image") assert.equal(prompts(h)[0]![0]!.type, "image");
 });
+for (const phase of ["download", "cold start", "maxItems"]) test(phase + " does not block polling but registers a same-chat FIFO barrier", { timeout: 3000 }, async t => {
+  const gate = Promise.withResolvers<void>(), order: string[] = [];
+  const h = mockTelegram(t, { fetch: async () => {
+    order.push("download"); await gate.promise; return new Response("data");
+  } }, "normal", { messageBatchMs: phase === "maxItems" ? 5000 : 0, allowedIds: [1, 2] });
+  h.files.set("d", { file_path: "doc" });
+  t.mock.method(h.manager, "submitBatch", async (key: string) => {
+    order.push("submit " + key);
+    if (key === "1") { await gate.promise; order.push("registered"); }
+  });
+  t.mock.method(h.manager, "newSession", async () => { order.push("new"); });
+  // Sequential handleUpdate calls model grammY polling. No release until another chat is handled.
+  if (phase === "download") await h.media(doc());
+  else for (let i = 0; i < (phase === "maxItems" ? 10 : 1); i++) await h.message("item " + i);
+  await tick();
+  const first = phase === "download" ? ["download"] : ["submit 1"];
+  assert.deepEqual(order, first);
+  await h.message("other", 2); await tick();
+  assert.ok(h.calls.some(c => c.method === "sendMessage" && String(c.payload.chat_id) === "2"));
+  const next = h.message("/new"); await tick();
+  assert.deepEqual(order, phase === "maxItems" ? first : [...first, "submit 2"]);
+  gate.resolve(); await next;
+  assert.deepEqual(order.slice(-2), ["registered", "new"]);
+});
+
+test("a busy chat uses debounce typing and starts a fallback ack only once idle at flush", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300 });
+  let idle = false;
+  t.mock.method(h.manager, "isChatIdleForTurn", () => idle);
+  const submit = t.mock.method(h.manager, "submitBatch", async () => { await tick(); });
+  await h.message("waiting"); await h.message("still waiting"); await tick();
+  assert.deepEqual(h.calls.map(c => c.method), ["sendChatAction"]);
+  idle = true; t.mock.timers.tick(300); await tick();
+  assert.equal(submit.mock.callCount(), 1);
+  assert.deepEqual(h.calls.filter(c => c.method === "sendMessage").map(c => c.payload.text), [text("zh", "processing")]);
+  assert.equal(h.calls.filter(c => c.method === "sendChatAction").length, 1);
+});
+
 test("slow download cannot be overtaken by same-chat text; another chat remains independent", async t => {
   let release!: (response: Response) => void, started = false;
   const h = mockTelegram(t, { fetch: async () => new Promise<Response>(done => { release = done; started = true; }) }, "phase2", { allowedIds: [1, 2], albumDebounceMs: 30 });
   h.files.set("p", { file_path: "p" });
   await h.media(photo("p", { media_group_id: "A", caption: "first" }));
   const next = h.message("second"); await until(() => started);
-  await h.message("other chat", 2); assert.equal(prompts(h).length, 1); assert.equal(promptText(h), "other chat");
-  release(new Response("image")); await next;
+  await h.message("other chat", 2); await until(() => prompts(h).length === 1); assert.equal(promptText(h), "other chat");
+  release(new Response("image")); await next; await until(() => prompts(h).length === 3);
   assert.deepEqual([promptText(h, 1), promptText(h, 2)], ["first", "second"]);
   const ids = frames(h).map(f => (f.params as { sessionId: string }).sessionId);
   assert.equal(ids[1], ids[2]); assert.notEqual(ids[0], ids[1]);
@@ -309,6 +352,9 @@ for (const command of ["/cancel", "/new force"]) test(command + " drops pending 
   const h = mockTelegram(t, {}, "phase2", { messageBatchMs: 5000 });
   await h.message("discard"); await h.message(command);
   assert.equal(prompts(h).length, 0);
+  await until(() => h.calls.some(c => c.method === "deleteMessage"));
+  const ack = h.calls.find(c => c.method === "sendMessage" && c.payload.text === text("zh", "processing"));
+  assert.ok(ack); assert.equal(h.calls.find(c => c.method === "deleteMessage")?.payload.message_id, ack.resultId);
   if (command === "/cancel") assert.ok(h.calls.some(c => c.payload.text === text("zh", "cancelled")));
   else assert.equal(h.sent.filter(f => f.method === "session/new").length, 1);
 });
@@ -469,7 +515,7 @@ for (const [mime, extension] of [["image/png", ".png"], ["image/webp", ".webp"],
 test("ordinary messages with batching disabled preserve prompt bytes, without waiting typing", async t => {
   const h = mockTelegram(t, {}, "phase2", { messageBatchMs: 0 });
   const original = "  original\nhttps://example.org/code\t😀  ";
-  await h.message(original);
+  await h.message(original); await until(() => prompts(h).length === 1);
   assert.deepEqual(prompts(h)[0], [{ type: "text", text: original }]);
   // No debounce typing: the ack and renderer share a single post-send typing indication.
   assert.equal(h.calls.find(c => c.method.startsWith("send"))?.method, "sendMessage");

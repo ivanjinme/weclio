@@ -65,7 +65,7 @@ for (const locale of ["en", "zh"] as const) test("skills during a running turn p
   t.mock.method(Watch.prototype, "start", () => {});
   const h = mockTelegram(t, {}, "normal", { languageCode: locale, stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0 });
   put(h.cwd); const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   const turn = h.manager.snapshot("1").turn!, entry = watch["entries"].get(turn.sessionId)!, activity = entry.activity;
   const state = readFileSync(h.stateFile), sent = h.sent.length;
   now += 900;
@@ -118,7 +118,7 @@ for (const locale of ["en", "zh"] as const) {
   });
   test("draft keeps live session context, cleans focus, archives only command with trusted origin: " + locale, async t => {
     const h = mockTelegram(t, {}, "normal", { languageCode: locale, sessionInstructions: true });
-    await h.message("first task"); await idle(h);
+    await h.message("first task"); await until(() => h.events.some(e => e.kind === "turn-end"));
     const id = h.manager.snapshot("1").state.activeSessionId!;
     h.setLanguage(locale === "en" ? "zh" : "en");
     const focus = "roll\u202eback\n\0" + "😀".repeat(600), cleaned = cleanSkillFocus(focus);

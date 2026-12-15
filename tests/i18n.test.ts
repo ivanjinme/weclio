@@ -291,18 +291,18 @@ for (const locale of locales) test("only typed local errors are public; remote, 
 for (const locale of locales) test("captionless attachments and safe upload/download errors follow locale: " + locale, async t => {
   const h = mockTelegram(t, { fetch: async () => new Response("file bytes") }, "phase2", { languageCode: locale });
   h.files.set("image", { file_path: "photos/image.jpg" }); h.files.set("file", { file_path: "documents/file.txt" });
-  await h.media({ photo: [{ file_id: "image", file_unique_id: "image", width: 1, height: 1 }] }); await idle(h);
-  await h.media({ document: { file_id: "file", file_unique_id: "file", mime_type: "text/plain", file_name: "test.txt" } }); await idle(h);
+  await h.media({ photo: [{ file_id: "image", file_unique_id: "image", width: 1, height: 1 }] }); await until(() => h.events.some(e => e.kind === "turn-end"));
+  await h.media({ document: { file_id: "file", file_unique_id: "file", mime_type: "text/plain", file_name: "test.txt" } }); await until(() => h.events.filter(e => e.kind === "turn-end").length === 2);
   const prompts = h.sent.filter(f => f.method === "session/prompt").map(f => (f.params as { prompt: PromptContentBlock[] }).prompt);
   assert.deepEqual(prompts[0], imagePrompt(Buffer.from("file bytes"), "image/jpeg", undefined, locale));
   const document = (prompts[1]![0] as { text: string }).text;
   assert.ok(document.includes(locale === "en" ? "Please read it using file tools." : "请用文件工具读取"));
   assert.ok(document.includes(locale === "en" ? "Bytes: 10" : "字节数：10"));
   assert.deepEqual(imagePrompt(Buffer.from("x"), "image/png", "original caption", locale)[1], { type: "text", text: "original caption" });
-  await h.media({ document: { file_id: "file", file_unique_id: "file", file_size: MAX_ATTACHMENT_BYTES + 1 } }); assert.equal(lastText(h), text(locale, "attachmentTooLarge"));
-  await h.media({ document: { file_id: "missing", file_unique_id: "missing" } }); assert.equal(h.calls.at(-1)?.payload.text, text(locale, "attachmentDownloadFailed"));
+  await h.media({ document: { file_id: "file", file_unique_id: "file", file_size: MAX_ATTACHMENT_BYTES + 1 } }); await until(() => lastText(h) === text(locale, "attachmentTooLarge"));
+  await h.media({ document: { file_id: "missing", file_unique_id: "missing" } }); await until(() => h.calls.at(-1)?.payload.text === text(locale, "attachmentDownloadFailed"));
   t.mock.method(h.manager, "submitBatch", async () => { throw new UiError(UiErrorCode.UploadFailed); });
-  await h.media({ document: { file_id: "file", file_unique_id: "file" } }); assert.equal(h.calls.at(-1)?.payload.text, text(locale, "uploadFailed"));
+  await h.media({ document: { file_id: "file", file_unique_id: "file" } }); await until(() => h.calls.at(-1)?.payload.text === text(locale, "uploadFailed"));
 });
 test("progress resolves current locale at flush/finish, with localized tools, steering and all final outcomes", async t => {
   const tracker = new TurnTracker(() => {}, () => {}), turn = tracker.register("session", 1);
@@ -345,7 +345,7 @@ test("redaction markers translate at presentation time without retaining sensiti
 });
 for (const locale of locales) test("question fallbacks, other/text hints and asynchronous text validation: " + locale, async t => {
   const h = mockTelegram(t, {}, "phase2", { languageCode: locale });
-  await h.message("hold");
+  await h.startHeldTurn("hold");
   await elicit(h, { message: "", schema: { type: "object", properties: {
     choice: { type: "string", enum: [""] }, choice_other: { type: "string", minLength: 1 },
   } } });

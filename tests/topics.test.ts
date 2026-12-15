@@ -1,5 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { setImmediate as tick } from "node:timers/promises";
 import fs, { existsSync, readFileSync, writeFileSync, openSync, closeSync, statSync, unlinkSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Api, Context } from "grammy";
@@ -93,7 +94,7 @@ test("topic service messages, Telegram errors and Unicode name validation", () =
 
 test("legacy non-threaded private chats retain key 1 and version 1 without thread options", async t => {
   const h = mockTelegram(t);
-  await h.message("hello"); await until(() => !h.manager.snapshot("1").turn);
+  await h.message("hello"); await until(() => h.events.some(e => e.kind === "turn-end"));
   await h.ui.dispose();
   const state = JSON.parse(readFileSync(h.stateFile, "utf8"));
   assert.equal(state.version, 1); assert.deepEqual(Object.keys(state.chats), ["1"]);
@@ -204,7 +205,7 @@ test("main chat and two topics isolate cwd, preferences, menus, new sessions and
   assert.notEqual(h.manager.snapshot("1:10").state.activeSessionId, ids[1]);
   assert.equal(h.manager.snapshot("1").state.activeSessionId, ids[0]); assert.equal(h.manager.snapshot("1:20").state.activeSessionId, ids[2]);
   h.calls.length = 0;
-  await Promise.all([undefined, 10, 20].map(id => h.message("silent-hold", 1, "private", id)));
+  await Promise.all([undefined, 10, 20].map(id => h.startHeldTurn("silent-hold", id)));
   await until(() => sends(h).length === 3);
   assert.equal(new Set(keys.map(k => h.manager.snapshot(k).turn?.turnId)).size, 3);
   for (const key of keys) await emitUpdate(h, chunk("ONLY-" + key), key);
@@ -229,7 +230,13 @@ test("input batches and async buffers/typing remain independent per topic", asyn
     assert.equal(promptText(promptCalls(h).find(p => p.sessionId === sessionId)!.prompt), `one-${id}\n\ntwo-${id}`);
   }
   await until(() => keys.every(k => !h.manager.snapshot(k).turn));
-  await until(() => h.calls.filter(c => c.method === "editMessageText").length === 3);
+  await until(() => sends(h).length === 6);
+  assert.equal(h.calls.filter(c => c.method === "deleteMessage").length, 3);
+  for (const id of [undefined, 10, 20]) {
+    const messages = sends(h).filter(c => c.payload.message_thread_id === id);
+    assert.equal(messages.length, 2); assert.equal(messages[0]!.payload.text, text("zh", "processing"));
+    assert.notEqual(messages[1]!.payload.text, text("zh", "processing"));
+  }
   h.calls.length = 0;
   for (const key of keys) await emitUpdate(h, chunk("BACKGROUND-" + key), key);
   await until(() => sends(h).length === 3);
@@ -275,8 +282,9 @@ test("a blocked download stays ordered only within its own topic", async t => {
   await until(() => downloading);
   const second = h.message("after file", 1, "private", 10);
   await h.message("other topic", 1, "private", 20); await h.message("main", 1, "private");
+  await until(() => promptCalls(h).length === 2);
   assert.equal(promptCalls(h).length, 2); assert.equal(h.manager.snapshot("1:10").state.activeSessionId, undefined);
-  release(); await Promise.all([first, second]);
+  release(); await Promise.all([first, second]); await until(() => promptCalls(h).length === 4);
   const id = h.manager.snapshot("1:10").state.activeSessionId;
   const prompts = promptCalls(h).filter(p => p.sessionId === id).map(p => promptText(p.prompt));
   assert.equal(prompts.length, 2); assert.ok(prompts[0]!.includes("input.txt")); assert.equal(prompts[1], "after file");
@@ -300,8 +308,8 @@ test("each topic gets channel protocol and BOT.md exactly once on its first ordi
   writeFileSync(resolve(h.cwd, "BOT.md"), "TOPIC CUSTOM RULES");
   for (const id of [undefined, 10, 20]) {
     const key = encodeChatKey(1, id);
-    await h.message("first", 1, "private", id); await until(() => !h.manager.snapshot(key).turn);
-    await h.message("second", 1, "private", id); await until(() => !h.manager.snapshot(key).turn);
+    await h.message("first", 1, "private", id); await until(() => h.events.some(e => e.kind === "turn-end" && e.chatKey === key));
+    await h.message("second", 1, "private", id); await until(() => h.events.filter(e => e.kind === "turn-end" && e.chatKey === key).length === 2);
     const prompts = promptCalls(h).filter(p => p.sessionId === h.manager.snapshot(key).state.activeSessionId);
     assert.equal(prompts.length, 2);
     const first = promptText(prompts[0]!.prompt);
@@ -345,7 +353,7 @@ test("photo, audio and document output, including async output, carry their own 
   const output = "files\n[[send-file: image.png]]\n[[send-file: audio.mp3]]\n[[send-file: doc.txt]]";
   for (const id of [undefined, 10, 20]) {
     const key = encodeChatKey(1, id);
-    await h.message("silent-hold", 1, "private", id); await emitUpdate(h, chunk(output), key); await finish(h, key);
+    await h.startHeldTurn("silent-hold", id); await emitUpdate(h, chunk(output), key); await finish(h, key);
   }
   await until(() => mediaCalls(h).length === 9);
   for (const key of keys) await emitUpdate(h, chunk(output), key);
@@ -473,7 +481,7 @@ test("inboundOrdered and async deliver suppress generic error replies for delete
   assert.equal(sends(h).length, 1); assertRoute(sends(h)[0]!, 10);
   assert.equal(logged.filter(s => JSON.parse(s).event === "topic_not_found").length, 2);
 });
-test("a deleted-topic attachment error notice stops the remaining inbound batch", async t => {
+test("a terminal early topic ack stops an album before getFile", async t => {
   const logged = logs(t);
   const h = mockTelegram(t, {}, "normal", { hasTopicsEnabled: true, albumDebounceMs: 20, api: method => {
     if (method === "sendMessage") throw deleted;
@@ -481,7 +489,7 @@ test("a deleted-topic attachment error notice stops the remaining inbound batch"
   for (const id of ["missing", "second"]) await h.media({ media_group_id: "album",
     document: { file_id: id, file_unique_id: id, file_name: id + ".txt" } }, 1, "private", 10);
   await until(() => logged.some(s => JSON.parse(s).event === "topic_not_found"));
-  assert.equal(h.calls.filter(c => c.method === "getFile").length, 1);
+  assert.equal(h.calls.filter(c => c.method === "getFile").length, 0);
   assert.equal(sends(h).length, 1); assertRoute(sends(h)[0]!, 10); assert.equal(promptCalls(h).length, 0);
 });
 for (const kind of ["photo", "audio"] as const) test("ordinary media 400 document fallback retains the topic: " + kind, async () => {
@@ -686,7 +694,7 @@ test("idle topic deletion closes ACP, discards background output, removes state 
 });
 for (const locale of ["en", "zh"] as const) test("topic delete refuses a running task without canceling or touching state: " + locale, async t => {
   const h = mockTelegram(t, {}, "normal", { hasTopicsEnabled: true, languageCode: locale });
-  await h.message("silent-hold", 1, "private", 10); await until(() => sends(h).length === 1);
+  await h.startHeldTurn("silent-hold", 10); await until(() => sends(h).length === 1);
   const before = readFileSync(h.stateFile, "utf8"), turn = h.manager.snapshot("1:10").turn, sent = h.sent.length;
   h.calls.length = 0; await h.message("/topic delete", 1, "private", 10);
   assert.equal(h.calls.some(c => c.method === "deleteForumTopic"), false);
@@ -706,7 +714,7 @@ test("force delete confirms Telegram first, then silently cancels, invalidates c
   await h.message("permission", 1, "private", 10);
   await until(() => h.events.some(e => e.kind === "approval" && cardMessageId(h, e.approval)));
   await elicit(h, {}, "1:10"); await until(() => h.events.some(e => e.kind === "question" && cardMessageId(h, e.question)));
-  await h.message("silent-hold", 1, "private", 20); await until(() => sends(h).some(c => c.payload.message_thread_id === 20));
+  await h.startHeldTurn("silent-hold", 20); await until(() => sends(h).some(c => c.payload.message_thread_id === 20));
   const other = h.manager.snapshot("1:20").turn;
   h.calls.length = 0; await h.message("/topic delete force", 1, "private", 10);
   assert.deepEqual(order, ["telegram", "cancel", "close"]);
@@ -721,7 +729,7 @@ for (const locale of ["en", "zh"] as const) test("ordinary Telegram deletion fai
     if (method === "deleteForumTopic") throw { error_code: 400, description: "last topic PRIVATE" };
   } });
   await h.message("/model", 1, "private", 10); const menuId = h.lastId();
-  await h.message("silent-hold", 1, "private", 10); await until(() => sends(h).length === 2);
+  await h.startHeldTurn("silent-hold", 10); await until(() => sends(h).length === 2);
   const before = readFileSync(h.stateFile, "utf8"), state = h.store.get("1:10"), turn = h.manager.snapshot("1:10").turn;
   const sent = h.sent.length; h.setLanguage(locale); h.calls.length = 0;
   await h.message("/topic delete force", 1, "private", 10);
@@ -755,6 +763,27 @@ test("deleteForumTopic 429 retries the same topic and only then cleans local sta
   for (const call of h.calls) assertRoute(call, 10);
   assert.equal(h.store.get("1:10"), undefined); assert.equal(h.manager["runtimes"].has("1:10"), false);
 });
+for (const success of [true, false]) test("topic deletion retires a collecting ack only on confirmed success: " + success, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  let signal: AbortSignal | undefined;
+  const h = mockTelegram(t, {}, "normal", { hasTopicsEnabled: true, messageBatchMs: 300, api: async (method, payload, input) => {
+    if (method === "sendMessage" && payload.text === text("zh", "processing")) {
+      signal = input;
+      if (success) return new Promise(() => {});
+    }
+    if (method === "deleteForumTopic" && !success) throw { error_code: 400, description: "cannot delete" };
+  } });
+  const submit = t.mock.method(h.manager, "submitBatch", async () => {});
+  await h.message("pending", 1, "private", 10); await tick();
+  assert.ok(signal); assert.equal(signal.aborted, false);
+  await h.message("/topic delete", 1, "private", 10);
+  assert.equal(signal.aborted, success);
+  t.mock.timers.tick(300); await tick();
+  assert.equal(submit.mock.callCount(), success ? 0 : 1);
+  if (success) assert.deepEqual(h.calls.map(c => c.method), ["sendMessage", "deleteForumTopic"]);
+  else assert.equal(sends(h).filter(c => c.payload.text === text("zh", "processing")).length, 1);
+});
+
 test("delete drops pending batches, menus and delayed callbacks without resurrecting topic state", async t => {
   const h = mockTelegram(t, {}, "normal", { hasTopicsEnabled: true, messageBatchMs: 200 });
   await h.message("/model", 1, "private", 10); const modelId = h.lastId();

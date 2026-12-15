@@ -9,6 +9,7 @@ import type { Update } from "grammy/types";
 import { bridgeAbortSignal, type AbortSignalLike } from "../src/telegram/formatter.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
+import { t as text } from "../src/i18n.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { sleep, until } from "./fixture-helpers.js";
 
@@ -77,13 +78,30 @@ for (const scope of ["chat", "global"] as const) test("slow Telegram keeps " + s
   assert.equal(h.ui.outputQueueStats().deliveries, 0);
 });
 
+test("immediate inbound bursts bound queued batches and release all accepted jobs in order", async t => {
+  const gate = Promise.withResolvers<void>(), accepted: string[] = [];
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 0 });
+  t.mock.method(h.manager, "isChatIdleForTurn", () => false);
+  t.mock.method(h.manager, "submitBatch", async (_key: string, batch: { text: string }) => {
+    accepted.push(batch.text); await gate.promise;
+  });
+  for (let i = 0; i <= MAX_PENDING_DELIVERIES; i++) await h.message(String(i));
+  await until(() => h.calls.some(c => c.payload.text === text("zh", "inboundQueueFull")));
+  assert.deepEqual(accepted, ["0"]);
+  gate.resolve();
+  await until(() => accepted.length === MAX_PENDING_DELIVERIES);
+  assert.deepEqual(accepted, Array.from({ length: MAX_PENDING_DELIVERIES }, (_, i) => String(i)));
+});
+
 test("best-effort typing overflow is silently skipped rather than queued", async t => {
   let logged = 0; t.mock.method(console, "log", () => { logged++; });
   const h = mockTelegram(t, {}, "normal", { api: method => method === "sendChatAction" ? new Promise(() => {}) : undefined });
   for (let i = 0; i < 2000; i++) h.manager["emit"]({ kind: "async-typing", chatKey: "1" });
   await until(() => h.calls.length > 0); await sleep(10);
-  assert.equal(h.ui.outputQueueStats().pending, MAX_OUTPUT_QUEUE_PER_CHAT);
-  assert.equal(h.calls.length, 1); assert.equal(logged, 0);
+  assert.deepEqual(h.ui.outputQueueStats(), { pending: 0, depths: new Map(), deliveries: 1 });
+  for (let i = 0; i < MAX_PENDING_DELIVERIES; i++) h.manager["emit"]({ kind: "async-typing", chatKey: "1:" + (10 + i) });
+  assert.deepEqual(h.ui.outputQueueStats(), { pending: 0, depths: new Map(), deliveries: MAX_PENDING_DELIVERIES });
+  assert.equal(h.calls.length, MAX_PENDING_DELIVERIES); assert.equal(logged, 0);
   await h.ui.dispose(50);
 });
 

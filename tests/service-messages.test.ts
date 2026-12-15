@@ -75,7 +75,7 @@ for (const threadId of [undefined, 10]) test("mixed service/user text is deliver
   for (const [index, service] of [{ message_auto_delete_timer_changed: {} }, { forum_topic_created: {} },
     { pinned_message: undefined, forum_topic_closed: undefined }].entries()) {
     await h.media({ text: "user content " + index, ...service }, 1, "private", threadId);
-    await until(() => !h.manager.snapshot(chatKey).turn);
+    await until(() => h.events.filter(e => e.kind === "turn-end").length === index + 1);
   }
   assert.equal(h.launches(), 1); assert.equal(existsSync(h.stateFile), true);
   const prompts = h.sent.filter(f => f.method === "session/prompt"); assert.equal(prompts.length, 3);

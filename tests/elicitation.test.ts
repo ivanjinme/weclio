@@ -92,7 +92,7 @@ test("disconnect invalidates questions without responding on a replacement conne
 });
 test("turn completion cancels an unanswered form and removes its buttons", async t => {
   const h = mockTelegram(t);
-  await h.message("hold");
+  await h.startHeldTurn("hold");
   const rpcId = await elicit(h, { kind: "text" });
   await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;
@@ -180,7 +180,7 @@ test("question send/cancel race removes the keyboard even when Telegram is slow"
 });
 test("empty question messages and choice labels still produce valid Telegram cards", async t => {
   const h = mockTelegram(t);
-  await h.message("hold");
+  await h.startHeldTurn("hold");
   const rpcId = await elicit(h, { message: "", schema: { type: "object", properties: { choice: { type: "string", enum: [""] } } } });
   await until(() => cardMessageId(h, latestQuestion(h)));
   const q = latestQuestion(h)!;

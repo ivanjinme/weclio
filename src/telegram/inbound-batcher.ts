@@ -1,22 +1,22 @@
 export interface InboundEntry { messageId: number; mediaGroupId?: string; textLength: number; seq?: number }
-export interface InboundBatcherOptions<T> {
+export interface InboundBatcherOptions<T, F = void> {
   messageBatchMs: number; albumDebounceMs: number; maxItems?: number; maxChars?: number; maxWaitMs?: number;
-  onFlush(chatKey: string, items: T[]): Promise<void> | void;
-  onPendingStart?(chatKey: string): void;
-  onTyping?(chatKey: string): void;
+  onCollect?(chatKey: string, item: T, flight?: F): F;
+  onFlush(chatKey: string, items: T[], flight?: F): Promise<void> | void;
+  onDrop?(chatKey: string, flight?: F): void;
+  onTyping?(chatKey: string, flight?: F): void;
   onError?(error: unknown): void;
 }
-interface PendingBatch<T> {
-  items: T[]; chars: number; startedAt: number; hasAlbum: boolean; lastTyping?: number;
+interface PendingBatch<T, F> {
+  items: T[]; chars: number; hasAlbum: boolean; flight?: F;
   debounceTimer?: ReturnType<typeof setTimeout>; maxWaitTimer?: ReturnType<typeof setTimeout>;
 }
 // This class owns only collection timers. The consumer owns asynchronous delivery ordering.
-export class InboundBatcher<T extends InboundEntry> {
-  private pending = new Map<string, PendingBatch<T>>();
-  private typing = new Map<string, number>();
+export class InboundBatcher<T extends InboundEntry, F = void> {
+  private pending = new Map<string, PendingBatch<T, F>>();
   private seq = 0;
   private stopped = false;
-  constructor(private options: InboundBatcherOptions<T>) {}
+  constructor(private options: InboundBatcherOptions<T, F>) {}
   enqueue(chatKey: string, item: T): Promise<void> | void {
     if (this.stopped) return;
     item = { ...item, seq: this.seq++ };
@@ -25,7 +25,7 @@ export class InboundBatcher<T extends InboundEntry> {
     if (!messageBatchMs && !item.mediaGroupId) {
       // Invoke both callbacks synchronously in FIFO order; do not await the older download.
       const previous = this.flush(chatKey);
-      const current = this.options.onFlush(chatKey, [item]);
+      const current = this.options.onFlush(chatKey, [item], this.options.onCollect?.(chatKey, item));
       return Promise.all([previous, current]).then(() => {});
     }
     const maxItems = this.options.maxItems ?? 10, maxChars = this.options.maxChars ?? 32000;
@@ -34,23 +34,17 @@ export class InboundBatcher<T extends InboundEntry> {
       this.backgroundFlush(chatKey); pending = undefined;
     }
     if (!pending) {
-      pending = { items: [], chars: 0, startedAt: Date.now(), hasAlbum: false, lastTyping: this.typing.get(chatKey) };
+      pending = { items: [], chars: 0, hasAlbum: false };
       this.pending.set(chatKey, pending);
-      this.options.onPendingStart?.(chatKey);
       pending.maxWaitTimer = setTimeout(() => this.backgroundFlush(chatKey),
         this.options.maxWaitMs ?? Math.max(3000, Math.max(albumDebounceMs, messageBatchMs) * 3));
       pending.maxWaitTimer.unref();
     }
     pending.items.push(item); pending.chars += item.textLength;
     pending.hasAlbum ||= !!item.mediaGroupId;
+    pending.flight = this.options.onCollect?.(chatKey, item, pending.flight);
     if (pending.items.length >= maxItems) return this.flush(chatKey);
-    const now = Date.now();
-    if (pending.lastTyping === undefined || now - pending.lastTyping >= 4000) {
-      for (const [key, time] of this.typing) if (now - time > 60_000) this.typing.delete(key);
-      pending.lastTyping = now; this.typing.delete(chatKey); this.typing.set(chatKey, now);
-      while (this.typing.size > 512) this.typing.delete(this.typing.keys().next().value!);
-      this.options.onTyping?.(chatKey);
-    }
+    this.options.onTyping?.(chatKey, pending.flight);
     clearTimeout(pending.debounceTimer);
     const delay = item.mediaGroupId || pending.hasAlbum ? Math.max(albumDebounceMs, messageBatchMs) : messageBatchMs;
     pending.debounceTimer = setTimeout(() => this.backgroundFlush(chatKey), delay);
@@ -63,7 +57,7 @@ export class InboundBatcher<T extends InboundEntry> {
   flush(chatKey: string): Promise<void> | void {
     const pending = this.pending.get(chatKey);
     if (!pending) return;
-    this.drop(chatKey); // Remove state before callback, including on reentrant enqueue.
+    this.clearChat(chatKey); // Detach before onFlush, including on reentrant enqueue.
     const items = pending.items;
     const ordered: T[] = [];
     for (let start = 0; start < items.length;) {
@@ -73,19 +67,24 @@ export class InboundBatcher<T extends InboundEntry> {
       ordered.push(...items.slice(start, end).sort((a, b) => a.messageId - b.messageId));
       start = end;
     }
-    return this.options.onFlush(chatKey, ordered);
+    return this.options.onFlush(chatKey, ordered, pending.flight);
   }
   drop(chatKey: string): boolean {
     const pending = this.pending.get(chatKey);
     if (!pending) return false;
-    clearTimeout(pending.debounceTimer); clearTimeout(pending.maxWaitTimer);
-    this.pending.delete(chatKey); return true;
+    this.clearChat(chatKey);
+    this.options.onDrop?.(chatKey, pending.flight);
+    return true;
   }
-  clearChat(chatKey: string): void { this.drop(chatKey); this.typing.delete(chatKey); }
+  clearChat(chatKey: string): void {
+    const pending = this.pending.get(chatKey);
+    if (!pending) return;
+    clearTimeout(pending.debounceTimer); clearTimeout(pending.maxWaitTimer);
+    this.pending.delete(chatKey);
+  }
   hasPending(chatKey: string): boolean { return this.pending.has(chatKey); }
   dispose(): void {
     this.stopped = true;
-    for (const key of this.pending.keys()) this.drop(key);
-    this.typing.clear();
+    for (const key of this.pending.keys()) this.clearChat(key);
   }
 }

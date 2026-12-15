@@ -39,17 +39,19 @@ export function registerSessionCommands(host: TelegramUiHost, cwdUi: ReturnType<
   }));
 
   bot.command("new", safe(async ctx => {
+    const chatKey = key(ctx);
     let arg = argument(ctx); const force = /^force(?:\s|$)/.test(arg);
-    if (force) { arg = arg.replace(/^force\s*/, ""); batcher.drop(key(ctx)); }
-    manager.userInput(key(ctx)); await flushInbound(key(ctx));
-    await manager.newSession(key(ctx), arg || undefined, force);
-    await reply(ctx, ct(ctx, "newSession") + "\n" + summary(key(ctx)));
+    // Drop only the collecting batch. Earlier flushed jobs still own their FIFO slots.
+    if (force) { arg = arg.replace(/^force\s*/, ""); batcher.drop(chatKey); }
+    manager.userInput(chatKey); await flushInbound(chatKey);
+    await manager.newSession(chatKey, arg || undefined, force);
+    await reply(ctx, ct(ctx, "newSession") + "\n" + summary(chatKey));
   }));
 
   bot.command("cancel", safe(async ctx => {
-    const dropped = batcher.drop(key(ctx));
-    manager.userInput(key(ctx)); await flushInbound(key(ctx));
-    if (!await manager.cancel(key(ctx))) await reply(ctx, ct(ctx, dropped ? "cancelled" : "noTask"));
+    const chatKey = key(ctx), dropped = batcher.drop(chatKey);
+    manager.userInput(chatKey); await flushInbound(chatKey);
+    if (!await manager.cancel(chatKey)) await reply(ctx, ct(ctx, dropped ? "cancelled" : "noTask"));
   }));
 
   bot.command("cwd", safe(async ctx => {

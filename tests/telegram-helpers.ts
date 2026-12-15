@@ -92,7 +92,15 @@ export function mockTelegram(t: TestContext, services: BotServices = {}, mode = 
       from: { id: user, is_bot: false, first_name: "test", language_code: languageCode }, data,
       message: { message_id: messageId, date: 0, chat: { id: user, type: "private" }, text: "menu", ...topic(threadId) } },
   } as Update);
-  return { ...h, ui, calls, files, setLanguage: (value?: string) => { languageCode = value; }, media, message, callback, lastId: () => next - 1 };
+  // Ordinary update handlers return before submission. Tests injecting backend
+  // events must explicitly wait for a live turn, not merely a sent placeholder.
+  const startHeldTurn = async (input: "silent-hold" | "hold" = "silent-hold", threadId?: number) => {
+    const key = threadId === undefined ? "1" : "1:" + threadId;
+    await message(input, 1, "private", threadId);
+    await until(() => h.manager.snapshot(key).turn);
+    return h.manager.snapshot(key).turn!;
+  };
+  return { ...h, ui, calls, files, startHeldTurn, setLanguage: (value?: string) => { languageCode = value; }, media, message, callback, lastId: () => next - 1 };
 }
 let requestId = 0;
 export async function emitUpdate(h: ReturnType<typeof setup>, update: SessionUpdate, chatKey = "1"): Promise<void> {

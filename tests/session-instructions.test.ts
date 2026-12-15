@@ -200,6 +200,7 @@ test("Telegram first document preserves saved path, metadata and caption", async
   const h = mockTelegram(t, { fetch: async () => new Response("file data") }, "phase2", { sessionInstructions: true, messageBatchMs: 0 });
   h.files.set("doc", { file_path: "doc" });
   await h.media({ document: { file_id: "doc", file_unique_id: "doc", mime_type: "text/plain", file_name: "note.txt" }, caption: "read this" });
+  await until(() => prompts(h).length === 1);
   const directory = resolve(h.cwd, ".telegram-uploads"), path = resolve(directory, readdirSync(directory)[0]!);
   assert.equal(readFileSync(path, "utf8"), "file data");
   assert.equal(promptText(h), builtin(h.cwd) + "\n\nread this\n\n" + documentPrompt("zh", path, "text/plain", 9));
@@ -211,6 +212,7 @@ for (const kind of ["quote", "forward"]) test("Telegram first context message re
   } : { forward_origin: { type: "hidden_user", sender_user_name: "Ada", date: 1704067200 } }) };
   const context = extractMessageContext(body as Partial<Message>, { locale: "en", botId: 42 });
   await h.media(body);
+  await until(() => prompts(h).length === 1);
   assert.equal(promptText(h), builtin(h.cwd) + "\n\n" + applyMessageContext(body.text, context));
 });
 test("mixed first batch preserves document metadata and image order; steering never reinjects", async t => {

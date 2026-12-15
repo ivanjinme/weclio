@@ -13,7 +13,7 @@ test("context metadata validates numbers, captures prompt usage, and formats /st
   const h = mockTelegram(t);
   await h.message("/status");
   assert.ok(h.calls.some(c => String(c.payload.text).includes("上下文：未统计")));
-  await h.message("hello"); await until(() => !h.manager.snapshot("1").turn);
+  await h.message("hello"); await until(() => h.events.some(e => e.kind === "turn-end"));
   assert.deepEqual(h.manager.snapshot("1").contextUsage, { used: 24500, size: 1048576 });
   assert.deepEqual(h.manager.snapshot("1").lastTurnUsage, { totalTokens: 1, cachedReadTokens: 300 });
   await h.message("/status");

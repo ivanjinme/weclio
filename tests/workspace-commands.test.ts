@@ -55,7 +55,7 @@ test("/note reports relative paths, distinguishes first append and leaves batche
   await h.message("pending");
   for (const arg of ["Idea | separate", "-a first", "--append second"]) await h.message("/note " + arg);
   assert.equal(paths.length, 3); assert.notEqual(paths[0], paths[1]); assert.equal(paths[1], paths[2]);
-  assert.deepEqual(replies(h), paths.map((path, i) => text("en", i === 2 ? "noteAppended" : "noteSaved", { path })));
+  assert.deepEqual(replies(h), [text("en", "processing"), ...paths.map((path, i) => text("en", i === 2 ? "noteAppended" : "noteSaved", { path }))]);
   assert.ok(!JSON.stringify(replies(h)).includes(h.root));
   assert.match(readFileSync(resolve(h.config.knowledgeRoot!, paths[1]!), "utf8"), /first[\s\S]*second/);
   assert.equal(h.launches(), 0); assert.equal(h.manager.snapshot("1").state.activeSessionId, undefined);

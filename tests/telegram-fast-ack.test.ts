@@ -4,6 +4,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
+import { MAX_ATTACHMENT_BYTES } from "../src/telegram/attachments.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
 import { until } from "./fixture-helpers.js";
 import { cardMessageId, elicit, mockTelegram } from "./telegram-helpers.js";
@@ -38,14 +39,157 @@ test("idle probe creates nothing and respects foreground work, queues and pauses
   await manager.prompt("1", "hold"); assert.ok(!idle());
 });
 
+test("idle input acknowledges before 300ms debounce, counts batching and shares foreground typing", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300 });
+  let turn!: ReturnType<typeof start>;
+  const submit = t.mock.method(h.manager, "submitBatch", async () => { turn = start(h); });
+  await h.message("one"); await tick();
+  assert.deepEqual(h.calls.map(c => c.method), ["sendMessage", "sendChatAction"]);
+  assert.deepEqual(sends(h), [processing]); assert.equal(submit.mock.callCount(), 0);
+  t.mock.timers.tick(299); await tick(); assert.equal(submit.mock.callCount(), 0);
+  t.mock.timers.tick(1); await tick(); assert.equal(submit.mock.callCount(), 1);
+  assert.equal(turn.startedAt, 10300); assert.equal(calls(h, "sendChatAction").length, 1);
+  end(h, turn); await tick();
+  assert.match(String(calls(h, "editMessageText")[0]?.payload.text), /^done\n\n<i>⏱ 0\.3s/);
+  h.manager["emit"]({ kind: "async-typing", chatKey: "1" }); await tick();
+  assert.equal(calls(h, "sendChatAction").length, 2);
+});
+
+test("first album photo acknowledges immediately but neither download nor submit begins before 800ms", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t, { fetch: async () => new Response("photo") }, "normal", { messageBatchMs: 300, albumDebounceMs: 800 });
+  const submit = t.mock.method(h.manager, "submitBatch", async () => end(h, start(h)));
+  const photo = (id: string) => ({ media_group_id: "album", photo: [{ file_id: id, file_unique_id: id, width: 1, height: 1 }] });
+  for (const id of ["first", "second"]) h.files.set(id, { file_path: id });
+  await h.media(photo("first")); await tick(); assert.deepEqual(sends(h), [processing]);
+  t.mock.timers.tick(200); await h.media(photo("second"));
+  t.mock.timers.tick(799); await tick();
+  assert.deepEqual(sends(h), [processing]); assert.equal(calls(h, "getFile").length, 0); assert.equal(submit.mock.callCount(), 0);
+  t.mock.timers.tick(1); await tick();
+  assert.equal(calls(h, "getFile").length, 2); assert.equal(submit.mock.callCount(), 1);
+  assert.equal(submit.mock.calls[0]!.arguments[1]!.images.length, 2);
+});
+
+for (const slow of [false, true]) test("a second batched message displaces one early ack only at finish, slow HTTP: " + slow, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const gate = Promise.withResolvers<void>();
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300, api: async (method, payload) => {
+    if (slow && method === "sendMessage" && payload.text === processing) await gate.promise;
+  } });
+  const submit = t.mock.method(h.manager, "submitBatch", async () => end(h, start(h)));
+  await h.message("first"); await tick(); assert.deepEqual(sends(h), [processing]);
+  t.mock.timers.tick(100); await h.message("second");
+  t.mock.timers.tick(299); await tick();
+  assert.equal(submit.mock.callCount(), 0); assert.equal(calls(h, "deleteMessage").length, 0);
+  assert.equal(calls(h, "sendChatAction").length, slow ? 0 : 1);
+  t.mock.timers.tick(1); await tick();
+  assert.equal(submit.mock.callCount(), 1); assert.equal(submit.mock.calls[0]!.arguments[1]!.text, "first\n\nsecond");
+  gate.resolve(); await tick();
+  assert.deepEqual(calls(h, "deleteMessage").map(c => c.payload.message_id), [100]);
+  assert.equal(sends(h).length, 2); assert.match(String(sends(h)[1]), /^done/);
+  assert.equal(calls(h, "editMessageText").length, 0);
+});
+
+for (const phase of ["queued", "in-flight", "sent", "delete-failed"] as const)
+  test("cancel drops only the collecting batch and retires its ack: " + phase, { timeout: 3000 }, async t => {
+    const gate = Promise.withResolvers<void>();
+    const h = mockTelegram(t, {}, "normal", { messageBatchMs: 5000, api: async (method, payload) => {
+      if (method === "sendMessage" && (phase === "queued" && sends(h).length === 1 || phase === "in-flight" && payload.text === processing))
+        await gate.promise;
+      if (method === "deleteMessage" && phase === "delete-failed") return false;
+    } });
+    const submit = t.mock.method(h.manager, "submitBatch");
+    if (phase === "queued") { h.manager["emit"]({ kind: "notice", chatKey: "1", code: "authNotice" }); await tick(); }
+    await h.message("discard"); await tick();
+    assert.equal(sends(h).includes(processing), phase !== "queued");
+    await h.message("/cancel");
+    if (phase === "in-flight") assert.equal(calls(h, "deleteMessage").length, 0);
+    gate.resolve(); await tick();
+    assert.equal(submit.mock.callCount(), 0); assert.equal(h.launches(), 0);
+    const ack = calls(h, "sendMessage").find(c => c.payload.text === processing);
+    assert.equal(!!ack, phase !== "queued");
+    assert.deepEqual(calls(h, "deleteMessage").map(c => c.payload.message_id), ack ? [ack.resultId] : []);
+    assert.deepEqual(calls(h, "editMessageText").map(c => [c.payload.message_id, c.payload.text]),
+      phase === "delete-failed" ? [[ack!.resultId, text("zh", "cancelled")]] : []);
+    assert.equal(h.ui.outputQueueStats().pending, 0);
+  });
+
+test("new force drops batch B without aborting the already flushed download or ack for A", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const download = Promise.withResolvers<Response>(), order: string[] = [];
+  const h = mockTelegram(t, { fetch: () => { order.push("download"); return download.promise; } }, "normal", { messageBatchMs: 300 });
+  h.files.set("doc", { file_path: "input.txt" });
+  const submit = t.mock.method(h.manager, "submitBatch", async () => { order.push("submit"); start(h); });
+  t.mock.method(h.manager, "newSession", async () => { order.push("new"); });
+  await h.media({ ...doc, caption: "A" }); await tick(); t.mock.timers.tick(300); await tick();
+  await h.message("B"); const switching = h.message("/new force"); await tick();
+  assert.deepEqual(order, ["download"]); assert.deepEqual(sends(h), [processing]);
+  download.resolve(new Response("file")); await switching; await tick();
+  assert.deepEqual(order, ["download", "submit", "new"]);
+  assert.equal(submit.mock.calls[0]!.arguments[1]!.text, "A");
+  assert.equal(sends(h).filter(s => s === processing).length, 1); assert.equal(calls(h, "deleteMessage").length, 0);
+});
+
+test("a terminal ack during debounce skips download, releases the slot and lets the next batch acknowledge", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300, api: method => {
+    if (method === "sendMessage" && sends(h).length === 1) throw missing;
+  } });
+  const submit = t.mock.method(h.manager, "submitBatch", async () => {});
+  await h.media(doc); await tick(); t.mock.timers.tick(300); await tick();
+  assert.equal(calls(h, "getFile").length, 0); assert.equal(submit.mock.callCount(), 0);
+  await h.message("next"); await tick();
+  assert.deepEqual(sends(h), [processing, processing]); assert.equal(submit.mock.callCount(), 0);
+});
+
+test("a valid second item starts the ack after an oversized attachment, submitting only useful input", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300 });
+  const submit = t.mock.method(h.manager, "submitBatch", async () => {});
+  await h.media({ document: { ...doc.document, file_size: MAX_ATTACHMENT_BYTES + 1 } }); await tick();
+  assert.deepEqual(sends(h), []);
+  await h.message("keep"); await tick(); assert.deepEqual(sends(h), [processing]);
+  t.mock.timers.tick(300); await tick();
+  assert.equal(calls(h, "getFile").length, 0); assert.equal(submit.mock.callCount(), 1);
+  assert.deepEqual(submit.mock.calls[0]!.arguments[1], { images: [], documents: [], text: "keep" });
+  assert.deepEqual(sends(h), [processing, text("zh", "attachmentTooLarge")]);
+});
+
+test("hung typing never occupies an output slot or blocks the ack, preview or final edit", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300, api: method => {
+    if (method === "sendChatAction") return new Promise(() => {});
+  } });
+  h.manager["emit"]({ kind: "async-typing", chatKey: "1" });
+  let turn!: ReturnType<typeof start>;
+  t.mock.method(h.manager, "submitBatch", async () => { turn = start(h); });
+  await h.message("hello"); await tick();
+  assert.deepEqual(sends(h), [processing]); assert.equal(h.ui.outputQueueStats().pending, 0);
+  t.mock.timers.tick(300); await tick();
+  turn.currentSegmentText = "preview"; h.manager["emit"]({ kind: "turn-update", chatKey: "1", turn });
+  t.mock.timers.tick(900); await tick(); end(h, turn); await tick();
+  assert.equal(calls(h, "sendChatAction").length, 1);
+  const edits = calls(h, "editMessageText"); assert.equal(edits.length, 2);
+  assert.match(String(edits[0]!.payload.text), /preview/); assert.match(String(edits[1]!.payload.text), /^done/);
+});
+
+for (const error of [missing, new DeletedTopicError()]) test("renderer stops on a terminal typing error: " + error.constructor.name, async t => {
+  const h = mockTelegram(t, {}, "normal", { api: method => { if (method === "sendChatAction") throw error; } });
+  h.manager.setLocale("1", "zh");
+  const turn = start(h); await tick(); end(h, turn); await tick();
+  assert.equal(calls(h, "sendChatAction").length, 1);
+  assert.deepEqual(sends(h), [processing]); assert.equal(calls(h, "editMessageText").length, 0);
+});
+
 test("cold start shows the ack before registration and counts that time without changing the turn", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
   const h = mockTelegram(t), gate = Promise.withResolvers<void>();
   let turn: ReturnType<typeof start> | undefined;
   t.mock.method(h.manager, "submitBatch", async () => { await gate.promise; turn = start(h); });
-  const inbound = h.message("cold"); await tick();
+  await h.message("cold"); await tick();
   assert.deepEqual(sends(h), [processing]); assert.equal(turn, undefined);
-  t.mock.timers.tick(6200); gate.resolve(); await inbound;
+  t.mock.timers.tick(6200); gate.resolve(); await tick();
   assert.equal(turn!.startedAt, 16200);
   await tick(); t.mock.timers.tick(1); await tick();
   assert.match(String(calls(h, "editMessageText")[0]?.payload.text), /思考中…\n已运行 5s/);
@@ -97,7 +241,7 @@ test("a turn starting during download cannot claim the ack; busy submission neve
   const inbound = h.media(doc); await until(() => signal);
   await h.manager.prompt("1", "hold");
   const submit = t.mock.method(h.manager, "submitBatch", async () => {});
-  download.resolve(new Response("file")); await inbound;
+  download.resolve(new Response("file")); await inbound; await until(() => submit.mock.callCount() === 1);
   assert.equal(submit.mock.callCount(), 1); assert.equal(signal!.aborted, false);
   ack.resolve(); await tick();
   assert.deepEqual(sends(h), [processing, processing]);
@@ -126,6 +270,7 @@ for (const mode of ["attachment", "registration", "edit-missing", "ack-failed", 
     } });
     const submit = t.mock.method(h.manager, "submitBatch", async () => { throw new UiError(UiErrorCode.UploadFailed); });
     if (mode === "attachment") await h.media(doc); else await h.message("cold");
+    await tick();
     assert.equal(submit.mock.callCount(), Number(mode !== "attachment"));
     const error = text("zh", mode === "attachment" ? "attachmentDownloadFailed" : "uploadFailed");
     assert.deepEqual(sends(h), mode === "ack-failed" || mode === "edit-missing" ? [processing, error] : [processing]);
@@ -240,7 +385,7 @@ test("three foreground denials cancel the actual turn and deliver the final duri
 
 test("invalidating an approval wakes an otherwise paused renderer even without a backend chunk", async t => {
   const h = mockTelegram(t);
-  await h.message("silent-hold"); const approval = await requestApproval(h, "stale");
+  await h.startHeldTurn(); const approval = await requestApproval(h, "stale");
   await until(() => calls(h, "editMessageText").some(c => String(c.payload.text).includes(text("zh", "waitingApproval"))));
   h.manager["interactions"].invalidateApprovals("1", { code: "cancelled" });
   await until(() => calls(h, "deleteMessage").length);
@@ -255,7 +400,7 @@ test("a foreground approval during ack keeps the card last and resumes without a
   const h = mockTelegram(t, {}, "phase2", { api: async (method, payload) => {
     if (method === "sendMessage" && payload.text === processing) await gate.promise;
   } });
-  await h.message("hold"); const turn = h.manager.snapshot("1").turn!;
+  const turn = await h.startHeldTurn("hold");
   const approval = await requestApproval(h, "approval-1"); gate.resolve();
   await until(() => calls(h, "editMessageText").some(c => String(c.payload.text).includes(text("zh", "waitingApproval"))));
   assert.equal(sends(h).length, 2); assert.equal(calls(h, "sendChatAction").length, 0);
@@ -273,7 +418,7 @@ test("text response during ack consumes the question, never submits another batc
   const gate = Promise.withResolvers<void>();
   const h = mockTelegram(t, {}, "phase2", { api: async method => { if (method === "sendMessage") await gate.promise; } });
   const sync = t.mock.method(ProgressRenderer.prototype, "syncInteractionState");
-  await h.message("hold"); await elicit(h, { kind: "text" });
+  await h.startHeldTurn("hold"); await elicit(h, { kind: "text" });
   const before = sync.mock.callCount(); assert.ok(before > 0);
   await h.message("answer"); assert.ok(sync.mock.callCount() > before);
   gate.resolve(); await tick();
@@ -283,7 +428,8 @@ test("text response during ack consumes the question, never submits another batc
 
 test("an expired session permission button cannot flush debounced input", async t => {
   const h = mockTelegram(t, {}, "normal", { messageBatchMs: 5000 });
+  const submit = t.mock.method(h.manager, "submitBatch");
   await h.message("pending"); await h.callback("p:12345678:s", 99);
   assert.equal(calls(h, "answerCallbackQuery")[0]?.payload.text, text("zh", "approvalExpired"));
-  assert.deepEqual(sends(h), []); assert.equal(h.launches(), 0);
+  assert.deepEqual(sends(h), [processing]); assert.equal(submit.mock.callCount(), 0); assert.equal(h.launches(), 0);
 });

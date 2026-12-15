@@ -16,6 +16,10 @@ function remember(ids: Set<string>, id: string): void {
   if (ids.size > MAX_TOOL_IDS) ids.delete(ids.values().next().value!);
 }
 export interface ToolSummary { title: string; status: string; category?: "agent" | "tool" }
+function concreteToolTitle(value: unknown): string | undefined {
+  const title = typeof value === "string" ? value.trim() : "";
+  return title && title !== "call_mcp_tool" ? title : undefined;
+}
 const collaborationTool = /(?:^|[^a-z0-9_])(?:invoke_subagent|swarm|run_workflow|send_message|manage_subagents|mcp_paseo_create_agent|mcp_paseo_send_agent_prompt)(?=$|[^a-z0-9_])/i;
 const collaborationTitle = /^(?:(?:invoke|launch|spawn|run|start|manage|send(?: message)? to)[\s:_-]+)?(?:sub[-_ ]?agents?|swarm|workflows?)\b/i;
 function isAgentTool(update: SessionUpdate): boolean {
@@ -38,7 +42,8 @@ export interface ActiveTurn {
   brainWriteReceiptsOverflow?: boolean;
   recentTools?: Array<{ title: string; status: "completed" | "failed" | "cancelled" }>;
   usedSkills: Set<string>; explicitSkills: Set<string>;
-  activeTools: Map<string, ToolSummary>; pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
+  activeTools: Map<string, ToolSummary>; latestActiveToolId?: string;
+  pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
 export function rawTurnText(turn: ActiveTurn): string {
@@ -171,14 +176,14 @@ export class TurnTracker {
       t.completedSegments.push(t.currentSegmentText); t.currentSegmentText = "";
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") this.observeRisk(t, update);
-    if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.toolCallId) {
+    if ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") && update.toolCallId?.trim()) {
       const old = t.activeTools.get(update.toolCallId);
       const status = update.status ?? old?.status ?? "pending";
       const mcp = unwrapMcpTool(update);
       this.observeWrite(t, update, update.toolCallId, status, mcp);
-      const title = (!update.title?.trim() || update.title.trim() === "call_mcp_tool")
-        ? (old?.title?.trim() && old.title.trim() !== "call_mcp_tool" ? old.title : mcp?.qualifiedName ?? old?.title ?? update.title ?? "")
-        : update.title;
+      const title = concreteToolTitle(update.title) || concreteToolTitle(old?.title) || mcp?.qualifiedName.trim()
+        || concreteToolTitle(update.name) || (typeof update.kind === "string" && update.kind.trim())
+        || old?.title.trim() || update.title?.trim() || "";
       if (isAgentTool(update) && !this.agentToolIds.has(update.toolCallId)) {
         remember(this.agentToolIds, update.toolCallId); t.launchedAgents++;
       }
@@ -189,14 +194,19 @@ export class TurnTracker {
           if (status === "completed") t.completedTools++;
           else if (status === "failed") t.failedTools++;
           else t.cancelledTools++;
-          t.lastFinishedTool = title;
+          t.lastFinishedTool = title || undefined;
           const outcomeStatus: "completed" | "failed" | "cancelled" = status === "completed" ? "completed" : status === "failed" ? "failed" : "cancelled";
-          if (title) {
-            t.recentTools = [...(t.recentTools ?? []), { title, status: outcomeStatus }].slice(-3);
-          }
+          t.recentTools = [...(t.recentTools ?? []), { title, status: outcomeStatus }].slice(-3);
           t.activeTools.delete(update.toolCallId); t.substantiveProgress = true;
-        } else if (old || t.activeTools.size < MAX_TOOL_IDS) t.activeTools.set(update.toolCallId, { title, status, category });
-        else t.activeToolsOverflow = true; // Fail closed: untracked tools must not admit automatic recovery.
+          // Only find the previous tail when the latest tool exits, never on streaming text updates.
+          if (t.latestActiveToolId === update.toolCallId) {
+            t.latestActiveToolId = undefined;
+            for (const id of t.activeTools.keys()) t.latestActiveToolId = id;
+          }
+        } else if (old || t.activeTools.size < MAX_TOOL_IDS) {
+          t.activeTools.set(update.toolCallId, { title, status, category });
+          if (!old) t.latestActiveToolId = update.toolCallId;
+        } else t.activeToolsOverflow = true; // Fail closed: untracked tools must not admit automatic recovery.
       }
     }
     this.changed(t, false);

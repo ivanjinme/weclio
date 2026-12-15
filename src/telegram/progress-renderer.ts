@@ -15,7 +15,6 @@ export type AckResult =
 export interface InitialAckHandle {
   readonly startedAt: number;
   readonly initialText: string;
-  typingAt?: number;
   readonly ready: Promise<AckResult>;
   abort(): void;
 }
@@ -113,8 +112,7 @@ export class ProgressRenderer {
     }
     if (this.messageId === undefined) await this.render(t(this.locale(), "processing"));
     this.lastRenderAt = this.now();
-    if (this.messageId !== undefined && (ack?.typingAt === undefined || this.lastRenderAt - ack.typingAt >= this.typingIntervalMs))
-      this.sendTyping();
+    if (this.messageId !== undefined) this.sendTyping();
   }
   private stopTimers(): void {
     clearTimeout(this.timer);

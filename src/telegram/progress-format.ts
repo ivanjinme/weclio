@@ -38,10 +38,21 @@ export function truncateProgressTitle(raw: string, maxCols = PROGRESS_TITLE_MAX_
   }
   return (nextCh === " " ? out : lastSpaceOut || out).trimEnd() + "…";
 }
+function latestActiveTool(turn: ActiveTurn): Readonly<ToolSummary> | undefined {
+  if (!turn.activeTools.size) return;
+  if (turn.latestActiveToolId !== undefined) return turn.activeTools.get(turn.latestActiveToolId);
+  // Also support externally constructed turns without the tracker’s tail index.
+  let latest: Readonly<ToolSummary> | undefined;
+  for (const tool of turn.activeTools.values()) latest = tool;
+  return latest;
+}
+
 export function transitionKey(turn: ActiveTurn): string {
+  const latest = latestActiveTool(turn);
   return [turn.canceling, !!turn.pendingQuestions.size, !!turn.pendingApprovals.size, turn.activeTools.size,
     turn.completedTools + turn.failedTools + turn.cancelledTools + turn.launchedAgents, turn.steerCount,
-    !!turn.thoughtChars, !!(turn.completedSegments.length || turn.currentSegmentText.length)].join(":");
+    !!turn.thoughtChars, !!(turn.completedSegments.length || turn.currentSegmentText.length),
+    !!(turn.recentTools?.length || turn.lastFinishedTool), latest?.category ?? "", latest?.title.slice(0, 64) ?? ""].join(":");
 }
 
 export function formatPreview(turn: ActiveTurn): string {
@@ -51,8 +62,7 @@ export function formatPreview(turn: ActiveTurn): string {
 }
 
 export function formatProgress(turn: ActiveTurn, locale: Locale, elapsedMs: number, delay = 2000) {
-  let latestTool: Readonly<ToolSummary> | undefined;
-  for (const tool of turn.activeTools.values()) latestTool = tool;
+  const latestTool = latestActiveTool(turn);
   const extraCount = Math.max(0, turn.activeTools.size - 1);
   const extraSuffix = extraCount > 0 ? " " + t(locale, "moreToolsProgress", { count: extraCount }) : "";
   const activeLine = latestTool ? t(locale, latestTool.category === "agent" ? "agentProgress" : "toolProgress", {
@@ -69,17 +79,12 @@ export function formatProgress(turn: ActiveTurn, locale: Locale, elapsedMs: numb
     turn.pendingApprovals.size ? t(locale, "waitingApproval") : activeLine ?? t(locale, thinking ? "thinking" : "processing");
   if (!turn.canceling && !turn.pendingApprovals.size && !turn.pendingQuestions.size &&
     (turn.launchedAgents > 0 || turn.completedTools + turn.failedTools + turn.cancelledTools > 0 || turn.activeTools.size > 1 || elapsed >= 5)) {
-    if (!hasCurrent) {
-      const recent = turn.recentTools ?? [];
-      const lastStep = recent.at(-1) ?? (turn.lastFinishedTool ? { title: turn.lastFinishedTool, status: "completed" as const } : undefined);
-      if (lastStep) {
-        const title = truncateProgressTitle(redact(lastStep.title, locale));
-        if (title) {
-          status += "\n" + (lastStep.status === "completed"
-            ? t(locale, "lastFinishedProgress", { title })
-            : `${lastStep.status === "failed" ? "✗" : "⊘"} ${title}`);
-        }
-      }
+    const lastStep = turn.recentTools?.at(-1) ?? (turn.lastFinishedTool ? { title: turn.lastFinishedTool, status: "completed" as const } : undefined);
+    if (lastStep) {
+      const title = truncateProgressTitle(redact(lastStep.title, locale)) || t(locale, "tool");
+      status += "\n" + (lastStep.status === "completed"
+        ? t(locale, "lastFinishedProgress", { title })
+        : `${lastStep.status === "failed" ? "✗" : "⊘"} ${title}`);
     }
     const summary: string[] = [];
     if (turn.launchedAgents) summary.push(t(locale, "agentsSummary", { count: turn.launchedAgents }));

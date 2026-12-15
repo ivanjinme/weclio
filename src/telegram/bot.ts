@@ -57,7 +57,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       return false;
     },
   });
-  const { enqueue, flushInbound, hasPendingInbound, claimPendingAck, clearPendingAck } = inbound;
+  const { enqueue, flushInbound, hasPendingInbound, claimPendingAck } = inbound;
   const sendFiles = createFileSender({ bot, manager, tr, send }, output);
   const uiHost: TelegramUiHost = {
     bot, config, manager, ...delivery, sendFiles, flushInbound, hasPendingInbound,
@@ -84,7 +84,6 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   uiPruneTimer.unref();
 
   const clearRenderers = (chatKey: string) => {
-    clearPendingAck(chatKey);
     for (const [id, entry] of renderers) {
       if (entry.chatKey !== chatKey) continue;
       void entry.renderer.dispose(true).catch(deliveryError); renderers.delete(id); skillsUi.releaseFlight(entry.skillFlight);
@@ -145,7 +144,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
       return;
     }
     if (manager.hasPendingTextQuestion(chatKey) && await manager.answerQuestionText(chatKey, text)) return;
-    await enqueue(ctx);
+    enqueue(ctx);
   };
 
   registerBotCallbacks({

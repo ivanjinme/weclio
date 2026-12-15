@@ -7,10 +7,10 @@ import { abortable, checkAbort, telegramError, telegramRetry as retry, sendForma
 import type { OutputQueue } from "./output-queue.js";
 import { redactTelegramText } from "./provider-actions.js";
 import { chatKeyFromContext, isThreadNotFoundError, logTopicDeliveryError, parseChatKey, threadOption } from "./topics.js";
-import { DeletedTopicError, type TelegramBotConfig } from "./ui-host.js";
+import { DeletedTopicError, MAX_PENDING_DELIVERIES, type TelegramBotConfig } from "./ui-host.js";
 
 export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: SessionManager, output: OutputQueue) {
-  const { ordered, deliveryError, withShutdownSignal, shutdownSignal, isTopicDeleted, assertTopicOpen, bumpActivity } = output;
+  const { deliveryError, withShutdownSignal, shutdownSignal, isTopicDeleted, assertTopicOpen, bumpActivity } = output;
   const telegramRetry: typeof retry = (action, delay, signal) => withShutdownSignal(signal, combined => retry(action, delay, combined));
   const sendFormatted: typeof formatted = (text, action, delay, signal) => withShutdownSignal(signal, combined => formatted(text, action, delay, combined));
   // Cover Context helpers and administrative APIs too, including grammY's polyfill polling signals.
@@ -39,9 +39,8 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
   const deleteMessage = (chatKey: string, messageId: number, extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, async signal => {
     checkAbort(signal); assertTopicOpen(chatKey);
     try {
-      await abortable(bot.api.deleteMessage(parseChatKey(chatKey).chatId, messageId,
+      return await abortable(bot.api.deleteMessage(parseChatKey(chatKey).chatId, messageId,
         signal as unknown as Parameters<typeof bot.api.deleteMessage>[2]), signal);
-      return true;
     } catch (error) {
       const code = telegramError(error).error_code;
       // Only unclaimed ack cleanup retries 429s. Renderer deletes stay best-effort.
@@ -50,11 +49,35 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
       return false;
     }
   });
-  const typing = (chatKey: string, extraSignal?: AbortSignal) => ordered(chatKey, () => withShutdownSignal(extraSignal, async signal => {
-    const { chatId, threadId } = parseChatKey(chatKey);
-    await abortable(bot.api.sendChatAction(chatId, "typing", threadOption(threadId),
-      signal as unknown as Parameters<typeof bot.api.sendChatAction>[3]), signal);
-  }), { signal: extraSignal, priority: "best-effort" });
+  const typingInFlight = new Set<string>();
+  const lastTypingAt = new Map<string, number>();
+  const typing = (chatKey: string, extraSignal?: AbortSignal, options?: { bypassThrottle?: boolean }): Promise<void> => {
+    const now = Date.now(), last = lastTypingAt.get(chatKey);
+    if (typingInFlight.has(chatKey) || (!options?.bypassThrottle && last !== undefined && now - last < 4000))
+      return Promise.resolve();
+    // Use global best-effort admission, never the per-chat output lock. Return the
+    // original promise too: a renderer must still see terminal topic errors.
+    let request: Promise<void> | undefined;
+    output.deliver(() => {
+      typingInFlight.add(chatKey);
+      request = withShutdownSignal(extraSignal, async signal => {
+        checkAbort(signal); assertTopicOpen(chatKey);
+        if (!options?.bypassThrottle) {
+          lastTypingAt.delete(chatKey);
+          for (const [key, at] of lastTypingAt) {
+            if (now - at < 4000 && lastTypingAt.size < MAX_PENDING_DELIVERIES) break;
+            lastTypingAt.delete(key);
+          }
+          lastTypingAt.set(chatKey, now);
+        }
+        const { chatId, threadId } = parseChatKey(chatKey);
+        await abortable(bot.api.sendChatAction(chatId, "typing", threadOption(threadId),
+          signal as unknown as Parameters<typeof bot.api.sendChatAction>[3]), signal);
+      }).finally(() => typingInFlight.delete(chatKey));
+      return request;
+    }, "best-effort");
+    return request ?? Promise.resolve();
+  };
   const editText = (chatKey: string, messageId: number, text: string,
     options?: Parameters<typeof bot.api.editMessageText>[3], extraSignal?: AbortSignal) => withShutdownSignal(extraSignal, signal => {
     checkAbort(signal); assertTopicOpen(chatKey);

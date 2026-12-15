@@ -279,7 +279,7 @@ test("Agent completed turn sends clean text then media, truncates, continues aft
     if (method === "sendDocument") throw new Error(h.cwd + " token=SECRET https://private");
     return prev(method, payload, signal);
   });
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Ready\n[[send-file: .env]]\n[[send-file: fail.txt]]\n" + "[[send-file: good.png | <caption>]]\n".repeat(10) } });
   await finish(h);
@@ -301,7 +301,7 @@ test("Agent completed turn sends clean text then media, truncates, continues aft
 });
 for (const outcome of ["cancelled", "failed"] as const) test("Telegram turn " + outcome + " cannot upload files", async t => {
   const h = mockTelegram(t); writeFileSync(resolve(h.cwd, "file.txt"), "file");
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[[send-file: file.txt]]" } });
   if (outcome === "cancelled") await h.message("/cancel"); else await h.client.forceReset("offline-test");
   await h.ui.dispose(); assert.equal(mediaCalls(h).length, 0);
@@ -325,7 +325,7 @@ test("/send during a running turn preserves its silence deadline and automatic c
   const h = mockTelegram(t, {}, "normal", { stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0 });
   writeFileSync(resolve(h.cwd, "file.txt"), "bytes");
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   const turn = h.manager.snapshot("1").turn!, entry = watch["entries"].get(turn.sessionId)!, activity = entry.activity;
   now += 900; await h.message("/send file.txt"); await h.message("/send missing.txt"); await h.message("/send");
   assert.equal(entry.activity, activity); assert.equal(h.client.sessions.turns.values().next().value!.recovery!["stopped"], false); assert.equal(h.manager.snapshot("1").turn, turn);
@@ -507,7 +507,7 @@ test("pending album flushes before prepareOutboundFile failures and enforces 10-
   for (let i = 1; i <= 11; i++) writeFileSync(resolve(h.cwd, `shot${i}.png`), `shot-${i}`);
 
   // Pending album directly followed by a missing file flushes album(A,B) -> error -> album(C,D).
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: [
     "Split around missing",
     "[[send-file: shot1.png]]",
@@ -530,7 +530,7 @@ test("pending album flushes before prepareOutboundFile failures and enforces 10-
 
   // Exactly 10 photos form a single album with no truncation notice.
   h.calls.length = 0;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Ten\n" + Array.from({ length: 10 }, (_, i) => `[[send-file: shot${i + 1}.png]]`).join("\n") } });
   await finish(h);
@@ -541,7 +541,7 @@ test("pending album flushes before prepareOutboundFile failures and enforces 10-
 
   // 11 photos send 10 in one album and emit a truncation notice for the 11th.
   h.calls.length = 0;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Eleven\n" + Array.from({ length: 11 }, (_, i) => `[[send-file: shot${i + 1}.png]]`).join("\n") } });
   await finish(h);
@@ -558,7 +558,7 @@ test("mixed media preserves exact order and flushes albums around docs, audio, a
   writeFileSync(resolve(h.cwd, "clip.mp3"), "mp3");
   writeFileSync(resolve(h.cwd, ".env"), "SECRET=1");
 
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: [
     "Mixed deliverables",
     "[[send-file: p1.png | first]]",
@@ -615,7 +615,7 @@ test("consecutive photos account for multipart overhead and split into multiple 
   const nearNineMb = Buffer.alloc(9 * 1024 * 1024 - 1800, 0x64);
   for (let i = 1; i <= 5; i++) writeFileSync(resolve(h.cwd, `esc${i}.png`), nearNineMb);
   const quoteCaption = '"'.repeat(MAX_CAPTION_LENGTH);
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Escaped captions\n" + [1, 2, 3, 4, 5].map(i => `[[send-file: esc${i}.png | ${quoteCaption}]]`).join("\n") } });
   await finish(h);
@@ -626,7 +626,7 @@ test("consecutive photos account for multipart overhead and split into multiple 
 
   // Raw bytes equal exactly 45 MiB (10+10+10+10+5), but multipart overhead + Chinese caption pushes the 5th photo into a second batch.
   const zhCaption = "中文长配文测试".repeat(30);
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Exact raw 45MiB\n" + [1, 2, 3, 4, 5].map(i => `[[send-file: exact${i}.png | ${zhCaption}]]`).join("\n") } });
   await finish(h);
@@ -642,7 +642,7 @@ test("consecutive photos account for multipart overhead and split into multiple 
 
   // 6 x 9 MiB photos split into two full albums (4 + 2).
   h.calls.length = 0;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Two albums\n" + [1, 2, 3, 4, 5, 6].map(i => `[[send-file: nine${i}.png]]`).join("\n") } });
   await finish(h);
@@ -675,7 +675,7 @@ test("bot media-group 400 falls back per-photo while 403 reports error and conti
     return prev(method, payload, signal);
   });
 
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: [
     "Fallback check",
     "[[send-file: ok.png]]",
@@ -708,7 +708,7 @@ test("media-group thread-not-found stops without falling back or sending remaini
   writeFileSync(resolve(h.cwd, "b.png"), "b");
   writeFileSync(resolve(h.cwd, "c.txt"), "c");
 
-  await h.message("silent-hold", 1, "private", 10);
+  await h.startHeldTurn("silent-hold", 10);
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Topic album\n[[send-file: a.png]]\n[[send-file: b.png]]\n[[send-file: c.txt]]" } }, "1:10");
   await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1:10").state.activeSessionId }).promise;
@@ -774,7 +774,7 @@ test("topic deletion mid-album-fallback stops remaining photos and files", async
   for (const name of ["p1.png", "p2.png", "p3.png"]) writeFileSync(resolve(h.cwd, name), name);
   writeFileSync(resolve(h.cwd, "tail.txt"), "tail");
 
-  await h.message("silent-hold", 1, "private", 15);
+  await h.startHeldTurn("silent-hold", 15);
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text:
     "Mid fallback delete\n[[send-file: p1.png]]\n[[send-file: p2.png]]\n[[send-file: p3.png]]\n[[send-file: tail.txt]]" } }, "1:15");
   await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1:15").state.activeSessionId }).promise;

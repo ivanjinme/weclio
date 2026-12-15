@@ -8,6 +8,7 @@ import type { QuotaProbe } from "../backend/registry.js";
 import { formatCardStatus, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
+import type { Delivery } from "./delivery.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
 import { checkAbort, formatReplyFooter, renderTables, splitText, type telegramRetry as retryFn } from "./formatter.js";
@@ -37,7 +38,7 @@ export interface BotEventsDeps {
   reviewUi: ReturnType<typeof createReviewUi>;
   skillsUi: ReturnType<typeof createSkillsUi>;
   telegramRetry: typeof retryFn;
-  typing: (chatKey: string, extraSignal?: AbortSignal) => Promise<void>;
+  typing: Delivery["typing"];
   deleteMessage: (chatKey: string, messageId: number, extraSignal?: AbortSignal) => Promise<boolean>;
   noticeKey: (code: MessageKey) => MessageKey;
   editMessage: (chatKey: string, messageId: number, text: string, options?: Parameters<TelegramUiHost["bot"]["api"]["editMessageText"]>[3], extraSignal?: AbortSignal) => Promise<unknown>;
@@ -217,7 +218,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
       }))); return;
     }
     if (e.kind === "async-typing") {
-      deliver(() => typing(e.chatKey), "best-effort"); return;
+      void typing(e.chatKey, undefined, { bypassThrottle: true }); return;
     }
     if (e.kind === "async-output") {
       // Capture cwd before queuing: /new or /resume may switch sessions during delivery.

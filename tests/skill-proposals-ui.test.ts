@@ -77,7 +77,7 @@ test("ordinary and asynchronous settlement auto-send exact protected proposal ca
   const h = mockTelegram(t, {}, "normal", { locale: "en", asyncOutput: { textSettleMs: 10, usageSettleMs: 10 } });
   const service = new SkillProposalService(h.manager.memoryOptions());
   const p = ok(service.propose({ name: "demo", action: "create", rationale: "Keep verified steps", content: body() })).proposal!;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   await emitUpdate(h, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ready\n" + directive(p.proposalId) } });
   await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1").state.activeSessionId }).promise;
   await until(() => sends(h).some(c => String(c.payload.text).includes(p.proposalId.slice(0, 8))));

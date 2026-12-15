@@ -123,7 +123,7 @@ test("/commands during a silent turn preserves the recovery deadline and automat
   t.mock.method(Watch.prototype, "start", () => {});
   const h = mockTelegram(t, {}, "native-commands", { stallRecoveryEnabled: true, stallTimeoutMs: 1000, stallBackoffBaseMs: 0 });
   const watch = h.manager["watch"]; let now = Date.now(); watch["now"] = () => now;
-  await h.message("silent-hold");
+  await h.startHeldTurn();
   const turn = h.manager.snapshot("1").turn!, entry = watch["entries"].get(turn.sessionId)!, activity = entry.activity;
   const input = t.mock.method(h.manager, "userInput");
   now += 900; await h.message("/commands");
@@ -201,6 +201,68 @@ for (const locale of ["en", "zh"] as const) test("parallel tasks show only lates
   assert.ok(h.latest().includes(text(locale, "agentsSummary", { count: 3 })));
   assert.equal(h.latest().trim().split("\n").length, 2);
   await h.flush(); await h.flush(); assert.equal(h.edits.length, 1);
+});
+
+test("tool titles prefer concrete strings, unwrap MCP and survive untitled updates", () => {
+  const tracker = new TurnTracker(() => {}, () => {}), turn = tracker.register("s", 1);
+  for (const [i, fields] of [
+    { name: " search ", kind: "other" }, { title: "", name: " search " }, { title: " \n", name: "search" },
+    { title: null, name: "  ", kind: " search " }, { name: 42, kind: " search " },
+    { name: " call_mcp_tool ", kind: " search " },
+  ].entries()) {
+    const toolCallId = String(i);
+    tracker.update({ sessionUpdate: "tool_call", toolCallId, ...fields });
+    assert.equal(turn.activeTools.get(toolCallId)?.title, "search");
+    tracker.update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed", name: "other" });
+    assert.equal(turn.lastFinishedTool, "search");
+  }
+
+  const wrapper = { toolCallId: "m", name: "call_mcp_tool", title: " call_mcp_tool " };
+  tracker.update({ sessionUpdate: "tool_call", ...wrapper });
+  assert.equal(turn.activeTools.get("m")?.title, "call_mcp_tool");
+  tracker.update({ sessionUpdate: "tool_call_update", ...wrapper, kind: "other",
+    rawInput: { ServerName: "docs", ToolName: "lookup" } });
+  assert.equal(turn.activeTools.get("m")?.title, "docs.lookup");
+  tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "m", status: "completed" });
+  assert.equal(turn.lastFinishedTool, "docs.lookup");
+
+  tracker.update({ sessionUpdate: "tool_call", ...wrapper, toolCallId: "n", title: " Detailed title " });
+  tracker.update({ sessionUpdate: "tool_call_update", ...wrapper, toolCallId: "n",
+    args: { ServerName: "docs", ToolName: "lookup" } });
+  assert.equal(turn.activeTools.get("n")?.title, "Detailed title");
+  tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "n", title: " Final title ", status: "completed" });
+  assert.equal(turn.lastFinishedTool, "Final title");
+});
+
+for (const locale of ["zh", "en"] as const) test("unnamed outcomes replace earlier successes, but missing IDs never count: " + locale, async t => {
+  const h = progress(t, locale);
+  for (const status of ["failed", "cancelled", "canceled", "completed"]) {
+    h.tracker.update({ sessionUpdate: "tool_call", toolCallId: "prev-" + status, title: "Previous", status: "completed" });
+    h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: status, status, title: "  ", name: {}, kind: 123 });
+    await h.flush();
+    const icon = status === "completed" ? "✓" : status === "failed" ? "✗" : "⊘";
+    assert.equal(h.latest().split("\n")[1], icon + " " + text(locale, "tool"));
+    assert.doesNotMatch(h.latest(), /Previous/);
+    assert.equal(h.turn.lastFinishedTool, undefined);
+    assert.deepEqual(h.turn.recentTools?.at(-1), { title: "", status: status === "canceled" ? "cancelled" : status });
+  }
+  const recent = h.turn.recentTools;
+  assert.equal(recent?.length, 3);
+  for (const toolCallId of [undefined, null, "", "  "])
+    h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId, title: "Invalid", status: "failed" });
+  assert.equal(h.turn.failedTools, 1);
+  assert.equal(h.turn.recentTools, recent);
+});
+
+test("parallel updates retain insertion order and expose the previous tool when the latest finishes", async t => {
+  const h = progress(t);
+  for (const title of ["A", "B", "C"]) h.tracker.update({ sessionUpdate: "tool_call", toolCallId: title, title });
+  h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "B", title: "B updated" });
+  await h.flush();
+  assert.equal(h.latest().split("\n")[0], "⏳ C (+2)");
+  h.tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "C", status: "completed" });
+  await h.flush();
+  assert.equal(h.latest().split("\n")[0], "⏳ B updated (+1)");
 });
 
 test("compact progress stays within 3 lines and truncates wide/long titles cleanly", async t => {

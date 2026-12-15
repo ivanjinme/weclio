@@ -20,6 +20,7 @@ test("photo selects highest resolution, downloads safely and sends base64 image 
     { file_id: "large", file_unique_id: "l", width: 1024, height: 1024, file_size: 4 },
     { file_id: "small", file_unique_id: "s", width: 64, height: 64, file_size: 2 },
   ], caption: "识别这张图" });
+  await until(() => promptBlocks(h).length === 1);
   assert.ok(requested.endsWith("/photos/large.jpg")); assert.equal(options?.redirect, "error"); assert.ok(options?.signal);
   assert.deepEqual(promptBlocks(h)[0], [{ type: "image", data: bytes.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: "识别这张图" }]);
   assert.ok(!JSON.stringify(h.calls).includes(TEST_TOKEN));
@@ -29,6 +30,7 @@ for (const mimeType of ["image/png", "image/jpeg", "image/webp", "image/gif"]) t
   const h = mockTelegram(t, { fetch: async () => new Response(new Uint8Array([1, 2, 3])) });
   h.files.set("img", { file_path: "documents/image.bin" });
   await h.media({ document: { file_id: "img", file_unique_id: "i", mime_type: mimeType, file_name: "image.bin" } });
+  await until(() => promptBlocks(h).length === 1);
   assert.deepEqual(promptBlocks(h)[0], imagePrompt(Buffer.from([1, 2, 3]), mimeType, undefined, "zh"));
   assert.ok(!readdirSync(h.cwd).includes(".telegram-uploads"));
 });
@@ -40,6 +42,7 @@ test("document uses active session cwd, sanitizes traversal names, saves 0600, a
   for (let i = 0; i < 2; i++) await h.media({ document: {
     file_id: "doc", file_unique_id: "d", mime_type: "text/csv", file_name: "../../..\\evil..csv\u0000",
   }, caption: "分析数据" });
+  await until(() => promptBlocks(h).length === 2);
   const directory = resolve(h.cwd, ".telegram-uploads"), names = readdirSync(directory);
   assert.equal(names.length, 2);
   assert.ok(names.every(name => !name.includes("..") && /^\d+-/.test(name) && basename(name) === name));
@@ -63,6 +66,7 @@ test("metadata >10MB is rejected before getFile, download or session creation", 
   let fetched = false;
   const h = mockTelegram(t, { fetch: async () => { fetched = true; return new Response(""); } });
   await h.media({ document: { file_id: "large", file_unique_id: "l", file_size: MAX_ATTACHMENT_BYTES + 1 } });
+  await until(() => h.calls.some(c => c.payload.text === translate("zh", ATTACHMENT_TOO_LARGE)));
   assert.equal(fetched, false); assert.equal(h.launches(), 0);
   assert.ok(!h.calls.some(c => c.method === "getFile"));
   assert.ok(h.calls.some(c => c.payload.text === translate("zh", ATTACHMENT_TOO_LARGE)));
@@ -92,6 +96,7 @@ test("download errors never disclose token-bearing URLs in chat or logs", async 
   h.files.set("doc", { file_path: "documents/private.json" });
   await h.media({ document: { file_id: "doc", file_unique_id: "d" } });
   await h.media({ document: { file_id: "missing", file_unique_id: "missing" } }); // getFile failure is also sanitized.
+  await until(() => h.calls.filter(c => c.payload.text === translate("zh", ATTACHMENT_DOWNLOAD_FAILED)).length === 2);
   assert.ok(h.calls.some(c => c.payload.text === translate("zh", ATTACHMENT_DOWNLOAD_FAILED)));
   assert.ok(!JSON.stringify(h.calls).includes(TEST_TOKEN)); assert.ok(!lines.join().includes(TEST_TOKEN));
   assert.equal(h.launches(), 0);
@@ -111,6 +116,7 @@ test("attachment errors retain only safe fetch, HTTP and getFile codes in Telegr
     h.files.set(id, { file_path: "private/" + id });
     await h.media({ document: { file_id: id, file_unique_id: id } });
   }
+  await until(() => lines.filter(line => JSON.parse(line).event === "telegram_error").length === 3);
   assert.deepEqual(lines.map(line => JSON.parse(line)).filter(e => e.event === "telegram_error").map(e => e.code),
     ["ETIMEDOUT", "503", "429"]);
   const output = lines.join("") + JSON.stringify(h.calls);
@@ -142,6 +148,7 @@ test("unsafe Telegram file paths and upload-directory symlinks cannot redirect s
   symlinkSync(h.other, resolve(h.cwd, ".telegram-uploads"));
   h.files.set("doc", { file_path: "documents/source.txt" });
   await h.media({ document: { file_id: "doc", file_unique_id: "d", file_name: "../escape.txt" } });
+  await until(() => h.calls.some(c => c.payload.text === translate("zh", UPLOAD_FAILED)));
   assert.equal(readdirSync(h.other).length, 0); assert.equal(promptBlocks(h).length, 0);
   assert.ok(h.calls.some(c => c.payload.text === translate("zh", UPLOAD_FAILED)));
   for (const name of ["..", "../../secret", "C:\\Windows\\file", "a".repeat(500), "\u0000", "你好.json"]) {

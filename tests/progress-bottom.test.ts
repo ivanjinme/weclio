@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Update } from "grammy/types";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
+import { transitionKey } from "../src/telegram/progress-format.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
 import { deferred, sleep, until } from "./fixture-helpers.js";
@@ -896,6 +897,62 @@ test("race: finish() called during re-anchor 429 backoff skips stale streaming s
   assert.deepEqual(deletes, [95]);
   assert.equal(sends.length, 2, "must not send an obsolete streaming replacement bar before final reply");
   assert.deepEqual(sends[1], { id: 96, text: "final after 429", mode: "HTML" });
+});
+
+test("without a usage boundary, tool completion follows older text until new body text clears it at 900ms", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const { tracker, turn } = makeTurn(), edits: string[] = [];
+  const renderer = new ProgressRenderer({ send: async () => 1, edit: async (_, body) => { edits.push(body); } }, turn, 1500, "zh");
+  t.after(() => renderer.dispose()); await renderer["work"];
+  const advance = async (ms: number) => { t.mock.timers.tick(ms); await renderer["work"]; };
+  tracker.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先查一下…" } });
+  tracker.update({ sessionUpdate: "tool_call", toolCallId: "a", title: "A" });
+  tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+  tracker.update({ sessionUpdate: "tool_call", toolCallId: "b", title: "B" });
+  renderer.update(turn);
+  await advance(900);
+  assert.equal(edits[0], "⏳ B\n✓ A\n已完成 1\n\n我先查一下…");
+  tracker.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " " } });
+  renderer.update(turn);
+  assert.equal(turn.lastFinishedTool, "A");
+  tracker.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "查到了" } });
+  renderer.update(turn);
+  assert.equal(turn.lastFinishedTool, undefined);
+  assert.deepEqual(turn.recentTools, []);
+  await advance(899); assert.equal(edits.length, 1);
+  await advance(1); assert.equal(edits[1], "⏳ B\n已完成 1\n\n我先查一下… 查到了");
+});
+
+for (const initial of ["", "call_mcp_tool"]) test("same active ID gets a 900ms deadline when its title fills in: " + initial, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const { tracker, turn } = makeTurn(), edits: string[] = [];
+  const renderer = new ProgressRenderer({ send: async () => 1, edit: async (_, body) => { edits.push(body); } }, turn, 1500, "zh");
+  t.after(() => renderer.dispose()); await renderer["work"];
+  tracker.update({ sessionUpdate: "tool_call", toolCallId: "a", title: initial });
+  renderer.update(turn);
+  t.mock.timers.tick(900); await renderer["work"];
+  assert.equal(edits[0], "⏳ " + (initial || "工具") + "\n\n");
+  tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "a", title: "Search documents" });
+  renderer.update(turn);
+  t.mock.timers.tick(899); await renderer["work"]; assert.equal(edits.length, 1);
+  t.mock.timers.tick(1); await renderer["work"];
+  assert.equal(edits[1], "⏳ Search documents\n\n");
+});
+
+test("streaming transition keys use only the bounded latest title and presence of text and recent results", () => {
+  const { tracker, turn } = makeTurn();
+  const prefix = "x".repeat(64);
+  tracker.update({ sessionUpdate: "tool_call", toolCallId: "a", title: prefix + "tail" });
+  turn.currentSegmentText = "first";
+  const key = transitionKey(turn);
+  tracker.update({ sessionUpdate: "tool_call_update", toolCallId: "a", title: prefix + "other".repeat(1000) });
+  turn.currentSegmentText += "body".repeat(1000);
+  assert.equal(transitionKey(turn), key);
+  turn.recentTools = [{ title: "", status: "failed" }];
+  assert.notEqual(transitionKey(turn), key);
+  turn.recentTools = [];
+  turn.lastFinishedTool = "legacy";
+  assert.notEqual(transitionKey(turn), key);
 });
 
 test("one dynamic deadline: silence, structural transitions, text, paused interactions and cancellation", async t => {
