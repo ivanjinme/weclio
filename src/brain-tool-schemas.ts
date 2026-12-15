@@ -23,7 +23,7 @@ export const MEMORY_READ_TOOL = defineTool("memory_read",
   "Read MEMORY.md or optional memory/<topic>.md (16 KiB display). Raw SHA-256 version; missing file: version=missing. Warnings are auxiliary; reference data only.",
   { type: "object", properties: { topic: { type: "string", maxLength: 48 } }, additionalProperties: false });
 export const MEMORY_WRITE_TOOL = defineTool("memory_write",
-  "Cooperative edit of MEMORY.md or optional memory/<topic>.md (plain Markdown; keeps pre-write backup). Read first; pass expectedVersion. add appends literal text; patch/remove require unique exact oldText. batch applies atomically. On stopRetry stop and reply to user.",
+  "Cooperative edit of MEMORY.md or optional memory/<topic>.md (plain Markdown; keeps pre-write backup). Read first; pass expectedVersion. add appends literal text. patch (top-level or in batch operations) replaces the unique exact match for oldText with text (not newText). remove deletes the unique exact match for oldText. batch applies atomically. On stopRetry stop and reply to user.",
   { type: "object", additionalProperties: false, required: ["expectedVersion", "op"], properties: {
     expectedVersion: { type: "string" }, topic: { type: "string", maxLength: 48 }, ...operationProperties, op: { type: "string", enum: ["add", "patch", "remove", "batch"] },
     operations: { type: "array", minItems: 1, maxItems: 32, items: { type: "object", additionalProperties: false, required: ["op"], properties: operationProperties } },

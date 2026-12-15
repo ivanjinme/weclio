@@ -96,9 +96,11 @@ test("MCP tools/list schema stays within strict tool count and byte budget", () 
   }));
   session.handle(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
   const reply = session.handle(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })) as {
-    result: { tools: Array<{ name: string }> };
+    result: { tools: Array<{ name: string; description: string }> };
   };
   assert.deepEqual(reply.result.tools.map(tool => tool.name), ["session_search", "memory_read", "memory_write"]);
+  const { description } = reply.result.tools[2]!;
+  assert.match(description, /patch\b[^.]*batch operations[^.]*oldText with text \(not newText\)/);
   const serialized = JSON.stringify(reply.result.tools);
   const bytes = Buffer.byteLength(serialized, "utf8");
   assert.ok(bytes <= MAX_MCP_TOOLS_BYTES, `MCP tools/list ${bytes}B > ${MAX_MCP_TOOLS_BYTES}B`);

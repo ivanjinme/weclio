@@ -23,6 +23,24 @@ function fixture(t: TestContext) {
   return { root, cwd, stateFile, options, env, path: resolve(cwd, "MEMORY.md") };
 }
 
+for (const batch of [false, true]) test(`MCP memory_write requires text and rejects newText for ${batch ? "batch" : "top-level"} patch`, t => {
+  const h = fixture(t), s = session(h.options);
+  fs.writeFileSync(h.path, "before");
+  const patch = (oldText: string, fields: object) => {
+    const operation = { op: "patch", oldText, ...fields };
+    return s.call("memory_write", {
+      expectedVersion: s.call("memory_read").version,
+      ...(batch ? { op: "batch", operations: [operation] } : operation),
+    });
+  };
+  assert.equal(patch("before", { text: "after" }).kind, "ok");
+  assert.equal(fs.readFileSync(h.path, "utf8"), "after");
+  for (const fields of [{ newText: "wrong" }, { text: "changed", newText: "wrong" }, {}]) {
+    assert.equal(patch("after", fields).error, "invalid_input", JSON.stringify(fields));
+    assert.equal(fs.readFileSync(h.path, "utf8"), "after");
+  }
+});
+
 test("MCP write annotations and no arbitrary paths; session-local 3-failure latch, success resets, reads do not reset", t => {
   const h = fixture(t), a = session(h.options), b = session(h.options);
   assert.deepEqual(MEMORY_WRITE_TOOL.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
