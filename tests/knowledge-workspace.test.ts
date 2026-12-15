@@ -7,7 +7,7 @@ import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { commands, messages, UiError, UiErrorCode, t as text } from "../src/i18n.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
-  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
+  MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST } from "../src/bridge/skills/skills.js";
 import { extractSkillNamesFromToolUpdate, readSkillUsage } from "../src/bridge/skills/usage.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
@@ -19,16 +19,14 @@ import { AcpProxy } from "../src/acp-proxy/proxy.js";
 import { createDependencies } from "../src/commands/service/environment.js";
 import { runService } from "../src/commands/service/execute.js";
 import { runCli } from "../src/cli.js";
-import { setup, temp, until } from "./helpers.js";
-import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
+import { setup, until } from "./helpers.js";
+import { knowledgeFixture } from "./fixture-helpers.js";
+import { emitUpdate, mockTelegram, sends } from "./telegram-helpers.js";
 
 function fixture(t: TestContext) {
-  const root = temp(t), defaultCwd = resolve(root, "brain"), knowledgeRoot = resolve(root, "knowledge"), project = resolve(root, "project");
-  for (const dir of [defaultCwd, knowledgeRoot, project]) mkdirSync(dir);
-  const stateFile = resolve(root, "state/state.json"), options: SkillOptions = { defaultCwd, knowledgeRoot, stateFile, allowedRoots: [root] };
-  const env = { DEFAULT_CWD: defaultCwd, KNOWLEDGE_ROOT: knowledgeRoot, STATE_FILE: stateFile, ALLOWED_CWD_ROOTS: root,
-    TELEGRAM_BOT_TOKEN: "42:offline-test-only", TELEGRAM_ALLOWED_USER_IDS: "987654321", AUTO_SEED_SKILL_MANAGER: "false", WANDA_MCP_ENABLED: "false" };
-  return { root, defaultCwd, knowledgeRoot, project, stateFile, options, env };
+  const h = knowledgeFixture(t), project = resolve(h.root, "project");
+  mkdirSync(project);
+  return { ...h, project };
 }
 const content = (name: string, body = "# Verified workflow\n\nRead the inputs and verify the final result.", description = "Reusable research notes workflow") =>
   `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`;
@@ -44,7 +42,6 @@ function tree(root: string): string {
   };
   return JSON.stringify(visit(root));
 }
-const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
 const lastText = (h: ReturnType<typeof mockTelegram>) => String(sends(h).at(-1)?.payload.text);
 const prompts = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt").map(f =>
   ((f.params as { prompt: PromptContentBlock[] }).prompt).filter(b => b.type === "text").map(b => b.text).join("\n"));

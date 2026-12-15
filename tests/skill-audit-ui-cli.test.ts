@@ -2,14 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { runCli } from "../src/cli.js";
+import { captureCli } from "./cli-helpers.js";
 import { parseSkillsArgs } from "../src/commands/cli/brain/skills.js";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { BUILTIN_SKILL_MANAGER_MD } from "../src/bridge/skills/skills.js";
 import { recordSkillUsage } from "../src/bridge/skills/usage.js";
 import { skillDraftPrompt } from "../src/bridge/session/prompts.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { temp } from "./helpers.js";
+import { workspaceFixture, brainEnv } from "./fixture-helpers.js";
 
 function put(cwd: string, name: string, content = `---\nname: ${name}\ndescription: verified workflow\n---\nCheck outputs.`) {
   const path = resolve(cwd, ".agents/skills", name, "SKILL.md"); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); return path;
@@ -61,22 +61,27 @@ for (const args of [["proposals", "--quiet-if-clean"], ["history", "--stale-days
   test("audit rejects unsupported/repeated flags " + args.join(" "), () => assert.throws(() => parseSkillsArgs(args)));
 
 test("CLI audit complete JSON, bilingual text, clean sentinel, read-only and independent flags", async t => {
-  const root = temp(t), cwd = resolve(root, "work"), state = resolve(root, "state/state.json"); mkdirSync(cwd);
+  const { root, cwd, stateFile: state } = workspaceFixture(t);
   put(cwd, "skill-manager", BUILTIN_SKILL_MANAGER_MD);
   const envFile = resolve(root, "offline.env"); writeFileSync(envFile, `DEFAULT_CWD=${cwd}\nSTATE_FILE=${state}\nALLOWED_CWD_ROOTS=${root}\nBOT_LOCALE=zh\n`);
-  const output: string[] = [], errors: string[] = [], before = tree(root);
-  const run = (args: string[]) => runCli(["skills", ...args, "--env-file", envFile], { appRoot: root, cwd: root, home: root, env: {}, stdout: s => output.push(s), stderr: s => errors.push(s) });
-  assert.equal(await run(["audit", "--quiet-if-clean"]), 0); assert.equal(output.at(-1), "[[NO_NOTIFY]]");
-  assert.equal(await run(["audit", "--stale-days", "0", "--unused-days", "3650", "--json", "--quiet-if-clean"]), 0);
-  const report = JSON.parse(output.at(-1)!); assert.equal(report.degraded, false); assert.ok(Array.isArray(report.skills)); assert.ok(report.generatedAt); assert.ok(Array.isArray(report.findings));
-  assert.equal(await run(["audit"]), 0); assert.match(output.at(-1)!, /技能/);
-  assert.deepEqual(tree(root), before); assert.deepEqual(errors, []); assert.equal(existsSync(state), false);
+  const before = tree(root);
+  const run = async (args: string[]) => {
+    const result = await captureCli(root, ["skills", ...args, "--env-file", envFile]);
+    assert.equal(result.code, 0); assert.deepEqual(result.stderr, []); return result;
+  };
+  assert.equal((await run(["audit", "--quiet-if-clean"])).out, "[[NO_NOTIFY]]");
+  const report = (await run(["audit", "--stale-days", "0", "--unused-days", "3650", "--json", "--quiet-if-clean"])).json();
+  assert.equal(report.degraded, false); assert.ok(Array.isArray(report.skills)); assert.ok(report.generatedAt); assert.ok(Array.isArray(report.findings));
+  assert.match((await run(["audit"])).out, /技能/);
+  assert.deepEqual(tree(root), before); assert.equal(existsSync(state), false);
 });
 
 test("CLI multi-file propose -> show -> approve -> history -> rollback", async t => {
-  const root = temp(t), cwd = resolve(root, "work"), state = resolve(root, "state/state.json"); mkdirSync(cwd);
-  const output: string[] = [], env = { DEFAULT_CWD: cwd, STATE_FILE: state, ALLOWED_CWD_ROOTS: root };
-  const run = async (args: string[]) => { const code = await runCli(["skills", ...args, "--json"], { appRoot: root, home: root, cwd: root, env, stdout: s => output.push(s), stderr: s => assert.fail(s) }); assert.equal(code, 0); return JSON.parse(output.at(-1)!); };
+  const h = workspaceFixture(t), { root, cwd } = h, env = brainEnv(h);
+  const run = async (args: string[]) => {
+    const result = await captureCli(root, ["skills", ...args, "--json"], { env });
+    assert.deepEqual(result.stderr, []); assert.equal(result.code, 0); return result.json();
+  };
   const proposal = (await run(["propose", JSON.stringify({ name: "demo", action: "create", rationale: "Verified workflow", content: "---\nname: demo\ndescription: Demo\n---\nRun scripts/check.sh; read references/check.md.", files: [
     { path: "scripts/check.sh", action: "create", content: "#!/bin/sh\nprintf 'ok\\n'\n", executable: true },
     { path: "references/check.md", action: "create", content: "Check expected output." },

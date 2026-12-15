@@ -1,21 +1,18 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS, type KnowledgeSearchOptions, type KnowledgeSearchResult } from "../src/bridge/knowledge/search.js";
 import { McpSession, KNOWLEDGE_SEARCH_TOOL, type McpOptions } from "../src/mcp/server.js";
-import { temp } from "./helpers.js";
+import { knowledgeFixture, writeNote } from "./fixture-helpers.js";
 
 function fixture(t: TestContext) {
-  const root = temp(t), knowledgeRoot = resolve(root, "knowledge"), defaultCwd = resolve(root, "brain");
-  mkdirSync(knowledgeRoot); mkdirSync(defaultCwd);
-  const options: KnowledgeSearchOptions = { knowledgeRoot, allowedRoots: [root], stateFile: resolve(root, "state/state.json"), rgBinary: null };
-  const put = (path: string, text: string | Buffer = "needle", mtimeSec = 1_700_000_000) => {
-    const file = resolve(knowledgeRoot, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text);
-    utimesSync(file, mtimeSec, mtimeSec); return file;
-  };
-  return { root, knowledgeRoot, defaultCwd, options, put, search: (input: unknown) => knowledgeSearch(options, input) };
+  const h = knowledgeFixture(t);
+  const options: KnowledgeSearchOptions = { ...h.options, rgBinary: null };
+  const put = (path: string, text: string | Buffer = "needle", mtimeSec = 1_700_000_000) =>
+    writeNote(h.knowledgeRoot, path, text, mtimeSec);
+  return { ...h, options, put, search: (input: unknown) => knowledgeSearch(options, input) };
 }
 function ok(result: KnowledgeSearchResult) {
   assert.equal(result.kind, "ok"); if (result.kind !== "ok") throw new Error("expected search result"); return result;

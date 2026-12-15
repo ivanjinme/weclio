@@ -11,7 +11,7 @@ import { PI_CAPABILITIES } from "../src/backend/types.js";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { t as text } from "../src/i18n.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 
 test("backend env defaults, Pi selection and enum validation are backwards compatible", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: "fixture", TELEGRAM_ALLOWED_USER_IDS: "1", DEFAULT_CWD: resolve(root, "work"), STATE_FILE: resolve(root, "state/state.json") };

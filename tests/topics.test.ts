@@ -17,13 +17,12 @@ import type { PromptContentBlock } from "../src/backend/types.js";
 import { setup, sleep, until, fixture } from "./helpers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
-import { cardMessageId, mockTelegram, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
+import { cardMessageId, mockTelegram, sends, emitUpdate, elicit, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
 const deleted = { error_code: 400, description: "Bad Request: message thread not found" };
 const lifecycle = ["forum_topic_created", "forum_topic_edited", "forum_topic_closed", "forum_topic_reopened",
   "general_forum_topic_hidden", "general_forum_topic_unhidden"];
 const keys = ["1", "1:10", "1:20"];
-const sends = (h: { calls: TelegramCall[] }) => h.calls.filter(c => c.method === "sendMessage");
 const mediaCalls = (h: { calls: TelegramCall[] }) => h.calls.filter(c => ["sendPhoto", "sendAudio", "sendDocument"].includes(c.method));
 const promptCalls = (h: ReturnType<typeof setup>) => h.sent.filter(f => f.method === "session/prompt")
   .map(f => f.params as { sessionId: string; prompt: PromptContentBlock[] });

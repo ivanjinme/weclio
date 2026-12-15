@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { normalizeSessionCwd, normalizeSessionCwds } from "../src/backend/agy/session-cwd.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import type { SessionInfo } from "../src/backend/types.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 import { busySetup } from "./busy-helpers.js";
 
 for (const name of ["space name", "中文项目", "café 🚀", "a+b #?%&", "中文/嵌套 项目"]) test(`cwd decoding: ${name}`, t => {

@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
-import { temp } from "./helpers.js";
+import { brainEnv, workspaceFixture } from "./fixture-helpers.js";
 import { MEMORY_WRITE_TOOL } from "../src/mcp/server.js";
 import { mcpSession as session, wire } from "./mcp-helpers.js";
 import { memoryRead } from "../src/bridge/memory/store.js";
-import { runCli } from "../src/cli.js";
+import { captureCli } from "./cli-helpers.js";
 import { buildBrainMcp } from "../src/backend/brain-mcp.js";
 import { protectedStatePaths, isProtectedStatePath } from "../src/policy/state-paths.js";
 import { prepareOutboundFile } from "../src/bridge/outbound-files.js";
@@ -17,10 +17,8 @@ import { memoryInstructions } from "../src/bridge/session/instructions.js";
 import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
 
 function fixture(t: TestContext) {
-  const root = temp(t), cwd = resolve(root, "brain"), stateFile = resolve(root, "state/state.json"); fs.mkdirSync(cwd); fs.mkdirSync(dirname(stateFile));
-  const options = { defaultCwd: cwd, allowedRoots: [root], stateFile };
-  const env = { DEFAULT_CWD: cwd, ALLOWED_CWD_ROOTS: root, STATE_FILE: stateFile, HISTORY_ARCHIVE_ENABLED: "false" };
-  return { root, cwd, stateFile, options, env, path: resolve(cwd, "MEMORY.md") };
+  const h = workspaceFixture(t, "brain"); fs.mkdirSync(dirname(h.stateFile));
+  return { ...h, env: { ...brainEnv(h), HISTORY_ARCHIVE_ENABLED: "false" }, path: resolve(h.cwd, "MEMORY.md") };
 }
 
 for (const batch of [false, true]) test(`MCP memory_write requires text and rejects newText for ${batch ? "batch" : "top-level"} patch`, t => {
@@ -79,9 +77,7 @@ for (const mcpEnabled of [false, true]) for (const historyArchiveEnabled of [fal
 test("CLI --env-file/--json shares read/write contract, batch, conflict and closed errors without mutating env", async t => {
   const h = fixture(t), file = resolve(h.root, "test.env"), original = { WANDA_MCP_ENABLED: "false" };
   fs.writeFileSync(file, Object.entries(h.env).map(([k, v]) => `${k}=${v}`).join("\n"));
-  const run = async (args: string[]) => { const out: string[] = [], err: string[] = []; const code = await runCli(["memory", ...args], {
-    home: h.root, appRoot: h.root, cwd: h.root, env: original, isTTY: false, stdout: s => out.push(s), stderr: s => err.push(s),
-  }); return { code, out: out.join("\n"), err: err.join("\n") }; };
+  const run = (args: string[]) => captureCli(h.root, ["memory", ...args], { env: original });
   let r = await run(["read", "--json", "--env-file", file]); assert.equal(r.code, 0); assert.equal(JSON.parse(r.out).version, "missing");
   r = await run(["write", JSON.stringify({ expectedVersion: "missing", op: "batch", operations: [{ op: "add", text: "fact\r\n" }, { op: "patch", oldText: "fact", text: "updated" }] }), "--json", "--env-file", file]);
   const stored = memoryRead(h.options); assert.equal(stored.kind, "ok");

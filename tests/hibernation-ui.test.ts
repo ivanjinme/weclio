@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mockTelegram } from "./telegram-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 import { t as text } from "../src/i18n.js";
 
 type H = ReturnType<typeof mockTelegram>;

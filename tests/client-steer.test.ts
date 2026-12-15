@@ -5,14 +5,21 @@ import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
 const ends = (h: ReturnType<typeof setup>) => h.events.filter(e => e.kind === "turn-end");
+async function releaseHandover(h: ReturnType<typeof setup>) {
+  const sessionId = h.manager.snapshot("1").turn!.sessionId;
+  await h.transports[0]!.send({ jsonrpc: "2.0", id: "release", method: "test/release-handover", params: { sessionId } });
+}
 test("Phase 0 exact handover: old end_turn must not finish; usage segments both retained", async t => {
-  const h = setup(t);
+  const h = setup(t, { mode: "manual-handover" });
   await h.manager.prompt("1", "A");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText === "A-start");
   await h.manager.prompt("1", "B");
-  await until(() => h.received.some(f => !f.method && f.result && typeof f.result === "object" && "stopReason" in f.result && !("usage" in f.result)));
+  const firstId = h.sent.find(f => f.method === "session/prompt")!.id;
+  await until(() => h.received.some(f => !f.method && f.id === firstId));
+  assert.deepEqual(h.received.find(f => !f.method && f.id === firstId)!.result, { stopReason: "end_turn" });
   assert.equal(ends(h).length, 0);
   assert.equal(h.manager.snapshot("1").turn?.inFlightPrompts.size, 1);
+  await releaseHandover(h);
   await until(() => ends(h).length === 1);
   const end = ends(h)[0]!;
   assert.equal(turnText(end.turn), "A-start-end\n\nB-start-end");
@@ -21,11 +28,12 @@ test("Phase 0 exact handover: old end_turn must not finish; usage segments both 
   assert.equal(h.manager.snapshot("1").turn, undefined);
 });
 test("A -> B -> C: only one completion, no lost paragraphs", async t => {
-  const h = setup(t);
+  const h = setup(t, { mode: "manual-handover" });
   await h.manager.prompt("1", "A");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText === "A-start");
   await h.manager.prompt("1", "B"); await h.manager.prompt("1", "C");
   assert.equal(ends(h).length, 0);
+  await releaseHandover(h);
   await until(() => ends(h).length === 1);
   assert.equal(turnText(ends(h)[0]!.turn), "A-start-end\n\nB-start-end\n\nC-start-end");
   assert.equal(ends(h)[0]!.turn.steerCount, 2);

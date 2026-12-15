@@ -9,7 +9,7 @@ import { stopProcessGroup, type GroupStopOptions } from "../src/backend/process-
 import type { SessionUpdate } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 const fixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
 export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {}, root = temp(t)) {
   const cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");

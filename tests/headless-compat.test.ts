@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { SessionManager, StateStore, UiError, UiErrorCode, type AcpConfigOption, type AgentBackend,
   type BackendCapabilities, type SessionManagerOptions } from "../src/core-runtime.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 import { piSetup } from "./pi-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 

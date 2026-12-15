@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync, readdirSync, readlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 const installer = resolve("install.sh");
 // A future release may move every internal module without changing these entrypoints.

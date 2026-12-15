@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { AGY_CAPABILITIES, CLAUDE_CAPABILITIES, PI_CAPABILITIES, type PermissionRequest } from "../src/backend/types.js";
 import { busySetup } from "./busy-helpers.js";
 
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 
 test("non-steerable backends reject concurrent input and skip loop hints without suppressing abort", async t => {
   const h = busySetup(t, CLAUDE_CAPABILITIES);

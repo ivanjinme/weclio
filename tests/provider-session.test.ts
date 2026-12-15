@@ -1,4 +1,5 @@
 import { agyFixture } from "./agy-fixture.js";
+import { deferred } from "./fixture-helpers.js";
 import { AgyProviders } from "../src/backend/agy/providers.js";
 import { AGY_CAPABILITIES } from "../src/backend/types.js";
 import test, { type TestContext } from "node:test";
@@ -14,11 +15,6 @@ import { UiErrorCode } from "../src/i18n.js";
 import { idleClock } from "./hibernation-helpers.js";
 
 // Mock ACP only: no helper fixture transport, spawned processes, live credentials or network.
-function deferred<T>() {
-  let resolve!: (value: T) => void, reject!: (error: unknown) => void;
-  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 async function until(predicate: () => boolean): Promise<void> {
   for (let i = 0; i < 100; i++) { if (predicate()) return; await flush(); }

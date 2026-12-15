@@ -8,7 +8,7 @@ import { createTelegramBot } from "../src/telegram/bot.js";
 import { t as text } from "../src/i18n.js";
 import { registerSecret } from "../src/logger.js";
 import { busySetup } from "./busy-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 function uiSetup(t: TestContext, kind: "agy" | "pi") {
   const h = busySetup(t, kind), calls: Array<{ method: string; payload: Record<string, unknown> }> = [];
   const ui = createTelegramBot({ token: "42:offline-test-only", allowedIds: new Set([1]), locale: "en" }, h.manager,

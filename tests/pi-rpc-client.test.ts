@@ -6,8 +6,9 @@ import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
 import { formatPiToolTitle } from "../src/backend/pi/protocol.js";
 import { backendCli } from "../src/backend/registry.js";
+import { typedJsonl, MAX_FRAME_BYTES, type TypedFrame } from "../src/backend/jsonl.js";
 const { parse: parseSupportedPiVersion, checkVersion: checkPiVersion } = backendCli.pi;
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 import { piSetup } from "./pi-helpers.js";
 
 test("Pi versions >=1.8.0 only; probe is injectable and failures never expose output", async () => {
@@ -223,4 +224,30 @@ test("Pi scanner rejects symlinks/hardlinks/nonregular/corrupt/oversized headers
   assert.throws(() => ensurePiSessionDirectory(linkedState));
   chmodSync(dir, 0o755); ensurePiSessionDirectory(state); assert.equal(statSync(dir).mode & 0o777, 0o700);
   appendFileSync(valid, "x".repeat(300000)); // Transcript bodies are not loaded in full just to list a header.
+});
+
+test("Pi JSONL uses only LF, retains U+2028/U+2029 and multibyte UTF-8 at every split", () => {
+  const frame = { type: "test", text: "你好😀\u2028middle\u2029end" }, data = Buffer.from(JSON.stringify(frame) + "\r\n");
+  for (let i = 0; i <= data.length; i++) {
+    const received: TypedFrame[] = [], decoder = typedJsonl(f => received.push(f));
+    decoder.push(data.subarray(0, i)); decoder.push(data.subarray(i)); decoder.end();
+    assert.deepEqual(received, [frame]);
+  }
+  const received: TypedFrame[] = [], decoder = typedJsonl(f => received.push(f));
+  for (const byte of data) decoder.push(Buffer.from([byte]));
+  decoder.push(Buffer.from("\n\r\n")); decoder.end(); assert.deepEqual(received, [frame]);
+});
+test("Pi JSONL byte limits are enforced before decode, including chunked frames", () => {
+  const data = Buffer.from('{"type":"test"}'), decoder = typedJsonl(() => {}, data.length);
+  decoder.push(data); decoder.push(Buffer.from("\n")); decoder.end();
+  const tooBig = typedJsonl(() => {}, data.length - 1);
+  tooBig.push(data.subarray(0, 3)); assert.throws(() => tooBig.push(data.subarray(3)), /frame_too_large/);
+  assert.throws(() => typedJsonl(() => {}).push(Buffer.alloc(MAX_FRAME_BYTES + 1, 32)), /frame_too_large/);
+});
+test("Pi JSONL rejects incomplete LF frames, malformed UTF-8/JSON and non-object frames", () => {
+  for (const line of ['[]\n', 'null\n', '{}\n', '{bad}\n', '{"type":2}\n'])
+    assert.throws(() => typedJsonl(() => {}).push(Buffer.from(line)), /invalid_frame/);
+  const decoder = typedJsonl(() => {}); decoder.push(Buffer.from('{"type":"test"}'));
+  assert.throws(() => decoder.end(), /incomplete_frame/);
+  assert.throws(() => typedJsonl(() => {}).push(Buffer.concat([Buffer.from('{"type":"'), Buffer.from([0xff]), Buffer.from('"}\n')])), /invalid_frame/);
 });

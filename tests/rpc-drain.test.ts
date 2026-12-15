@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 
 const script = `
 const fs = require("node:fs"), file = process.argv[1];

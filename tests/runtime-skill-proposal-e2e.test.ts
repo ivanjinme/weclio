@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { SkillProposalService } from "../src/bridge/skills/store.js";
 import { resolveProfileLayout } from "../src/profiles.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 test("old --env-file daemon → Claude → nested CLI → Telegram approval → one Skills Delta, independent of shell cwd", t => {
   const home = temp(t), root = resolve(home, ".wanda"), trace = resolve(home, "trace");

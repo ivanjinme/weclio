@@ -3,7 +3,7 @@ import { execSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import test from "node:test";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 import { defaultWandaCliRunner as runner, type HistoryAppendRequest } from "../plugins/paseo-wanda-brain/server/wanda-cli.js";
 
 test("clean release entry points run offline without source, loaders or protocol noise", async t => {

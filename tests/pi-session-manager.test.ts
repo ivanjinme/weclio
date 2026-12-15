@@ -7,7 +7,7 @@ import { formatContextUsage, formatReplyFooter } from "../src/telegram/formatter
 import { turnText } from "../src/bridge/session/turn-tracker.js";
 import { ensurePiSessionDirectory } from "../src/backend/pi/sessions.js";
 import { piSetup } from "./pi-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 
 test("Pi hibernation stops only its process and resumes the same JSONL with saved preferences", async t => {

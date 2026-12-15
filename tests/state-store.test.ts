@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { MAX_STATE_BYTES, sessionBackend, StateStore } from "../src/bridge/state-store.js";
 import { registerSecret } from "../src/logger.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 const chat = { defaultCwd: "/workspace", updatedAt: "old", activeSessionId: "old-session" };
 const old = JSON.stringify({ version: 1, chats: { "1": chat } });
@@ -115,6 +115,18 @@ test("directory fsync failure after rename is visible but uncertain; set, provid
   assert.doesNotMatch(logs.join(""), /private diagnostic|state\.json/);
   fault.mock.restore(); store.set("3", chat); assert.equal(store.lastCommit, "committed");
   assert.deepEqual(fs.readdirSync(dir), ["state.json"]); assert.deepEqual(new StateStore(file).entries(), store.entries());
+});
+
+test("v1 untagged sessions still belong to agy without rewriting the original file", t => {
+  const file = join(temp(t), "state.json");
+  const chat = { activeSessionId: "legacy", activeSessionCwd: "/work", defaultCwd: "/work", updatedAt: "2025-01-01T00:00:00Z" };
+  const original = JSON.stringify({ version: 1, chats: { "1": chat } });
+  fs.writeFileSync(file, original);
+  const store = new StateStore(file);
+  assert.equal(store.activeProvider(), "subscription");
+  assert.deepEqual(store.get("1"), chat);
+  assert.equal(sessionBackend(store.get("1")!), "agy");
+  assert.equal(fs.readFileSync(file, "utf8"), original);
 });
 
 test("credential-bearing identifiers are refused rather than replaced", t => {

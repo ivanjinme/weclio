@@ -1,16 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runCli } from "../src/cli.js";
+import { temp } from "./fixture-helpers.js";
+import { cliFixture } from "./cli-helpers.js";
 
 function setupBotHome(t: test.TestContext) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "wanda-brain-context-cli-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-
-  const wandaHome = join(home, ".wanda");
+  const { home, wandaHome, cli } = cliFixture(t);
   const botDir = join(wandaHome, "bots", "karen");
   const workspace = join(botDir, "workspace");
   const stateDir = join(botDir, "state");
@@ -65,24 +62,15 @@ function setupBotHome(t: test.TestContext) {
     "utf8",
   );
 
-  return { home, wandaHome, botDir, workspace, stateDir, knowledgeDir, envFile };
+  return { cli, home, wandaHome, botDir, workspace, stateDir, knowledgeDir, envFile };
 }
 
 test("wanda brain-context enforces KNOWLEDGE_SKILLS, SHARED_CONTEXT_ENABLED, symlink safety, and never leaks secrets", async (t) => {
-  const { home, wandaHome, workspace } = setupBotHome(t);
-  const out: string[] = [];
-  const err: string[] = [];
-
-  const code = await runCli(["-p", "karen", "brain-context", "--cwd", home, "--json"], {
-    home,
-    cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdout: (line) => out.push(line),
-    stderr: (line) => err.push(line),
-  });
-
-  assert.equal(code, 0, err.join("\n"));
-  const payload = JSON.parse(out.join("\n")) as {
+  const { cli, home, workspace } = setupBotHome(t);
+  const args = ["-p", "karen", "brain-context", "--cwd", home, "--json"];
+  const result = await cli(args);
+  assert.equal(result.code, 0, result.err);
+  const payload = result.json() as {
     profile: string;
     instructions: string;
     mcpServer: { name: string; type: string; command: string; args: string[]; env: Record<string, string> } | null;
@@ -95,34 +83,25 @@ test("wanda brain-context enforces KNOWLEDGE_SKILLS, SHARED_CONTEXT_ENABLED, sym
   assert.doesNotMatch(payload.instructions, /blocked-vault-skill/);
   assert.doesNotMatch(payload.instructions, /shared-skill/);
   assert.doesNotMatch(payload.instructions, /Shared user profile line/);
-  assert.doesNotMatch(out.join("\n"), /TOP_SECRET_BOT_TOKEN_DO_NOT_LEAK/);
+  assert.doesNotMatch(result.out, /TOP_SECRET_BOT_TOKEN_DO_NOT_LEAK/);
   assert.ok(payload.mcpServer);
   assert.equal(payload.mcpServer.name, "wanda-brain");
   assert.equal("TELEGRAM_BOT_TOKEN" in payload.mcpServer.env, false);
 
   // Replacing BOT.md with a symlink escaping ALLOWED_CWD_ROOTS must be skipped safely.
-  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "wanda-outside-")));
-  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
-  const outside = join(outsideDir, "outside.txt");
+  const outside = join(temp(t), "outside.txt");
   writeFileSync(outside, "OUTSIDE_SYMLINK_CONTENT", "utf8");
   rmSync(join(workspace, "BOT.md"));
   symlinkSync(outside, join(workspace, "BOT.md"));
 
-  const out2: string[] = [];
-  const code2 = await runCli(["-p", "karen", "brain-context", "--cwd", home, "--json"], {
-    home,
-    cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdout: (line) => out2.push(line),
-    stderr: () => {},
-  });
-  assert.equal(code2, 0);
-  const payload2 = JSON.parse(out2.join("\n")) as { instructions: string };
+  const swapped = await cli(args);
+  assert.equal(swapped.code, 0);
+  const payload2 = swapped.json() as { instructions: string };
   assert.doesNotMatch(payload2.instructions, /OUTSIDE_SYMLINK_CONTENT/);
 });
 
 test("wanda history append redacts secrets with full main-repo rules and deduplicates by idempotencyKey", async (t) => {
-  const { home, wandaHome, workspace } = setupBotHome(t);
+  const { home, cli, workspace } = setupBotHome(t);
   const stdinPayload = JSON.stringify({
     role: "user",
     kind: "message",
@@ -132,32 +111,16 @@ test("wanda history append redacts secrets with full main-repo rules and dedupli
     idempotencyKey: "paseo:agent-1:turn-7:user",
   });
 
-  const out1: string[] = [];
-  const code1 = await runCli(["-p", "karen", "history", "append", "--stdin", "--json"], {
-    home,
-    cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdinText: stdinPayload,
-    stdout: (line) => out1.push(line),
-    stderr: () => {},
-  });
-  assert.equal(code1, 0);
-  const res1 = JSON.parse(out1.join("\n")) as { kind: string; status: string; id: string };
+  const attempt1 = await cli(appendArgs, { stdinText: stdinPayload });
+  assert.equal(attempt1.code, 0);
+  const res1 = attempt1.json() as { kind: string; status: string; id: string };
   assert.equal(res1.kind, "ok");
   assert.equal(res1.status, "appended");
   assert.match(res1.id, /^idem-[a-f0-9]{32}$/);
 
-  const out2: string[] = [];
-  const code2 = await runCli(["-p", "karen", "history", "append", "--stdin", "--json"], {
-    home,
-    cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdinText: stdinPayload,
-    stdout: (line) => out2.push(line),
-    stderr: () => {},
-  });
-  assert.equal(code2, 0);
-  const res2 = JSON.parse(out2.join("\n")) as { kind: string; status: string; id: string };
+  const attempt2 = await cli(appendArgs, { stdinText: stdinPayload });
+  assert.equal(attempt2.code, 0);
+  const res2 = attempt2.json() as { kind: string; status: string; id: string };
   assert.equal(res2.status, "duplicate");
   assert.equal(res2.id, res1.id);
 
@@ -178,97 +141,60 @@ test("wanda history append redacts secrets with full main-repo rules and dedupli
 });
 
 test("wanda brain-context rejects symlinked --env-file and history append rejects drifted expectedDefaultCwd (B9/R4)", async (t) => {
-  const { home, wandaHome, envFile, workspace } = setupBotHome(t);
+  const { home, cli, envFile, workspace } = setupBotHome(t);
   const linkEnv = join(home, "symlink.env");
   symlinkSync(envFile, linkEnv);
 
-  const err: string[] = [];
-  const code = await runCli(["brain-context", "--env-file", linkEnv, "--json"], {
-    home,
-    cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdout: () => {},
-    stderr: (line) => err.push(line),
-  });
-  assert.equal(code, 1);
+  assert.equal((await cli(["brain-context", "--env-file", linkEnv, "--json"])).code, 1);
 
   // R4: If expectedDefaultCwd does not match the bot's current DEFAULT_CWD, history append refuses to write.
   const otherWorkspace = join(home, "other-bot-workspace");
   mkdirSync(otherWorkspace, { recursive: true });
-  const mismatchOut: string[] = [];
-  const mismatchCode = await runCli(["-p", "karen", "history", "append", "--stdin", "--json"], {
-    home,
+  const mismatch = await cli(appendArgs, { stdinText: JSON.stringify({
+    role: "user",
+    kind: "message",
+    sessionId: "agent-drift",
     cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdinText: JSON.stringify({
-      role: "user",
-      kind: "message",
-      sessionId: "agent-drift",
-      cwd: home,
-      expectedDefaultCwd: otherWorkspace,
-      text: "Must never land in drifted workspace",
-      idempotencyKey: "paseo:agent-drift:turn-1:user",
-    }),
-    stdout: (line) => mismatchOut.push(line),
-    stderr: () => {},
-  });
-  assert.equal(mismatchCode, 1);
-  assert.deepEqual(JSON.parse(mismatchOut.join("\n")), { kind: "error", status: "target_mismatch" });
+    expectedDefaultCwd: otherWorkspace,
+    text: "Must never land in drifted workspace",
+    idempotencyKey: "paseo:agent-drift:turn-1:user",
+  }) });
+  assert.equal(mismatch.code, 1);
+  assert.deepEqual(mismatch.json(), { kind: "error", status: "target_mismatch" });
 
   // Matching expectedDefaultCwd succeeds cleanly.
-  const matchOut: string[] = [];
-  const matchCode = await runCli(["-p", "karen", "history", "append", "--stdin", "--json"], {
-    home,
+  const match = await cli(appendArgs, { stdinText: JSON.stringify({
+    role: "user",
+    kind: "message",
+    sessionId: "agent-match",
     cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdinText: JSON.stringify({
-      role: "user",
-      kind: "message",
-      sessionId: "agent-match",
-      cwd: home,
-      expectedDefaultCwd: workspace,
-      text: "Allowed in matching workspace",
-      idempotencyKey: "paseo:agent-match:turn-1:user",
-    }),
-    stdout: (line) => matchOut.push(line),
-    stderr: () => {},
-  });
-  assert.equal(matchCode, 0);
-  assert.equal((JSON.parse(matchOut.join("\n")) as { status: string }).status, "appended");
+    expectedDefaultCwd: workspace,
+    text: "Allowed in matching workspace",
+    idempotencyKey: "paseo:agent-match:turn-1:user",
+  }) });
+  assert.equal(match.code, 0);
+  assert.equal(match.json().status, "appended");
 
   // Replacing the frozen workspace directory with a symlink to another allowed directory must be caught (R4).
   rmSync(workspace, { recursive: true, force: true });
   symlinkSync(otherWorkspace, workspace);
-  const symOut: string[] = [];
-  const symCode = await runCli(["-p", "karen", "history", "append", "--stdin", "--json"], {
-    home,
+  const sym = await cli(appendArgs, { stdinText: JSON.stringify({
+    role: "user",
+    kind: "message",
+    sessionId: "agent-symlink-swap",
     cwd: home,
-    env: { WANDA_HOME: wandaHome },
-    stdinText: JSON.stringify({
-      role: "user",
-      kind: "message",
-      sessionId: "agent-symlink-swap",
-      cwd: home,
-      expectedDefaultCwd: workspace,
-      text: "Must never follow swapped symlink into otherWorkspace",
-      idempotencyKey: "paseo:agent-symlink-swap:turn-1:user",
-    }),
-    stdout: (line) => symOut.push(line),
-    stderr: () => {},
-  });
-  assert.equal(symCode, 1);
-  assert.deepEqual(JSON.parse(symOut.join("\n")), { kind: "error", status: "target_mismatch" });
+    expectedDefaultCwd: workspace,
+    text: "Must never follow swapped symlink into otherWorkspace",
+    idempotencyKey: "paseo:agent-symlink-swap:turn-1:user",
+  }) });
+  assert.equal(sym.code, 1);
+  assert.deepEqual(sym.json(), { kind: "error", status: "target_mismatch" });
 });
 
 const appendArgs = ["-p", "karen", "history", "append", "--stdin", "--json"];
 function appendCli(t: test.TestContext) {
-  const { home, workspace, wandaHome } = setupBotHome(t);
-  const append = async (stdinText: string) => {
-    const out: string[] = [], err: string[] = [];
-    const code = await runCli(appendArgs, { home, cwd: home, env: { WANDA_HOME: wandaHome }, stdinText,
-      stdout: line => out.push(line), stderr: line => err.push(line) });
-    return { code, out: out.join(""), err: err.join("") };
-  };
+  const { cli, workspace } = setupBotHome(t);
+  const append = (stdinText: string) => cli(appendArgs, { stdinText });
   return { append, history: join(workspace, "history") };
 }
 

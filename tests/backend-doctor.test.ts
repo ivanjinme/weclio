@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { runCli, type CliContext } from "../src/cli.js";
 import { resolveProfileLayout } from "../src/profiles.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 for (const dryRun of [false, true]) test("doctor --all selects each profile backend" + (dryRun ? " (dry-run)" : ""), async t => {
   const root = temp(t), home = resolve(root, "home"), wandaHome = resolve(home, ".wanda"), app = resolve(wandaHome, "app");

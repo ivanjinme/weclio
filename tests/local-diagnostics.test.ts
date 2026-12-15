@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config.js";
 import { localFileReason, reportLocalDiagnostic } from "../src/core/diagnostics.js";
 import { registerSecret } from "../src/core/secrets.js";
 import { RestartGuard } from "../src/runtime/restart-guard.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 function capture(t: TestContext) {
   const stderr: string[] = [], stdout: string[] = [];

@@ -98,7 +98,16 @@ if (mode.startsWith("usage-")) {
     turns.delete(sessionId);
     for (const [id, permission] of permissions) if (permission.sessionId === sessionId) permissions.delete(id);
   };
-  const schedule = (turn, ms, fn) => { const timer = setTimeout(fn, Math.max(0, ms)); turn.timers.push(timer); };
+  const schedule = (turn, ms, fn) => {
+    // Emit the first chunk, then hold segment endings and later chunks until the
+    // test has observed the old prompt's handover response on the wire.
+    if (mode === "manual-handover") {
+      if (turn.pending) turn.pending.push(fn);
+      else { turn.pending = []; fn(); }
+      return;
+    }
+    turn.timers.push(setTimeout(fn, Math.max(0, ms)));
+  };
   createInterface({ input: process.stdin }).on("line", line => {
     const frame = JSON.parse(line), { id, method, params = {} } = frame;
     if (!method) {
@@ -195,6 +204,10 @@ if (mode.startsWith("usage-")) {
       send({ id: requestId, method: "session/request_permission", params: {
         sessionId: params.sessionId, toolCall: params.toolCall, options: params.options,
       } });
+      response(id, {});
+    }
+    else if (method === "test/release-handover" && mode === "manual-handover") {
+      for (const fn of turns.get(params.sessionId).pending.splice(0)) fn();
       response(id, {});
     }
     else if (method === "test/finish") {

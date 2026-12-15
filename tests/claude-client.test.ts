@@ -21,7 +21,7 @@ import { CronScheduler } from "../src/bridge/cron/scheduler.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { buildCrossCwdSkillIndex } from "../src/bridge/skills/skills.js";
 import { loadConfig, loadBrainConfig } from "../src/config.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
 const fixture = fileURLToPath(new URL("./fixture-claude.mjs", import.meta.url));

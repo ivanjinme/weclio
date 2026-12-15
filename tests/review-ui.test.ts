@@ -2,14 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { mockTelegram } from "./telegram-helpers.js";
-import { until } from "./helpers.js";
+import { mockTelegram, sends } from "./telegram-helpers.js";
+import { until } from "./fixture-helpers.js";
 import { t as text } from "../src/i18n.js";
 import { formatProposalDetails } from "../src/bridge/review/format.js";
 import { reviewFixture, ok } from "./review-helpers.js";
 
 type Harness = ReturnType<typeof mockTelegram>;
-const sends = (h: Harness) => h.calls.filter(c => c.method === "sendMessage");
 function card(h: Harness) {
   const { payload, method } = h.calls.findLast(c => c.method === "sendMessage" || c.method === "editMessageText")!;
   const buttons = (payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] } | undefined)?.inline_keyboard.flat() ?? [];

@@ -6,7 +6,7 @@ import { eventUpdate, type PiToolCall } from "../src/backend/pi/protocol.js";
 import { memoryWrite } from "../src/bridge/memory/store.js";
 import { knowledgeCapture } from "../src/bridge/knowledge/capture.js";
 import { piSetup } from "./pi-helpers.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 
 // Pi 1.10 convertMcpResult preserves CallToolResult alongside model-facing content.
 function frames(tool: string, args: unknown, business: unknown, isError = false) {

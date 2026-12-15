@@ -15,7 +15,7 @@ import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { CronScheduler } from "../src/bridge/cron/scheduler.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
 const fixture = fileURLToPath(new URL("./fixture-codex.mjs", import.meta.url));

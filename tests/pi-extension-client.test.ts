@@ -13,11 +13,10 @@ import { registerSecret } from "../src/logger.js";
 import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { parseQuestionForm } from "../src/bridge/session/questions.js";
 import type { ElicitationRequest, PermissionRequest, SessionUpdate } from "../src/backend/types.js";
-import { temp, until } from "./helpers.js";
+import { until, workspaceFixture } from "./fixture-helpers.js";
 
 function setup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
-  mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t), trace = resolve(root, "trace.jsonl");
   const launches: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
   const client = new PiRpcClient({ stateFile, resolveSkillPaths: privateAndSharedSkillPaths, startupTimeoutMs: 2000, ...options,
     env: { ...process.env, PI_FIXTURE_TRACE: trace, ...options.env },

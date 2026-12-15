@@ -11,7 +11,7 @@ import { buildSessionInstructions } from "../src/bridge/session/instructions.js"
 import { knowledgeSearch } from "../src/bridge/knowledge/search.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
 import { readSkillUsage, recordSkillUsage } from "../src/bridge/skills/usage.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 import type { AgentBackend, UploadDirName } from "../src/core-runtime.js";
 import { AGY_CAPABILITIES, type SessionUpdate } from "../src/backend/types.js";
 

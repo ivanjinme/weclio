@@ -10,7 +10,7 @@ import { ReviewService } from "../src/bridge/review/review.js";
 import { runCli, type CliContext } from "../src/cli.js";
 import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
 import { resolveProfileLayout } from "../src/profiles.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 import { log, setLogStream } from "../src/logger.js";
 import { RestartGuard, restartGuardPath } from "../src/runtime/restart-guard.js";
 import { appendHistory } from "../src/bridge/memory/history.js";

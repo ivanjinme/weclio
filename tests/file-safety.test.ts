@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 import { BinaryFileError, readFdBounded } from "../src/core/safe-fs.js";
 import { protectedStatePaths } from "../src/policy/state-paths.js";

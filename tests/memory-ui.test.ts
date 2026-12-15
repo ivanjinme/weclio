@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { TelegramCall } from "./telegram-helpers.js";
-import { until, sleep } from "./helpers.js";
+import { sleep, until } from "./fixture-helpers.js";
 import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
 import { t as text } from "../src/i18n.js";
 import { Watch } from "../src/bridge/session/watch.js";
@@ -27,9 +27,8 @@ async function loadHistoryUi() {
   finally { hooks.deregister(); }
 }
 const { historyCards } = await loadHistoryUi();
-const { mockTelegram } = await import("./telegram-helpers.js");
+const { mockTelegram, sends } = await import("./telegram-helpers.js");
 type Harness = ReturnType<typeof mockTelegram>;
-const sends = (h: Harness) => h.calls.filter(c => c.method === "sendMessage");
 const answers = (h: Harness) => h.calls.filter(c => c.method === "answerCallbackQuery");
 const prompts = (h: Harness) => h.sent.filter(c => c.method === "session/prompt");
 const keyboard = (call: TelegramCall) => (call.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] }).inline_keyboard;

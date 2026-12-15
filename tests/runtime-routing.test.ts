@@ -7,7 +7,7 @@ import { mergeLaunchEnv, readEnvFileSafe } from "../src/env-file.js";
 import { resolveProfileLayout } from "../src/profiles.js";
 import { decodeRuntimeRouting, encodeRuntimeRouting, loadRuntimeLaunch, resolveRuntimeBotRouting,
   runtimeTargetFingerprint, type LaunchContext } from "../src/runtime-routing.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 function fixture(t: TestContext, name = "stark", custom = false) {
   const home = temp(t), root = resolve(home, custom ? "install" : ".wanda"), baseDir = resolve(home, "boot");

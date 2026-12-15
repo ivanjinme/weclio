@@ -7,7 +7,7 @@ import { isSensitiveReadPath, isSensitiveWritePath } from "../src/policy/permiss
 import { prepareOutboundFile, isSensitivePath as compatibleExport, OutboundFileError } from "../src/bridge/outbound-files.js";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS } from "../src/bridge/knowledge/search.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 const sensitive = [".claude.json", ".claude.json.backup", ".claude/settings.json", ".claude/.credentials.json",
   ".claude/projects/private/session.jsonl", ".credentials.json", "auth.json", "mcp-auth.json", "credentials", "credentials.toml", ".env", ".env.production",

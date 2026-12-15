@@ -5,7 +5,7 @@ import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 import { cardMessageId, elicit, mockTelegram } from "./telegram-helpers.js";
 
 type Harness = ReturnType<typeof mockTelegram>;

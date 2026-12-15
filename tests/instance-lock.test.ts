@@ -9,7 +9,7 @@ import { acquireInstanceLock, inspectInstanceLock, instanceLockPath, InstanceLoc
 import { getOwnProcessFingerprint } from "../src/core/process-fingerprint.js";
 import { runGuardedRuntime } from "../src/index.js";
 import { RestartGuard, restartGuardPath } from "../src/runtime/restart-guard.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 
 function stale(state: string, extra = {}) {
   fs.mkdirSync(dirname(state), { recursive: true });

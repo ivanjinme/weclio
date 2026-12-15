@@ -8,12 +8,12 @@ import type { BridgeEvent } from "../src/bridge/session/manager.js";
 import type { UsageResult } from "../src/backend/agy/usage.js";
 import { commands, t as text, UiError, UiErrorCode, type Locale } from "../src/i18n.js";
 import { setup, until, sleep } from "./helpers.js";
+import { deferred } from "./fixture-helpers.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { registerSecret } from "../src/logger.js";
 import { redactTelegramText } from "../src/telegram/provider-actions.js";
 import { mockTelegram, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
-function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 const quota = (remaining = 0): UsageResult => ({ kind: "success", groups: [{ id: "gemini", name: "Gemini", buckets: [
   { id: "gemini-weekly", window: "weekly", remaining, disabled: false, reset: "2026-07-01T00:00:00.000Z" },
   { id: "gemini-5h", window: "5h", remaining: 0, disabled: false, reset: "2026-06-01T01:00:00.000Z" },

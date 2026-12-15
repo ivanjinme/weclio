@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,13 +12,12 @@ import { PiRpcClient } from "../src/backend/pi/rpc-client.js";
 import { AGENT_BACKENDS, type AgentBackendKind, type JsonRpcMessage } from "../src/backend/types.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { temp, until } from "./helpers.js";
+import { until, workspaceFixture } from "./fixture-helpers.js";
 
 // Only the external executables are replaced. Session creation, policy translation,
 // RPC, configuration replay, disconnects and lease teardown use production clients.
 function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "normal") {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
-  mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   function adapter(kind: AgentBackendKind, name: string) {
     const trace = resolve(root, name + ".jsonl");
     const script = fileURLToPath(new URL(`./fixture-${kind === "agy" ? "acp" : kind}.mjs`, import.meta.url));

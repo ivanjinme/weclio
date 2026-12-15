@@ -18,6 +18,7 @@ const botInfo: Bot["botInfo"] = { id: 42, is_bot: true, first_name: "fixture", u
   has_topics_enabled: false, allows_users_to_create_topics: false, supports_guest_queries: false,
   needs_inline_query_location: false, has_topic_sidebar: false, can_manage_bots: false, supports_join_request_queries: false };
 export interface TelegramCall { resultId?: number; method: string; payload: Record<string, unknown> }
+export const sends = (h: { calls: TelegramCall[] }) => h.calls.filter(c => c.method === "sendMessage");
 /** Resolve a card from its actual Telegram keyboard, not from mutable session state. */
 export function cardMessageId(h: { calls: TelegramCall[] }, card?: { token: string }): number | undefined {
   if (!card) return;

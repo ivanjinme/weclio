@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { busySetup } from "./busy-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 import type { PermissionRequest } from "../src/backend/types.js";
 import { UiErrorCode } from "../src/i18n.js";
 const permission = (sessionId: string, rpcId: number): PermissionRequest => ({ sessionId, rpcId, toolCall: { toolCallId: `tool${rpcId}`, title: "Write file", kind: "edit", rawInput: { path: ".env" } },

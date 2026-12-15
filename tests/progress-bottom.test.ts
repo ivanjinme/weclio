@@ -6,7 +6,7 @@ import type { Update } from "grammy/types";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
-import { sleep, until } from "./helpers.js";
+import { deferred, sleep, until } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
 function makeTurn() {
@@ -14,12 +14,6 @@ function makeTurn() {
   return { tracker, turn: tracker.register("s1", 1) };
 }
 
-function deferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
 
 test("normal single-chunk reply without displacement edits in place without delete or resend", async () => {
   const { turn } = makeTurn();

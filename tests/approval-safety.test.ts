@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import test from "node:test";
 import { safePath, sensitiveShell } from "../src/backend/approval-safety.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 test("approval targets are resolved from the tool cwd without normalizing away links or protected paths", t => {
   const root = temp(t), cwd = resolve(root, "work"), outside = resolve(root, "other"), dir = resolve(cwd, "dir");

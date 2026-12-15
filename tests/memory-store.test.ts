@@ -9,11 +9,11 @@ import { pathToFileURL } from "node:url";
 import { memoryRead, memoryWrite } from "../src/bridge/memory/store.js";
 import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, loadLongTermMemory } from "../src/bridge/memory/memory.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
-import { temp } from "./helpers.js";
+import { workspaceFixture } from "./fixture-helpers.js";
 
 function fixture(t: TestContext) {
-  const root = temp(t), cwd = resolve(root, "brain"), state = resolve(root, "state"); fs.mkdirSync(cwd); fs.mkdirSync(state);
-  const path = resolve(cwd, "MEMORY.md"), lock = resolve(state, "memory.lock"), options = { defaultCwd: cwd, allowedRoots: [root], stateFile: resolve(state, "state.json") };
+  const { root, cwd, options } = workspaceFixture(t, "brain"), state = resolve(root, "state"); fs.mkdirSync(state);
+  const path = resolve(cwd, "MEMORY.md"), lock = resolve(state, "memory.lock");
   const read = () => { const r = memoryRead(options); assert.equal(r.kind, "ok"); if (r.kind !== "ok") throw new Error(); return r; };
   return { root, cwd, state, path, lock, options, read, write: (input: unknown) => memoryWrite(options, input),
     disk: () => fs.readFileSync(path), put: (text: string | Buffer) => fs.writeFileSync(path, text) };

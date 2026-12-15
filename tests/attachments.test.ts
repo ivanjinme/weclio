@@ -7,7 +7,7 @@ import { AttachmentError, downloadAttachment, imagePrompt, MAX_ATTACHMENT_BYTES,
 import { sanitizeFilename, UPLOAD_FAILED } from "../src/bridge/uploads.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { mockTelegram, TEST_TOKEN } from "./telegram-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 
 const promptBlocks = (h: ReturnType<typeof mockTelegram>) => h.sent.filter(f => f.method === "session/prompt")
   .map(f => (f.params as { prompt: PromptContentBlock[] }).prompt);

@@ -2,7 +2,7 @@ import { MAX_LATE_HANDLERS } from "../src/backend/rpc-channel.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import type { OwnedTransport } from "../src/backend/agy/transport.js";
@@ -13,7 +13,8 @@ import { MAX_TURN_TEXT_CHARS, TurnTracker, turnText } from "../src/bridge/sessio
 import { AsyncOutputBuffer, MAX_ASYNC_ACTIVE_TOOLS } from "../src/bridge/session/async-output.js";
 import { InboundBatcher } from "../src/telegram/inbound-batcher.js";
 import { telegramRetry } from "../src/telegram/formatter.js";
-import { setup, sleep, temp, until } from "./helpers.js";
+import { setup, sleep, until } from "./helpers.js";
+import { workspaceFixture } from "./fixture-helpers.js";
 import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
 
 // A real AgyBackend over an offline, controllable wire. Cancellation intentionally gets no response.
@@ -46,7 +47,7 @@ class Wire implements OwnedTransport {
   async close() { this.usable = false; }
 }
 function offline(t: TestContext) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state", "state.json"); mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   const wire = new Wire(), client = new AgyBackend(() => wire, 100), store = new StateStore(stateFile);
   const manager = new SessionManager(client, store, { defaultCwd: cwd, allowedCwdRoots: [root], stateFile,
     cancelTimeoutMs: 20, quietNoticeMs: 0, sessionInstructions: false });

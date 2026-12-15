@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { busySetup } from "./busy-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import type { PermissionRequest, SessionUpdate } from "../src/backend/types.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";

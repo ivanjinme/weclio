@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -9,35 +9,13 @@ import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.
 import type { AsyncOutputOptions } from "../src/bridge/session/async-output.js";
 import type { RecoveryOptions } from "../src/backend/agy/recovery.js";
 import type { JsonRpcMessage } from "../src/backend/types.js";
+import { temp } from "./fixture-helpers.js";
+
+export { sleep, temp, until } from "./fixture-helpers.js";
 
 export const fixture = fileURLToPath(new URL("./fixture-acp.mjs", import.meta.url));
-export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
-export async function until(predicate: () => unknown, timeout = 4000): Promise<void> {
-  const deadline = Date.now() + timeout;
-  while (!predicate()) { if (Date.now() > deadline) throw new Error("test wait timed out"); await sleep(5); }
-}
-const trackedTempDirs = new Set<string>();
-let exitCleanupRegistered = false;
-function trackTempDir(path: string): void {
-  trackedTempDirs.add(path);
-  if (!exitCleanupRegistered) {
-    exitCleanupRegistered = true;
-    process.once("exit", () => {
-      for (const dir of trackedTempDirs) {
-        try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-      }
-    });
-  }
-}
-export function temp(t: TestContext): string {
-  const path = mkdtempSync(resolve("tests", ".tmp-"));
-  trackTempDir(path);
-  t.after(() => rmSync(path, { recursive: true, force: true }));
-  return path;
-}
 export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; geminiFallbackModel?: string; replyFooterEnabled?: boolean; cwdOnly?: boolean; knowledgeWorkspace?: boolean; knowledgeSkills?: string[]; historyArchiveEnabled?: boolean; mcpEnabled?: boolean; contextWarnPercent?: number; sessionInstructions?: boolean; cancelTimeoutMs?: number; quietNoticeMs?: number; mode?: string; asyncOutput?: AsyncOutputOptions } & RecoveryOptions = {}) {
-  const root = mkdtempSync(resolve("tests", ".tmp-")), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
-  trackTempDir(root);
+  const root = temp(t, () => manager.dispose()), cwd = resolve(root, "work"), other = resolve(cwd, "other"), stateFile = resolve(root, "state", "state.json");
   mkdirSync(other, { recursive: true });
   const knowledgeRoot = options.knowledgeWorkspace ? resolve(root, "knowledge") : undefined;
   if (knowledgeRoot) mkdirSync(knowledgeRoot);
@@ -61,6 +39,5 @@ export function setup(t: TestContext, options: { geminiFallbackApiKey?: string; 
     stallMaxRetries: options.stallMaxRetries, stallBackoffBaseMs: options.stallBackoffBaseMs, asyncOutput: options.asyncOutput };
   const manager = new SessionManager(client, store, config);
   manager.onEvent(event => events.push(event));
-  t.after(async () => { try { await manager.dispose(); } finally { rmSync(root, { recursive: true, force: true }); } });
   return { root, cwd, other, stateFile, config, store, client, manager, sent, received, events, transports, launches: () => launches };
 }

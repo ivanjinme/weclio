@@ -2,25 +2,21 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { buildLinkIndex, extractMarkdownLinks, resolveLinkTarget, type ParsedLink } from "../src/bridge/knowledge/markdown-links.js";
 import { inspectFrontmatter } from "../src/bridge/knowledge/frontmatter-lint.js";
 import { knowledgeCapture } from "../src/bridge/knowledge/capture.js";
 import { knowledgeLinks } from "../src/bridge/knowledge/links.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
 import { knowledgeHealth } from "../src/bridge/knowledge/health.js";
-import { temp } from "./helpers.js";
+import { knowledgeFixture, writeNote } from "./fixture-helpers.js";
 
 const day = "2026-06-07", daily = `Inbox/${day}-captures.md`;
 function vault(t: TestContext) {
-  const root = temp(t), knowledgeRoot = resolve(root, "vault");
-  fs.mkdirSync(knowledgeRoot);
-  const options = { knowledgeRoot, allowedRoots: [root], stateFile: resolve(root, "state/state.json"), rgBinary: null,
-    now: new Date(2026, 5, 7, 8, 9, 10) };
+  const { knowledgeRoot, options: base } = knowledgeFixture(t, "vault");
+  const options = { ...base, rgBinary: null, now: new Date(2026, 5, 7, 8, 9, 10) };
   const path = (rel: string) => resolve(knowledgeRoot, rel);
-  const put = (rel: string, body = "note") => {
-    fs.mkdirSync(dirname(path(rel)), { recursive: true }); fs.writeFileSync(path(rel), body); return path(rel);
-  };
+  const put = (rel: string, body = "note") => writeNote(knowledgeRoot, rel, body);
   return { options, path, put, read: (rel: string) => fs.readFileSync(path(rel), "utf8") };
 }
 function ok<T extends { kind: string }>(result: T) {

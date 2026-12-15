@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
@@ -14,7 +14,8 @@ import { t as text } from "../src/i18n.js";
 import { RETRY_TTL } from "../src/bridge/session/failed-inputs.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { busySetup } from "./busy-helpers.js";
-import { setup, temp, until } from "./helpers.js";
+import { setup, until } from "./helpers.js";
+import { workspaceFixture } from "./fixture-helpers.js";
 import { piSetup } from "./pi-helpers.js";
 import { mockTelegram, type TelegramCall } from "./telegram-helpers.js";
 
@@ -24,8 +25,7 @@ const last = (h: { events: BridgeEvent[] }) => ends(h).at(-1)!;
 const modelOptions = (currentValue = "a"): AcpConfigOption[] => [{ id: "model", type: "select", name: "Model", currentValue,
   options: [..."abcdefghijk"].map(value => ({ name: value.toUpperCase(), value })) }];
 function native(t: TestContext, kind: "codex" | "claude") {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
-  mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   const fixture = fileURLToPath(new URL(`./fixture-${kind}.mjs`, import.meta.url));
   const options = { env: { HOME: root }, spawn: ((_binary: string, args: string[], opts: Parameters<typeof spawn>[2]) =>
     spawn(process.execPath, [fixture, resolve(root, "trace"), "normal", ...args], opts!)) as typeof spawn };

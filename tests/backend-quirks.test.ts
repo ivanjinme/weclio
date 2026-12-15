@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PiRpcClient } from "../src/backend/pi/rpc-client.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 const piFixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
 

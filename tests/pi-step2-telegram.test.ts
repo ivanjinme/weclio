@@ -1,7 +1,5 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
 import { PI_CAPABILITIES, type AgentBackend, type SessionUsageStats } from "../src/backend/types.js";
@@ -12,7 +10,7 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { createTelegramBot, type BotServices } from "../src/telegram/bot.js";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { t as text, type Locale } from "../src/i18n.js";
-import { temp, until } from "./helpers.js";
+import { until, workspaceFixture } from "./fixture-helpers.js";
 import { cardMessageId, mockTelegram, type TelegramCall } from "./telegram-helpers.js";
 import { piSetup } from "./pi-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
@@ -112,7 +110,7 @@ function telegram(t: TestContext, manager: SessionManager, locale: Locale, servi
   };
 }
 function setup(t: TestContext, locale: Locale = "en", services?: BotServices) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   const b = backend(), store = new StateStore(stateFile);
   const manager = new SessionManager(b.client, store, { defaultCwd: cwd, stateFile, allowedCwdRoots: [root],
     cancelTimeoutMs: 100, quietNoticeMs: 0, sessionInstructions: false, historyArchiveEnabled: false, locale });

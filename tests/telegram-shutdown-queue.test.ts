@@ -10,7 +10,7 @@ import { bridgeAbortSignal, type AbortSignalLike } from "../src/telegram/formatt
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { sleep, until } from "./helpers.js";
+import { sleep, until } from "./fixture-helpers.js";
 
 for (const kind of ["notice", "progress", "typing", "final"] as const) test("shutdown aborts blocked " + kind + " API and bounds disposal", async t => {
   const signals: AbortSignal[] = [];

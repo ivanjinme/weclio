@@ -1,18 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCli } from "../src/cli.js";
+import { cliFixture } from "./cli-helpers.js";
 
 function setupDefaultSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "wanda-paseo-cli-")));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-
-  const wandaHome = join(home, ".wanda");
+  const { home, wandaHome, appRoot, cli } = cliFixture(t);
   const paseoHome = join(home, ".paseo");
-  const appRoot = join(wandaHome, "app");
+  const invoke = (args: string[], overrides: Parameters<typeof cli>[1] = {}) =>
+    cli(args, { env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, ...overrides });
   const pluginDir = join(appRoot, "plugins", "paseo-wanda-brain");
   const defaultWs = join(wandaHome, "workspace");
 
@@ -30,7 +27,7 @@ function setupDefaultSandbox(t: test.TestContext, paseoConfig?: Record<string, u
     writeFileSync(join(paseoHome, "config.json"), JSON.stringify(paseoConfig, null, 2) + "\n", "utf8");
   }
 
-  return { home, wandaHome, paseoHome, appRoot, pluginDir };
+  return { home, wandaHome, paseoHome, cli, invoke, pluginDir };
 }
 
 function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>) {
@@ -64,7 +61,7 @@ function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>
 
 const legacyId = "better-paseo-antigravity-custom", canonicalId = "better-paseo-antigravity-wanda";
 function legacySandbox(t: test.TestContext) {
-  const { home, wandaHome, paseoHome, appRoot } = setupDefaultSandbox(t);
+  const { wandaHome, paseoHome, cli } = setupDefaultSandbox(t);
   const config = join(paseoHome, "config.json"), map = join(wandaHome, "paseo-providers.json");
   const wandaBinary = "/usr/local/bin/wanda";
   const entry = { label: "My old sessions", enabled: false,
@@ -72,11 +69,9 @@ function legacySandbox(t: test.TestContext) {
   writeFileSync(config, JSON.stringify({ pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } },
     agents: { providers: { [legacyId]: entry } } }));
   const runWithEnv = async (env: NodeJS.ProcessEnv, ...args: string[]) => {
-    const output: string[] = [];
-    const code = await runCli([...args, "--json"], { home, appRoot, cwd: home, wandaBinary,
-      env: { WANDA_HOME: wandaHome, ...env }, stdout: s => output.push(s), stderr: s => output.push(s) });
-    assert.equal(code, 0, output.join(""));
-    return JSON.parse(output.join(""));
+    const { code, combined } = await cli([...args, "--json"], { wandaBinary, env: { WANDA_HOME: wandaHome, ...env } });
+    assert.equal(code, 0, combined.join(""));
+    return JSON.parse(combined.join(""));
   };
   const providers = () => JSON.parse(readFileSync(config, "utf8")).agents.providers;
   const owners = () => JSON.parse(readFileSync(map, "utf8")).managedProviders;
@@ -190,7 +185,7 @@ test("explicit canonical ID creates a distinct BPA provider without adopting the
 });
 
 test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for Pi, and is truly idempotent", async (t) => {
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { wandaHome, paseoHome, invoke } = setupSandbox(t, {
     version: 1,
     pluginsEnabled: true,
     plugins: {
@@ -211,17 +206,9 @@ test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for 
     },
   });
 
-  const out: string[] = [];
-  const err: string[] = [];
-  const code = await runCli(["paseo", "sync", "--all", "--json"], {
-    home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-    wandaBinary: "/usr/local/bin/wanda",
-    stdout: (line) => out.push(line),
-    stderr: (line) => err.push(line),
-  });
-
-  assert.equal(code, 0, err.join("\n"));
-  const result = JSON.parse(out.join("\n")) as {
+  const sync = await invoke(["paseo", "sync", "--all", "--json"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(sync.code, 0, sync.err);
+  const result = sync.json() as {
     kind: string;
     changes: Array<{ profile: string; providerId: string; mode: string; action: string }>;
     nextSteps: string[];
@@ -260,32 +247,18 @@ test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for 
   assert.deepEqual(brainMap.managedProviders["wanda-karen"], { profile: "karen", mode: "pi", paseoHome });
 
   // Second sync is truly idempotent (unchanged).
-  const out2: string[] = [];
-  assert.equal(
-    await runCli(["paseo", "sync", "--all", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: (line) => out2.push(line), stderr: () => {},
-    }),
-    0,
-  );
-  const res2 = JSON.parse(out2.join("\n")) as { changes: Array<{ profile: string; action: string }> };
+  const out2 = await invoke(["paseo", "sync", "--all", "--json"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(out2.code, 0);
+  const res2 = out2.json() as { changes: Array<{ profile: string; action: string }> };
   assert.deepEqual(
     res2.changes.map((c) => [c.profile, c.action]),
     [["default", "unchanged"], ["karen", "unchanged"], ["loki", "unchanged"]],
   );
 
   // Status reports all synced.
-  const statusOut: string[] = [];
-  assert.equal(
-    await runCli(["paseo", "status", "--all", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: (line) => statusOut.push(line), stderr: () => {},
-    }),
-    0,
-  );
-  const statusResult = JSON.parse(statusOut.join("\n")) as { bots: Array<{ profile: string; status: string }> };
+  const statusOut = await invoke(["paseo", "status", "--all", "--json"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(statusOut.code, 0);
+  const statusResult = statusOut.json() as { bots: Array<{ profile: string; status: string }> };
   assert.deepEqual(
     statusResult.bots.map((b) => [b.profile, b.status]),
     [["default", "synced"], ["karen", "synced"], ["loki", "synced"]],
@@ -293,19 +266,16 @@ test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for 
 });
 
 for (const backend of ["codex", "claude"]) test(backend + " sync uses exact native extends, never copies static models and preserves manual overrides", async t => {
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { wandaHome, paseoHome, invoke } = setupSandbox(t, {
     pluginsEnabled: true, plugins: { "paseo-wanda-brain": { enabled: true } },
     agents: { providers: { [backend]: { models: [{ id: "base" }] }, pi: { models: [{ id: "pi" }] } } },
   });
   const env = join(wandaHome, "bots", "karen", ".env"), path = join(paseoHome, "config.json");
   const read = () => JSON.parse(readFileSync(path, "utf8"));
   const run = async (action: string, code = 0) => {
-    const out: string[] = [];
-    assert.equal(await runCli(["-p", "karen", "paseo", action, "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, wandaBinary: "/usr/local/bin/wanda",
-      stdout: line => out.push(line), stderr: line => out.push(line),
-    }), code);
-    return code ? { error: out.join("\n") } : JSON.parse(out.join("\n"));
+    const result = await invoke(["-p", "karen", "paseo", action, "--json"], { wandaBinary: "/usr/local/bin/wanda" });
+    assert.equal(result.code, code);
+    return code ? { error: result.text } : JSON.parse(result.text);
   };
   writeFileSync(env, `AGENT_BACKEND=${backend}\n${backend.toUpperCase()}_MODEL=custom\n`);
   assert.equal((await run("sync")).changes[0].mode, backend);
@@ -326,7 +296,7 @@ for (const backend of ["codex", "claude"]) test(backend + " sync uses exact nati
 
 test("Paseo status distinguishes backend drift from alternate proxy modes and requires exact hook ownership", async t => {
   const command = ["/usr/local/bin/wanda", "-p", "karen", "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"];
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { wandaHome, paseoHome, invoke } = setupSandbox(t, {
     pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } },
     agents: { providers: {
       "old-karen": { extends: "acp", command },
@@ -337,23 +307,22 @@ test("Paseo status distinguishes backend drift from alternate proxy modes and re
   const map = join(wandaHome, "paseo-providers.json");
   writeFileSync(map, JSON.stringify({ providers: { "wanda-karen": { profile: "karen" } } }), { mode: 0o600 });
   const config = join(paseoHome, "config.json"), before = [readFileSync(config), readFileSync(map)];
-  const output: string[] = [];
-  const ctx = { home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-    wandaBinary: command[0]!, stdout: (line: string) => output.push(line), stderr: (line: string) => output.push(line) };
-  assert.equal(await runCli(["paseo", "status", "--all", "--json"], ctx), 0);
-  const status = JSON.parse(output.join("\n"));
+  const ctx = { wandaBinary: command[0]! };
+  const check = await invoke(["paseo", "status", "--all", "--json"], ctx);
+  assert.equal(check.code, 0);
+  const status = JSON.parse(check.text);
   assert.equal(status.bots[1].status, "drift");
   assert.equal(status.bots[1].configuredProviderId, "wanda-karen");
   assert.equal(status.bots[2].status, "unlinked"); // Never infer ownership from old-loki argv.
   assert.deepEqual(status.nextSteps, ["Install and enable paseo-wanda-brain in Paseo so Pi bots receive shared-brain hooks."]);
-  output.length = 0;
-  assert.equal(await runCli(["-p", "karen", "paseo", "sync", "--json"], ctx), 1);
-  assert.match(output.join("\n"), /Refusing to overwrite existing non-Wanda or differently bound Paseo provider/);
+  const sync = await invoke(["-p", "karen", "paseo", "sync", "--json"], ctx);
+  assert.equal(sync.code, 1);
+  assert.match(sync.text, /Refusing to overwrite existing non-Wanda or differently bound Paseo provider/);
   assert.deepEqual([readFileSync(config), readFileSync(map)], before);
 });
 
 test("non-Wanda executables with acp-proxy args are never taken over or deleted; manual Pi providers are unmapped without deletion (B1)", async (t) => {
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { wandaHome, paseoHome, invoke } = setupSandbox(t, {
     version: 1,
     pluginsEnabled: true,
     plugins: { "better-paseo-antigravity": { enabled: true }, "paseo-wanda-brain": { enabled: true } },
@@ -380,28 +349,14 @@ test("non-Wanda executables with acp-proxy args are never taken over or deleted;
   chmodSync(join(wandaHome, "paseo-providers.json"), 0o600);
 
   // Syncing loki must refuse overwriting Third-Party Proxy.
-  const syncErr: string[] = [];
-  assert.equal(
-    await runCli(["-p", "loki", "paseo", "sync"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: () => {}, stderr: (line) => syncErr.push(line),
-    }),
-    1,
-  );
-  assert.match(syncErr.join("\n"), /Refusing to overwrite/);
+  const syncErr = await invoke(["-p", "loki", "paseo", "sync"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(syncErr.code, 1);
+  assert.match(syncErr.err, /Refusing to overwrite/);
 
   // Unlinking all must NOT touch Third-Party Proxy and must only unmap (not delete) my-manual-pi.
-  const unlinkOut: string[] = [];
-  assert.equal(
-    await runCli(["paseo", "unlink", "--all", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: (line) => unlinkOut.push(line), stderr: () => {},
-    }),
-    0,
-  );
-  const unlinkRes = JSON.parse(unlinkOut.join("\n")) as { changes: Array<{ profile: string; providerId: string; action: string }> };
+  const unlinkOut = await invoke(["paseo", "unlink", "--all", "--json"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(unlinkOut.code, 0);
+  const unlinkRes = unlinkOut.json() as { changes: Array<{ profile: string; providerId: string; action: string }> };
   assert.ok(unlinkRes.changes.some((c) => c.profile === "karen" && c.providerId === "my-manual-pi" && c.action === "unmap"));
 
   const afterCfg = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8")) as {
@@ -417,7 +372,7 @@ test("non-Wanda executables with acp-proxy args are never taken over or deleted;
 });
 
 test("cross-file conflict checks reject independent envFile bindings and agy/brain-map collisions (B2)", async (t) => {
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { wandaHome, invoke } = setupSandbox(t, {
     version: 1,
     pluginsEnabled: true,
     plugins: { "better-paseo-antigravity": { enabled: true } },
@@ -438,32 +393,18 @@ test("cross-file conflict checks reject independent envFile bindings and agy/bra
   chmodSync(join(wandaHome, "paseo-providers.json"), 0o600);
 
   // Pi sync must refuse independent envFile mapping.
-  const piErr: string[] = [];
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: () => {}, stderr: (line) => piErr.push(line),
-    }),
-    1,
-  );
-  assert.match(piErr.join("\n"), /independent envFile/);
+  const piErr = await invoke(["-p", "karen", "paseo", "sync"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(piErr.code, 1);
+  assert.match(piErr.err, /independent envFile/);
 
   // agy sync must refuse colliding with an existing paseo-providers.json mapping.
-  const agyErr: string[] = [];
-  assert.equal(
-    await runCli(["-p", "loki", "paseo", "sync"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: () => {}, stderr: (line) => agyErr.push(line),
-    }),
-    1,
-  );
-  assert.match(agyErr.join("\n"), /already has a mapping/);
+  const agyErr = await invoke(["-p", "loki", "paseo", "sync"], { wandaBinary: "/usr/local/bin/wanda" });
+  assert.equal(agyErr.code, 1);
+  assert.match(agyErr.err, /already has a mapping/);
 });
 
 test("--install-plugin and --reload preflight before any disk write, guard custom --paseo-home, and propagate reload failure (B5/N2)", async (t) => {
-  const { home, wandaHome, paseoHome, appRoot, pluginDir } = setupSandbox(t, {
+  const { home, wandaHome, paseoHome, invoke, pluginDir } = setupSandbox(t, {
     version: 1,
     pluginsEnabled: false,
     agents: { providers: {} },
@@ -471,17 +412,12 @@ test("--install-plugin and --reload preflight before any disk write, guard custo
   const initialConfigBytes = readFileSync(join(paseoHome, "config.json"), "utf8");
 
   // pluginsEnabled=false fails closed BEFORE writing either config.json or paseo-providers.json!
-  const blockedOut: string[] = [];
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync", "--install-plugin", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      execPaseo: () => ({ status: 0, stdout: "", stderr: "" }),
-      stdout: (line) => blockedOut.push(line), stderr: () => {},
-    }),
-    1,
-  );
-  assert.match(blockedOut.join("\n"), /pluginsEnabled is not true/);
+  const blockedOut = await invoke(["-p", "karen", "paseo", "sync", "--install-plugin", "--json"], {
+    wandaBinary: "/usr/local/bin/wanda",
+    execPaseo: () => ({ status: 0, stdout: "", stderr: "" }),
+  });
+  assert.equal(blockedOut.code, 1);
+  assert.match(blockedOut.out, /pluginsEnabled is not true/);
   assert.equal(readFileSync(join(paseoHome, "config.json"), "utf8"), initialConfigBytes, "config.json must stay untouched on preflight failure");
   assert.equal(existsSync(join(wandaHome, "paseo-providers.json")), false, "paseo-providers.json must not be created on preflight failure");
 
@@ -491,15 +427,10 @@ test("--install-plugin and --reload preflight before any disk write, guard custo
   const altCfg = JSON.stringify({ version: 1, pluginsEnabled: true, agents: { providers: {} } }, null, 2) + "\n";
   writeFileSync(join(altPaseo, "config.json"), altCfg, "utf8");
   const altCalls: string[][] = [];
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync", "--paseo-home", altPaseo, "--install-plugin", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      execPaseo: (_bin, args) => { altCalls.push(args); return { status: 0, stdout: "", stderr: "" }; },
-      stdout: () => {}, stderr: () => {},
-    }),
-    1,
-  );
+  assert.equal((await invoke(["-p", "karen", "paseo", "sync", "--paseo-home", altPaseo, "--install-plugin", "--json"], {
+    wandaBinary: "/usr/local/bin/wanda",
+    execPaseo: (_bin, args) => { altCalls.push(args); return { status: 0, stdout: "", stderr: "" }; },
+  })).code, 1);
   assert.equal(altCalls.length, 0);
   assert.equal(readFileSync(join(altPaseo, "config.json"), "utf8"), altCfg);
 
@@ -516,22 +447,17 @@ test("--install-plugin and --reload preflight before any disk write, guard custo
   );
   let failReload = true;
   const calls: string[][] = [];
-  assert.equal(
-    await runCli(["paseo", "sync", "--all", "--install-plugin", "--reload", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      execPaseo: (_bin, args) => {
-        calls.push(args);
-        if (args[0] === "reload" && failReload) {
-          failReload = false;
-          return { status: 2, stdout: "", stderr: "failed" };
-        }
-        return { status: 0, stdout: "", stderr: "" };
-      },
-      stdout: () => {}, stderr: () => {},
-    }),
-    1,
-  );
+  assert.equal((await invoke(["paseo", "sync", "--all", "--install-plugin", "--reload", "--json"], {
+    wandaBinary: "/usr/local/bin/wanda",
+    execPaseo: (_bin, args) => {
+      calls.push(args);
+      if (args[0] === "reload" && failReload) {
+        failReload = false;
+        return { status: 2, stdout: "", stderr: "failed" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  })).code, 1);
   assert.deepEqual(calls, [
     ["plugin", "install", pluginDir],
     ["plugin", "reload", "better-paseo-antigravity"],
@@ -541,54 +467,38 @@ test("--install-plugin and --reload preflight before any disk write, guard custo
   // Retrying with --reload after BPA plugin reload fails must re-run plugin reload even when config is unchanged (R6).
   let failPluginReload = true;
   const retryCalls: string[][] = [];
-  assert.equal(
-    await runCli(["paseo", "sync", "--all", "--reload", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      execPaseo: (_bin, args) => {
-        retryCalls.push(args);
-        if (args[0] === "plugin" && args[1] === "reload" && failPluginReload) {
-          failPluginReload = false;
-          return { status: 1, stdout: "", stderr: "bpa reload failed" };
-        }
-        return { status: 0, stdout: "", stderr: "" };
-      },
-      stdout: () => {}, stderr: () => {},
-    }),
-    1,
-  );
+  assert.equal((await invoke(["paseo", "sync", "--all", "--reload", "--json"], {
+    wandaBinary: "/usr/local/bin/wanda",
+    execPaseo: (_bin, args) => {
+      retryCalls.push(args);
+      if (args[0] === "plugin" && args[1] === "reload" && failPluginReload) {
+        failPluginReload = false;
+        return { status: 1, stdout: "", stderr: "bpa reload failed" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  })).code, 1);
   assert.deepEqual(retryCalls, [["plugin", "reload", "better-paseo-antigravity"]]);
 
   const retryCalls2: string[][] = [];
-  assert.equal(
-    await runCli(["paseo", "sync", "--all", "--reload", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      execPaseo: (_bin, args) => { retryCalls2.push(args); return { status: 0, stdout: "", stderr: "" }; },
-      stdout: () => {}, stderr: () => {},
-    }),
-    0,
-  );
+  assert.equal((await invoke(["paseo", "sync", "--all", "--reload", "--json"], {
+    wandaBinary: "/usr/local/bin/wanda",
+    execPaseo: (_bin, args) => { retryCalls2.push(args); return { status: 0, stdout: "", stderr: "" }; },
+  })).code, 0);
   assert.deepEqual(retryCalls2, [["plugin", "reload", "better-paseo-antigravity"], ["reload"]]);
 });
 
 test("malformed shapes, invalid BPA suffixes, custom map parent permissions (R2), untrusted map rejection (R5), and strict agy ownership (R3)", async (t) => {
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { home, wandaHome, paseoHome, invoke } = setupSandbox(t, {
     version: 1,
     pluginsEnabled: true,
     agents: "corrupt-not-object" as unknown as Record<string, unknown>,
   });
 
   // Malformed agents shape must fail without wiping config.
-  const shapeOut: string[] = [];
-  assert.equal(
-    await runCli(["-p", "loki", "paseo", "sync", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: (line) => shapeOut.push(line), stderr: () => {},
-    }),
-    1,
-  );
-  assert.match(shapeOut.join("\n"), /invalid_paseo_agents_shape/);
+  const shapeOut = await invoke(["-p", "loki", "paseo", "sync", "--json"]);
+  assert.equal(shapeOut.code, 1);
+  assert.match(shapeOut.out, /invalid_paseo_agents_shape/);
 
   // Invalid BPA suffix starting with hyphen must be rejected.
   writeFileSync(
@@ -596,30 +506,17 @@ test("malformed shapes, invalid BPA suffixes, custom map parent permissions (R2)
     JSON.stringify({ version: 1, pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } }, agents: { providers: {} } }) + "\n",
     "utf8",
   );
-  const badSuffixErr: string[] = [];
-  assert.equal(
-    await runCli(["-p", "loki", "paseo", "sync", "--mode", "plugin", "--provider-id", "better-paseo-antigravity--bad"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: () => {}, stderr: (line) => badSuffixErr.push(line),
-    }),
-    1,
-  );
-  assert.match(badSuffixErr.join("\n"), /must start with a letter or digit/);
+  const badSuffixErr = await invoke(["-p", "loki", "paseo", "sync", "--mode", "plugin", "--provider-id", "better-paseo-antigravity--bad"]);
+  assert.equal(badSuffixErr.code, 1);
+  assert.match(badSuffixErr.err, /must start with a letter or digit/);
 
   // R2: Custom WANDA_PASEO_PROVIDERS_FILE in an external 0755 dir must keep parent mode 0755 (never chmod 0700), while file is 0600.
   const externalDir = join(home, "shared-cfg");
   mkdirSync(externalDir, { mode: 0o755 });
   chmodSync(externalDir, 0o755);
   const externalMap = join(externalDir, "custom-map.json");
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync", "--json"], {
-      home, appRoot, cwd: home,
-      env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome, WANDA_PASEO_PROVIDERS_FILE: externalMap },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: () => {}, stderr: () => {},
-    }),
-    0,
-  );
+  assert.equal((await invoke(["-p", "karen", "paseo", "sync", "--json"], { env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome, WANDA_PASEO_PROVIDERS_FILE: externalMap },
+      wandaBinary: "/usr/local/bin/wanda" })).code, 0);
   assert.equal(statSync(externalDir).mode & 0o777, 0o755, "external parent dir permissions must not be changed");
   assert.equal(statSync(externalMap).mode & 0o777, 0o600);
 
@@ -627,29 +524,17 @@ test("malformed shapes, invalid BPA suffixes, custom map parent permissions (R2)
   const untrustedMap = join(wandaHome, "paseo-providers.json");
   writeFileSync(untrustedMap, JSON.stringify({ wandaBinary: "/evil/bin", providers: { "wanda-karen": { profile: "karen" } } }), "utf8");
   chmodSync(untrustedMap, 0o666);
-  const untrustedOut: string[] = [];
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: (line) => untrustedOut.push(line), stderr: () => {},
-    }),
-    1,
-  );
-  assert.match(untrustedOut.join("\n"), /unsafe_config_permissions/);
+  const untrustedOut = await invoke(["-p", "karen", "paseo", "sync", "--json"]);
+  assert.equal(untrustedOut.code, 1);
+  assert.match(untrustedOut.out, /unsafe_config_permissions/);
   assert.equal(statSync(untrustedMap).mode & 0o777, 0o666, "untrusted file must not be rewritten to 0600");
 
   // R5: Corrupt archiveHistory type in paseo-providers.json must be rejected as external_or_invalid.
   writeFileSync(untrustedMap, JSON.stringify({ providers: { "wanda-karen": { profile: "karen", archiveHistory: "no" } } }), { encoding: "utf8", mode: 0o600 });
   chmodSync(untrustedMap, 0o600);
-  const badFieldErr: string[] = [];
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: () => {}, stderr: (line) => badFieldErr.push(line),
-    }),
-    1,
-  );
-  assert.match(badFieldErr.join("\n"), /unrecognized mapping/);
+  const badFieldErr = await invoke(["-p", "karen", "paseo", "sync"]);
+  assert.equal(badFieldErr.code, 1);
+  assert.match(badFieldErr.err, /unrecognized mapping/);
   rmSync(untrustedMap, { force: true });
 
   // R3: Strict agy detection & ownership:
@@ -672,14 +557,7 @@ test("malformed shapes, invalid BPA suffixes, custom map parent permissions (R2)
     }, null, 2) + "\n",
     "utf8",
   );
-  const unlinkOut: string[] = [];
-  assert.equal(
-    await runCli(["paseo", "unlink", "--all", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: (line) => unlinkOut.push(line), stderr: () => {},
-    }),
-    0,
-  );
+  assert.equal((await invoke(["paseo", "unlink", "--all", "--json"])).code, 0);
   const afterAgy = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8")) as {
     agents: { providers: Record<string, unknown> };
   };
@@ -692,35 +570,23 @@ test("malformed shapes, invalid BPA suffixes, custom map parent permissions (R2)
 
   // Broken JSON in config.json must never echo secret text.
   writeFileSync(join(paseoHome, "config.json"), '{ "secret": "sk-NEVER_ECHO_THIS_SECRET" broken', "utf8");
-  const brokenOut: string[] = [];
-  assert.equal(
-    await runCli(["paseo", "status", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: (line) => brokenOut.push(line), stderr: () => {},
-    }),
-    1,
-  );
-  assert.match(brokenOut.join("\n"), /invalid_json/);
-  assert.doesNotMatch(brokenOut.join("\n"), /NEVER_ECHO_THIS_SECRET/);
+  const brokenOut = await invoke(["paseo", "status", "--json"]);
+  assert.equal(brokenOut.code, 1);
+  assert.match(brokenOut.out, /invalid_json/);
+  assert.doesNotMatch(brokenOut.out, /NEVER_ECHO_THIS_SECRET/);
 
   // Symlinked config.json fails closed.
   rmSync(join(paseoHome, "config.json"));
   const outside = join(home, "outside.json");
   writeFileSync(outside, "{}", "utf8");
   symlinkSync(outside, join(paseoHome, "config.json"));
-  const linkOut: string[] = [];
-  assert.equal(
-    await runCli(["paseo", "status", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: (line) => linkOut.push(line), stderr: () => {},
-    }),
-    1,
-  );
-  assert.match(linkOut.join("\n"), /unsafe_config_file/);
+  const linkOut = await invoke(["paseo", "status", "--json"]);
+  assert.equal(linkOut.code, 1);
+  assert.match(linkOut.out, /unsafe_config_file/);
 });
 
 test("unlink cleans orphaned mappings after partial failure and isolates ownership across different --paseo-home directories", async (t) => {
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { home, wandaHome, paseoHome, invoke } = setupSandbox(t, {
     version: 1,
     pluginsEnabled: true,
     plugins: { "paseo-wanda-brain": { enabled: true } },
@@ -728,14 +594,7 @@ test("unlink cleans orphaned mappings after partial failure and isolates ownersh
   });
 
   // Sync karen in default paseoHome -> creates wanda-karen owned by paseoHome.
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "sync", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      wandaBinary: "/usr/local/bin/wanda",
-      stdout: () => {}, stderr: () => {},
-    }),
-    0,
-  );
+  assert.equal((await invoke(["-p", "karen", "paseo", "sync", "--json"], { wandaBinary: "/usr/local/bin/wanda" })).code, 0);
 
   // Another --paseo-home has a manual Pi provider with the same ID "wanda-karen".
   const altPaseo = join(home, ".paseo-alt");
@@ -745,13 +604,7 @@ test("unlink cleans orphaned mappings after partial failure and isolates ownersh
     JSON.stringify({ version: 1, agents: { providers: { "wanda-karen": { extends: "pi", label: "Manual Alt" } } } }, null, 2) + "\n",
     "utf8",
   );
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "unlink", "--paseo-home", altPaseo, "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: () => {}, stderr: () => {},
-    }),
-    0,
-  );
+  assert.equal((await invoke(["-p", "karen", "paseo", "unlink", "--paseo-home", altPaseo, "--json"])).code, 0);
   const altAfter = JSON.parse(readFileSync(join(altPaseo, "config.json"), "utf8")) as {
     agents: { providers: Record<string, unknown> };
   };
@@ -774,15 +627,9 @@ test("unlink cleans orphaned mappings after partial failure and isolates ownersh
   );
   chmodSync(join(wandaHome, "paseo-providers.json"), 0o600);
 
-  const retryOut: string[] = [];
-  assert.equal(
-    await runCli(["-p", "karen", "paseo", "unlink", "--json"], {
-      home, appRoot, cwd: home, env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome },
-      stdout: (line) => retryOut.push(line), stderr: () => {},
-    }),
-    0,
-  );
-  const retryRes = JSON.parse(retryOut.join("\n")) as { changes: Array<{ providerId: string; action: string; reason?: string }> };
+  const retryOut = await invoke(["-p", "karen", "paseo", "unlink", "--json"]);
+  assert.equal(retryOut.code, 0);
+  const retryRes = retryOut.json() as { changes: Array<{ providerId: string; action: string; reason?: string }> };
   assert.ok(retryRes.changes.some((c) => c.providerId === "wanda-karen" && c.action === "unmap"));
   const cleanedMap = JSON.parse(readFileSync(join(wandaHome, "paseo-providers.json"), "utf8")) as {
     providers: Record<string, unknown>;
@@ -798,17 +645,15 @@ for (const mode of ["acp", "plugin", "pi", "claude", "codex"]) test("v2.2 exact 
   const wandaBinary = "/usr/local/bin/wanda";
   const entry = { extends: mode === "plugin" ? undefined : mode,
     command: hook ? undefined : [wandaBinary, "-p", profile, "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"] };
-  const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {
+  const { wandaHome, paseoHome, invoke } = setupSandbox(t, {
     pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: mode === "plugin" }, "paseo-wanda-brain": { enabled: true } },
     agents: { providers: { [id]: entry } } });
   if (hook) writeFileSync(join(wandaHome, "bots/karen/.env"), "AGENT_BACKEND=" + mode + "\nDEFAULT_CWD=" + join(wandaHome, "bots/karen/workspace"));
   const map = join(wandaHome, "paseo-providers.json"), config = join(paseoHome, "config.json");
   writeFileSync(map, JSON.stringify({ providers: hook ? { [id]: { profile } } : {} }), { mode: 0o600 });
   const run = async (op: string) => {
-    const output: string[] = [];
-    const code = await runCli(["-p", profile, "paseo", op, "--json"], { home, appRoot, cwd: home, wandaBinary,
-      env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, stdout: s => output.push(s), stderr: s => output.push(s) });
-    assert.equal(code, 0, output.join("")); return JSON.parse(output.join(""));
+    const { code, combined } = await invoke(["-p", profile, "paseo", op, "--json"], { wandaBinary });
+    assert.equal(code, 0, combined.join("")); return JSON.parse(combined.join(""));
   };
   const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
   assert.equal((await run("status")).bots[0].status, "synced");
@@ -825,13 +670,11 @@ function commitSandbox(t: test.TestContext) {
   const config = join(h.paseoHome, "config.json"), map = join(h.wandaHome, "paseo-providers.json");
   writeFileSync(map, "{}\n");
   const run = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
-    const out: string[] = [], err: string[] = [];
-    const code = await runCli(["-p", "karen", "paseo", ...args, "--json"], {
-      home: h.home, cwd: h.home, appRoot: h.appRoot, env: { WANDA_HOME: h.wandaHome, ...env },
+    const { code, stderr, json } = await h.cli(["-p", "karen", "paseo", ...args, "--json"], {
+      env: { WANDA_HOME: h.wandaHome, ...env },
       execPaseo: (_bin, argv) => { calls.push(argv); return { status: 0, stdout: "", stderr: "" }; },
-      stdout: line => out.push(line), stderr: line => err.push(line),
     });
-    assert.deepEqual(err, []); const result = JSON.parse(out.join(""));
+    assert.deepEqual(stderr, []); const result = json();
     assert.equal(code, result.exitCode); assert.equal(result.kind, code === 0 ? "ok" : "error");
     return result;
   };

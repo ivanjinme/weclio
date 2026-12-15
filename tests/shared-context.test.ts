@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { dirname, resolve } from "node:path";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 import { inferWandaHome, resolveProfileLayout } from "../src/profiles.js";
 import {
   MAX_SHARED_USER_BYTES, buildActiveBotsRoster, extractBotSummary, loadSharedUserProfile,

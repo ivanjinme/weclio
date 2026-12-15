@@ -1,11 +1,12 @@
 import { memoryWrite } from "../src/bridge/memory/store.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import fs, { existsSync, readFileSync, readdirSync, statSync, writeFileSync, symlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { ReviewService } from "../src/bridge/review/review.js";
 import { runCli } from "../src/cli.js";
 import { reviewFixture, ok, err } from "./review-helpers.js";
+import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 
 test("one private state, interactive only, no archive echo, short IDs and explicit approvals", async t => {
   const f = reviewFixture(t);
@@ -145,4 +146,77 @@ test("batch edits conflict only across proposals and leave the cursor untouched 
   assert.equal(run.consumed, 2); assert.equal(run.proposals!.length, 1);
   ok(valid.approve(run.proposals![0]!.proposalId));
   assert.equal(readFileSync(file, "utf8"), "Albet\n");
+});
+
+test("aborted generation and concurrent run cannot consume messages or clear pending state", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a")]);
+  const pending = Promise.withResolvers<void>(), controller = new AbortController();
+  const s = f.service(async () => { await pending.promise; return { proposals: [] }; });
+  const run = s.run({ signal: controller.signal });
+  err(await f.service().run(), "busy"); err(s.rejectAll(), "busy");
+  controller.abort(); pending.resolve(); err(await run, "cancelled");
+  assert.equal(ok(await f.service().run()).consumed, 1);
+});
+
+for (const kind of ["link", "invalid", "duplicate"]) test("refuse unsafe state without overwriting: " + kind, async t => {
+  const f = reviewFixture(t), path = resolve(f.state, "review-state.json"), other = path + ".other";
+  f.archive([f.row("a")]);
+  if (kind === "link") { writeFileSync(other, "private"); symlinkSync(other, path); }
+  else if (kind === "duplicate") {
+    const p = ok(await f.service().run()).proposals![0]!;
+    writeFileSync(path, JSON.stringify({ version: 1, pending: [p, p] }));
+  } else writeFileSync(path, "{");
+  const bytes = readFileSync(path);
+  err(await f.service().run(), "state_invalid"); err(f.service().list(), "state_invalid");
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.equal(existsSync(resolve(f.state, "review.lock")), false);
+});
+
+test("old private state imports the last event and live proposals once without replay or mutating the old file", async t => {
+  const f = reviewFixture(t), path = resolve(f.state, "review-state.json"), old = resolve(f.state, "review-proposals.json");
+  f.archive([f.row("a")]);
+  writeFileSync(path, JSON.stringify({ version: 1, files: {}, context: [f.row("a")] }));
+  const pending = { ...f.candidate(["a"]), proposalId: "a".repeat(64), baseMemoryHash: "missing",
+    expiresAt: "2099-01-01T00:00:00Z", status: "pending" };
+  const bytes = JSON.stringify({ version: 1, proposals: [pending, { ...pending, status: "rejected" }] });
+  writeFileSync(old, bytes);
+  const review = f.service(async () => assert.fail("must not replay old events"));
+  assert.equal(ok(await review.run()).noNew, true);
+  assert.equal(ok(review.list()).proposals![0]!.proposalId, "aaaaaaaa");
+  ok(review.approve("aaaaaaaa"));
+  assert.equal(readFileSync(old, "utf8"), bytes);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { version: 1, pending: [], lastReviewedTs: f.row("a").ts });
+});
+
+test("Review can edit plain Markdown headings but cannot create an unknown topic", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a")]);
+  const dir = resolve(f.brain, "memory"); fs.mkdirSync(dir);
+  const path = resolve(dir, "work.md"), original = "# Work\n- Notes\n";
+  fs.writeFileSync(path, original); fs.writeFileSync(resolve(dir, "secret.md"), "# Other\n- Other example\n");
+  const patch = (oldText: string) => f.service(async ({ prompt }) => {
+    assert.ok(prompt.includes("Other example"));
+    return { proposals: [{ ...f.candidate(["a"]), topic: oldText === "missing" ? "missing" : "work", operation: { op: "patch", oldText, text: "changed" } }] };
+  });
+  err(await patch("missing").run(), "invalid_target");
+  const s = patch("# Work"), p = ok(await s.run()).proposals![0]!;
+  ok(s.approve(p.proposalId));
+  assert.equal(fs.readFileSync(path, "utf8"), original.replace("# Work", "changed"));
+});
+
+test("topic memory index appears only when memory/ has valid topics (strict 0 extra bytes when absent)", t => {
+  const f = reviewFixture(t);
+  const withoutTopics = buildSessionInstructions(f.options).text;
+  const emptyDirBaselineBytes = Buffer.byteLength(withoutTopics, "utf8");
+  assert.doesNotMatch(withoutTopics, /Topic Memory Index/);
+
+  // Creating an empty memory/ directory also adds strictly 0 bytes.
+  const memDir = resolve(f.brain, "memory");
+  fs.mkdirSync(memDir, { mode: 0o700 });
+  assert.equal(Buffer.byteLength(buildSessionInstructions(f.options).text, "utf8"), emptyDirBaselineBytes);
+  assert.equal(buildSessionInstructions(f.options).text, withoutTopics);
+
+  fs.writeFileSync(resolve(memDir, "wanda.md"), "# Wanda project\n- Context\n");
+  const withTopics = buildSessionInstructions(f.options).text;
+  assert.match(withTopics, /Topic Memory Index/);
+  assert.match(withTopics, /memory\/wanda.md — Wanda project/);
 });

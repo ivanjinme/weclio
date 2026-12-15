@@ -11,7 +11,7 @@ import { StdioTransport } from "../src/backend/agy/transport.js";
 import { createGeminiApiTransport } from "../src/backend/agy/gemini-profile.js";
 import { loadConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
 import { encodeRuntimeRouting } from "../src/runtime-routing.js";
-import { temp, until } from "./helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 
 const unresolved = { kind: "unresolved" } as const;
 const stale = { WANDA_RUNTIME_ROUTE: "stale", WANDA_PROFILE: "old", WANDA_BOT: "old", AGY_BOT_ENV_FILE: "old", WANDA_ENV_FILE: "old" };

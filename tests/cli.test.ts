@@ -2,43 +2,42 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { resolve } from "node:path";
-import { resolveEnvFile, runCli } from "../src/cli.js";
+import { resolveEnvFile } from "../src/cli.js";
 import { quoteEnvPath, setEnvValue } from "../src/commands/cli/init.js";
 import { parseProxyArgs } from "../src/acp-proxy/proxy.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
+import { captureCli, cliFixture } from "./cli-helpers.js";
 
-test("cli help and version report wanda metadata and resolved paths", async t => {
-  const root = temp(t), home = resolve(root, "home"), app = resolve(home, ".wanda/app");
+function installedCli(t: test.TestContext) {
+  const h = cliFixture(t), app = h.appRoot;
   fs.mkdirSync(app, { recursive: true });
   fs.writeFileSync(resolve(app, "package.json"), JSON.stringify({ name: "wanda", version: "0.2.0" }));
-  const out: string[] = [];
-  const code = await runCli(["--version"], { appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: s => out.push(s), stderr: s => out.push(s) });
-  assert.equal(code, 0);
-  assert.match(out.join("\n"), /wanda 0\.2\.0/);
-  assert.ok(out.join("\n").includes(resolve(home, ".wanda/.env")));
+  const run = (args: string[], overrides: Parameters<typeof h.cli>[1] = {}) =>
+    h.cli(args, { cwd: h.root, env: {}, ...overrides });
+  return { ...h, app, run };
+}
 
-  out.length = 0;
-  assert.equal(await runCli(["help"], { appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: s => out.push(s), stderr: s => out.push(s) }), 0);
-  assert.match(out.join("\n"), /wanda gateway <cmd>/);
-  assert.match(out.join("\n"), /Telegram bridge \(agy, claude, codex, pi\)/);
-  assert.match(out.join("\n"), /doctor .*selected backend/);
+test("cli help and version report wanda metadata and resolved paths", async t => {
+  const { home, run } = installedCli(t);
+  const version = await run(["--version"]);
+  assert.equal(version.code, 0);
+  assert.match(version.text, /wanda 0\.2\.0/);
+  assert.ok(version.text.includes(resolve(home, ".wanda/.env")));
+
+  const help = await run(["help"]);
+  assert.equal(help.code, 0);
+  assert.match(help.text, /wanda gateway <cmd>/);
+  assert.match(help.text, /Telegram bridge \(agy, claude, codex, pi\)/);
+  assert.match(help.text, /doctor .*selected backend/);
 });
 
 test("cli init creates isolated workspace/state (0700) and .env (0600), preserves existing .env, and rejects symlinks", async t => {
-  const root = temp(t), home = resolve(root, "home"), app = resolve(home, ".wanda/app");
-  fs.mkdirSync(app, { recursive: true });
-  fs.writeFileSync(resolve(app, "package.json"), JSON.stringify({ name: "wanda", version: "0.2.0" }));
+  const { app, root, wandaHome, run } = installedCli(t);
   fs.writeFileSync(resolve(app, ".env.example"), "TELEGRAM_BOT_TOKEN=\nTELEGRAM_ALLOWED_USER_IDS=\nDEFAULT_CWD=~/.wanda/workspace\nSTATE_FILE=~/.wanda/state/state.json\n");
 
-  const out: string[] = [], err: string[] = [];
   const answers = ["123456:fake-token", "42,99"];
-  const code = await runCli(["init"], {
-    appRoot: app, home, cwd: root, env: {}, isTTY: true,
-    stdout: s => out.push(s), stderr: s => err.push(s),
-    prompt: async () => answers.shift() ?? "",
-  });
-  assert.equal(code, 0, err.join("\n"));
-  const wandaHome = resolve(home, ".wanda");
+  const { code, out, err } = await run(["init"], { isTTY: true, prompt: async () => answers.shift() ?? "" });
+  assert.equal(code, 0, err);
   const envFile = resolve(wandaHome, ".env");
   assert.equal(fs.statSync(resolve(wandaHome, "workspace")).mode & 0o777, 0o700);
   assert.equal(fs.statSync(resolve(wandaHome, "state")).mode & 0o777, 0o700);
@@ -46,11 +45,11 @@ test("cli init creates isolated workspace/state (0700) and .env (0600), preserve
   const saved = fs.readFileSync(envFile, "utf8");
   assert.ok(saved.includes("TELEGRAM_BOT_TOKEN=123456:fake-token"));
   assert.ok(saved.includes("TELEGRAM_ALLOWED_USER_IDS=42,99"));
-  assert.ok(!out.join("\n").includes("123456:fake-token"));
+  assert.ok(!out.includes("123456:fake-token"));
 
   // Re-running init without --force preserves existing .env.
   fs.appendFileSync(envFile, "CUSTOM_KEEP=yes\n");
-  assert.equal(await runCli(["init", "--non-interactive"], { appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: () => {}, stderr: () => {} }), 0);
+  assert.equal((await run(["init", "--non-interactive"])).code, 0);
   assert.ok(fs.readFileSync(envFile, "utf8").includes("CUSTOM_KEEP=yes"));
 
   // Symlink .env target is refused even with --force.
@@ -58,10 +57,7 @@ test("cli init creates isolated workspace/state (0700) and .env (0600), preserve
   fs.writeFileSync(outside, "untouched");
   const link = resolve(root, "link.env");
   fs.symlinkSync(outside, link);
-  err.length = 0;
-  assert.equal(await runCli(["init", "--force", "--non-interactive", "--env-file", link], {
-    appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: () => {}, stderr: s => err.push(s),
-  }), 1);
+  assert.equal((await run(["init", "--force", "--non-interactive", "--env-file", link])).code, 1);
   assert.equal(fs.readFileSync(outside, "utf8"), "untouched");
 });
 
@@ -78,15 +74,10 @@ test("resolveEnvFile prefers ~/.wanda/.env for installed app and repo .env for s
 });
 
 test("gateway/service aliases and logs -n route cleanly in dry-run mode", async t => {
-  const root = temp(t), home = resolve(root, "home"), app = resolve(home, ".wanda/app");
-  fs.mkdirSync(app, { recursive: true });
-  fs.writeFileSync(resolve(app, "package.json"), JSON.stringify({ name: "wanda", version: "0.2.0" }));
-  const out: string[] = [];
-  const code = await runCli(["gateway", "logs", "-n", "12", "--dry-run"], {
-    appRoot: app, home, cwd: root, env: {}, isTTY: false, stdout: s => out.push(s), stderr: s => out.push(s),
-  });
-  assert.equal(code, 0, out.join("\n"));
-  assert.match(out.join("\n"), /12/);
+  const { run } = installedCli(t);
+  const { code, text } = await run(["gateway", "logs", "-n", "12", "--dry-run"]);
+  assert.equal(code, 0, text);
+  assert.match(text, /12/);
 });
 
 test("parseProxyArgs prefers WANDA_ENV_FILE and remains backward compatible with AGY_BOT_ENV_FILE", t => {
@@ -102,12 +93,8 @@ test("parseProxyArgs prefers WANDA_ENV_FILE and remains backward compatible with
 function initSandbox(t: test.TestContext) {
   const home = temp(t), dir = resolve(home, ".wanda"), file = resolve(dir, ".env");
   fs.mkdirSync(dir);
-  const run = async (prompt: (question: string) => Promise<string>, ...args: string[]) => {
-    const out: string[] = [], err: string[] = [];
-    const code = await runCli(["init", ...args], { home, appRoot: home, cwd: home, env: {}, isTTY: true, prompt,
-      stdout: s => out.push(s), stderr: s => err.push(s) });
-    return { code, out: out.join("\n"), err: err.join("\n") };
-  };
+  const run = (prompt: (question: string) => Promise<string>, ...args: string[]) =>
+    captureCli(home, ["init", ...args], { isTTY: true, prompt });
   return { file, run, read: () => fs.readFileSync(file, "utf8") };
 }
 const noPrompt = async () => assert.fail("unexpected credential prompt");

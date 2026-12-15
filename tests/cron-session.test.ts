@@ -7,12 +7,11 @@ import { BackendRpcError, type AgentBackend, type AcpConfigOption } from "../src
 import type { PromptResult, SessionUpdate } from "../src/backend/types.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
-import { temp, until } from "./helpers.js";
+import { until, workspaceFixture } from "./fixture-helpers.js";
 
 // Same in-memory ACP fixture pattern as cron.test.ts: no live service or model calls.
 function isolated(t: TestContext) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state", "state.json");
-  mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   const updates: Array<(id: string, update: SessionUpdate) => void> = [];
   const disconnects: Array<(reason: string) => void> = [];
   const prompts: string[] = [], closed: string[] = [];

@@ -207,3 +207,7 @@
   - [x] History 直写 SQLite WAL 与 Review 复用真实客户端：移除 `worker_threads`、`fs.watch` 与内存全表 FTS 拷贝，改为明文月度 JSONL 直写同步 SQLite WAL/FTS5（读前释放写锁、SQLite 忙／损时幂等回退不丢明文）与统一 `queryHistory`；删除 4 套独立 Review wire runner，复用真实后端客户端在隔离 `plan` 无工具模式下运行，改用 8 位短 ID 审批、锁内版本复核与同文件多操作原子 `batch` 合并。
   - [x] Skills、Knowledge、Cron 与 Topic Memory 全面减负：Skills 改为 8 位短 ID 审批、内联快照回滚（`skill-history.json`）、整树预算校验与自然提议（移除机械 `skill-nudge`）；Knowledge 统一 `walkVault` 与轻量 Obsidian 语法检查；Cron 5 套存储合一为 `cron-state.json`、移除 KV／DAG／outbox 改为 2 次内联退避重试，`/bg` 直接继承主会话设置，新增 Bot 级同 provider `CRON_MODEL`／`CRON_EFFORT`（`/cron model`，定时任务固定绑定订阅客户端），审批绑定执行后端与规范化 preflight 目标路径；主题记忆 `memory/<topic>.md` 回归纯 Markdown + 首轮索引，移除复杂 YAML 绑定规则。
   - [x] Session、Telegram、Paseo 与 CLI 收口：实现 `LiveSession` 原子发布、按需启停 `Watch`、不阻塞 polling 且严格校验 `plan` 的 `/btw`、首发按钮卡片与单一 `commandRegistry`；`src/commands/paseo/planner.ts` 与 `paseo-wanda-brain` 插件大幅瘦身并支持 v2.2 旧配置精确接管；CLI 收敛为 `node:util` `parseArgs` 直连入口（生产代码净减 36.9%，主仓 2,702/2,702 与插件 5/5 全绿，零未使用声明诊断）。
+- [x] 知识库写入可靠性、初始化防护与测试体系加固（v2.5.4）
+  - [x] 新建笔记写入失败时清理残缺文件；写入后若无法确认落盘，则保留文件并返回 `uncertain` 和 `stopRetry`。Telegram `/note` 提醒先检查收件箱再决定是否重发。frontmatter 检查统一处理不同缩进下带行尾注释的空标签；交互式 `wanda init` 在去除首尾空白前拒绝凭据中的控制字符，不回显输入。
+  - [x] 新增 Node 原生覆盖率命令 `pnpm test:coverage`，隔离子进程启动环境并协调测试进程退出，兼容跨进程 `NODE_V8_COVERAGE`。ACP 插话夹具改为显式同步交接，消除对定时窗口的依赖。
+  - [x] 补齐知识库和 CLI 边界、Telegram 卡片与回调竞态、Linux VPS 用户服务测试。使用编译后的 CLI 验证 Paseo 插件跨包契约，并验证 `wanda/core` 离线重启恢复。主仓测试入口从 154 个合并为 135 个，保留全部 3,177 个用例，提取仅依赖 Node 内置模块的基础夹具和隔离的 CLI 输出捕获助手。

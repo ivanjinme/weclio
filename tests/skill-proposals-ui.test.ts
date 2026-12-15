@@ -2,12 +2,13 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { mockTelegram, emitUpdate } from "./telegram-helpers.js";
-import { temp, until } from "./helpers.js";
+import { mockTelegram, sends, emitUpdate } from "./telegram-helpers.js";
+import { temp, until } from "./fixture-helpers.js";
 import { SkillProposalService, extractSkillProposalDirectives, MAX_SKILL_PROPOSALS_PER_TURN, type SkillProposalResult } from "../src/bridge/skills/store.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { t as text } from "../src/i18n.js";
+import { body as ledgerBody, fixture as ledgerFixture } from "./skill-lifecycle-helpers.js";
 
 const ok = (r: SkillProposalResult) => { assert.equal(r.kind, "ok", JSON.stringify(r)); return r as Extract<SkillProposalResult, { kind: "ok" }>; };
 const body = (name = "demo", content = "# Workflow\n\nVerify the result.") => `---\nname: ${name}\ndescription: Reusable verification workflow\n---\n${content}\n`;
@@ -17,7 +18,6 @@ function fixture(t: TestContext) {
   const propose = (name = "demo", content = body(name)) => ok(service.propose({ name, action: "create", rationale: "Keep a verified workflow", content })).proposal!;
   return { root, brain, stateFile, service, propose, path: (name = "demo") => resolve(brain, ".agents", "skills", name, "SKILL.md") };
 }
-const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
 const last = (h: ReturnType<typeof mockTelegram>) => String(sends(h).at(-1)?.payload.text);
 const buttons = (h: ReturnType<typeof mockTelegram>) => ((sends(h).at(-1)?.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] } | undefined)?.inline_keyboard ?? []).flat();
 const card = (h: ReturnType<typeof mockTelegram>) => ({ approve: buttons(h)[0]!.callback_data, reject: buttons(h)[1]!.callback_data, messageId: h.lastId() });
@@ -161,4 +161,19 @@ for (const channel of ["async", "final"] as const) test("abort cancels non-coope
   }
   await until(() => signal); h.ui.abortPendingOperations(); assert.equal(signal!.aborted, true);
   await h.ui.dispose(50); assert.equal(h.ui.outputQueueStats().pending, 0); assert.equal(existsSync(f.path()), false);
+});
+
+for (const locale of ["en", "zh"] as const) test("history binds list/detail decisions to topic and message: " + locale, async t => {
+  const f = ledgerFixture(t), h = mockTelegram(t, { skillProposals: f.service }, "normal", { locale, hasTopicsEnabled: true });
+  f.approve({ name: "demo", action: "create", rationale: "verified", content: ledgerBody() });
+  const last = () => h.calls.findLast(c => c.method === "sendMessage")!.payload;
+  const button = () => (last().reply_markup as { inline_keyboard: { callback_data: string }[][] }).inline_keyboard[0]![0]!.callback_data;
+  await h.message("/skills history", 1, "private", 10);
+  const show = button(), list = h.lastId(); assert.match(show, /^sh:s:/);
+  await h.callback(show.replace(":s:", ":r:"), list, 1, undefined, 10); assert.ok(existsSync(f.path()));
+  await h.callback(show, list, 1, undefined, 10); const undo = button(), message = h.lastId(); assert.match(undo, /^sh:r:/);
+  await h.callback(undo, message, 1, undefined, 20); await h.callback(undo, message + 1, 1, undefined, 10);
+  assert.ok(existsSync(f.path()));
+  await h.callback(undo, message, 1, undefined, 10); await h.callback(undo, message, 1, undefined, 10);
+  assert.equal(last().text, text(locale, "skillRollbackDone")); assert.ok(!existsSync(f.path())); assert.equal(h.launches(), 0);
 });

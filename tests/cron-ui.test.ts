@@ -7,9 +7,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { CronScheduler } from "../src/bridge/cron/scheduler.js";
-import { until } from "./helpers.js";
-import { mockTelegram } from "./telegram-helpers.js";
-const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
+import { until } from "./fixture-helpers.js";
+import { mockTelegram, sends } from "./telegram-helpers.js";
 const last = (h: ReturnType<typeof mockTelegram>) => String(sends(h).at(-1)?.payload.text);
 function cronCard(h: ReturnType<typeof mockTelegram>) {
   const buttons = (sends(h).at(-1)?.payload.reply_markup as { inline_keyboard?: { text: string; callback_data: string }[][] } | undefined)?.inline_keyboard?.flat() ?? [];

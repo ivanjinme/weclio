@@ -13,7 +13,7 @@ import { safeLogs } from "../src/commands/service/execute.js";
 import { seedSkillManager, checkBuiltinSkillManager, parseSkillFrontmatter, listBotSkills, readBotSkill, buildCrossCwdSkillIndex,
   BUILTIN_SKILL_MANAGER_MD, SKILL_FILENAME, SKILL_MANAGER_NAME, MAX_SKILL_BYTES, MAX_SKILL_FILE_BYTES,
   MAX_SKILLS_LIST, MAX_SKILL_INDEX_SKILLS, MAX_SKILL_INDEX_BYTES, MAX_KNOWLEDGE_SKILL_INDEX_BYTES } from "../src/bridge/skills/skills.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 function fixture(t: TestContext) {
   const root = temp(t), cwd = resolve(root, "work"), skills = resolve(cwd, ".agents", "skills"); mkdirSync(cwd, { mode: 0o700 });

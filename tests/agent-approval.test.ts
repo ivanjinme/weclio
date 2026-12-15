@@ -8,10 +8,10 @@ import { body, ok as skillOk } from "./skill-lifecycle-helpers.js";
 import { reviewFixture, ok as reviewOk } from "./review-helpers.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runCli } from "../src/cli.js";
+import { captureCli } from "./cli-helpers.js";
 import { buildBackendChildEnv } from "../src/backend/child-environment.js";
 import { isSensitiveCommand } from "../src/policy/permission-policy.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 test("approval redlines account for selectors, absolute paths, Node and dotenv flags", () => {
   for (const cmd of ["wanda -p p skills approve deadbeef", "/bin/wanda --bot=x skills rollback deadbeef",
@@ -25,10 +25,8 @@ test("agent CLI refuses self-approval before opening stores; terminal, previews 
   const home = temp(t), agent = buildBackendChildEnv({ HOME: home });
   mkdirSync(home + "/.wanda/workspace", { recursive: true });
   const invoke = async (command: string, env = agent) => {
-    const out: string[] = [];
-    const code = await runCli([...command.split(" "), "--json"], { home, cwd: home, appRoot: home, env,
-      stdout: m => out.push(m), stderr: m => out.push(m) });
-    return { code, body: out.join("") };
+    const { code, combined } = await captureCli(home, [...command.split(" "), "--json"], { env });
+    return { code, body: combined.join("") };
   };
   for (const cmd of ["skills approve deadbeef", "skills rollback deadbeef", "review approve deadbeef",
     "memory restore backup --yes", "memory restore backup --apply"]) {
@@ -59,9 +57,8 @@ test("agent selectors and explicit env files refuse approval on stderr without t
   const before = snapshot();
   const approve = ["skills", "approve", proposal.proposalId];
   const invoke = async (args: string[]) => {
-    const out: string[] = [], err: string[] = [];
-    const code = await runCli(args, { home, cwd: home, env, stdout: m => out.push(m), stderr: m => err.push(m) });
-    assert.equal(code, 1); assert.deepEqual(out, []); return err.join("\n");
+    const { code, stdout, err } = await captureCli(home, args, { env });
+    assert.equal(code, 1); assert.deepEqual(stdout, []); return err;
   };
   for (const args of [["-p", "local", ...approve], ["--profile=local", "skills", "rollback", proposal.proposalId],
     ["--bot", "local", "review", "approve", review.proposalId], ["memory", "restore", changed.backupId, "--apply", "--env-file", file]])

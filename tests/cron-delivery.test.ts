@@ -1,14 +1,13 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { CronScheduler, type CronDelivery } from "../src/bridge/cron/scheduler.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../src/bridge/session/manager.js";
-import { temp, until } from "./helpers.js";
+import { until, workspaceFixture } from "./fixture-helpers.js";
 
 function fixture(t: TestContext, deliver: CronDelivery, extra = {}) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
-  mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   const job = { id: "job", cron: "* * * * *", prompt: "Check", ...extra };
   writeFileSync(resolve(cwd, "schedules.json"), JSON.stringify({ version: 1, jobs: [job] }));
   const calls: IsolatedTaskOptions[] = [], delays: number[] = [];

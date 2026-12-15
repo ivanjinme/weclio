@@ -6,7 +6,7 @@ import type { Context } from "grammy";
 import { isServiceMessage, isTopicServiceMessage } from "../src/telegram/topics.js";
 import { t as text } from "../src/i18n.js";
 import { mockTelegram } from "./telegram-helpers.js";
-import { until } from "./helpers.js";
+import { until } from "./fixture-helpers.js";
 
 const topics = ["forum_topic_created", "forum_topic_edited", "forum_topic_closed", "forum_topic_reopened",
   "general_forum_topic_hidden", "general_forum_topic_unhidden"];

@@ -1,15 +1,13 @@
 import { agyFixture } from "./agy-fixture.js";
 import type { TestContext } from "node:test";
-import { mkdirSync } from "node:fs";
-import { resolve } from "node:path";
-import { temp } from "./helpers.js";
+import { workspaceFixture } from "./fixture-helpers.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { capabilitiesFor, type AgentBackendKind, type BackendCapabilities, type AgentBackend } from "../src/backend/types.js";
 import type { PermissionRequest, PromptResult, SessionUpdate } from "../src/backend/types.js";
 export function busySetup(t: TestContext, backend: AgentBackendKind | BackendCapabilities = "agy") {
   const capabilities = capabilitiesFor(backend);
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   const events: BridgeEvent[] = [], closed: string[] = [], cancelled: string[] = [], compacts: string[] = [], steers: string[] = [];
   const permissions: unknown[] = [], sessions: Array<{ id: string; options: unknown }> = [];
   const updates: Array<(id: string, u: SessionUpdate) => void> = [], requests: Array<(r: PermissionRequest) => void> = [];

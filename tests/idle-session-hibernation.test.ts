@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
@@ -8,17 +8,12 @@ import { StateStore } from "../src/bridge/state-store.js";
 import { AsyncOutputBuffer } from "../src/bridge/session/async-output.js";
 import { AGY_CAPABILITIES, PI_CAPABILITIES, type AgentBackend, type AcpCallOptions } from "../src/backend/types.js";
 import type { AcpConfigOption, PromptResult, SessionUpdate } from "../src/backend/types.js";
-import { temp } from "./helpers.js";
+import { deferred, temp, workspaceFixture } from "./fixture-helpers.js";
 
 const drain = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => { resolve = done; });
-  return { promise, resolve };
-}
 const piModels = ["default", "saved"].map(id => ({ provider: "test", id }));
 function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<ConstructorParameters<typeof SessionManager>[2]> = {}) {
-  const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"); mkdirSync(cwd);
+  const { root, cwd, stateFile } = workspaceFixture(t);
   let now = 0, rpc = 0, created = 0;
   const sessions = new Map<string, AcpConfigOption[]>();
   const open = (sessionId: string) => {

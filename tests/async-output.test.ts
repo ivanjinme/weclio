@@ -7,7 +7,7 @@ import type { SessionUpdate } from "../src/backend/types.js";
 import { splitText, toSafeHtml, renderTables } from "../src/telegram/formatter.js";
 import { t as text } from "../src/i18n.js";
 import { setup, sleep, until } from "./helpers.js";
-import { emitUpdate, mockTelegram } from "./telegram-helpers.js";
+import { emitUpdate, mockTelegram, sends } from "./telegram-helpers.js";
 
 const message = (text: string, messageId?: string): SessionUpdate => ({
   sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...(messageId ? { messageId } : {}),
@@ -130,7 +130,6 @@ test("flush clears state before reentrant output callbacks", () => {
   assert.deepEqual(outputs, ["first", "second"]);
 });
 
-const sends = (h: ReturnType<typeof mockTelegram>) => h.calls.filter(c => c.method === "sendMessage");
 const asyncEvents = (h: ReturnType<typeof setup>) => h.events.filter(e => e.kind === "async-output");
 async function finish(h: ReturnType<typeof setup>) {
   await h.client["request"]("test/finish", { sessionId: h.manager.snapshot("1").state.activeSessionId }).promise;

@@ -6,21 +6,13 @@ import { loadBrainConfig, loadConfig } from "../src/config.js";
 import { AcpProxy } from "../src/acp-proxy/proxy.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { auditBotSkills } from "../src/bridge/skills/audit.js";
-import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, snapshotBotSkills, type SkillOptions } from "../src/bridge/skills/skills.js";
+import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, snapshotBotSkills } from "../src/bridge/skills/skills.js";
 import { runCli } from "../src/cli.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
-import { temp, until } from "./helpers.js";
+import { knowledgeFixture, until } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
-function fixture(t: TestContext) {
-  const root = temp(t), defaultCwd = resolve(root, "brain"), knowledgeRoot = resolve(root, "knowledge");
-  mkdirSync(defaultCwd); mkdirSync(knowledgeRoot);
-  const stateFile = resolve(root, "state/state.json");
-  const options: SkillOptions = { defaultCwd, knowledgeRoot, stateFile, allowedRoots: [root] };
-  const env = { DEFAULT_CWD: defaultCwd, KNOWLEDGE_ROOT: knowledgeRoot, STATE_FILE: stateFile, ALLOWED_CWD_ROOTS: root,
-    TELEGRAM_BOT_TOKEN: "42:offline-test-only", TELEGRAM_ALLOWED_USER_IDS: "123", AUTO_SEED_SKILL_MANAGER: "false", WANDA_MCP_ENABLED: "false" };
-  return { root, defaultCwd, knowledgeRoot, options, env };
-}
+const fixture = (t: TestContext) => knowledgeFixture(t, "knowledge", "123");
 function skill(root: string, name: string, body = "Read inputs and verify the final output.") {
   const path = resolve(root, ".agents/skills", name, "SKILL.md");
   mkdirSync(dirname(path), { recursive: true });

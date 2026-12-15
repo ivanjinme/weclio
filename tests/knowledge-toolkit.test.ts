@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import fs, { accessSync, constants, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { accessSync, constants, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
@@ -19,41 +19,16 @@ import { decodePiDialog } from "../src/backend/pi/ui.js";
 import { createDependencies } from "../src/commands/service/environment.js";
 import { runService } from "../src/commands/service/execute.js";
 import { t as text } from "../src/i18n.js";
-import { setup, temp, until } from "./helpers.js";
+import { setup, until } from "./helpers.js";
+import { knowledgeFixture, writeNote } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
 const HOST_HAS_RG = KNOWLEDGE_RG_PATHS.some(p => { try { accessSync(p, constants.X_OK); return true; } catch { return false; } });
 
 function fixture(t: TestContext) {
-  const root = temp(t);
-  const defaultCwd = resolve(root, "brain");
-  const knowledgeRoot = resolve(root, "vault");
-  const outside = resolve(root, "outside");
-  for (const dir of [defaultCwd, knowledgeRoot, outside]) mkdirSync(dir, { recursive: true });
-  const stateFile = resolve(root, "state/state.json");
-  const options = { defaultCwd, knowledgeRoot, stateFile, allowedRoots: [root] };
-  const env = {
-    DEFAULT_CWD: defaultCwd,
-    KNOWLEDGE_ROOT: knowledgeRoot,
-    STATE_FILE: stateFile,
-    ALLOWED_CWD_ROOTS: root,
-    TELEGRAM_BOT_TOKEN: "42:offline-test-only",
-    TELEGRAM_ALLOWED_USER_IDS: "987654321",
-    AUTO_SEED_SKILL_MANAGER: "false",
-    WANDA_MCP_ENABLED: "false",
-  };
-  return { root, defaultCwd, knowledgeRoot, outside, stateFile, options, env };
-}
-
-function writeNote(root: string, rel: string, content: string, mtimeIso?: string) {
-  const abs = resolve(root, rel);
-  mkdirSync(dirname(abs), { recursive: true });
-  writeFileSync(abs, content);
-  if (mtimeIso) {
-    const dt = new Date(mtimeIso);
-    utimesSync(abs, dt, dt);
-  }
-  return abs;
+  const h = knowledgeFixture(t, "vault"), outside = resolve(h.root, "outside");
+  mkdirSync(outside);
+  return { ...h, outside };
 }
 
 test("knowledge_overview returns tree, >4KiB UTF-8 note titles, AGENTS.md and inbox status while honoring exclusions and redaction", t => {

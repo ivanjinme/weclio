@@ -4,7 +4,7 @@ import fs, { mkdirSync, writeFileSync, existsSync, renameSync, symlinkSync, unli
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
 import { snapshotBotSkills, formatSkillDeltaNotice, MAX_SKILLS_LIST, MAX_SKILL_FILE_BYTES, type SkillSnapshotEntry } from "../src/bridge/skills/skills.js";
-import { temp } from "./helpers.js";
+import { temp } from "./fixture-helpers.js";
 
 function fixture(t: TestContext) {
   const root = temp(t), cwd = resolve(root, "work"), skills = resolve(cwd, ".agents/skills"); mkdirSync(cwd);
