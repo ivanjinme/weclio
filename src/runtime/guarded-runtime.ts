@@ -1,4 +1,4 @@
-import { log } from "../logger.js";
+import { extractSafeErrorCode, log } from "../logger.js";
 import { RestartGuard, RESTART_WINDOW_MS } from "./restart-guard.js";
 import { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./instance-lock.js";
 
@@ -61,11 +61,11 @@ async function runLockedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, gua
     armSignalWatchdog();
     signalCleanup = clean().catch(() => { logShutdownFailure(); });
   };
-  const fatal = (): Promise<number> => {
+  const fatal = (error: unknown): Promise<number> => {
     if (fatalCleanup) return fatalCleanup;
     // Account before cleanup: shutdown may hang or cross the stable-window deadline.
     cancelStable?.();
-    if (!signalled) log("startup_failed");
+    if (!signalled) log("startup_failed", { code: extractSafeErrorCode(error) });
     const code = failureCode = signalled ? 0 : guard.failure();
     (options.setExitCode ?? (code => { process.exitCode = code; }))(code);
     fatalCleanup = (async () => {
@@ -81,9 +81,9 @@ async function runLockedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, gua
     signalled = true; cancelStable?.();
     if (failureCode === undefined) { armSignalWatchdog(); startSignalShutdown(); }
   };
-  const onFatal = () => {
+  const onFatal = (error: unknown) => {
     if (failureCode !== undefined) return;
-    void fatal().then(terminate);
+    void fatal(error).then(terminate);
   };
   events.on("SIGINT", onSignal); events.on("SIGTERM", onSignal);
   events.on("uncaughtException", onFatal); events.on("unhandledRejection", onFatal);
@@ -104,7 +104,7 @@ async function runLockedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, gua
       try { await clean(); } finally { cancelExit(); }
     }
     return failureCode ?? 0;
-  } catch { return await fatal(); }
+  } catch (error) { return await fatal(error); }
   finally {
     cancelStable?.();
     cancelSignalWatchdog?.();

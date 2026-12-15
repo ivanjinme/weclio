@@ -1,6 +1,6 @@
 import { log } from "../logger.js";
 import { abortable, bridgeAbortSignal, checkAbort, type AbortSignalLike } from "./formatter.js";
-import { isThreadNotFoundError } from "./topics.js";
+import { logTopicDeliveryError } from "./topics.js";
 import { DeletedTopicError, MAX_OUTPUT_QUEUE_PER_CHAT, MAX_PENDING_DELIVERIES } from "./ui-host.js";
 
 /** Per-bot admission and ordering. Keep topic tombstones until the bot itself is retired. */
@@ -21,7 +21,8 @@ export function createOutputQueue() {
     if (deletedTopics.has(chatKey)) throw new DeletedTopicError();
   };
   const deliveryError = (error: unknown) => {
-    if (!shutdownSignal.aborted && !(error instanceof DeletedTopicError) && !(error instanceof Error && error.name === "AbortError")) log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error");
+    if (shutdownSignal.aborted || error instanceof DeletedTopicError || (error instanceof Error && error.name === "AbortError")) return;
+    logTopicDeliveryError(error);
   };
   const withShutdownSignal = async <T>(input: AbortSignalLike | undefined, action: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const { signal, cleanup } = bridgeAbortSignal(shutdownSignal, input);

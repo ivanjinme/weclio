@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { request as httpsRequest } from "node:https";
+import * as net from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,7 @@ import {
 } from "../../bridge/skills/skills.js";
 import { KNOWLEDGE_RG_PATHS } from "../../bridge/knowledge/fs.js";
 import { redactDiagnostics } from "../../core/diagnostics.js";
+import { DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS, ensureNetworkAutoSelectFamilyTimeout } from "../../core/network.js";
 import { type ProfileLayout } from "../../profiles.js";
 
 const commands = ["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"] as const;
@@ -117,6 +119,7 @@ export function transientCallerDirs(deps: Dependencies): string[] {
   return (deps.env.PATH ?? "").split(":").filter(p => isAbsolute(p) && isTransient(p));
 }
 export function probeTelegramApi(timeoutMs = 5000, requestFn: typeof httpsRequest = httpsRequest): Promise<TelegramProbeOutcome> {
+  ensureNetworkAutoSelectFamilyTimeout();
   return new Promise<TelegramProbeOutcome>(resolve => {
     let settled = false;
     let req: ReturnType<typeof httpsRequest> | undefined;
@@ -130,7 +133,11 @@ export function probeTelegramApi(timeoutMs = 5000, requestFn: typeof httpsReques
     const timer = setTimeout(() => done("unreachable"), timeoutMs);
     timer.unref();
     try {
-      req = requestFn("https://api.telegram.org/", { method: "HEAD", agent: false, timeout: timeoutMs }, res => {
+      const options = {
+        method: "HEAD", agent: false as const, timeout: timeoutMs,
+        autoSelectFamilyAttemptTimeout: Math.max(net.getDefaultAutoSelectFamilyAttemptTimeout(), DEFAULT_AUTO_SELECT_FAMILY_ATTEMPT_TIMEOUT_MS),
+      };
+      req = requestFn("https://api.telegram.org/", options, res => {
         res.resume();
         const status = res.statusCode ?? 0;
         done(status >= 200 && status < 400 ? "reachable" : "http_error");

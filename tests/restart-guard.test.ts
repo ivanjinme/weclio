@@ -46,16 +46,35 @@ test("old failures slide out; stable timer starts only after started and cancels
 test("guarded startup errors are accounted once; normal signal is not an abnormal failure", async t => {
   const h = fixture(t);
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));
-  assert.equal(await runGuardedRuntime(async () => { throw new Error("never logged"); }, h.make()), 1);
+  const error = new Error("never logged", { cause: { code: "ETIMEDOUT" } });
+  assert.equal(await runGuardedRuntime(async () => { throw error; }, h.make()), 1);
   assert.equal(h.make().inspect()?.failures.length, 1);
   assert.equal(logs.filter(line => JSON.parse(line).event === "startup_failed").length, 1);
-  assert.match(logs[0]!, /agy >=1.5.15.*pi >=1.8.0/);
+  assert.equal(JSON.parse(logs[0]!).code, "ETIMEDOUT");
+  assert.match(logs[0]!, /Telegram.*agy >=1.5.15.*pi >=1.8.0/);
+  assert.doesNotMatch(logs[0]!, /never logged/);
   logs.length = 0;
   const events = new EventEmitter() as EventEmitter & Pick<NodeJS.Process, "on" | "off">;
-  assert.equal(await runGuardedRuntime(async () => { events.emit("SIGTERM"); throw new Error(); }, h.make(), { events }), 0);
+  assert.equal(await runGuardedRuntime(async () => { events.emit("SIGTERM"); throw error; }, h.make(), { events }), 0);
   assert.equal(h.make().inspect()?.failures.length, 1);
   assert.equal(logs.filter(line => JSON.parse(line).event === "startup_failed").length, 0);
   for (const name of ["SIGTERM", "SIGINT", "uncaughtException", "unhandledRejection"]) assert.equal(events.listenerCount(name), 0);
+});
+for (const event of ["uncaughtException", "unhandledRejection"]) test(event + " logs only the first fatal code", async t => {
+  const h = fixture(t);
+  const events = new EventEmitter() as EventEmitter & Pick<NodeJS.Process, "on" | "off">;
+  const logs: string[] = []; t.mock.method(console, "log", (line: string) => logs.push(line));
+  const code = await runGuardedRuntime(async () => {
+    events.emit(event, { error: { code: "ECONNRESET" } });
+    events.emit(event, { code: "ETIMEDOUT" });
+    throw new Error("cleanup race");
+  }, h.make(), { events, exit: () => {} });
+  assert.equal(code, 1);
+  assert.equal(h.make().inspect()?.failures.length, 1);
+  assert.equal(logs.length, 1);
+  const entry = JSON.parse(logs[0]!);
+  assert.equal(entry.event, "startup_failed");
+  assert.equal(entry.code, "ECONNRESET");
 });
 for (const mode of ["return", "throw"] as const) test(`signal shutdown logs shutdown_failed on cleanup error (${mode}) without tripping guard`, async t => {
   const h = fixture(t);

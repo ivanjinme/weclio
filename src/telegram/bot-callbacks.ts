@@ -3,7 +3,7 @@ import { MEMORY_FILENAME } from "../bridge/memory/memory.js";
 import { sessionBackend } from "../bridge/state-store.js";
 import { resolveLocale } from "../i18n.js";
 import { memoryConsolidationPrompt } from "../bridge/session/prompts.js";
-import { log } from "../logger.js";
+import { logTelegramError } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
@@ -101,7 +101,7 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       // Do not claim success before session restore and prompt admission succeed.
       let result: "started" | "busy" | "expired" | "failed";
       try { result = await manager.promptMemory(chatKey, action.sessionId, prompt); }
-      catch { log("telegram_error"); result = "failed"; }
+      catch (error) { logTelegramError(error); result = "failed"; }
       if (shutdownSignal.aborted || isTopicDeleted(chatKey)) return;
       const status = ct(ctx, result === "started" ? "memoryTriggered" : result === "busy" ? "memoryRetry" :
         result === "failed" ? "memoryFailed" : "memoryExpired");

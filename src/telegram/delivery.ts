@@ -1,12 +1,12 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
 import type { SessionManager } from "../bridge/session/manager.js";
 import { backendMessageKeys, t, resolveLocale, UiError, formatUiError, type MessageKey } from "../i18n.js";
-import { log, redactSecrets } from "../logger.js";
+import { log, logTelegramError, redactSecrets } from "../logger.js";
 import { AttachmentError } from "./attachments.js";
 import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
 import type { OutputQueue } from "./output-queue.js";
 import { redactTelegramText } from "./provider-actions.js";
-import { chatKeyFromContext, isThreadNotFoundError, parseChatKey, threadOption } from "./topics.js";
+import { chatKeyFromContext, isThreadNotFoundError, logTopicDeliveryError, parseChatKey, threadOption } from "./topics.js";
 import { DeletedTopicError, type TelegramBotConfig } from "./ui-host.js";
 
 export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: SessionManager, output: OutputQueue) {
@@ -46,7 +46,7 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
       const code = telegramError(error).error_code;
       // Only unclaimed ack cleanup retries 429s. Renderer deletes stay best-effort.
       if (signal.aborted || error instanceof DeletedTopicError || isThreadNotFoundError(error) || code === 429) throw error;
-      if (code !== 400) log("telegram_error");
+      if (code !== 400) logTelegramError(error);
       return false;
     }
   });
@@ -80,12 +80,12 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
     catch (error) {
       if (shutdownSignal.aborted || isTopicDeleted(key(ctx))) return;
       if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
-      log("telegram_error");
+      logTelegramError(error);
       // Error messages are never trusted, including ones that resemble former Chinese UI prefixes.
       const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx)));
       const message = error instanceof UiError || error instanceof AttachmentError
         ? formatUiError(error.code, locale, manager.backendKind()) : t(locale, genericErrorKey());
-      try { await reply(ctx, message); } catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
+      try { await reply(ctx, message); } catch (error) { logTopicDeliveryError(error); }
     }
   };
   const removeProviderButtons = async (chatKey: string, messageId: number) => {

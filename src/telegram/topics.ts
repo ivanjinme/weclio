@@ -1,5 +1,6 @@
 import type { Context } from "grammy";
 import { encodeChatKey, parentChatKey, parseChatKey, validThreadId } from "../bridge/chat-key.js";
+import { log, logTelegramError } from "../logger.js";
 import { telegramError } from "./formatter.js";
 
 export { encodeChatKey, parseChatKey, parentChatKey };
@@ -43,6 +44,10 @@ export function isServiceMessage(message: Context["message"]): boolean {
 export function isThreadNotFoundError(error: unknown): boolean {
   const e = telegramError(error);
   return e.error_code === 400 && /message thread not found|topic_deleted|thread not found/i.test(e.description ?? "");
+}
+export function logTopicDeliveryError(error: unknown): void {
+  if (isThreadNotFoundError(error)) log("topic_not_found");
+  else logTelegramError(error);
 }
 export function sanitizeTopicName(raw: string): string | undefined {
   const name = raw.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();

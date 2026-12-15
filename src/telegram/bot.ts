@@ -6,7 +6,7 @@ import { createOutputQueue } from "./output-queue.js";
 import { createUiRegistry } from "./ui-registry.js";
 import { isServiceMessage } from "./topics.js";
 import type { SessionManager } from "../bridge/session/manager.js";
-import { log } from "../logger.js";
+import { log, logTelegramError } from "../logger.js";
 import { createDelivery } from "./delivery.js";
 import { createInbound } from "./inbound.js";
 import { createFileSender } from "./outbound.js";
@@ -155,7 +155,7 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   bot.on("message:text", safe(receiveText));
   bot.on(["message:photo", "message:document"], safe(inbound.enqueueAttachment));
   bot.on("message", safe(ctx => reply(ctx, ct(ctx, "unsupportedMessage"))));
-  bot.catch(() => { log("telegram_error"); });
+  bot.catch(logTelegramError);
 
   const stopInbound = () => { retryUi.clear(); inbound.stop(); };
   return {

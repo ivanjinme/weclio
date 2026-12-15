@@ -24,10 +24,53 @@ export type LogEvent = (typeof LOG_EVENTS)[number];
 let logStream: "stdout" | "stderr" = "stdout";
 export function setLogStream(stream: "stdout" | "stderr"): void { logStream = stream; }
 
-export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string } = {}): void {
+const NETWORK_ERROR_CODES = new Set([
+  "ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "EPROTO",
+  "EHOSTUNREACH", "EHOSTDOWN", "ENETUNREACH", "ENETDOWN", "ENETRESET", "EADDRNOTAVAIL", "EAFNOSUPPORT",
+  "ENOTFOUND", "EAI_AGAIN", "EAI_NODATA", "EAI_FAIL", "EAI_NONAME", "ENODATA", "ESERVFAIL", "EREFUSED",
+  "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET",
+  "ERR_TLS_CERT_ALTNAME_INVALID", "ERR_TLS_HANDSHAKE_TIMEOUT", "ERR_SSL_WRONG_VERSION_NUMBER",
+  "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "CERT_REVOKED",
+]);
+
+function safeErrorCode(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599) return String(value);
+  if (typeof value === "string" && value.length <= 64 && (NETWORK_ERROR_CODES.has(value) || /^[45]\d{2}$/.test(value))) return value;
+}
+
+// Only inspect known wrapper fields. Never stringify exceptions: even a URL can contain the bot token.
+export function extractSafeErrorCode(error: unknown): string | undefined {
+  const visited = new Set<object>();
+  function visit(value: unknown, depth: number): string | undefined {
+    if (!value || typeof value !== "object" || depth > 6 || visited.size >= 32 || visited.has(value)) return;
+    visited.add(value);
+    try {
+      const e = value as Record<string, unknown>;
+      const code = safeErrorCode(e.error_code) ?? safeErrorCode(e.code) ?? visit(e.error, depth + 1) ?? visit(e.cause, depth + 1);
+      if (code) return code;
+      const errors = e.errors;
+      if (Array.isArray(errors)) {
+        for (let i = 0; i < 8 && i < errors.length; i++) {
+          const nested = visit(errors[i], depth + 1);
+          if (nested) return nested;
+        }
+      }
+    } catch { /* Ignore throwing accessors and revoked proxies, even on fatal paths. */ }
+  }
+  return visit(error, 0);
+}
+
+export function logTelegramError(error: unknown): void {
+  log("telegram_error", { code: extractSafeErrorCode(error) });
+}
+
+export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string; code?: string } = {}): void {
+  const code = safeErrorCode(fields.code);
   const line = JSON.stringify({ time: new Date().toISOString(), event,
     ...(event === "deprecated_permission_policy_strict" ? { hint: "PERMISSION_POLICY=strict 已取消。/mode default 自动放行常规编辑、命令和 MCP，高危操作仍需单次确认。只读请用 /mode plan。" } : {}),
-    ...(event === "startup_failed" ? { hint: `请检查 .env、Node.js >=24 与所选后端（${Object.entries(backendRequirements()).map(([k, v]) => k + " " + v).join("、")}）；认证失败请在宿主机终端完成对应 CLI 登录。` } : {}),
+    ...(event === "startup_failed" ? { hint: `请检查 .env、Telegram 网络连接与代理设置、Node.js >=24 与所选后端（${Object.entries(backendRequirements()).map(([k, v]) => k + " " + v).join("、")}）；认证失败请在宿主机终端完成对应 CLI 登录。` } : {}),
+    ...(code ? { code } : {}),
     ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
     ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),
     ...(typeof fields.count === "number" ? { count: fields.count } : {}),

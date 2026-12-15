@@ -5,7 +5,7 @@ import {
   type OutboundFile, type OutboundFileRequest, type OutboundFileErrorCode,
 } from "../bridge/outbound-files.js";
 import type { MessageKey } from "../i18n.js";
-import { log, redactSecrets } from "../logger.js";
+import { log, logTelegramError, redactSecrets } from "../logger.js";
 import type { OutputQueue } from "./output-queue.js";
 import { DeletedTopicError, type TelegramUiHost } from "./ui-host.js";
 import { checkAbort, telegramError, telegramRetry } from "./formatter.js";
@@ -104,8 +104,8 @@ export function createFileSender({ bot, manager, send, tr }: Pick<TelegramUiHost
       if (isTopicDeleted(chatKey) || error instanceof DeletedTopicError) return "stop";
       if (isThreadNotFoundError(error)) { if (strictTopic) throw error; log("topic_not_found"); return "stop"; }
       const blocked = error instanceof OutboundFileError;
-      if (!blocked) failed = true;
-      log(blocked ? "outbound_file_blocked" : "telegram_error");
+      if (blocked) log("outbound_file_blocked");
+      else { failed = true; logTelegramError(error); }
       const reason = blocked && Object.hasOwn(outboundReasons, error.code) ? outboundReasons[error.code] : "outboundSendFailed";
       try {
         await send(chatKey, tr(chatKey, "outboundError", {
@@ -115,7 +115,7 @@ export function createFileSender({ bot, manager, send, tr }: Pick<TelegramUiHost
         checkAbort(signal);
         if (isTopicDeleted(chatKey) || noticeError instanceof DeletedTopicError) return "stop";
         if (isThreadNotFoundError(noticeError)) { if (strictTopic) throw noticeError; log("topic_not_found"); return "stop"; }
-        failed = true; log("telegram_error");
+        failed = true; logTelegramError(noticeError);
       } // Other failed notices must not stop the remaining files.
       return isTopicDeleted(chatKey) ? "stop" : "continue";
     };

@@ -2,7 +2,7 @@ import type { Context } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import type { InboundBatch } from "../bridge/session/manager.js";
 import { UiError, formatUiError } from "../i18n.js";
-import { log } from "../logger.js";
+import { logTelegramError } from "../logger.js";
 import { AttachmentError, downloadAttachment, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext } from "./context.js";
@@ -10,7 +10,7 @@ import { cronReferenceBlock, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
 import type { Delivery } from "./delivery.js";
 import type { OutputQueue } from "./output-queue.js";
 import type { AckResult, InitialAckHandle } from "./progress-renderer.js";
-import { isThreadNotFoundError } from "./topics.js";
+import { isThreadNotFoundError, logTopicDeliveryError } from "./topics.js";
 import { DeletedTopicError, type BotServices, type TelegramUiHost } from "./ui-host.js";
 
 interface InboundDeps extends Pick<TelegramUiHost, "bot" | "config" | "manager"> {
@@ -38,9 +38,9 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
     }).catch(async error => {
       if (isTopicDeleted(chatKey)) return;
       if (terminal(error)) { deliveryError(error); return; }
-      log("telegram_error");
+      logTelegramError(error);
       try { await ordered(chatKey, () => send(chatKey, inboundError(chatKey, error))); }
-      catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
+      catch (error) { logTopicDeliveryError(error); }
     });
     inboundJobs.set(chatKey, job);
     void job.finally(() => { if (inboundJobs.get(chatKey) === job) inboundJobs.delete(chatKey); });
@@ -133,11 +133,11 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
           if (ack && items.length === 1 && !batch.text) throw error;
           // A notice must queue behind the ack anyway. Check its result outside the lock.
           if ((ack && (await ack.ready).status === "terminal") || cancelled()) return;
-          log("telegram_error");
+          logTelegramError(error);
           try { await ordered(chatKey, () => send(chatKey, inboundError(chatKey, error))); }
           catch (error) {
             if (terminal(error)) throw error;
-            log("telegram_error");
+            logTelegramError(error);
           }
           continue;
         }
@@ -164,7 +164,7 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
         throw error;
       }
       if (terminal(error)) { clearPendingAck(chatKey); deliveryError(error); return; }
-      log("telegram_error");
+      logTelegramError(error);
       await releasePendingAck(ack, inboundError(chatKey, error));
     } finally {
       if (ack) void releasePendingAck(ack);
@@ -179,7 +179,7 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
         .finally(() => { inboundFlights.delete(flight); });
     },
     onTyping: chatKey => deliver(() => typing(chatKey), "best-effort"),
-    onError: () => { log("telegram_error"); },
+    onError: logTelegramError,
   });
   const flushInbound = async (chatKey: string) => {
     await batcher.flush(chatKey);

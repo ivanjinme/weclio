@@ -1,6 +1,6 @@
 import { getSecretRegistryRevision } from "../core/secrets.js";
 import type { OutboundFileRequest } from "../bridge/agent-output.js";
-import { log } from "../logger.js";
+import { log, logTelegramError } from "../logger.js";
 import type { ActiveTurnView as ActiveTurn } from "../bridge/session/types.js";
 import type { TurnOutcome } from "../bridge/session/turn-tracker.js";
 import { abortable, sendFormatted, telegramError, type FormattedChunk } from "./formatter.js";
@@ -79,7 +79,7 @@ export class ProgressRenderer {
       if (isThreadNotFoundError(error)) log("topic_not_found");
       this.terminated = true; this.ended = true;
       this.stopTimers();
-    } else log("telegram_error");
+    } else logTelegramError(error);
   }
   constructor(private port: ProgressPort, private turn: ActiveTurn, private intervalMs = 1500,
     private language: Locale | (() => Locale) = "en", private typingIntervalMs = 4000,

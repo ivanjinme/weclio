@@ -621,9 +621,11 @@ wanda install --label com.example.wanda --node /path/to/persistent/node --dry-ru
 wanda status --label com.example.wanda
 ```
 
-`doctor` 是只读自检，构建前也能运行：检查指定 Node、当前 profile 所选 `agy >= 1.5.15`、`claude >= 2.1.346`、`codex >= 0.177.3` 或 `pi >= 1.8.0`、构建产物、dotenv 配置及权限、工作目录与状态文件隔离、已有状态文件权限，以及服务配置和运行状态。不创建工作目录，不连接 Telegram，也不验证账号登录。存在 `[FAIL]` 时退出码为 1，仅有 `[OK]`/`[WARN]` 时为 0。服务未安装或未加载、文件权限过宽均作为警告，因此安装前也可自检。
+`doctor` 是只读自检，构建前也能运行：检查指定 Node、当前 profile 所选 `agy >= 1.5.15`、`claude >= 2.1.346`、`codex >= 0.177.3` 或 `pi >= 1.8.0`、构建产物、dotenv 配置及权限、工作目录与状态文件隔离、已有状态文件权限，以及服务配置和运行状态。不创建工作目录，也不验证账号登录。存在 `[FAIL]` 时退出码为 1，仅有 `[OK]`/`[WARN]` 时为 0。服务未安装或未加载、文件权限过宽均作为警告，因此安装前也可自检。
 
-密钥仅保留在 `.env`，通过 `--env-file=...` 引用，绝不嵌入服务配置。外部命令的输出和错误不原样展示：状态只显示摘要；日志只保留已知结构化事件的时间、事件名、PID、计数及尝试次数，其他文本和字段均被抑制。探测与服务管理命令使用最小环境，不继承密钥或 `NODE_OPTIONS`。
+除 `--dry-run` 外，`doctor` 会向 `https://api.telegram.org/` 发送不含凭据的 HEAD 请求，总超时为 5000 毫秒。后台服务、`wanda run` 和 `doctor` 都将 Node 的 Happy Eyeballs 单地址尝试超时下限设为 2000 毫秒，已有更大的默认值会保留。
+
+密钥仅保留在 `.env`，通过 `--env-file=...` 引用，绝不嵌入服务配置。外部命令的输出和错误不原样展示：状态只显示摘要；结构化 Bot 日志可包含经过校验的网络或 HTTP／Telegram 错误码，不记录原始异常。探测与服务管理命令使用最小环境，不继承密钥或 `NODE_OPTIONS`。
 
 在源码仓库开发时，仍可继续使用 `pnpm service:doctor` / `pnpm service:install` / `pnpm service:start` / `pnpm service:stop` / `pnpm service:restart` / `pnpm service:status` / `pnpm service:logs` / `pnpm service:uninstall`。
 

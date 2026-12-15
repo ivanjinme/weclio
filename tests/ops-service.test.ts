@@ -1,6 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 import { loadConfig } from "../src/config.js";
@@ -725,7 +726,29 @@ test("macOS stop accepts unrelated launchctl labels with spaces and compares the
   assert.equal((await h.call("uninstall")).exitCode, 0); assert.equal(fs.existsSync(h.target), false);
 });
 
-test("probeTelegramApi verifies HEAD https://api.telegram.org/ without credentials, classifies status codes, destroys once and handles late/secondary errors", async () => {
+test("bot startup raises the Happy Eyeballs timeout from 250 ms but preserves a larger default", async t => {
+  const original = net.getDefaultAutoSelectFamilyAttemptTimeout();
+  t.after(() => net.setDefaultAutoSelectFamilyAttemptTimeout(original));
+  net.setDefaultAutoSelectFamilyAttemptTimeout(250);
+  const { main } = await import("../src/app.js");
+  assert.equal(net.getDefaultAutoSelectFamilyAttemptTimeout(), 250);
+
+  // Stop before config, CLI or Telegram initialization.
+  const home = temp(t), state = resolve(home, "state/state.json");
+  const guard = new RestartGuard(state);
+  guard.failure(); guard.failure(); assert.equal(guard.failure(), 0);
+  const launch = { home, baseDir: home, env: { STATE_FILE: state } };
+  assert.equal(await main(undefined, launch), 0);
+  assert.equal(net.getDefaultAutoSelectFamilyAttemptTimeout(), 2000);
+  net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
+  assert.equal(await main(undefined, launch), 0);
+  assert.equal(net.getDefaultAutoSelectFamilyAttemptTimeout(), 3000);
+});
+
+test("probeTelegramApi verifies HEAD https://api.telegram.org/ without credentials, classifies status codes, destroys once and handles late/secondary errors", async t => {
+  const original = net.getDefaultAutoSelectFamilyAttemptTimeout();
+  t.after(() => net.setDefaultAutoSelectFamilyAttemptTimeout(original));
+  net.setDefaultAutoSelectFamilyAttemptTimeout(250);
   const { EventEmitter } = await import("node:events");
   type Capture = {
     url: unknown;
@@ -736,7 +759,7 @@ test("probeTelegramApi verifies HEAD https://api.telegram.org/ without credentia
   const runCase = async (
     mode: "response" | "error" | "timeout" | "hang" | "throw-request" | "throw-end" | "timeout-then-double-error" | "response-then-error",
     statusCode?: number,
-    timeoutMs = 200,
+    timeoutMs?: number,
   ) => {
     const capture: Capture = { url: undefined, opts: {}, destroyCalls: 0, resumed: false };
     const requestFn = ((url: unknown, opts: Record<string, unknown>, cb?: (res: { statusCode?: number; resume: () => void }) => void) => {
@@ -768,12 +791,15 @@ test("probeTelegramApi verifies HEAD https://api.telegram.org/ without credentia
       return req;
     }) as unknown as Parameters<typeof probeTelegramApi>[1];
 
+    const expectedAttemptMs = Math.max(2000, net.getDefaultAutoSelectFamilyAttemptTimeout());
     const outcome = await probeTelegramApi(timeoutMs, requestFn);
     // Validate captured request args outside probeTelegramApi's try/catch so assertion failures cannot be swallowed.
     assert.equal(capture.url, "https://api.telegram.org/");
     assert.equal(capture.opts.method, "HEAD");
     assert.equal(capture.opts.agent, false);
-    assert.equal(capture.opts.timeout, timeoutMs);
+    assert.equal(capture.opts.timeout, timeoutMs ?? 5000);
+    assert.equal(net.getDefaultAutoSelectFamilyAttemptTimeout(), expectedAttemptMs);
+    assert.equal(capture.opts.autoSelectFamilyAttemptTimeout, expectedAttemptMs);
     assert.equal(capture.opts.headers, undefined);
     assert.equal(capture.opts.auth, undefined);
     return { outcome, capture };
@@ -785,6 +811,7 @@ test("probeTelegramApi verifies HEAD https://api.telegram.org/ without credentia
     assert.equal(res.capture.resumed, true);
     assert.equal(res.capture.destroyCalls, 1);
   }
+  net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
   for (const code of [undefined, 403, 407, 429, 500, 502, 503, 504]) {
     const res = await runCase("response", code);
     assert.equal(res.outcome, "http_error", `status ${String(code)}`);

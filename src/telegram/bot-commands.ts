@@ -2,7 +2,7 @@ import type { Context } from "grammy";
 import type { UsageResult } from "./usage.js";
 import { listBotSkills, readBotSkill, skillDescription, SKILL_MANAGER_NAME } from "../bridge/skills/skills.js";
 import { backendMessageKeys, t, commands, help, type Locale } from "../i18n.js";
-import { log } from "../logger.js";
+import { log, logTelegramError } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
@@ -12,7 +12,7 @@ import { registerSessionCommands, registerSessionMenus } from "./session-command
 import { registerWorkspaceCommands } from "./workspace-commands.js";
 import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
-import { encodeChatKey, isThreadNotFoundError, parseChatKey, sanitizeTopicName } from "./topics.js";
+import { encodeChatKey, isThreadNotFoundError, logTopicDeliveryError, parseChatKey, sanitizeTopicName } from "./topics.js";
 import type { BotServices, TelegramUiHost } from "./ui-host.js";
 import { readWandaVersion } from "../version.js";
 
@@ -120,7 +120,7 @@ export function registerBotCommands(deps: BotCommandsDeps) {
       try { await telegramRetry(() => bot.api.deleteForumTopic(chatId, threadId)); }
       catch (error) {
         if (isThreadNotFoundError(error)) log("topic_not_found");
-        else { log("telegram_error"); await reply(ctx, ct(ctx, "topicDeleteFailed")); return; }
+        else { logTelegramError(error); await reply(ctx, ct(ctx, "topicDeleteFailed")); return; }
       }
       markTopicDeleted(chatKey);
       batcher.clearChat(chatKey); registry.clearChat(chatKey);
@@ -140,12 +140,12 @@ export function registerBotCommands(deps: BotCommandsDeps) {
         const created = await telegramRetry(() => bot.api.createForumTopic(chatId, name));
         // Do not initialize a runtime or an ACP session for an empty new topic.
         try { await send(encodeChatKey(chatId, created.message_thread_id), ct(ctx, "topicReady")); }
-        catch (error) { log(isThreadNotFoundError(error) ? "topic_not_found" : "telegram_error"); }
+        catch (error) { logTopicDeliveryError(error); }
         await reply(ctx, ct(ctx, "topicCreated", { name, id: created.message_thread_id }));
       }
     } catch (error) {
       if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
-      log("telegram_error");
+      logTelegramError(error);
       await reply(ctx, ct(ctx, "topicFailed"));
     }
   }));

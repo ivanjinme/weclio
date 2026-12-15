@@ -57,6 +57,23 @@ test("normal single-chunk reply without displacement edits in place without dele
   assert.deepEqual(edits[1], { id: 10, text: "final short answer", mode: "HTML" });
 });
 
+test("failed final edit of the processing placeholder logs only the safe network code", async t => {
+  const { turn } = makeTurn();
+  const logs: string[] = []; t.mock.method(console, "log", (line: string) => logs.push(line));
+  const sent: string[] = [];
+  const renderer = new ProgressRenderer({
+    send: async text => { sent.push(text); return 1; },
+    edit: async () => { throw { error: { code: "ETIMEDOUT", message: "private URL" } }; },
+  }, turn, 60000, "zh");
+  await until(() => sent.length === 1);
+  turn.currentSegmentText = "private final answer";
+  await renderer.finish(turn, "completed");
+  assert.deepEqual(sent, ["处理中…"]);
+  assert.equal(logs.length, 1);
+  const { time, ...fields } = JSON.parse(logs[0]!);
+  assert.deepEqual(fields, { event: "telegram_error", code: "ETIMEDOUT" });
+});
+
 test("displaced during execution re-anchors once at bottom and resumes in-place edits", async () => {
   const { turn } = makeTurn();
   const events: string[] = [];

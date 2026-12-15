@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { normalizeLaunchEnv } from "./env-file.js";
 import { resolveRuntimeBotRouting, type LaunchContext } from "./runtime-routing.js";
 import { loadConfig } from "./config.js";
+import { ensureNetworkAutoSelectFamilyTimeout } from "./core/network.js";
 import { expandPath } from "./core/paths.js";
 import { log, registerSecret } from "./logger.js";
 import { createCore } from "./runtime/create-core.js";
@@ -19,6 +20,7 @@ import { readWandaVersion } from "./version.js";
 export const { checkVersion: checkAgyVersion, parse: parseSupportedVersion } = backendCli.agy;
 export { runGuardedRuntime, type GuardedRuntimeOptions, type RuntimeHooks };
 export async function main(instanceLock?: InstanceLock, launchContext?: LaunchContext): Promise<number> {
+  ensureNetworkAutoSelectFamilyTimeout();
   const baseDir = process.cwd(), home = homedir();
   const launch = launchContext ?? { baseDir, home, env: normalizeLaunchEnv(process.env, baseDir, home) };
   const stateFile = expandPath(launch.env.STATE_FILE ?? "~/.wanda/state/state.json", launch.home);
