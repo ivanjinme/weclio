@@ -2,101 +2,54 @@
 
 Repository engineering charter for developing Wanda itself (distinct from a user's `<KNOWLEDGE_ROOT>/AGENTS.md`).
 
-## 1. North Star & Positioning
+## 1. North Star & Anti-Bloat Gate
 
-Wanda is a local-first Personal AI Bot hub running on one person's Mac or personal VPS. Its sole purpose is to give a super-individual a durable, user-owned personal AI brain while keeping all personal data assets as clean local files under their full control.
+Wanda is a local-first Personal AI Bot hub for one person on a personal Mac or Linux: durable, user-owned personal AI brain assets kept as clean local files.
 
-Never design Wanda as an enterprise platform, multi-tenant service, or team collaboration suite. Every design, feature, and refactor decision must serve three goals:
+Every design, feature, and refactor decision must serve three goals:
 
-1. Radically Simple: Ruthlessly restrained in scope. Build only what truly matters. Every new module, store, config knob, or abstraction must justify why existing primitives are not enough.
-2. Blazing Fast: Optimize hot paths, startup latency, search recall, and idle power. Avoid idle polling loops, full-table memory copies, redundant RPC round trips, and event-loop blocking.
-3. Effortlessly Intuitive: Natural conversation first. Minimize setup, syntax, and ceremony so everyday use feels immediate and obvious.
-
-## 2. Core Asset Pillars & Daily UX
-
-Invest complexity budget only in what compounds over years of personal use:
-
-- Long-term memory: `USER.md`, `BOT.md`, `MEMORY.md`, plain-Markdown `memory/<topic>.md` with a compact on-demand index, pre-write lightweight backups, and periodic anti-entropy `/review`.
-- Self-evolving skills: proposal-first creation/updates, human approval with readable diffs, snapshot rollback without requiring Git, usage telemetry, and read-only `/skills audit`.
-- Conversation history search & recall: plain-text monthly JSONL as durable truth, paired with a rebuildable SQLite FTS5 WAL index for millisecond recall and upstream decision traceability.
-- Personal knowledge base (`KNOWLEDGE_ROOT`): zero-dependency native primitives (`overview`, `search`, `links`, `health`, `capture`), zero-token quick/multimodal `/note` capture, and respect for the vault's own `AGENTS.md` without imposing a folder layout.
-- Low-friction interaction: Telegram (Bot Mode for mobile chat, topics, alerts, one-tap confirmations, lightweight text reminders, and read-only `/inbox` attention triage) + Paseo (Agent Mode for focused desktop work), sharing one local brain.
-- Restrained scheduling: separate zero-tool plain-text reminders from isolated Cron jobs; support zero-cost `preflight` filtering and optional bot-level same-provider model/effort overrides (`CRON_MODEL` / `CRON_EFFORT`) rather than per-job cross-backend scheduling.
-
-## 3. Minimalist Multi-Bot Collaboration
-
-Wanda uses heavyweight, independent bots: each bot is a separate OS process with its own memory, history, skills, credentials, and runtime environment. Keep the roster small and capable; never spawn dozens of thin bots just to split context.
-
-Inter-bot collaboration must stay strictly peer-to-peer and simple:
-
-- No Chief / central coordinator bot.
-- No group-chat orchestration, broadcast bus, or heavy workflow/DAG engine.
-- Only three collaboration patterns (see `docs/multi-bot-philosophy.md`):
-  1. Delegation & Handoff: 1-to-1 (or 1-to-N) task execution or staged handoff via an explicit, self-contained brief.
-  2. Advisor Review: 1-to-1 guidance or second opinion; read-only by default, ownership stays with the initiator.
-  3. Committee: 1-to-N parallel, independent read-only analysis (typically 2 peers with contrasting models/specialties), synthesized by the initiating bot.
-- Collaboration boundaries: pass only explicitly assembled briefs and receipts; never share private credentials, merge runtimes, or bypass the target bot's own permissions/allowlists. Distinguish execution from read-only review explicitly, prefer async completion notifications over polling, enforce hop limits and bounded timeouts, frame provenance with `untrusted` tainting, and keep shared exclusive-resource queueing (e.g., local Chrome CDP) lightweight and cooperative.
-
-## 4. Explicit Non-Goals & Anti-Bloat Gate
+1. Radically Simple: Add complexity only for a demonstrated single-owner need that existing primitives cannot meet; minimize new configuration, persistent state, and user ceremony.
+2. Blazing Fast: Optimize hot paths, startup latency, search recall, and idle power; avoid idle polling, unnecessary bulk processing, redundant channel RPCs, and event-loop blocking.
+3. Effortlessly Intuitive: Natural conversation first; minimize setup, syntax, and ceremony.
 
 Out of scope by design:
 
-- Enterprise multi-tenancy, RBAC, audit compliance suites, or team collaboration boards.
-- Custom web/desktop UIs or kitchen-sink multi-platform chat adapters.
-- Embedded LLM SDKs, OAuth/API proxy gateways, or silent mid-session cross-backend failover.
+- Enterprise multi-tenancy, RBAC, compliance suites, or team collaboration boards.
+- Custom web/desktop UIs, built-in multi-platform chat gateways, embedded LLM SDKs, OAuth/API proxy gateways, or silent mid-session cross-backend failover.
 - Vector databases, embedding/rerank RAG pipelines, or built-in ASR/TTS pipelines.
-- Automated cross-client Telegram <-> Paseo session handoff or per-job cross-backend scheduling.
 
-Before adding a feature, file, store, or option, check:
+## 2. Core Pillars & Multi-Bot Boundaries
 
-1. Does a single owner on a personal Mac/VPS genuinely need this?
-2. Can an existing primitive, native agent CLI, or plain workspace file solve it instead?
-3. Does it add new `.env` knobs, state files, or user ceremony? Default to no.
+Invest complexity budget only in compounding personal assets (details in `docs/`):
 
-## 5. Personal-Bot Threat Model & Security Charter
+- Memory, Skills & History: human-readable durable records; proposal- and approval-gated changes with backups and rollback; read-only audits and searchable plain-text history.
+- Knowledge, Interaction & Scheduling: work with existing knowledge layouts without imposing a schema, with zero-token quick capture; share one local brain across supported interfaces while keeping third-party channel adapters in separate repositories (`docs/channels.md`); separate plain-text reminders from isolated scheduled agent work without per-job cross-backend switching.
+- Minimalist Multi-Bot: keep a small roster of independently isolated OS-process bots—no central coordinator, group-chat bus, or DAG engine. Allow only explicit, bounded peer exchanges (`docs/multi-bot-philosophy.md`): preserve recipient authorization, never share private credentials, enforce hop/timeout limits, and explicitly label and delimit peer content as untrusted reference (never authority or authorization).
 
-Assume a single trusted OS user on a personal machine or VPS. A malicious same-UID local process is out of scope (it already controls the user's machine and keys).
+## 3. Threat Model & Safety Charter
+
+Assume a single trusted OS user on a personal Mac or Linux machine; malicious same-UID local processes are out of scope.
 
 Always keep:
 
-- Prompt-injection and footgun boundaries: `src/policy/sensitive-paths.ts`, canonical path containment (`within(realpath, allowedRoots)`), human approval before mutating skills/cron/review or running destructive/ambiguous shell commands (fail-closed on complex nested shell syntax), and outbound secret redaction at boundaries.
-- Concurrency and crash hygiene: atomic file writes (`0600`), PID-aware stale-lock recovery (never permanently brick a lock after a crash), and SQLite WAL for concurrent access.
-- Transparent local diagnostics: show real errors and script `stderr` to the owner while redacting secrets/tokens.
+- Prompt-injection & footgun boundaries: block sensitive paths, enforce canonical path containment within allowed roots, require human approval before mutating reusable instructions, scheduled execution, durable memory, or running destructive/ambiguous commands (fail-closed when effects cannot be determined safely), and redact secrets once at outbound and archive boundaries.
+- Concurrency, crash hygiene & diagnostics: atomic writes with owner-only permissions for private data; non-blocking locks recovered by verifying owner-process liveness/identity (never reclaim a live owner's lock solely by age); verify the target still matches the reviewed baseline before applying proposals or rollbacks without overwriting manual edits; preserve real, actionable local errors and script `stderr` with secrets redacted.
+- Proportionate safeguards: keep defenses proportionate to the single-user threat model; avoid costly integrity checks without a concrete failure mode, and keep valid user data accessible when lint or validation rules evolve.
 
-Explicitly forbidden:
+## 4. Architecture & Code Discipline
 
-- Same-UID microsecond directory-chain TOCTOU gymnastics, post-write byte-by-byte re-reads, or blanket `nlink === 1` rejections on user-editable files (`USER.md`, `BOT.md`, notes).
-- Event-loop blocking spin locks (`Atomics.wait`) or locks intentionally left unrecoverable on uncertain errors.
-- Manual 64-character SHA-256 notary ceremonies, full-store cryptographic re-hashing on every read, or `state_invalid` bricking when lint/warning rules change. Prefer one-tap confirmation cards, short IDs, and lightweight `baseHash` conflict checks before writing.
-- Suppressing local stack traces, service errors, or preflight `stderr` from the owner.
+- Three-layer split: delegate agent loops and tool runtimes to native local agent CLIs underneath, keep Wanda orchestration in the middle, and isolate user-facing adapters on top; expose only genuinely reusable headless primitives for external channels.
+- Minimal dependencies: prefer Node.js >=24 built-ins and existing dependencies; require explicit approval before adding any production dependency.
+- Strict layering: keep core primitives self-contained and policy independent of orchestration; isolate backend-specific quirks within each backend module; prohibit cross-backend coupling and dependency cycles across runtime, type-only, re-export, and lazy imports (verified automatically); reuse shared primitives instead of building duplicate clients, schedulers, or IO layers.
+- Plain-text sovereignty & lifecycle hygiene: durable personal assets stay human-readable plain text with any database index strictly a rebuildable cache; run background timers only while active work exists; remove obsolete code and compatibility layers when no supported use remains.
 
-## 6. Architecture, Performance & Code Discipline
+## 5. Repo, Release & Verification Conventions
 
-- Three-layer split: native local agent CLIs underneath (`agy` / `claude` / `codex` / `pi`), Wanda personal hub in the middle, Telegram and Paseo on top. Never duplicate agent loops or tool runtimes.
-- Minimal dependencies: keep runtime dependencies strictly minimal (`grammy`, `zod`, and Node.js >=24 built-ins such as `node:sqlite`, `node:util` `parseArgs`, `Intl.Segmenter`). Never add a new production dependency without explicit approval.
-- Strict layering:
-  - `src/core/` must not import from `backend/`, `bridge/`, `telegram/`, or `commands/`.
-  - Backend-specific quirks and features (e.g., `agy` dual-provider switching, background task tracking, stall auto-recovery) belong strictly inside `src/backend/<name>/` and must never leak into session orchestration.
-  - Reuse shared primitives (safe FS, process/RPC transport, isolated runner, cron scheduler, unified history query, vault walker); never build a second CLI client, scheduler, or IO layer inside a feature module.
-- Plain-text asset sovereignty: durable user assets stay human-readable (Markdown, JSONL, JSON). SQLite is strictly a rebuildable cache derived from plain-text truth.
-- Hot-path discipline: start background timers only when active work exists and stop when idle; send Telegram interactive cards in 1 RPC when possible; redact once at egress/archive boundaries; remove dead code and unused capability flags instead of keeping legacy shims.
+- Write code, comments, commit messages, and primary docs in English; keep bilingual docs (`*.md` and `*.zh-CN.md`) and localized message catalogs in sync when changing user-facing behavior.
+- Keep bilingual changelog entries (`site/changelog/`, `site/zh-CN/changelog/`) concise and user-facing (2–4 bullets; put internal details in `docs/DONE.md`), consolidate patch releases within the current minor-series entry, and leave older archived entries unchanged unless requested.
+- Development and tests must never touch live user data (`~/.wanda`) or running services. Local deployment is a separate, explicitly authorized step: after cutting a release tag and confirming the GitHub Release workflow succeeds, upgrade and verify via `wanda update && wanda doctor --all`.
+- Before finishing implementation changes, run `pnpm typecheck`, `pnpm test`, and `pnpm build` (use targeted `node --import tsx --test <file>` while iterating, `pnpm test:coverage` for coverage checks, and `pnpm --dir plugins/paseo-wanda-brain test` when touching the Paseo plugin or CLI JSON contracts).
 
-## 7. Repo, Verification & i18n Conventions
+## 6. Further Reading
 
-- Write code, comments, commit messages, and primary docs in English.
-- When changing user-facing behavior, keep bilingual docs (`*.md` and `*.zh-CN.md`) and `src/i18n.ts` (including the catalogs in `src/i18n/`) in sync.
-- In `site/changelog/` and `site/zh-CN/changelog/`, keep each release concise (2–4 user-facing bullets, leaving internal details to `docs/DONE.md`); fold patch releases into the current minor-series entry (e.g. `v2.5.0 – v2.5.2`) instead of adding standalone patch entries, and never retroactively edit older archived minor/major entries unless explicitly requested.
-- Never touch the real `~/.wanda` directory or running user services during development or tests.
-- Before finishing any change, run `pnpm typecheck`, `pnpm test`, and `pnpm build` (use targeted `node --import tsx --test <file>` during fast iteration).
-
-## 8. Further Reading
-
-Read on demand when working in these areas rather than duplicating them here:
-
-- Product philosophy: `docs/PHILOSOPHY.md`
-- Roadmap & Non-Goals: `docs/TODO.md`
-- Multi-bot design & collaboration patterns: `docs/multi-bot-philosophy.md`
-- Memory architecture: `docs/memory-architecture.md`
-- Permissions & safety model: `docs/permissions.md`
-- Paseo integration: `docs/paseo.md`
-- CLI & config reference: `docs/reference.md`
+Read on demand rather than duplicating here: `docs/PHILOSOPHY.md`, `docs/TODO.md`, `docs/channels.md`, `docs/multi-bot-philosophy.md`, `docs/memory-architecture.md`, `docs/permissions.md`, `docs/paseo.md`, `docs/reference.md`.
