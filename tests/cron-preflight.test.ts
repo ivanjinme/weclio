@@ -148,8 +148,9 @@ test("stdout limit is byte-based, inclusive at 64 KiB, and never returns partial
   const h = fixture(t);
   const exact = await h.run("process.stdout.write('x'.repeat(64 * 1024))");
   assert.equal(exact.outcome, "ok"); if (exact.outcome === "ok") assert.equal(Buffer.byteLength(exact.text), 64 * 1024);
-  for (const body of ["process.stdout.write('x'.repeat(64 * 1024 + 1))", "process.stdout.write('中'.repeat(24000))", "process.stdout.write('x'.repeat(1024 * 1024)); setInterval(() => {}, 1000)"]) {
-    assert.deepEqual(await h.run(body), error);
+  // Let the byte-limit path terminate the writer, never race a natural exit during V8 coverage flush.
+  for (const output of ["'x'.repeat(64 * 1024 + 1)", "'中'.repeat(24000)", "'x'.repeat(1024 * 1024)"]) {
+    assert.deepEqual(await h.run(`process.stdout.write(${output}); setInterval(() => {}, 1000)`), error);
   }
   assert.deepEqual(await h.run("process.stderr.write('private'.repeat(100000)); console.log('ok')"), { outcome: "ok", text: "ok" });
 });

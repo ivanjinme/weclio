@@ -34,7 +34,6 @@ test("PiRpcClient env contract: ignores ambient process.env policy/approvalMode,
     const client = new PiRpcClient({
       stateFile,
       startupTimeoutMs: 2000,
-      gracefulExitMs: 10,
       ...opts,
       spawn: ((_binary: string, args: string[], spawnOpts: Parameters<typeof spawn>[2]) => {
         captured.push(spawnOpts!.env!);

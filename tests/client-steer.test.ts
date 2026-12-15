@@ -32,14 +32,15 @@ test("A -> B -> C: only one completion, no lost paragraphs", async t => {
 });
 test("cancel during steer drains all in-flight prompts and preserves partial output", async t => {
   const h = setup(t);
-  await h.manager.prompt("1", "A");
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText === "A-start");
-  await h.manager.prompt("1", "B");
+  // Keep both prompts pending until handover/cancellation, independent of the fixture's reply timers.
+  await h.manager.prompt("1", "hold");
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText === "partial");
+  await h.manager.prompt("1", "silent-hold");
   assert.equal(await h.manager.cancel("1"), true);
   assert.equal(ends(h).length, 1);
   assert.equal(ends(h)[0]!.outcome, "cancelled");
   assert.equal(ends(h)[0]!.turn.inFlightPrompts.size, 0);
-  assert.match(turnText(ends(h)[0]!.turn), /A-start/);
+  assert.equal(turnText(ends(h)[0]!.turn), "partial");
   assert.equal(await h.manager.cancel("1"), false);
   assert.equal(h.sent.filter(f => f.method === "session/cancel").length, 1);
 });

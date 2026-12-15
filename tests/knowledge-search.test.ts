@@ -178,7 +178,7 @@ test("real absolute rg and Node have identical semantics, exclusions, ranking an
 
 test("rg receives only explicit arguments and an empty environment; hostile candidates cannot escape", t => {
   const h = fixture(t); h.put("note.md");
-  const rgBinary = fakeRg(h.root, `if (Object.keys(process.env).some(k => k !== '__CF_USER_TEXT_ENCODING') || !process.argv.includes('--no-follow') || !process.argv.includes('--glob')) process.exit(2);
+  const rgBinary = fakeRg(h.root, `if (Object.keys(process.env).some(k => k !== '__CF_USER_TEXT_ENCODING' && k !== 'NODE_V8_COVERAGE') || !process.argv.includes('--no-follow') || !process.argv.includes('--glob')) process.exit(2);
 if (process.argv.includes('--files-with-matches') && (!process.argv.includes('--fixed-strings') || !process.argv.includes('--ignore-case') || !process.argv.includes('-e') || !process.argv.includes('!**/.env.*') || !process.argv.includes('!**/.ssh/**'))) process.exit(2);
 process.stdout.write('note.md\\0../outside.md\\0/etc/passwd\\0');`);
   const result = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: "needle" }));

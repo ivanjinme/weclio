@@ -35,7 +35,7 @@ for (const backend of ["claude", "codex"]) test(`${backend}: actual session spaw
     DEFAULT_CWD: "old", ACP_PROXY_SOURCE: "old", WANDA_HOME: "~/install" });
   let captured: NodeJS.ProcessEnv | undefined;
   const options = { env, runtimeRouting: unresolved, spawn: ((_bin: string, args: string[], options: Parameters<typeof spawn>[2]) => {
-    captured = options!.env;
+    captured = { ...options!.env };
     return spawn(process.execPath, [resolve(`tests/fixture-${backend}.mjs`), trace, "normal", ...args], options);
   }) as typeof spawn };
   const client = backend === "claude" ? new ClaudeCodeClient(options) : new CodexAppServerClient(options);

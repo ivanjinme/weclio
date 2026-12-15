@@ -19,7 +19,7 @@ function setup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {
   const root = temp(t), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
   mkdirSync(cwd);
   const launches: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
-  const client = new PiRpcClient({ stateFile, resolveSkillPaths: privateAndSharedSkillPaths, startupTimeoutMs: 2000, gracefulExitMs: 10, ...options,
+  const client = new PiRpcClient({ stateFile, resolveSkillPaths: privateAndSharedSkillPaths, startupTimeoutMs: 2000, ...options,
     env: { ...process.env, PI_FIXTURE_TRACE: trace, ...options.env },
     spawn: ((_binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
       launches.push({ args, env: opts!.env! });

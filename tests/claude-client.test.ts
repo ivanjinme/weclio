@@ -33,7 +33,9 @@ function setup(t: TestContext, scenario = "normal", options: ConstructorParamete
     CLAUDECODE: "1", CLAUDE_CODE_PERMISSION_MODE: "auto", NODE_OPTIONS: "bad" },
     spawn: ((binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
       assert.equal(binary, "claude"); assert.deepEqual(opts!.env, { HOME: root, WANDA_AGENT_SUBPROCESS: "1" }); assert.ok(opts!.detached);
-      launches.push(args); return spawn(process.execPath, [fixture, trace, scenario, ...args], opts!);
+      launches.push(args);
+      // Node may inject NODE_V8_COVERAGE in place; keep the client's reusable env pristine.
+      return spawn(process.execPath, [fixture, trace, scenario, ...args], { ...opts, env: { ...opts!.env } });
     }) as typeof spawn });
   t.after(() => client.dispose()); client.configureBrain(brain);
   const rows = () => existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];

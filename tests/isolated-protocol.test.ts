@@ -30,7 +30,7 @@ function fixture(t: TestContext, foreground: AgentBackendKind, scenario = "norma
       }) as typeof spawn };
     const client = kind === "codex" ? new CodexAppServerClient({ ...options })
       : kind === "claude" ? new ClaudeCodeClient({ ...options })
-      : kind === "pi" ? new PiRpcClient({ ...options, stateFile, gracefulExitMs: 10 })
+      : kind === "pi" ? new PiRpcClient({ ...options, stateFile })
       : new AgyBackend(() => {
         const transport = new StdioTransport({ binary: process.execPath, args: [script], cwd });
         const send = transport.send.bind(transport);

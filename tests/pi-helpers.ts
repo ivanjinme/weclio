@@ -16,7 +16,7 @@ export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {
   mkdirSync(cwd, { recursive: true });
   const launches: Array<{ pid?: number; args: string[]; detached: boolean; cwd?: string }> = [];
   const captures: Array<{ pid?: number; startTime?: string }> = [], stops: Array<{ pid?: number; options: GroupStopOptions }> = [];
-  const client = new PiRpcClient({ stateFile, startupTimeoutMs: 2000, gracefulExitMs: 10, ...options,
+  const client = new PiRpcClient({ stateFile, startupTimeoutMs: 2000, ...options,
     env: { ...process.env, PI_FIXTURE_TRACE: trace, ...options.env },
     spawn: ((_binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
       const child = spawn(process.execPath, [fixture, ...args], opts);

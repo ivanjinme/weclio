@@ -13,6 +13,7 @@ if (mode.startsWith("usage-")) {
     process.on("SIGTERM", () => {}); process.stdout.write("ready\n"); setInterval(() => {}, 1000);
   } else if (mode === "usage-large" || mode === "usage-large-stderr") {
     (mode === "usage-large" ? process.stdout : process.stderr).write("x".repeat(1024 * 1024 + 1));
+    setInterval(() => {}, 1000); // Wait for overflow cleanup instead of racing SIGTERM during V8 shutdown.
   } else if (mode === "usage-auth" || mode === "usage-region") {
     process.stdout.write(JSON.stringify({ status: "ERROR", error: mode === "usage-auth"
       ? "Unauthenticated https://accounts.google.com/o/oauth2/auth?secret=DO_NOT_ECHO" : "Account is not eligible in this region DO_NOT_ECHO" }));
@@ -54,6 +55,12 @@ if (mode.startsWith("usage-")) {
   send({ id: "permission-1", method: "session/request_permission", params: { sessionId: "s1", toolCall: { title: "tool" }, options: [] } });
 } else {
   if (mode === "blocked-input") setInterval(() => {}, 1000);
+  else {
+    // End pending replies on EOF; a concurrent SIGTERM must not interrupt V8's exit flush.
+    const shutdown = () => process.exit(0);
+    process.on("SIGTERM", shutdown);
+    process.stdin.once("end", shutdown);
+  }
   let count = 0;
   const sessions = new Map();
   const turns = new Map();
