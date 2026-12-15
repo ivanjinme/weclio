@@ -85,7 +85,7 @@ Explicitly forbidden:
 
 - Write code, comments, commit messages, and primary docs in English.
 - When changing user-facing behavior, keep bilingual docs (`*.md` and `*.zh-CN.md`) and `src/i18n.ts` (including the catalogs in `src/i18n/`) in sync.
-- Never retroactively edit released entries in `site/changelog/` or `site/zh-CN/changelog/`.
+- In `site/changelog/` and `site/zh-CN/changelog/`, keep each release concise (2–4 user-facing bullets, leaving internal details to `docs/DONE.md`); fold patch releases into the current minor-series entry (e.g. `v2.5.0 – v2.5.2`) instead of adding standalone patch entries, and never retroactively edit older archived minor/major entries unless explicitly requested.
 - Never touch the real `~/.wanda` directory or running user services during development or tests.
 - Before finishing any change, run `pnpm typecheck`, `pnpm test`, and `pnpm build` (use targeted `node --import tsx --test <file>` during fast iteration).
 

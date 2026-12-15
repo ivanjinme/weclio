@@ -87,7 +87,7 @@ Bot 之间的协作必须严格保持点对点和极简：
 
 - 代码、注释、提交信息和主文档使用英文撰写。
 - 修改面向用户的行为时，保持双语文档（`*.md` 和 `*.zh-CN.md`）以及 `src/i18n.ts` 同步更新。
-- 绝不回改 `site/changelog/` 或 `site/zh-CN/changelog/` 中已发布版本的历史日志。
+- `site/changelog/` 与 `site/zh-CN/changelog/` 保持精简（每版 2–4 条面向用户的要点，内部工程细节留给 `docs/DONE.md`）；同一小版本系列的补丁发布直接合并进当前次版本条目（如 `v2.5.0 – v2.5.2`），不单独起块；除非用户明确要求，不回改更早的已归档版本条目。
 - 开发和测试期间绝不触碰真实的 `~/.wanda` 目录或运行中的用户服务。
 - 完成任何修改前，运行 `pnpm typecheck`、`pnpm test` 和 `pnpm build`（快速迭代期间可使用定向命令 `node --import tsx --test <file>`）。
 
