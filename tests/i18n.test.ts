@@ -380,3 +380,8 @@ test("usage parsing is language-neutral, and formatting covers errors, empty gro
     assert.equal(formatUsage("authentication https://private.invalid/SECRET", locale), text(locale, "usageAuth"));
   }
 });
+
+test("uncertain note delivery tells owners to check before resending", () => {
+  assert.match(text("en", "noteUncertain"), /may have been written.*confirm.*disk.*inbox before resending.*duplicates/);
+  assert.match(text("zh", "noteUncertain"), /可能已写入.*无法确认.*先检查.*收件箱.*重发.*重复追加/);
+});

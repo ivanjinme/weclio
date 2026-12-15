@@ -1,10 +1,11 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
 import { createTelegramBot } from "../src/telegram/bot.js";
+import { t as text } from "../src/i18n.js";
 import { registerSecret } from "../src/logger.js";
 import { busySetup } from "./busy-helpers.js";
 import { until } from "./helpers.js";
@@ -112,4 +113,105 @@ test("grammY polling batch can cancel another topic before a slow quick ask comp
   assert.ok(!h.calls.some(c => String(c.payload.text).includes("[Quick Ask]")));
   h.prompts[1]!.resolve({ stopReason: "end_turn" });
   await until(() => h.calls.some(c => String(c.payload.text).includes("[Quick Ask]")));
+});
+
+type BusyHarness = ReturnType<typeof uiSetup>;
+const messages = (h: BusyHarness) => h.calls.filter(c => c.method === "sendMessage").map(c => c.payload);
+const lastMessage = (h: BusyHarness) => messages(h).at(-1)!;
+const buttons = (h: BusyHarness) => (lastMessage(h).reply_markup as { inline_keyboard: { callback_data: string }[][] })
+  .inline_keyboard.flat().map(b => b.callback_data);
+
+test("/bg list, explicit task separator, case-insensitive cancellation and empty state", async t => {
+  const h = uiSetup(t, "agy");
+  for (const arg of ["", " list", " --"]) {
+    await h.message("/bg" + arg); assert.equal(lastMessage(h).text, text("en", "bgEmpty"));
+  }
+  await h.message("/bg -- cancel all"); await h.message("/bg -- list");
+  const tasks = h.manager.listBackgroundTasks("1:7");
+  assert.deepEqual(tasks.map(item => item.promptPreview).sort(), ["cancel all", "list"]);
+  await h.message("/bg list");
+  assert.deepEqual(buttons(h), tasks.map(task => "bg:c:" + task.id));
+  for (const task of tasks) assert.match(String(lastMessage(h).text), new RegExp("#" + task.id + " · \\d+s · " + task.promptPreview));
+  for (const [i, arg] of ["#" + tasks[0]!.id.toUpperCase(), "ALL"].entries()) {
+    await h.message("/bg cancel " + arg);
+    assert.equal(messages(h).filter(c => c.text === text("en", "bgCancelResult", { count: 1 })).length, i + 1);
+  }
+  await until(() => !h.manager.listBackgroundTasks("1:7").length);
+  await h.message("/bg cancel all"); assert.equal(lastMessage(h).text, text("en", "bgCancelResult", { count: 0 }));
+});
+
+test("/queue lists and removes by position or stable id, ignores stale ids and clears", async t => {
+  const h = uiSetup(t, "agy");
+  await h.message("/queue"); assert.equal(lastMessage(h).text, text("en", "queueEmpty"));
+  await h.message("/queue start"); assert.match(h.prompts[0]!.text, /\n\nstart$/);
+  for (const body of ["one", "two", "three"]) await h.message("/queue " + body);
+  const list = () => h.manager.listQueue("1:7").items;
+  const ids = list().map(item => "qu:d:" + item.id);
+  await h.callback("qu:l"); assert.deepEqual(buttons(h), [...ids, "qu:c"]);
+  assert.match(String(lastMessage(h).text), /waiting\n1\. one\n2\. two\n3\. three/);
+  await h.message("/queue del 2"); await h.callback(ids[1]!); await h.message("/queue remove 0");
+  assert.deepEqual(list().map(i => i.text), ["one", "three"]);
+  await h.message("/queue remove 1"); assert.deepEqual(buttons(h), [ids[2], "qu:c"]);
+  await h.callback("qu:c"); assert.deepEqual(list(), []);
+  await h.message("/queue extra"); await h.message("/queue clear");
+  assert.equal(lastMessage(h).text, text("en", "queueEmpty")); assert.deepEqual(list(), []);
+});
+
+for (const via of ["button", "command"]) test("paused queue resumes once via " + via + " and announces dispatch", async t => {
+  const h = uiSetup(t, "agy");
+  await h.manager.prompt("1:7", "first"); await h.message("/queue retained");
+  h.prompts[0]!.reject(new Error("offline"));
+  await until(() => messages(h).some(c => c.text === text("en", "queuePausedNotice", { count: 1 })));
+  await h.message("/queue list"); assert.match(String(lastMessage(h).text), /paused/);
+  assert.deepEqual(buttons(h).slice(1), ["qu:r", "qu:c"]);
+  if (via === "button") await h.callback("qu:r"); else await h.message("/queue resume");
+  await until(() => h.prompts.length === 2 && messages(h).some(c => c.text === text("en", "queueDispatched", { preview: "retained", remaining: 0 })));
+  assert.equal(h.prompts[1]!.text, "retained");
+  assert.deepEqual(h.manager.listQueue("1:7"), { items: [], paused: false });
+});
+
+for (const [status, errorKind, side, bg] of [
+  ["timeout", undefined, "sideTimeout", "bgTimeout"], ["cancelled", undefined, "sideCancelled", "bgCancelled"],
+  ["error", "tool_loop", "sideToolLoop", "bgToolLoop"], ["error", "overloaded", "sideFailed", "bgError"],
+] as const) test("side and background failure rendering: " + (errorKind ?? status), async t => {
+  const h = uiSetup(t, "agy");
+  const result = { status, errorKind, text: "private side details", durationMs: 1600, cwd: h.cwd };
+  const run = t.mock.method(h.manager, "runSideQuestion", async () => result);
+  await h.message("/btw"); assert.equal(lastMessage(h).text, text("en", "btwUsage")); assert.equal(run.mock.callCount(), 0);
+  await h.message("/btw question");
+  await until(() => messages(h).some(m => String(m.text).includes(text("en", side))));
+  assert.ok(!JSON.stringify(h.calls).includes(result.text));
+  writeFileSync(resolve(h.cwd, "private.txt"), "not for delivery");
+  const task = { id: "abcd", chatKey: "1:7", promptPreview: "task", cwd: h.cwd, startedAt: Date.now() };
+  h.manager["emit"]({ kind: "bg-done", chatKey: task.chatKey, task, result: { ...result, text: "[[send-file: private.txt]]" } });
+  const expected = text("en", bg, { id: task.id, seconds: 2 }) + (errorKind === "overloaded" ? " (overloaded)" : "");
+  await until(() => messages(h).some(m => m.text === expected));
+  assert.ok(!h.calls.some(c => c.method === "sendDocument")); assert.ok(!JSON.stringify(h.calls).includes("private.txt"));
+});
+
+test("chat deletion invalidates pending side and background output without dropping another topic", async t => {
+  const h = uiSetup(t, "agy");
+  const result = { status: "ok" as const, text: "late side", durationMs: 10, cwd: h.cwd };
+  const done = Promise.withResolvers<typeof result>();
+  t.mock.method(h.manager, "runSideQuestion", () => done.promise);
+  await h.message("/btw slow");
+  const emit = (chatKey: string, body: string) => h.manager["emit"]({ kind: "bg-done", chatKey,
+    task: { id: "abcd", chatKey, promptPreview: "task", cwd: h.cwd, startedAt: Date.now() }, result: { ...result, text: body } });
+  emit("1:7", "late bg"); h.manager["emit"]({ kind: "chat-deleted", chatKey: "1:7" }); done.resolve(result);
+  emit("1:8", "still live");
+  await until(() => messages(h).some(m => String(m.text).includes("still live") && m.message_thread_id === 8));
+  assert.doesNotMatch(JSON.stringify(h.calls), /late side|late bg/);
+});
+
+test("background file delivery rejects a captured cwd that became a symlink", async t => {
+  const h = uiSetup(t, "agy"), alias = resolve(h.root, "old-work");
+  symlinkSync(h.cwd, alias, "dir"); writeFileSync(resolve(h.cwd, "wrong.txt"), "not the original cwd");
+  const task = { id: "abcd", chatKey: "1:7", promptPreview: "test", cwd: alias, startedAt: Date.now() };
+  for (const body of ["summary\n[[send-file: wrong.txt]]", "delivery barrier"]) {
+    h.manager["emit"]({ kind: "bg-done", chatKey: task.chatKey, task,
+      result: { status: "ok", text: body, durationMs: 100, cwd: alias } });
+  }
+  await until(() => messages(h).some(m => String(m.text).includes("delivery barrier")));
+  assert.ok(messages(h).some(m => String(m.text).includes("summary")));
+  assert.ok(!h.calls.some(c => c.method === "sendDocument")); assert.ok(!JSON.stringify(h.calls).includes("wrong.txt"));
 });

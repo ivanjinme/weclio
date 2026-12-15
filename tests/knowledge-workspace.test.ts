@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
-import { UiError, UiErrorCode, t as text } from "../src/i18n.js";
+import { commands, messages, UiError, UiErrorCode, t as text } from "../src/i18n.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { buildCrossCwdSkillIndex, listBotSkills, readBotSkill, seedSkillManager,
   MAX_KNOWLEDGE_SKILL_INDEX_BYTES, MAX_SKILL_INDEX_SKILLS, MAX_SKILLS_LIST, type SkillOptions } from "../src/bridge/skills/skills.js";
@@ -399,3 +399,56 @@ test("skills work as direct Telegram slash commands, carry reply context, and re
   await h.message("/does_not_exist");
   assert.equal(lastText(h), text("zh", "unknownCommand"));
 });
+
+test("Telegram skill menu caps at 100 unique commands after filtering and normalization", async t => {
+  const name32 = "a".repeat(32);
+  const skills = [name32, name32 + "b", "invalid.name", "Upper", "skill-manager", "status", "hidden", "first-name", "first_name", "fallback",
+    ...Array.from({ length: 100 }, (_, i) => "tool-" + i)].map(name => ({
+    name, description: name === "fallback" ? "" : name, skipped: name === "hidden", source: "bot" as const,
+    filePath: "", bytes: 0, subdirs: [], invalidFrontmatter: false, nameMismatch: false,
+  }));
+  const h = mockTelegram(t, { listBotSkills: () => ({ skills, truncatedList: false }) }, "normal", { locale: "en" });
+  await h.ui.registerCommands();
+  const menu = h.calls.find(c => c.method === "setMyCommands")!.payload.commands as { command: string; description: string }[];
+  const names = menu.map(c => c.command);
+  assert.equal(menu.length, 100); assert.equal(new Set(names).size, 100);
+  assert.deepEqual(names.slice(0, commands("en").length), commands("en").map(c => c.command));
+  assert.deepEqual(names.slice(commands("en").length), [name32, "first_name", "fallback",
+    ...Array.from({ length: 97 - commands("en").length }, (_, i) => "tool_" + i)]);
+  for (const [name, body] of [["first_name", "first-name"], ["fallback", "fallback"]] as const)
+    assert.equal(menu.find(c => c.command === name)?.description, text("en", "skillLabel") + body);
+});
+
+test("Telegram description limit includes the localized prefix and preserves whole Unicode code points", async t => {
+  // skillDescription already caps the body at 160; stretch the label to exercise the outer limit.
+  const original = messages.en.knowledgeLabel;
+  t.after(() => { messages.en.knowledgeLabel = original; });
+  messages.en.knowledgeLabel = "k".repeat(91);
+  const skills = [158, 159, 160].map(n => ({ name: "tool" + n, description: "🧠".repeat(n),
+    source: "knowledge" as const, skipped: false, filePath: "", bytes: 0, subdirs: [], invalidFrontmatter: false, nameMismatch: false }));
+  const h = mockTelegram(t, { listBotSkills: () => ({ skills, truncatedList: false }) }, "normal", { locale: "en" });
+  await h.ui.registerCommands();
+  const menu = h.calls.find(c => c.method === "setMyCommands")!.payload.commands as { description: string }[];
+  assert.deepEqual(menu.slice(-3).map(c => c.description), [158, 159, 159].map(n => messages.en.knowledgeLabel + "🧠".repeat(n)));
+});
+
+for (const [arg, instructions, skipFlush] of [
+  ["--no-flush", undefined, true], ["--no-flush\n  keep this", "keep this", true],
+  ["--no-flush-extra", "--no-flush-extra", false], ["before --no-flush", "before --no-flush", false],
+  ["--no-flush=true", "--no-flush=true", false],
+] as const) test("/compact flag boundary: " + JSON.stringify(arg), async t => {
+  const h = mockTelegram(t);
+  const compact = t.mock.method(h.manager, "compact", async () => undefined);
+  await h.message("/compact " + arg);
+  assert.deepEqual(compact.mock.calls.map(c => c.arguments), [["1", instructions, { skipFlush }]]);
+  assert.equal(h.launches(), 0);
+});
+
+for (const knowledgeSkills of [undefined, [], ["alpha", "beta"]])
+  test("/status KNOWLEDGE_SKILLS " + JSON.stringify(knowledgeSkills), async t => {
+    const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, knowledgeSkills, locale: "en" });
+    await h.message("/status");
+    assert.deepEqual(lastText(h).split("\n").filter(line => line.startsWith("KNOWLEDGE_SKILLS:")),
+      knowledgeSkills === undefined ? [] : ["KNOWLEDGE_SKILLS: " + (knowledgeSkills.length ? "2 selected" : "NONE")]);
+    assert.equal(h.launches(), 0);
+  });

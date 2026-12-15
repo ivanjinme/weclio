@@ -11,7 +11,7 @@ import { setup, until, sleep } from "./helpers.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { registerSecret } from "../src/logger.js";
 import { redactTelegramText } from "../src/telegram/provider-actions.js";
-import { TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
+import { mockTelegram, TEST_TOKEN, type TelegramCall } from "./telegram-helpers.js";
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 const quota = (remaining = 0): UsageResult => ({ kind: "success", groups: [{ id: "gemini", name: "Gemini", buckets: [
@@ -286,4 +286,69 @@ test("status/provider and split async output redact registered keys without hidi
   assert.ok(output.includes("[credential hidden]"));
   assert.ok(output.includes("https://example.test/public"));
   assert.ok(!output.includes(secret)); assert.ok(!output.includes("async-secret-marker"));
+});
+
+function ackBarrier(t: TestContext, fail = false) {
+  const entered = deferred<void>(), release = deferred<void>();
+  let first = true;
+  const h = harness(t, { intercept: async method => {
+    if (method !== "answerCallbackQuery" || !first) return;
+    first = false; entered.resolve(); await release.promise;
+    if (fail) throw new Error("offline ACK failure");
+  } });
+  return { h, entered: entered.promise, release: () => release.resolve() };
+}
+
+for (const outcome of ["switch", "epoch", "failure"]) test("provider consumes siblings before ACK and rechecks epoch: " + outcome, { timeout: 15_000 }, async t => {
+  const { h, entered, release } = ackBarrier(t, outcome === "failure");
+  await h.message("/provider");
+  const api = h.buttons().find(b => b.callback_data.startsWith("pv:api:"))!;
+  const pending = h.callback(api.callback_data, api.messageId); await entered;
+  for (const b of h.buttons()) await h.callback(b.callback_data, b.messageId);
+  assert.deepEqual(h.switches, []); assert.deepEqual(h.retries, []);
+  if (outcome === "epoch") { h.change("gemini_api"); h.change("subscription"); }
+  release(); await pending; await h.callback(api.callback_data, api.messageId);
+  assert.deepEqual(h.switches, outcome === "switch" ? ["gemini_api"] : []);
+  assert.equal(h.calls.filter(c => c.method === "editMessageReplyMarkup" && c.payload.message_id === api.messageId).length, 1);
+});
+
+for (const [command, data] of [["model", "m:0"], ["sessions", "r:0"]] as const) {
+  test(command + " ACK cannot commit a menu across a provider round trip", { timeout: 15_000 }, async t => {
+    const { h, entered, release } = ackBarrier(t);
+    const menus = stubMenus(t, h);
+    await h.message("/" + command);
+    const pending = h.callback(data, 100); await entered;
+    await h.callback(data, 100);
+    h.change("gemini_api"); h.change("subscription"); release(); await pending;
+    assert.equal(menus.changes(), 0); assert.equal(menus.resumes(), 0);
+    assert.equal(h.sends().at(-1), text("en", "providerChanged"));
+  });
+
+  for (const stale of command === "model" ? ["session", "version"] : ["version"])
+    test(command + " rejects stale " + stale + " before consuming the valid choice", async t => {
+      const h = harness(t), menus = stubMenus(t, h);
+      await h.message("/" + command);
+      const snapshot = h.manager.snapshot.bind(h.manager);
+      const changed = t.mock.method(h.manager, "snapshot", (key: string) => {
+        const s = snapshot(key);
+        return stale === "version" ? { ...s, version: s.version + 1 } : { ...s, state: { ...s.state, activeSessionId: "replacement" } };
+      });
+      await h.callback(data, 100);
+      assert.equal(h.calls.at(-1)!.payload.text, text("en", command === "model" ? "menuExpired" : "sessionsExpired"));
+      assert.equal(menus.changes() + menus.resumes(), 0);
+      changed.mock.restore(); await h.callback(data, 100);
+      assert.equal(menus.changes() + menus.resumes(), 1);
+    });
+}
+
+test("invalid provider and failure tokens acknowledge expiry without flushing pending input or acquiring a session", async t => {
+  const h = mockTelegram(t, {}, "normal", { locale: "en", messageBatchMs: 60_000 });
+  await h.message("not ready yet");
+  const input = t.mock.method(h.manager, "userInput");
+  for (const data of ["pv:api:0000000000000000", "pv:bad", "fr:" + "0".repeat(24), "fr:bad"]) {
+    await h.callback(data, 100);
+    assert.equal(h.calls.at(-1)!.method, "answerCallbackQuery");
+    assert.equal(h.calls.at(-1)!.payload.text, text("en", "menuExpired"));
+  }
+  assert.equal(input.mock.callCount(), 0); assert.equal(h.launches(), 0); assert.equal(h.sent.length, 0);
 });

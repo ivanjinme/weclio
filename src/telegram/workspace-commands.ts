@@ -62,7 +62,8 @@ export function registerWorkspaceCommands(host: TelegramUiHost, services: Pick<B
       mode,
     });
     if (result.kind !== "ok") {
-      const keyName = result.error === "sensitive_content" ? "noteSensitive"
+      const keyName = result.error === "uncertain" ? "noteUncertain"
+        : result.error === "sensitive_content" ? "noteSensitive"
         : (result.error === "invalid_input" || result.error === "budget") ? "noteInvalid" : "noteFailed";
       await reply(ctx, ct(ctx, keyName));
       return;

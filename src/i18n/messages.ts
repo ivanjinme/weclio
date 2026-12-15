@@ -288,6 +288,7 @@ const translations = {
   noteAppended: ["Appended to knowledge inbox: {path}", "已追加到知识库收件箱：{path}"],
   noteSensitive: ["Capture rejected: content looks like it contains secrets or credentials. Remove them first.", "已拦截：内容疑似包含密钥或凭据，请移除敏感信息后再保存。"],
   noteInvalid: ["Note content is empty or exceeds the size limit (16 KiB).", "笔记内容为空或超出大小限制（16 KiB）。"],
+  noteUncertain: ["The note may have been written, but we couldn't confirm it was saved to disk. Check your knowledge inbox before resending to avoid duplicates.", "笔记可能已写入，但无法确认是否已保存到磁盘。请先检查知识库收件箱，再决定是否重发，以免重复追加。"],
   noteFailed: ["Could not save note to knowledge inbox.", "无法保存到知识库收件箱，请稍后重试。"],
   cwdView: ["Current session cwd: {cwd}\nDefault directory: {defaultCwd}", "当前会话 cwd：{cwd}\n默认目录：{defaultCwd}"],
   summary: ["Session: {session}\ncwd: {cwd}\nDefault directory: {defaultCwd}\n{options}", "会话：{session}\ncwd：{cwd}\n默认目录：{defaultCwd}\n{options}"],

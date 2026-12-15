@@ -10,6 +10,7 @@ import { classifyReplayRisk } from "../src/backend/replay-risk.js";
 import { AGENT_BACKENDS, BackendRpcError, type AcpConfigOption } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager, type BridgeEvent } from "../src/bridge/session/manager.js";
+import { t as text } from "../src/i18n.js";
 import { RETRY_TTL } from "../src/bridge/session/failed-inputs.js";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
 import { busySetup } from "./busy-helpers.js";
@@ -416,4 +417,100 @@ for (const status of ["available", "exhausted", "unknown", "readonly", "write", 
     await Promise.all([card.buttons[0]!, card.buttons.at(-1)!].map(b => h.callback(b.callback_data, card.id)));
     assert.equal(api.mock.callCount(), 0); await until(() => ends(h).length === 2);
   }
+});
+
+// Use Telegram's actual send/edit boundary; the API records the keyboard before
+// returning the message id, so wait one event-loop turn for the binding to commit.
+function recoveryHarness(t: TestContext, intercept?: (method: string, payload: Record<string, unknown>) => Promise<void>) {
+  const ready = Promise.withResolvers<void>();
+  const h = mockTelegram(t, { queryUsage: async () => ({ kind: "error", code: "timeout" }) }, "phase2", {
+    geminiFallbackApiKey: "offline", locale: "en", api: async (method, payload) => {
+      if (method === "sendMessage" && JSON.stringify(payload.reply_markup ?? {}).includes("fr:")) ready.resolve();
+      await intercept?.(method, payload);
+    },
+  });
+  const offer = async (body = "error:503") => {
+    await h.manager.prompt("1", body); await ready.promise; await flush();
+    return cards(h)[0]!;
+  };
+  const removed = (id: number) => h.calls.some(c => c.method === "editMessageReplyMarkup" &&
+    c.payload.message_id === id && JSON.stringify(c.payload.reply_markup) === '{"inline_keyboard":[]}');
+  return { ...h, offer, removed };
+}
+
+test("a replacement failure while the first card is sending binds only the new offer", { timeout: 15_000 }, async t => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), replacement = Promise.withResolvers<void>();
+  let sent = 0;
+  const h = recoveryHarness(t, async (method, payload) => {
+    if (method !== "sendMessage" || !JSON.stringify(payload.reply_markup ?? {}).includes("fr:")) return;
+    if (++sent === 1) { entered.resolve(); await release.promise; } else replacement.resolve();
+  });
+  await h.manager.prompt("1", "error:503"); await entered.promise;
+  const old = last(h).retryOffer!;
+  const ended = Promise.withResolvers<void>();
+  h.manager.onEvent(e => { if (e.kind === "turn-end") ended.resolve(); });
+  await h.manager.prompt("1", "error:rpc"); await ended.promise;
+  const current = last(h).retryOffer!;
+  assert.notEqual(current.failureId, old.failureId);
+  release.resolve(); await replacement.promise; await flush();
+  const [first, second] = cards(h);
+  assert.ok(h.removed(first!.id)); assert.ok(!h.removed(second!.id));
+  const replay = t.mock.method(h.manager, "retryFailed", async () => "started" as const);
+  for (const card of [first!, second!]) await h.callback(card.buttons[0]!.callback_data, card.id);
+  assert.deepEqual(replay.mock.calls.map(c => c.arguments[1]), [current.failureId]);
+});
+
+for (const outcome of ["expired", "failed"]) test("model attach " + outcome + " during Telegram edit cannot leave a usable token", { timeout: 15_000 }, async t => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const h = recoveryHarness(t, async (method, payload) => {
+    if (method !== "editMessageText" || !JSON.stringify(payload.reply_markup ?? {}).includes("fr:")) return;
+    entered.resolve(); await release.promise;
+    if (outcome === "failed") throw new Error("offline edit failure");
+  });
+  const first = await h.offer(), choose = h.callback(first.buttons[1]!.callback_data, first.id);
+  await entered.promise;
+  const second = cards(h)[1]!, retry = t.mock.method(h.manager, "retryFailed");
+  await h.callback(second.buttons[0]!.callback_data, first.id);
+  assert.equal(retry.mock.callCount(), 0);
+  if (outcome === "expired") {
+    const expiry = last(h).retryOffer!.expiresAt;
+    t.mock.method(Date, "now", () => expiry);
+  }
+  release.resolve(); await choose; assert.ok(h.removed(first.id));
+  for (const card of [first, second]) await h.callback(card.buttons[0]!.callback_data, first.id);
+  assert.equal(retry.mock.callCount(), 0); assert.equal(ends(h).length, 1);
+});
+
+for (const outcome of ["blocked", "failed"]) test("resend claims all siblings exactly once despite " + outcome + " ACK", { timeout: 15_000 }, async t => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), retried = Promise.withResolvers<void>();
+  const h = recoveryHarness(t, async (method, payload) => {
+    if (method !== "answerCallbackQuery" || payload.callback_query_id !== "first") return;
+    entered.resolve(); await release.promise;
+    if (outcome === "failed") throw new Error("offline ACK failure");
+  });
+  const card = await h.offer();
+  const replay = t.mock.method(h.manager, "retryFailed", async () => { retried.resolve(); return "busy" as const; });
+  const pending = h.callback(card.buttons[0]!.callback_data, card.id, 1, "first");
+  await entered.promise; await retried.promise;
+  await Promise.all(card.buttons.map(b => h.callback(b.callback_data, card.id)));
+  release.resolve(); await pending;
+  assert.equal(replay.mock.callCount(), 1); assert.equal(cards(h).length, 1);
+  assert.ok(h.removed(card.id)); assert.ok(texts(h).includes(text("en", "taskRunning")));
+});
+
+for (const action of ["api", "retry-provider", "missing target"]) test("fr: provider action: " + action, { timeout: 15_000 }, async t => {
+  const h = recoveryHarness(t);
+  const card = await h.offer("error:429");
+  const change = t.mock.method(h.manager, "switchProvider", async () => true);
+  const retry = t.mock.method(h.manager, "retryLastFailed", async () => {});
+  if (action === "missing target") {
+    // Isolate the final target lookup from the earlier revision check.
+    t.mock.method(h.manager, "isRateLimitCurrent", () => true);
+    t.mock.method(h.manager, "recoveryTarget", () => undefined);
+  }
+  const button = card.buttons.find(b => b.text === text("en", action === "retry-provider" ? "providerRetryButton" : "providerApiButton"))!;
+  await h.callback(button.callback_data, card.id); await h.callback(button.callback_data, card.id);
+  assert.deepEqual(change.mock.calls.map(c => c.arguments), action === "api" ? [["gemini_api"]] : []);
+  assert.equal(retry.mock.callCount(), Number(action === "retry-provider")); assert.ok(h.removed(card.id));
+  assert.equal(h.sent.filter(f => f.method === "session/prompt").length, 1);
 });

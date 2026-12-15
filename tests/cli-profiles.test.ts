@@ -1181,3 +1181,24 @@ test("real wanda run entry: one profile snapshot drives instance lock, RestartGu
   assert.ok(fs.existsSync(restartGuardPath(p.stateFile)));
   assert.ok(!fs.existsSync(restartGuardPath(h.layout("default").stateFile)));
 });
+
+test("Linux update reports every failed restart in order and continues with later running profiles", async t => {
+  const h = fixture(t);
+  for (const name of ["delta", "beta", "default", "alpha", "stopped", "uninstalled"]) {
+    h.configure(name);
+    if (name !== "uninstalled") h.install(name, name !== "stopped");
+  }
+  for (const name of ["default", "beta"]) h.failRestart.add(h.layout(name).unit);
+  const result = await h.cli(["update"], { executeInstaller: (_, args) => {
+    assert.deepEqual(args, ["--update"]); h.timeline.push("installer"); return 0;
+  } });
+  assert.equal(result.code, 1);
+  assert.deepEqual(h.timeline, [
+    ...["default", "alpha", "beta", "delta", "stopped"].map(name => "status:" + h.layout(name).unit), "installer",
+    ...["default", "alpha", "beta", "delta"].flatMap(name => ["service:", "restart:"].map(prefix => prefix + h.layout(name).unit)),
+  ]);
+  assert.deepEqual([...result.text.matchAll(/=== profile: (\w+) ===/g)].map(m => m[1]), ["default", "alpha", "beta", "delta"]);
+  assert.equal(result.text.match(/systemctl failed/g)?.length, 2);
+  assert.equal(result.text.match(/Restart requested/g)?.length, 2);
+  assert.match(result.text, /\[FAIL\] Rolling restart failed: default, beta\s*$/);
+});

@@ -959,3 +959,69 @@ test("unexpected service failures retain the diagnostic without leaking secrets"
   const result = await h.call("install");
   assert.equal(result.exitCode, 1); assert.match(result.output, /bootstrap retry interrupted/);
 });
+
+for (const command of ["status", "restart", "logs", "doctor"]) test("Linux missing user bus: " + command, async t => {
+  const h = fixture(t, "linux"), binary = command === "logs" ? "journalctl" : "systemctl";
+  h.replies.set(binary, { code: 1, stdout: "", stderr: "Failed to connect to bus: No medium found\n" +
+    [token, ids, otherSecret, "password=hidden-bus-value"].join(" ") });
+  const result = await h.call(command);
+  assert.equal(result.exitCode, command === "doctor" ? 0 : 1, result.output);
+  assert.match(result.output, /Failed to connect to bus: No medium found/);
+  assert.doesNotMatch(result.output, /hidden-bus-value/);
+  if (command === "doctor") assert.match(result.output, /\[WARN\] User service Failed to connect/);
+  for (const call of h.calls.filter(c => c.binary === binary)) {
+    assert.equal(call.args[0], "--user"); assert.equal(call.env.XDG_RUNTIME_DIR, undefined);
+    assert.equal(call.env.DBUS_SESSION_BUS_ADDRESS, undefined);
+  }
+});
+
+test("Linux forwards the user bus but no credentials to systemctl and journalctl", async t => {
+  const h = fixture(t, "linux");
+  const bus = { XDG_RUNTIME_DIR: resolve(h.home, "run"), DBUS_SESSION_BUS_ADDRESS: "unix:path=" + resolve(h.home, "run/bus") };
+  Object.assign(h.deps.env, bus, { GEMINI_API_KEY: otherSecret, WANDA_RUNTIME_ROUTE: "private", EXTRA_API_KEY: otherSecret });
+  for (const command of ["status", "logs", "restart"]) assert.equal((await h.call(command)).exitCode, 0);
+  assert.deepEqual(h.calls.map(c => c.binary), ["systemctl", "journalctl", "systemctl", "systemctl"]);
+  for (const call of h.calls) {
+    assert.equal(call.args[0], "--user");
+    assert.deepEqual(call.env, { HOME: h.home, PATH: h.deps.env.PATH, ...bus });
+  }
+});
+
+for (const [state, code] of [["active", 0], ["inactive", 3], ["failed", 3], ["activating", 3],
+  ["deactivating", 3], ["reloading", 0], ["unrecognized", 4]] as const)
+  test("Linux status summarizes " + state + " independently of the manager exit code", async t => {
+    const h = fixture(t, "linux");
+    h.replies.set("systemctl", { code, stdout: "  Active: " + state + " (fixture)\n" + token + " private-log" });
+    const result = await h.call("status");
+    assert.equal(result.exitCode, code ? 1 : 0);
+    assert.ok(result.output.includes((code ? "[FAIL]" : "[OK]") + " User service State=" + (state === "unrecognized" ? "unknown" : state)));
+    assert.doesNotMatch(result.output, /private-log/);
+    assert.deepEqual(h.serviceCalls(), [["systemctl", "--user", "status", "wanda.service", "--no-pager"]]);
+  });
+
+for (const command of ["install", "start", "restart", "enable failure"]) test("Linux reset-failed is best effort: " + command, async t => {
+  const h = fixture(t, "linux"), run = h.deps.run;
+  if (command === "start") { fs.mkdirSync(dirname(h.target), { recursive: true }); fs.writeFileSync(h.target, "unit"); }
+  h.deps.run = (binary, args, env) => {
+    const normal = run(binary, args, env);
+    if (binary === "systemctl" && args[1] === "reset-failed") return { code: 1, stdout: "", stderr: "Unit not loaded" };
+    if (command === "enable failure" && args[1] === "enable") return { code: 5, stdout: "", stderr: "Enable denied " + token };
+    return normal;
+  };
+  const install = command === "install" || command === "enable failure";
+  const result = await h.call(install ? "install" : command);
+  assert.deepEqual(h.serviceCalls(), [
+    ...(install ? [["systemctl", "--user", "daemon-reload"]] : []),
+    ["systemctl", "--user", "reset-failed", "wanda.service"],
+    ["systemctl", "--user", ...(install ? ["enable", "--now"] : [command]), "wanda.service"],
+  ]);
+  assert.equal(result.exitCode, command === "enable failure" ? 1 : 0, result.output);
+  if (install) {
+    const unit = fs.readFileSync(h.target, "utf8");
+    assert.ok(unit.includes(h.envFile)); assert.ok(!unit.includes(token) && !unit.includes(otherSecret));
+  }
+  if (command === "enable failure") {
+    assert.match(result.output, /systemctl failed \(exit 5\): Enable denied/);
+    assert.doesNotMatch(result.output, /Install completed/);
+  }
+});

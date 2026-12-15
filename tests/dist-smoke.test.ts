@@ -44,17 +44,17 @@ test("clean release entry points run offline without source, loaders or protocol
   mkdirSync(join(consumer, "node_modules"), { recursive: true });
   symlinkSync(app, join(consumer, "node_modules/wanda"), "dir");
   writeFileSync(join(consumer, "package.json"), JSON.stringify({ name: "wanda-consumer", private: true, type: "module" }) + "\n");
-  const consumerRun = spawnSync(process.execPath, [
-    "--input-type=module",
-    "-e",
-    `import { registerHooks } from "node:module";
+  const consumerScript = `import { registerHooks } from "node:module";
+import assert from "node:assert/strict";
+const forbidden = value => /(?:^|\\/)(?:grammy|telegram|tsx)(?:\\/|$)|\\.tsx?$/.test(value);
+const sourceRoot = new URL("../src/", import.meta.resolve("wanda/core")).href;
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "grammy" || specifier.startsWith("grammy/") || specifier.includes("/telegram/")) {
+    if (forbidden(specifier)) {
       throw new Error("forbidden import from wanda/core: " + specifier);
     }
     const res = nextResolve(specifier, context);
-    if (res.url.includes("/grammy/") || res.url.includes("/telegram/")) {
+    if (forbidden(res.url) || res.url.startsWith(sourceRoot)) {
       throw new Error("forbidden resolved url from wanda/core: " + res.url);
     }
     return res;
@@ -63,10 +63,74 @@ registerHooks({
 const core = await import("wanda/core");
 for (const name of ["loadCoreRuntimeConfig", "backendCli", "createSessionClient", "SessionManager", "StateStore", "runGuardedRuntime", "CORE_UPLOAD_DIR_NAME", "loadLongTermMemory", "queryHistory", "knowledgeCapture"]) {
   if (!(name in core)) throw new Error("missing export: " + name);
-}`,
-  ], { cwd: consumer, env, encoding: "utf8", timeout: 15_000 });
-  assert.ifError(consumerRun.error);
-  assert.equal(consumerRun.status, 0, `wanda/core runtime check failed: ${consumerRun.stderr}`);
+}
+
+assert.equal(process.env.TELEGRAM_BOT_TOKEN, undefined);
+assert.equal(process.env.TELEGRAM_ALLOWED_USER_IDS, undefined);
+assert.ok(import.meta.resolve("wanda/core").endsWith("/dist/core-runtime.js"));
+const config = core.loadCoreRuntimeConfig(process.env, process.env.HOME);
+assert.equal(config.defaultCwd, process.env.DEFAULT_CWD);
+assert.equal(config.stateFile, process.env.STATE_FILE);
+assert.ok(!("token" in config) && !("allowedIds" in config));
+const store = new core.StateStore(config.stateFile);
+const resumed = process.argv[1] === "resume", chat = "1:7", sessionId = "headless-session";
+assert.equal(store.get(chat)?.activeSessionId, resumed ? sessionId : undefined);
+const calls = [], events = [], completed = Promise.withResolvers();
+let update;
+const noop = async () => {}, subscribe = () => () => {};
+const backend = {
+  capabilities: { kind: "agy", steer: false, usageQuery: "none", cancelResetScope: "transport", listSessionsScope: "cwd", approval: "explicit" },
+  ensureConnected: noop, closeSession: noop, listSessions: async () => [], setConfigOption: async () => [],
+  newSession: async cwd => { calls.push(["new", cwd]); return { sessionId, configOptions: [] }; },
+  resumeSession: async (id, cwd) => { calls.push(["resume", id, cwd]); return { sessionId: id, configOptions: [] }; },
+  onSessionUpdate: handler => { update = handler; return () => { update = undefined; }; },
+  onPermissionRequest: subscribe, onElicitationRequest: subscribe, onDisconnect: subscribe,
+  cancel: noop, respondPermission: noop, respondElicitation: noop, forceReset: noop,
+  prompt(id, body, options) {
+    calls.push(["prompt", id, body]); options?.onSent?.();
+    return { rpcId: 1, promise: Promise.resolve().then(() => {
+      update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: answer } });
+      return { stopReason: "end_turn" };
+    }) };
+  },
+  dispose: async () => { calls.push(["dispose"]); },
+};
+const manager = new core.SessionManager(backend, store, { ...config, channel: "custom_bridge", sessionInstructions: false });
+const question = resumed ? "followup" : "headless question", answer = resumed ? "second reply" : "headless answer";
+const read = () => core.queryHistory(manager.memoryOptions(), { query: "headless", sessionId, chatKey: chat });
+try {
+  if (resumed) assert.equal(read().messages.length, 2);
+  manager.onEvent(e => {
+    if (e.chatKey !== chat || !e.kind.startsWith("turn-")) return;
+    events.push(e.kind);
+    if (e.kind === "turn-end") completed.resolve(e);
+  });
+  await manager.prompt(chat, question);
+  const end = await completed.promise;
+  assert.equal(end.outcome, "completed"); assert.equal(end.turn.sessionId, sessionId);
+  assert.equal(core.turnText(end.turn), answer);
+  assert.equal(events[0], "turn-start"); assert.ok(events.includes("turn-update")); assert.equal(events.at(-1), "turn-end");
+  assert.equal(store.get(chat).activeSessionId, sessionId);
+  const result = read();
+  assert.equal(result.kind, "ok"); assert.equal(result.mode, "search"); assert.equal(result.unavailable, false);
+  assert.deepEqual(result.messages.map(m => [m.role, m.text, m.threadId]).sort(), [
+    ["assistant", "headless answer", 7], ["user", "headless question", 7],
+  ]);
+} finally { await manager.dispose(); }
+assert.deepEqual(calls, [resumed ? ["resume", sessionId, config.defaultCwd] : ["new", config.defaultCwd],
+  ["prompt", sessionId, question], ["dispose"]]);
+assert.equal(update, undefined);
+assert.ok(!process.getActiveResourcesInfo().includes("Timeout"));`;
+  await t.test("wanda/core opens and resumes a headless session across clean Node processes", () => {
+    for (const phase of ["new", "resume"]) {
+      // Natural process exit also detects leaked handles; never force process.exit().
+      const child = spawnSync(process.execPath, ["--input-type=module", "-e", consumerScript, phase],
+        { cwd: consumer, env, encoding: "utf8", timeout: 15_000 });
+      assert.ifError(child.error);
+      assert.equal(child.status, 0, `wanda/core ${phase} failed: ${child.stderr}`);
+      assert.equal(child.stdout, "");
+    }
+  });
 
   writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({
     compilerOptions: {
