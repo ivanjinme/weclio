@@ -6,6 +6,7 @@ import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
 import { formatPiToolTitle } from "../src/backend/pi/protocol.js";
 import { backendCli } from "../src/backend/registry.js";
+import { registerSecret } from "../src/core/secrets.js";
 import { typedJsonl, MAX_FRAME_BYTES, type TypedFrame } from "../src/backend/jsonl.js";
 const { parse: parseSupportedPiVersion, checkVersion: checkPiVersion } = backendCli.pi;
 import { temp, until } from "./fixture-helpers.js";
@@ -95,9 +96,58 @@ test("Pi fetch titles expose only the first HTTP(S) hostname, never credentials,
   }
 });
 
+test("Pi download titles show only the normalized command and first public hostname", () => {
+  for (const [command, title] of [
+    ['curl -s "https://www.reuters.com/world?story=1&source=web" | head -n 50', "curl www.reuters.com"],
+    ["\n  command /usr/bin/CURL -fsSL 'https://Reuters.com:8443/world/#news'", "curl reuters.com"],
+    ["wget -qO- http://example.org/story?id=42", "wget example.org"],
+    ["WGET2.exe --quiet https://example.com https://example.org", "wget2 example.com"],
+    ["curl --url https://example.org./news", "curl example.org"],
+    ['curl --url="https://www.reuters.com/world"', "curl www.reuters.com"],
+    ["wget -q -O - https://example.org/story", "wget example.org"],
+    ["curl https://" + "a".repeat(50) + ".com", "curl " + "a".repeat(47) + "…"],
+  ] as const) assert.equal(formatPiToolTitle("bash", { command }), "bash: " + title, command);
+  assert.equal(formatPiToolTitle("powershell", { command: 'C:\\bin\\Curl.EXE -s "https://example.com/news"' }), "powershell: curl example.com");
+});
+
+test("Pi download titles suppress the hostname for sensitive arguments anywhere in the command", () => {
+  const url = "https://reuters.com/";
+  for (const flag of ["-H", "-sH", "-sLHu", "--header", "-u", "-su", "--user", "-b", "-sb", "--cookie", "-d", "-sd", "--data",
+    "--data-raw", "--oauth2-bearer", "--netrc", "--netrc-file", "--proxy-user", "-U", "--cert", "--key", "--password",
+    "--http-user", "--http-password", "--proxy-password", "'--header'", "--header=value"]) {
+    assert.equal(formatPiToolTitle("bash", { command: `curl ${flag} value ${url}` }), "bash: curl", flag);
+  }
+  const marker = "pi-registered-fixture";
+  registerSecret(marker);
+  for (const command of [
+    `curl ${url} -sHvalue`, `curl ${url} \\\n  -u alice`, `curl ${url}\n--header value`, `curl ${url} | head -H value`,
+    `curl ${url} | echo ${marker}`, `curl ${url} https://alice@example.com/`, `curl ${url}?token=`, `curl ${url} | curl -n`,
+    `curl ${url}${marker}`, `curl https://${marker.toUpperCase()}.com`, "curl https://alice:pass@reuters.com/",
+    "curl https://alice@reuters.com/", `curl ${url} 'Bearer value'`, `curl ${url}?token=value`, `curl ${url}?secret=value`,
+    `curl ${url}?password=value`, `curl ${url}?api_key=value`, `curl ${url}?access_token=value`,
+  ]) assert.equal(formatPiToolTitle("bash", { command }), "bash: curl", command);
+  assert.equal(formatPiToolTitle("powershell", { command: `wget2.exe ${url} --http-user=alice` }), "powershell: wget2");
+});
+
+test("Pi download titles omit local, reserved, numeric and ambiguous destinations", () => {
+  for (const host of ["localhost", "127.0.0.1", "10.0.0.1", "127.1", "2130706433", "0x7f000001", "0177.0.0.1", "[::1]",
+    "intranet", "api.internal", "box.local", "foo.lan", "host.home.arpa", "private.invalid", "foo.localhost", "box.home",
+    "host.corp", "foo.localdomain", "foo.intranet", "host.arpa", "API.INTERNAL.", "bad..example.org", "bad\u0000.example.org"]) {
+    assert.equal(formatPiToolTitle("bash", { command: `curl https://${host}/` }), "bash: curl", host);
+  }
+  for (const args of ["", "--version", "file:///etc/passwd", "ftp://example.org", "https://$VAR.example.org/",
+    '"https://example.org/$VAR"', "https://example.org/$(id)", "https://example.org/`id`", "'https://example.org/",
+    "| echo https://example.org", "; echo https://example.org", "# https://example.org", "https:///example.org",
+    "https://box.local https://example.org"]) {
+    assert.equal(formatPiToolTitle("bash", { command: `curl ${args}` }), "bash: curl", args);
+  }
+});
+
 test("Pi tool title formatter shows bounded redacted summaries for bash, files, search and MCP", () => {
   assert.equal(formatPiToolTitle("bash", { command: "wanda profile list --json\necho second" }), "bash: wanda profile list --json");
-  assert.doesNotMatch(formatPiToolTitle("bash", { command: "curl -H 'Bearer secret123' https://private.invalid/?k=1" }), /secret123|private\.invalid/);
+  assert.equal(formatPiToolTitle("bash", { command: "curl -H 'Bearer secret123' https://private.invalid/?k=1" }), "bash: curl");
+  assert.equal(formatPiToolTitle("bash", { command: "git status" }), "bash: git status");
+  assert.equal(formatPiToolTitle("powershell", { command: "echo curl https://example.org" }), "powershell: echo curl [URL hidden]");
   assert.equal(formatPiToolTitle("read", { path: "/Users/robbin/.wanda/profiles/pepper/workspace/BOT.md" }), "read: workspace/BOT.md");
   assert.equal(formatPiToolTitle("edit", { file_path: "src/config.ts" }), "edit: src/config.ts");
   assert.equal(formatPiToolTitle("grep", { pattern: "PI_MODEL", path: "src/config.ts" }), "grep: PI_MODEL (src/config.ts)");

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { isPlainObject } from "../../core/values.js";
 import { redact } from "../../logger.js";
 import { brainWriteCall, parseBrainWriteReceipt, type BrainWriteCall } from "../brain-receipt.js";
@@ -31,6 +32,39 @@ const shortPath = (value: string): string => {
   const parts = value.replace(/\\/g, "/").split("/").filter(Boolean);
   return singleLine(parts.length > 2 ? parts.slice(-2).join("/") : value, 60);
 };
+
+const downloadCommand = /^(?:command\s+)?(["']?)(?:[^\s"'|;&<>]*[/\\])?(curl|wget2?)(?:\.exe)?\1(?=$|[\s|;&<>])/i;
+// Allow common options so unknown flags and mixed clusters like -sH fail closed.
+const downloadOption = /^(?:--?|-[fsSLqOkIv46o]+-?|--(?:silent|show-error|fail|location|compressed|head|quiet|verbose|url|output|output-document|max-time|connect-timeout|retry))$/;
+
+function downloadHost(command: string, args: string): string | undefined {
+  if (command.length > 16_384 || /[$`\\;<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|\|\|/u.test(args) ||
+      /\bbearer\b|(?:token|secret|password|api[_-]?key)\s*[:=]|https?:\/\/[^/\s?#]*@/i.test(command)) return;
+
+  // Only the first pipeline stage can supply a URL, but inspect every stage for sensitive options.
+  let raw: string | undefined, piped = false, countOption = false;
+  for (const word of args.match(/\||[^\s|]+/g) ?? []) {
+    if (word === "|") { piped = true; countOption = false; continue; }
+    const value = word.replace(/^--url=/, "");
+    const arg = value.replace(/^(["'])(.*)\1$/, "$2");
+    if (/["']/.test(arg) || (arg === value && (arg.includes("&") || arg.startsWith("#")))) return;
+    if (arg.startsWith("-") && !downloadOption.test(arg) && !(countOption && arg === "-n")) return;
+    countOption = piped && (arg === "head" || arg === "tail"); // curl -n reads netrc.
+    if (!piped && !raw && /^https?:\/\//i.test(arg)) raw = arg;
+  }
+  // This also checks registered secrets, both before and after URL normalization.
+  if (!raw || containsHighRiskSecret(command)) return;
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || /^https?:\/\/\//i.test(raw)) return;
+    const host = url.hostname.replace(/\.$/, "");
+    // URL canonicalizes numeric, hex and octal IPv4 forms to dotted decimal. DNS labels exclude IPv6.
+    if (host.length > 253 || !host.includes(".") || /\.(?:\d+|local|localhost|internal|lan|home|corp|localdomain|invalid|intranet|arpa)$/.test(host) ||
+        !host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) || containsHighRiskSecret(host)) return;
+    return singleLine(host, 48);
+  } catch { return; }
+}
+
 export function formatPiToolTitle(toolName: string, args: unknown): string {
   const input = record(args);
   const str = (key: string) => typeof input[key] === "string" && input[key].trim() ? input[key] as string : undefined;
@@ -38,6 +72,12 @@ export function formatPiToolTitle(toolName: string, args: unknown): string {
     const command = str("command");
     if (command) {
       const first = command.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? command;
+      const download = downloadCommand.exec(first);
+      if (download) {
+        const cmd = download[2]!.toLowerCase();
+        const host = command.trim() === first ? downloadHost(command, first.slice(download[0].length)) : undefined;
+        return `${toolName}: ${cmd}${host ? " " + host : ""}`;
+      }
       const preview = singleLine(first, 64);
       if (preview) return `${toolName}: ${preview}`;
     }
