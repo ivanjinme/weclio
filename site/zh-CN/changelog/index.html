@@ -119,20 +119,20 @@
           <article class="cl-entry" id="v2.5.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.2</a>
+                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.3</a>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-15">2026 年 12 月 15 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.2" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.3" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
               <h2>无环内核重构、记忆治理与通用外部 ACP 代理</h2>
-              <p class="cl-summary">完成全仓严格单向无环分层与无头 <code>wanda/core</code> 契约收口，新增记忆健康体检与备份预览，开放 <code>wanda acp-proxy --exec</code> 对接任意第三方 stdio ACP 客户端，并补齐双语通道与客户端接入指南。</p>
+              <p class="cl-summary">完成全仓严格单向无环分层与无头 <code>wanda/core</code> 契约收口，新增记忆健康体检与备份预览，开放 <code>wanda acp-proxy --exec</code> 对接任意第三方 stdio ACP 客户端，并加固 Telegram 网络容错、Paseo 历史配置接管与跨版本升级可靠性。</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">严格无环内核与完整 <code>wanda/core</code> SDK：</span>彻底清零循环依赖，将 <code>SessionManager</code> 与 Telegram 模块按职责拆小并以 AST 架构测试锁死边界，补齐无头 TypeScript 类型导出，支持微信、飞书、Discord 等第三方渠道独立扩展。</li>
+                <li><span class="cl-item-title">严格无环内核与完整 <code>wanda/core</code> SDK：</span>彻底清零循环依赖，将 <code>SessionManager</code> 与 Telegram 模块按职责拆小并以 AST 架构测试锁死边界，补齐无头 TypeScript 类型导出与双语 <code>docs/channels.zh-CN.md</code> 通道接入指南。</li>
                 <li><span class="cl-item-title">记忆健康检查、备份预览与写入回执：</span>提供只读记忆健康体检、CLI 脱敏备份预览、写入回执记录，以及更清晰的超限文件防误写边界。</li>
                 <li><span class="cl-item-title">通用外部 stdio ACP 包装（<code>--exec</code>）：</span>支持通过 <code>wanda -p &lt;name&gt; acp-proxy --exec &lt;adapter&gt;</code> 把任意 Bot 大脑接入外部可信 ACP 适配器（如 <code>claude-agent-acp</code>、<code>codex-acp</code>），隔离外部子进程环境并纳入命令审批门禁。</li>
-                <li><span class="cl-item-title">通道与客户端接入指南：</span>新增双语 <code>docs/channels.zh-CN.md</code>，系统梳理 Bot Mode（Telegram / <code>wanda/core</code>）与 Agent Mode（Paseo / ACP / MCP）接入路径，并全面对齐四后端文档。</li>
+                <li><span class="cl-item-title">网络容错、Paseo 历史认领与升级加固（v2.5.3）：</span>后台服务、<code>wanda run</code> 与 <code>doctor</code> 统一将 Node Happy Eyeballs 尝试超时下限抬升至 2000 ms 并记录白名单安全错误码；<code>wanda paseo sync</code> 跳过未管理精确匹配避免重复创建并支持 <code>--provider-id</code> 显式认领；<code>install.sh</code> 收敛为仅校验稳定交付入口并阻止下载中断静默回退。</li>
               </ul>
             </div>
           </article>

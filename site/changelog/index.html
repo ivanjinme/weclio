@@ -119,20 +119,20 @@
           <article class="cl-entry" id="v2.5.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.2</a>
+                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.3</a>
                 <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
               <time class="cl-date" datetime="2026-12-15">December 15, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.2" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.3" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
               <h2>Acyclic Core Refactor, Memory Governance &amp; Generic ACP Proxy</h2>
-              <p class="cl-summary">Completed a zero-regression core architecture overhaul with strict acyclic boundaries, added memory health and backup inspection, completed headless <code>wanda/core</code> exports, and opened <code>wanda acp-proxy --exec</code> for third-party stdio ACP clients.</p>
+              <p class="cl-summary">Completed a zero-regression core architecture overhaul with strict acyclic boundaries, added memory health and backup inspection, opened <code>wanda acp-proxy --exec</code> for third-party stdio ACP clients, and hardened Telegram networking, Paseo provider adoption, and cross-version updates.</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">Strict acyclic kernel &amp; complete <code>wanda/core</code> SDK:</span> Eliminated all dependency cycles, slimmed <code>SessionManager</code> and Telegram modules into focused single-owner files locked by AST architecture tests, and completed consumer-facing TypeScript exports for third-party channels (WeChat, Feishu, Discord, etc.).</li>
+                <li><span class="cl-item-title">Strict acyclic kernel &amp; complete <code>wanda/core</code> SDK:</span> Eliminated all dependency cycles, slimmed <code>SessionManager</code> and Telegram modules into focused single-owner files locked by AST architecture tests, completed consumer-facing TypeScript exports, and added the bilingual <code>docs/channels.md</code> integration guide.</li>
                 <li><span class="cl-item-title">Memory health, backup inspection &amp; write receipts:</span> Added read-only memory health checks, sanitized CLI backup inspection/preview, deterministic write receipts, and clearer oversized-file boundaries.</li>
                 <li><span class="cl-item-title">Generic external stdio ACP proxy (<code>--exec</code>):</span> Enabled <code>wanda -p &lt;name&gt; acp-proxy --exec &lt;adapter&gt;</code> to attach any profile's shared brain to trusted external ACP adapters (such as <code>claude-agent-acp</code> or <code>codex-acp</code>) with isolated child environments and command approval gating.</li>
-                <li><span class="cl-item-title">Channel &amp; client integration docs:</span> Added the bilingual <code>docs/channels.md</code> guide covering Bot Mode (Telegram / <code>wanda/core</code>) and Agent Mode (Paseo / ACP / MCP) and refreshed core documentation across all four backends.</li>
+                <li><span class="cl-item-title">Network, Paseo &amp; updater reliability (v2.5.3):</span> Raised Node's Happy Eyeballs timeout floor to 2000 ms across daemon, <code>wanda run</code>, and <code>doctor</code> with allowlisted error-code logging; prevented duplicate Paseo providers while supporting explicit <code>--provider-id</code> adoption; and decoupled <code>install.sh</code> release checks from internal module paths.</li>
               </ul>
             </div>
           </article>
