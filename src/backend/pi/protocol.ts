@@ -55,6 +55,24 @@ export function formatPiToolTitle(toolName: string, args: unknown): string {
   } else if (toolName === "ls") {
     const path = str("path");
     if (path) return `ls: ${shortPath(path)}`;
+  } else if (["web_search", "search_web", "fetch_content", "get_search_content", "web_fetch", "fetch_url", "fetch"].includes(toolName)) {
+    const search = toolName === "web_search" || toolName === "search_web";
+    const single = str(search ? "query" : "url");
+    const items = single ? [single] : input[search ? "queries" : "urls"];
+    if (!Array.isArray(items) || !items.every(item => typeof item === "string")) return toolName;
+    let first = items[0];
+    if (!first) return toolName;
+    const suffix = items.length > 1 ? ` (+${items.length - 1})` : "";
+    if (!search) {
+      // Extract the host before redaction replaces the entire URL.
+      try {
+        const url = new URL(first);
+        if (url.protocol !== "http:" && url.protocol !== "https:") return toolName;
+        first = url.hostname;
+      } catch { return toolName; }
+    }
+    const preview = singleLine(first, search ? 48 : 253);
+    return preview ? `${toolName}: ${preview}${suffix}` : toolName;
   } else if (toolName.startsWith("mcp__wanda_brain__")) {
     const sub = toolName.slice("mcp__wanda_brain__".length);
     const query = str("query");

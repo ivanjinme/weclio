@@ -72,6 +72,29 @@ test("Pi maps text/thought/tools/usage and synthetically closes unfinished tools
     assert.ok(h.updates.some(e => e.update.sessionUpdate === "usage_update" && e.update.used === 1200 && e.update.size === 10000));
   }
 });
+test("Pi search titles redact before truncating and count additional queries", () => {
+  for (const name of ["web_search", "search_web"]) {
+    assert.equal(formatPiToolTitle(name, { query: "  one\n\u0000two\u202ethree  " }), name + ": one two three");
+    assert.equal(formatPiToolTitle(name, { queries: ["one", "two", "three"] }), name + ": one (+2)");
+    assert.equal(formatPiToolTitle(name, { query: "x".repeat(50) }), name + ": " + "x".repeat(47) + "…");
+    assert.equal(formatPiToolTitle(name, { queries: ["secret=PRIVATE", "two"] }), name + ": [sensitive field hidden] (+1)");
+    for (const args of [{}, { query: "\n\u0000" }, { queries: [] }, { queries: [1] }, { queries: ["a", null] }])
+      assert.equal(formatPiToolTitle(name, args), name);
+  }
+});
+
+test("Pi fetch titles expose only the first HTTP(S) hostname, never credentials, port or URL details", () => {
+  const url = "https://alice:PRIVATE@Example.org:8443/PRIVATE?token=PRIVATE#PRIVATE";
+  for (const name of ["fetch_content", "get_search_content", "web_fetch", "fetch_url", "fetch"]) {
+    assert.equal(formatPiToolTitle(name, { url }), name + ": example.org");
+    assert.equal(formatPiToolTitle(name, { urls: [url, "https://hidden.invalid"] }), name + ": example.org (+1)");
+    assert.equal(formatPiToolTitle(name, { urls: ["http://example.com/\nsecret=PRIVATE"] }), name + ": example.com");
+    for (const args of [{}, { url: "not a URL" }, { url: "file:///tmp/foo" }, { url: "ftp://example.org" },
+      { url: "https://bad host/" }, { urls: [] }, { urls: [null] }, { urls: ["invalid", url] }])
+      assert.equal(formatPiToolTitle(name, args), name);
+  }
+});
+
 test("Pi tool title formatter shows bounded redacted summaries for bash, files, search and MCP", () => {
   assert.equal(formatPiToolTitle("bash", { command: "wanda profile list --json\necho second" }), "bash: wanda profile list --json");
   assert.doesNotMatch(formatPiToolTitle("bash", { command: "curl -H 'Bearer secret123' https://private.invalid/?k=1" }), /secret123|private\.invalid/);

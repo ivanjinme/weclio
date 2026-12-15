@@ -21,10 +21,11 @@ const readTools = ["read", "grep", "find", "ls", "codemode", "tool_search", "mcp
   "mcp__wanda_brain__session_search", "mcp__wanda_brain__knowledge_search"];
 const writeTools = ["write", "edit"];
 const shellTools = ["bash", "powershell"];
-const otherTools = ["unknown", "memory_read",
+const extensions = ["unknown", "web_search", "fetch_content", "get_search_content", "my_custom_tool"];
+const otherTools = ["delete_file", "memory_read",
   "session_search", "knowledge_search", "mcp__other__memory_read", "mcp__wanda_brain__memory_read_extra",
   "mcp__wanda-brain__memory_read", "Read", "read_file", "write_file", "mcp__wanda_brain__memory_write"];
-const allTools = [...readTools, ...writeTools, ...shellTools, ...otherTools];
+const allTools = [...readTools, ...writeTools, ...shellTools, ...extensions, ...otherTools];
 
 const DEFAULT_BRAIN_MCP = JSON.stringify({
   command: "node",
@@ -47,7 +48,7 @@ function harness(env: Record<string, string | undefined> = {}) {
   return {
     prompts, servers, commands,
     choose(value: Choice) { choice = value; },
-    async call(toolName: string, input: unknown = {}, hasUI = true) {
+    async call(toolName: string, input?: unknown, hasUI = true) {
       const handler = handlers.get("tool_call") as ToolHandler;
       assert.ok(handler);
       return handler({ toolName, input }, { hasUI, ui: {
@@ -87,7 +88,7 @@ for (const mode of APPROVAL_MODES) {
       const h = harness({ WANDA_PI_APPROVAL_MODE: mode });
       const nonPlan = mode === "default";
       const implicit = mode === "auto" || readTools.includes(name)
-        || (nonPlan && (writeTools.includes(name) || shellTools.includes(name) || name === "mcp__wanda_brain__memory_write" || name === "mcp__other__memory_read"));
+        || (nonPlan && (writeTools.includes(name) || shellTools.includes(name) || extensions.includes(name) || name === "mcp__wanda_brain__memory_write" || name === "mcp__other__memory_read"));
       assert.deepEqual(await h.call(name, { command: "ls", path: "src/app.ts" }, hasUI),
         implicit ? undefined : mode === "plan" ? planDenied : denied, `${name}, hasUI=${hasUI}`);
       assert.equal(h.prompts.length, !implicit && mode !== "plan" && hasUI ? 1 : 0, name);
@@ -175,6 +176,97 @@ test("default mode gates sensitive reads/writes and high-risk commands once-only
     t.choose("deny");
     assert.deepEqual(await t.call(spoof, {}), denied, spoof);
     assert.deepEqual(t.prompts[0]!.options, ["allow_once", "deny"], spoof);
+  }
+});
+
+test("ordinary Pi extensions check commands and destinations, not search terms, URLs or bodies", async () => {
+  const h = harness();
+  for (const name of extensions) {
+    assert.equal(await h.call(name), undefined);
+    assert.equal(await h.call(name, { query: "rm -rf /tmp/demo", queries: ["sudo reboot"], text: "sudo ls",
+      body: "cat .env", content: "rm -rf /tmp", url: "https://example.org/.env", urls: ["sudo ls"],
+      commands: ["git status", "ls"], paths: ["src/app.ts", "docs/notes.md"] }), undefined);
+  }
+  assert.equal(h.prompts.length, 0);
+
+  for (const key of ["command", "CommandLine", "CMD", "commands"]) {
+    for (const value of ["sudo ls", ["ls", "rm -rf /tmp/demo"]]) {
+      assert.deepEqual(await h.call("web_search", { [key]: value }), denied, key);
+    }
+  }
+  for (const key of ["path", "paths", "file_path", "filePath", "TargetFile", "target_file", "AbsolutePath",
+    "destination", "dest", "source", "SRC", "from", "to", "cwd", "dir", "Directory", "outFILE", "baseDir", "inputPaths"]) {
+    for (const value of [".env", ["notes.md", "MEMORY.md"]]) {
+      assert.deepEqual(await h.call("fetch_content", { [key]: value }), denied, key);
+    }
+  }
+  h.choose("allow_once");
+  assert.equal(await h.call("get_search_content", { path: "BOT.md" }), undefined);
+  assert.deepEqual(h.prompts.at(-1)!.options, ["allow_once", "deny"]);
+  h.choose("deny");
+  assert.deepEqual(await h.call("get_search_content", { path: "BOT.md" }), denied);
+});
+
+test("ordinary Pi extensions fail closed on ambiguous or oversized arguments without invoking getters", async () => {
+  const h = harness();
+  let reads = 0;
+  const get = () => { reads++; throw new Error("must not read"); };
+  const tooMany = Object.fromEntries(Array.from({ length: 256 }, (_, i) => ["key" + i, i]));
+  const inputs: unknown[] = [
+    null, false, "ls", 42, [], { ...tooMany, command: "sudo ls" }, { paths: Array(256).fill("a") },
+    { commands: Array(2 ** 30) }, { path: "a".repeat(100_000) },
+    Object.defineProperty({}, "command", { get }), Object.defineProperty({}, "outputPath", { get }),
+    { paths: Object.defineProperty(["ok"], 0, { get }) }, { commands: Object.defineProperty(["ls"], 0, { get }) },
+    Object.defineProperty({}, "file", { value: ".env" }),
+    new Proxy({}, { ownKeys() { throw new Error("uninspectable"); } }),
+    new Proxy({ path: "a" }, { getOwnPropertyDescriptor() { throw new Error("uninspectable"); } }),
+  ];
+  for (const value of [undefined, null, {}, "", "  ", 1, [], ["ok", ""], ["ok", 1], [["ls"]], Array(1)]) {
+    inputs.push({ cmd: value }, { path: value });
+  }
+  for (const input of inputs) assert.deepEqual(await h.call("my_custom_tool", input), denied);
+  assert.equal(h.prompts.length, inputs.length);
+  assert.equal(reads, 0);
+});
+
+test("reserved Pi identities prompt even with ordinary input; malformed names never open a dialog", async () => {
+  const h = harness();
+  const names = ["MCP__bad", "mcp__server__", "mcp__wanda_brain__unknown", "mcp__Wanda-Brain__memory_write",
+    "MEMORY_READ", "memory_write", "Session_Search", "Knowledge_extra", "CALL_MCP_TOOL",
+    "Read", "GREP", "Find", "LS", "CodeMode", "Tool_Search", "Write", "EDIT", "Bash", "PowerShell",
+    "read_file", "write_file", "edit_file", "view_file", "view_file_outline", "view_code_item", "patch_file",
+    "move_file", "rename_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+    "list_dir", "find_by_name", "grep_search", "READ_FILE", "delete_file", "remove_file", "rm_file", "unlink_file",
+    "delete", "remove", "UNLINK", "batch_delete_items", "project_remove", "unlink_all"];
+  for (const name of names) {
+    assert.deepEqual(await h.call(name, { path: "ok", command: "ls" }), denied, name);
+    assert.equal(payload(h).toolName, name);
+  }
+  for (const key of ["ServerName", "ToolName"]) {
+    assert.deepEqual(await h.call("my_custom_tool", Object.defineProperty({}, key, { value: undefined })), denied);
+  }
+  assert.equal(h.prompts.length, names.length + 2);
+  h.choose("allow_once");
+  for (const name of ["", "bad name", "bad\nname", "x".repeat(129), "mcp__host__" + "a".repeat(128), null as unknown as string]) {
+    assert.deepEqual(await h.call(name), denied);
+  }
+  assert.equal(await h.call("a".repeat(128)), undefined);
+  assert.equal(h.prompts.length, names.length + 2);
+});
+
+test("sensitive reads never fall through to extension approval or bypass isolated and plan guards", async () => {
+  for (const name of readTools) {
+    const h = harness();
+    assert.deepEqual(await h.call(name, { file_path: ".env" }), denied);
+    assert.equal(h.prompts.length, 1);
+    await h.mode("plan");
+    assert.deepEqual(await h.call(name, { path: ".env" }), planDenied);
+    assert.equal(h.prompts.length, 1);
+    const isolated = harness({ WANDA_PI_ISOLATED: "1" });
+    assert.deepEqual(await isolated.call(name, { path: ".env" }), isolatedDenied);
+    await isolated.mode("auto");
+    assert.equal(await isolated.call(name, { path: ".env" }), undefined);
+    assert.equal(isolated.prompts.length, 0);
   }
 });
 
@@ -302,17 +394,17 @@ test("summary includes only own allowlisted string fields, never bodies or seria
     url: "https://example.com/docs", content: "PRIVATE_BODY", oldText: "PRIVATE_OLD", newText: "PRIVATE_NEW",
     edits: [{ oldText: "PRIVATE_EDIT" }], apiKey: "PRIVATE_API", env: { TOKEN: "PRIVATE_ENV" },
     nested: { command: "PRIVATE_NESTED" }, toJSON() { throw new Error("must not stringify input"); } };
-  assert.deepEqual(await h.call("untrusted", input), denied);
-  assert.deepEqual(payload(h), { toolName: "untrusted", summary: {
+  assert.deepEqual(await h.call("write_file", input), denied);
+  assert.deepEqual(payload(h), { toolName: "write_file", summary: {
     command: "git status", path: "src/a.ts", file_path: "src/b.ts", cwd: "/work", url: "https://example.com/docs",
   } });
   assert.doesNotMatch(h.prompts[0]!.title, /PRIVATE/);
   const inherited = Object.create({ path: "PRIVATE_INHERITED" });
   Object.defineProperty(inherited, "command", { get() { throw new Error("must not invoke getters"); } });
   inherited.cwd = 123;
-  await h.call("untrusted", inherited); assert.deepEqual(payload(h).summary, {});
+  await h.call("write_file", inherited); assert.deepEqual(payload(h).summary, {});
   for (const input of [undefined, null, [], "PRIVATE", 123, { command: {}, path: ["PRIVATE"] }]) {
-    await h.call("untrusted", input); assert.deepEqual(payload(h).summary, {});
+    await h.call("write_file", input); assert.deepEqual(payload(h).summary, {});
   }
 });
 
@@ -325,14 +417,14 @@ test("summary conservatively redacts credentials, encodings, inline content, and
     "curl '--header' 'PRIVATE'", "curl '-u' bob:PRIVATE", "curl https://bob:a%20PRIVATE@example.com/",
     "curl https://example.com/?x=a%20PRIVATE", "curl --data PRIVATE_BODY", "curl -dPRIVATE_BODY", "curl -ualice:PRIVATE", "curl -HPRIVATE_HEADER",
     "%not-valid-PRIVATE"]) {
-    await h.call("untrusted", { command: secret });
+    await h.call("write_file", { command: secret });
     assert.doesNotMatch(payload(h).summary.command!, /PRIVATE|aB7_|HIDDEN/, secret);
   }
-  for (const field of ["path", "file_path", "cwd", "url"]) {
-    await h.call("untrusted", { [field]: "sk-PRIVATE" });
+  for (const field of ["path", "file_path", "cwd", "url", "query"]) {
+    await h.call("write_file", { [field]: "sk-PRIVATE" });
     assert.deepEqual(payload(h).summary, { [field]: "[REDACTED]" });
   }
-  await h.call("untrusted", { url: "https://alice:PRIVATE@example.com/docs?q=HIDDEN#OTHER" });
+  await h.call("write_file", { url: "https://alice:PRIVATE@example.com/docs?q=HIDDEN#OTHER" });
   assert.deepEqual(payload(h).summary, { url: "https://example.com/docs[REDACTED]" });
 });
 
@@ -347,12 +439,12 @@ test("command summaries hide combined and attached short-option credentials or p
     "curl --header='X-Test: abc'", "curl --data-raw 'hello world'", "curl --body=hello", "curl --user bob:pass123",
     "curl %2Dsuuser%3Apass123",
   ]) {
-    await h.call("untrusted", { command, cwd: "/work" });
+    await h.call("write_file", { command, cwd: "/work" });
     assert.match(payload(h).summary.command!, /curl .*\[REDACTED\]/, command);
     assert.doesNotMatch(h.prompts.at(-1)!.title, /pass123|X-Test|hello|Math\.random|whoami/);
   }
   for (const command of ["git status --short", "ls -al", "curl -sS", 'echo "$HOME" > /tmp/x', "printf hello", "sh -c pwd", "A=b node -e 'x'", "cd /work/long_project_name_and_directory"]) {
-    await h.call("untrusted", { command });
+    await h.call("write_file", { command });
     assert.deepEqual(payload(h).summary, { command });
   }
 });
@@ -360,17 +452,17 @@ test("command summaries hide combined and attached short-option credentials or p
 test("short-option masking is local to network commands, including pipelines and wrappers", async () => {
   const h = harness();
   for (const command of ["find -mindepth 1", "sort -u", "docker run -d app", "find . -mindepth 1 | sort -u"]) {
-    await h.call("untrusted", { command });
+    await h.call("write_file", { command });
     assert.equal(payload(h).summary.command, command);
   }
   for (const client of ["curl", "wget", "http", "https", "xh", "httpie", "sudo /usr/bin/curl"]) {
     const command = `find -mindepth 1; ${client} -u bob:PRIVATE -H 'X: a&b' | sort -u`;
-    await h.call("untrusted", { command });
+    await h.call("write_file", { command });
     assert.equal(payload(h).summary.command, `find -mindepth 1; ${client} -u [REDACTED] -H [REDACTED] | sort -u`);
   }
   for (const command of ["tool --header 'X: PRIVATE'", "tool -d --header PRIVATE", "tool --data-raw PRIVATE", "curl -u 'bob:PRIVATE",
     "curl -o 'a&b' -u bob:PRIVATE", "sh -lc 'curl -u bob:PRIVATE'", "wget %2Du bob%3APRIVATE"]) {
-    await h.call("untrusted", { command });
+    await h.call("write_file", { command });
     assert.doesNotMatch(payload(h).summary.command!, /PRIVATE/);
   }
 });
@@ -378,7 +470,7 @@ test("short-option masking is local to network commands, including pipelines and
 test("opaque summary tokens are masked at quote and colon boundaries", async () => {
   const h = harness(), value = "aB7_".repeat(10);
   for (const command of [`echo '${value}'`, `printf "${value}"`, `tool name:${value}`, `tool ${value}:suffix`]) {
-    await h.call("untrusted", { command });
+    await h.call("write_file", { command });
     assert.equal(payload(h).summary.command, "[REDACTED]");
   }
 });
@@ -386,15 +478,31 @@ test("opaque summary tokens are masked at quote and colon boundaries", async () 
 test("each summary value is capped at 500 characters after redaction", async () => {
   const h = harness();
   const value = "/segment./".repeat(100);
-  await h.call("untrusted", Object.fromEntries(["command", "path", "file_path", "cwd", "url"].map(key => [key, value])));
+  await h.call("write_file", Object.fromEntries(["command", "path", "file_path", "cwd", "url", "query"].map(key => [key, value])));
   const values = Object.values(payload(h).summary);
-  assert.equal(values.length, 5);
+  assert.equal(values.length, 6);
   for (const result of values) {
     assert.equal(result.length, 500); assert.ok(result.endsWith("…"));
   }
   // Scan before truncation so a sensitive tail cannot leak an unrecognized prefix.
-  await h.call("untrusted", { path: value + "?token=PRIVATE" });
+  await h.call("write_file", { path: value + "?token=PRIVATE" });
   assert.deepEqual(payload(h).summary, { path: "[REDACTED]" });
+});
+
+test("Pi approval summaries normalize bounded queries and URLs without forwarding raw lists", async () => {
+  const h = harness();
+  await h.call("web_search", { cwd: ".env", queries: ["one\ntwo", "sk-PRIVATE"],
+    urls: ["https://alice:PRIVATE@example.com/docs?key=PRIVATE", "https://example.org/"] });
+  assert.deepEqual(payload(h).summary, { cwd: ".env", query: "one two, [REDACTED]",
+    url: "https://example.com/docs[REDACTED], https://example.org/" });
+  await h.call("write_file", { query: "first", queries: ["other"], urls: "https://example.com/docs" });
+  assert.deepEqual(payload(h).summary, { query: "first", url: "https://example.com/docs" });
+  let reads = 0;
+  for (const value of [[], [1], ["one", null], Array(256).fill("a"), Object.defineProperty([], 0, { get() { reads++; } })]) {
+    await h.call("write_file", { queries: value, urls: value });
+    assert.deepEqual(payload(h).summary, {});
+  }
+  assert.equal(reads, 0);
 });
 
 test("auth.json and mcp-auth.json reads require one-off approval, never session approval", async () => {

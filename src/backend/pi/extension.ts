@@ -45,13 +45,64 @@ const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const KNOWLEDGE_CAPTURE = "mcp__wanda_brain__knowledge_capture";
 const EXTERNAL_MCP_TOOL_PATTERN = /^mcp__(?!wanda[-_]brain__)[a-z0-9_-]+__[a-z0-9_-]+$/i;
-const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url"] as const;
+export const PI_TOOL_NAME = /^[\w.:-]{1,128}$/;
+export const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url", "query"] as const;
+const RESERVED_TOOLS = new Set([
+  ...BASE_READ_ONLY_TOOLS, ...WRITE_TOOLS, ...SHELL_TOOLS, ...Object.keys(BRAIN_TOOLS), "call_mcp_tool",
+  "read_file", "write_file", "edit_file", "view_file", "view_file_outline", "view_code_item", "patch_file",
+  "move_file", "rename_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
+  "list_dir", "find_by_name", "grep_search", "rm_file",
+]);
+const MAX_INPUT_KEYS = 64;
+const MAX_ARRAY_ITEMS = 32;
+const MAX_FIELD_CHARS = 16_384;
 const REDACTED = "[REDACTED]";
 
-function ownString(input: unknown, field: string): string | undefined {
-  if (!isRecord(input)) return undefined;
+function ownValue(input: object, field: string | number): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(input, field);
-  return descriptor && "value" in descriptor && typeof descriptor.value === "string" ? descriptor.value : undefined;
+  return descriptor && Object.hasOwn(descriptor, "value") ? descriptor.value : undefined;
+}
+
+function ownString(input: unknown, field: string): string | undefined {
+  const value = isRecord(input) ? ownValue(input, field) : undefined;
+  return typeof value === "string" ? value : undefined;
+}
+
+// Do not iterate caller-owned arrays: holes, inherited values and getters are ambiguous.
+function stringValues(value: unknown): string[] | undefined {
+  if (typeof value === "string") return [value];
+  if (!Array.isArray(value)) return;
+  const length = ownValue(value, "length");
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 1 || length > MAX_ARRAY_ITEMS) return;
+  const items: string[] = [];
+  for (let i = 0; i < length; i++) {
+    const item = ownValue(value, i);
+    if (typeof item !== "string") return;
+    items.push(item);
+  }
+  return items;
+}
+
+function ordinaryExtension(toolName: string, input: unknown): boolean {
+  if (RESERVED_TOOLS.has(toolName.toLowerCase()) || /^(?:mcp__|knowledge_)/i.test(toolName) ||
+      /(?:^|_)(?:delete|remove|unlink)(?:_|$)/i.test(toolName)) return false;
+  if (input === undefined) return true;
+  if (!isRecord(input)) return false;
+  const keys = Object.getOwnPropertyNames(input);
+  if (keys.length > MAX_INPUT_KEYS) return false;
+  let remaining = MAX_FIELD_CHARS;
+  for (const key of keys) {
+    if (key === "ServerName" || key === "ToolName" || key.length > 256) return false;
+    const command = /^(?:command|commandline|cmd|commands)$/i.test(key);
+    if (!command && !/path|dir|file|^(?:destination|dest|source|src|from|to|cwd)$/i.test(key)) continue;
+    const values = stringValues(ownValue(input, key));
+    if (!values) return false;
+    for (const value of values) {
+      remaining -= value.length;
+      if (remaining < 0 || (command ? isSensitiveCommand(value) : isSensitiveWritePath(value))) return false;
+    }
+  }
+  return true;
 }
 
 function brainConfig(raw: string | undefined): BrainConfig | undefined {
@@ -112,6 +163,7 @@ function maskCommandArguments(command: string): string {
 }
 
 function summarizeField(value: string, field: string): string {
+  if (value.length > MAX_FIELD_CHARS) return REDACTED;
   let inspected: string;
   // Strip raw URLs first: decoding %20 must not split a credential or query.
   try { inspected = decodeURIComponent(stripUrlSecrets(value)); } catch { return REDACTED; }
@@ -129,6 +181,10 @@ function summary(input: unknown, toolName?: string): Record<string, string> {
   for (const field of SUMMARY_FIELDS) {
     const value = ownString(input, field);
     if (value !== undefined) fields[field] = summarizeField(value, field);
+    else if (field === "query" || field === "url") {
+      const values = stringValues(ownValue(input, field === "query" ? "queries" : "urls"));
+      if (values) fields[field] = values.map(item => summarizeField(item, field)).join(", ").slice(0, 500);
+    }
   }
   if (toolName === KNOWLEDGE_CAPTURE) {
     const modeVal = ownString(input, "mode");
@@ -173,19 +229,31 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   pi.on("tool_call", async (event, ctx) => {
     if (mode === "auto") return;
     const { toolName, input } = event;
-    const target = ownString(input, "path") ?? ownString(input, "file_path");
+    const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     const read = BASE_READ_ONLY_TOOLS.has(toolName) || brainReadTools.has(toolName);
-    if (read && !isSensitiveReadPath(target)) return;
+    if (read) try {
+      if (!isSensitiveReadPath(target())) return;
+    } catch { /* Uninspectable reads require approval too. */ }
     if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
-    if (WRITE_TOOLS.has(toolName) && !isSensitiveWritePath(target) ||
-        SHELL_TOOLS.has(toolName) && !isSensitiveCommand(ownString(input, "command")) ||
-        brainWriteTools.has(toolName) || EXTERNAL_MCP_TOOL_PATTERN.test(toolName)) return;
+    if (typeof toolName !== "string" || !PI_TOOL_NAME.test(toolName)) return { block: true, reason: "Denied by user." };
+
+    // A gated native call must never be reconsidered as an ordinary extension.
+    if (!read) try {
+      if (WRITE_TOOLS.has(toolName)) {
+        if (!isSensitiveWritePath(target())) return;
+      } else if (SHELL_TOOLS.has(toolName)) {
+        if (!isSensitiveCommand(ownString(input, "command"))) return;
+      } else if (brainWriteTools.has(toolName) || EXTERNAL_MCP_TOOL_PATTERN.test(toolName)) return;
+      else if (ordinaryExtension(toolName, input)) return;
+    } catch { /* Inspection failed: ask instead of granting access. */ }
 
     const requestedRevision = revision;
     if (ctx.hasUI) try {
+      let fields: Record<string, string> = {};
+      try { fields = summary(input, toolName); } catch { /* Never serialize uninspectable input. */ }
       const choice = await ctx.ui.select(
-        APPROVAL_PREFIX + JSON.stringify({ toolName, summary: summary(input, toolName) }), ["allow_once", "deny"]);
+        APPROVAL_PREFIX + JSON.stringify({ toolName, summary: fields }), ["allow_once", "deny"]);
       if (revision === requestedRevision && choice === "allow_once") return;
     } catch { /* A failed dialog never grants access. */ }
     return { block: true, reason: "Denied by user." };

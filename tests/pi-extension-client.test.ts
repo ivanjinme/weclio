@@ -34,7 +34,7 @@ function setup(t: TestContext, options: Partial<PiRpcClientOptions> = {}) {
   return { root, cwd, client, stateFile, brain, launches, sent, updates };
 }
 const approval = (toolName = "bash", options = ["allow_once", "deny"]) => ({ id: randomUUID(), method: "select", options,
-  title: '[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary: { command: "echo safe; secret=PRIVATE", path: "work/file" } }) });
+  title: '[WANDA_APPROVAL] ' + JSON.stringify({ toolName, summary: { command: "echo safe; secret=PRIVATE", path: "work/file", query: "Pi tools", url: "https://example.org/" } }) });
 const dialogPrompt = (frames: Record<string, unknown>[]) => "dialogs:" + JSON.stringify(frames);
 
 test("Pi redacts registered values spanning the visible cutoff before truncation", () => {
@@ -172,7 +172,9 @@ for (const outcome of ["allow_once", "deny", "cancelled", "invalid"])
     await until(() => !!received);
     assert.equal(received!.rpcId, frame.id); assert.equal(received!.sessionId, sessionId);
     assert.equal(received!.toolCall.kind, "execute"); assert.equal(received!.toolCall.title, "bash");
-    assert.doesNotMatch(JSON.stringify(received), /PRIVATE/);
+    assert.doesNotMatch(JSON.stringify(received), /PRIVATE|example\.org/);
+    assert.equal((received!.toolCall.rawInput as Record<string, unknown>).query, "Pi tools");
+    assert.equal((received!.toolCall.rawInput as Record<string, unknown>).url, "[URL hidden]");
     assert.deepEqual(received!.options.map(o => o.optionId), ["allow_once", "deny"]);
     await h.client.respondPermission(frame.id, outcome === "cancelled" ? { outcome: "cancelled" } : { outcome: "selected", optionId: outcome });
     await turn.promise;
@@ -293,6 +295,21 @@ test("Pi duplicate request UUID cannot replace another session's pending approva
   assert.equal(count, 1);
   await h.client.respondPermission(frame.id, { outcome: "selected", optionId: "deny" });
   await turnA.promise;
+});
+
+test("Pi approval decoder rejects raw lists, malformed summary fields and invalid tool identities", () => {
+  const decode = (summary: unknown, toolName = "web_search") => decodePiDialog({
+    ...approval(), type: "extension_ui_request", title: "[WANDA_APPROVAL] " + JSON.stringify({ toolName, summary }),
+  }, "session");
+  for (const summary of [{ query: ["x"] }, { query: null }, { query: "x".repeat(501) }, { queries: "x" },
+    { urls: ["x"] }, { url: { host: "x" } }, { query: "x", body: "y" }, { title: "x" }]) {
+    assert.equal(decode(summary), undefined);
+  }
+  assert.equal(decode({}, "a".repeat(129)), undefined);
+  assert.equal(decode({}, "bad name"), undefined);
+  const good = decode({ query: "a\nb secret=PRIVATE" }, "a".repeat(128));
+  assert.ok(good?.kind === "permission");
+  assert.deepEqual(good.request.toolCall.rawInput, { query: "a b [sensitive field hidden]" });
 });
 
 test("Pi decoder never treats a malformed approval prefix as an ordinary question", () => {

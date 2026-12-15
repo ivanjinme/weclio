@@ -1,7 +1,7 @@
 import type { ElicitationRequest, ElicitationResult, PermissionRequest } from "../types.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { redact } from "../../logger.js";
-import { APPROVAL_PREFIX } from "./extension.js";
+import { APPROVAL_PREFIX, PI_TOOL_NAME, SUMMARY_FIELDS } from "./extension.js";
 import type { TypedFrame } from "../jsonl.js";
 
 export type PiDialog =
@@ -23,12 +23,12 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
     let data: Record<string, unknown> | undefined;
     try { data = object(JSON.parse(frame.title.slice(APPROVAL_PREFIX.length))); } catch { return; }
     if (!data || Object.keys(data).some(k => !["toolName", "summary"].includes(k)) ||
-      typeof data.toolName !== "string" || !/^[A-Za-z0-9_.:-]{1,200}$/.test(data.toolName)) return;
+      typeof data.toolName !== "string" || !PI_TOOL_NAME.test(data.toolName)) return;
     const summary = object(data.summary);
     const capture = data.toolName === "mcp__wanda_brain__knowledge_capture";
-    const allowedSummaryKeys = capture
-      ? ["command", "path", "file_path", "cwd", "url", "mode", "title", "contentLength"]
-      : ["command", "path", "file_path", "cwd", "url"];
+    const allowedSummaryKeys: readonly string[] = capture
+      ? [...SUMMARY_FIELDS, "mode", "title", "contentLength"]
+      : SUMMARY_FIELDS;
     if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > 500)) return;
     const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k,
       k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : 300)]));

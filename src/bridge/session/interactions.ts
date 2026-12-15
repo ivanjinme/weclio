@@ -258,7 +258,7 @@ export class InteractionCoordinator {
 function formatApprovalText({ toolCall, summary: prepared }: PermissionRequest): string {
   // Only show selected, useful fields. Unknown/nested values may contain credentials.
   const input = toolCall.rawInput;
-  const allowedSummaryKeys = ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url"];
+  const allowedSummaryKeys = ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "query"];
   let summary = prepared ?? (input && typeof input === "object" ? Object.entries(input)
     .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
     .map(([key, value]) => key + ": " + redact(String(value))).join("\n") : "");
