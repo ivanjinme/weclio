@@ -610,6 +610,11 @@ wanda uninstall
 
 升级标准流程：`wanda update` -> `wanda doctor`（多 Bot 用 `wanda doctor --all`）-> `wanda status`（或 `wanda status --all`）。`wanda update` 支持 `--version <tag>`（指定发布标签）、`--local <dir>`（从本地源码目录构建安装）、`--from-source`（跳过预构建包直接从 GitHub 源码构建）和 `--no-restart`（仅更新运行时不重启）。若新版本变更了 launchd/systemd 服务定义、本机 Node.js 路径已变更，或此前未安装后台服务，再补跑 `wanda install`（多 Bot 按需加 `-p <name>`）；使用 Paseo 桌面端且插件有更新时，执行 `wanda paseo sync --all --install-plugin --reload`。
 
+从 v2.2.x 或更早版本升级到 v2.3.0 及以上版本时，若出现 `Incomplete release runtime: dist/ops/service.js`，说明旧安装器仍在检查已移动的内部模块。将 `<tag>` 替换为目标发布标签，任选一种方式恢复：
+
+1. 已安装 pnpm 或 Corepack：运行 `wanda update --from-source --version <tag>`，仍只滚动重启升级前正在运行的 profile。
+2. 无需 pnpm 的预构建包：先用 `wanda status --all` 记下正在运行的 profile。将目标标签的 `https://raw.githubusercontent.com/robbin/wanda/refs/tags/<tag>/install.sh`（不要用 `main`）下载到空目录，在该目录运行 `bash install.sh --update --version <tag>`。随后仅对原先运行的 profile 逐个执行 `wanda -p <name> restart`。若有已安装但刻意停用的 Bot，不要运行 `wanda restart --all`。
+
 - macOS 默认 label 为 `com.wanda.service`，配置位于 `~/Library/LaunchAgents/<label>.plist`，日志位于 `~/Library/Logs/<label>.log`。请在已登录桌面用户的 GUI 会话中操作。
 - Linux 默认 unit 为 `wanda.service`，配置位于 `~/.config/systemd/user/<unit>`。使用 `systemctl --user` 和 `journalctl --user`，不操作系统级服务；需要运行中的用户管理器和会话总线。退出登录后继续运行可能需要管理员为该用户启用 lingering；CLI 不自动修改此策略。
 - 未选择 profile 时，`--label <name>` 为各命令指定服务名（首字符为字母或数字，其余限字母、数字、点、下划线、连字符，总长不超过 128）。Linux 可省略 `.service` 后缀。接管手工安装或旧版 `agy-telegram-bot` 服务时，请始终使用原 label，或先卸载旧服务再安装新服务。

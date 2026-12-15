@@ -201,7 +201,8 @@ try_release_install() {
   mkdir -p "$stage_dir" || return 2
   tar -xzf "$archive" -C "$stage_dir" || return 2
   local entry
-  for entry in package.json dist/cli.js dist/index.js dist/acp-proxy.js dist/mcp/entry.js dist/commands/service/execute.js; do
+  # This installer may be older than the archive. The target release's packager checks internal modules.
+  for entry in package.json install.sh dist/cli.js dist/index.js dist/acp-proxy.js; do
     [ -f "$stage_dir/$entry" ] || { echo "[FAIL] Incomplete release runtime: $entry" >&2; return 2; }
   done
   return 0

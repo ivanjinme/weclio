@@ -117,6 +117,7 @@ function stageRuntime(stageDir, tag) {
   const { pkg } = readValidatedVersion(tag);
   const required = [
     "versions.json",
+    "install.sh",
     "dist/index.js",
     "dist/core-runtime.js",
     "dist/core-runtime.d.ts",
@@ -192,7 +193,7 @@ function stageRuntime(stageDir, tag) {
     mkdirSync(dirname(dest), { recursive: true });
     cpSync(src, dest);
   }
-  if (existsSync(join(stageDir, "install.sh"))) chmodSync(join(stageDir, "install.sh"), 0o755);
+  chmodSync(join(stageDir, "install.sh"), 0o755);
 
   copyProdDependencies(repoRoot, stageDir);
   return pkg.version;

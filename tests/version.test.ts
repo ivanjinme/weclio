@@ -214,6 +214,17 @@ test("logger writes strict semver only on started; safeLogs preserves it", () =>
   assert.equal(JSON.parse(lines[2]!).version, undefined);
 });
 
+test("package-release rejects a checkout without the installer needed for the next update", t => {
+  const root = temp(t);
+  fs.mkdirSync(resolve(root, "scripts"));
+  for (const path of ["scripts/package-release.mjs", "package.json", "versions.json"])
+    fs.copyFileSync(resolve(path), resolve(root, path));
+  const result = spawnSync(process.execPath, ["scripts/package-release.mjs", "--stage", "stage"], { cwd: root, encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Missing build artifact install\.sh/);
+  assert.equal(fs.existsSync(resolve(root, "stage")), false);
+});
+
 test("package-release validates tag strictly and stages versions.json directly", t => {
   const stageDir = resolve(temp(t), "stage");
   const mismatch = spawnSync(process.execPath, [resolve("scripts/package-release.mjs"), "--stage", stageDir, "--tag", "v9.9.9"], {
@@ -232,6 +243,7 @@ test("package-release validates tag strictly and stages versions.json directly",
     const ok = spawnSync(process.execPath, [resolve("scripts/package-release.mjs"), "--stage", stageDir], { encoding: "utf8" });
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     assert.equal(fs.existsSync(resolve(stageDir, "versions.json")), true);
+    fs.accessSync(resolve(stageDir, "install.sh"), fs.constants.X_OK);
     assert.deepEqual(readWandaVersionInfo(stageDir), { version: readWandaVersion(), source: "versions.json" });
   }
 });

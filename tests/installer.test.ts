@@ -7,6 +7,14 @@ import { dirname, resolve } from "node:path";
 import { temp } from "./helpers.js";
 
 const installer = resolve("install.sh");
+// A future release may move every internal module without changing these entrypoints.
+const releaseFiles = {
+  "package.json": '{"type":"module"}',
+  "install.sh": readFileSync(installer, "utf8"),
+  "dist/cli.js": 'import {appendFileSync} from "node:fs"; appendFileSync(process.env.TRACE, "init " + process.argv.slice(2).join(" ") + "\\n");\n',
+  "dist/index.js": "// fixture\n",
+  "dist/acp-proxy.js": "// fixture\n",
+};
 const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
 function fixture(t: TestContext, manager: "pnpm" | "corepack" | "npm" = "pnpm") {
   const root = temp(t), bin = resolve(root, "bin"), home = resolve(root, "home"), app = resolve(home, ".wanda/app");
@@ -58,11 +66,10 @@ cpSync(new URL('../dist', import.meta.url), out + '/dist', {recursive:true});\n`
   });
   const pack = (missing?: string) => {
     const payload = resolve(root, "payload"); mkdirSync(payload);
-    for (const path of ["dist/cli.js", "dist/index.js", "dist/acp-proxy.js", "dist/mcp/entry.js", "dist/commands/service/execute.js", "package.json"]) {
+    for (const [path, content] of Object.entries(releaseFiles)) {
       if (path === missing) continue;
       mkdirSync(dirname(resolve(payload, path)), { recursive: true });
-      writeFileSync(resolve(payload, path), path === "package.json" ? '{"type":"module"}' : path === "dist/cli.js"
-        ? 'import {appendFileSync} from "node:fs"; appendFileSync(process.env.TRACE, "init " + process.argv.slice(2).join(" ") + "\\n");\n' : "// fixture\n");
+      writeFileSync(resolve(payload, path), content, { mode: path === "install.sh" ? 0o755 : 0o644 });
     }
     execFileSync(realTar, ["-czf", archive, "-C", payload, "."]);
     checksum();
@@ -72,9 +79,9 @@ cpSync(new URL('../dist', import.meta.url), out + '/dist', {recursive:true});\n`
   return { root, bin, app, checkout, archive, sums, trace, logs, run, pack, checksum, intact };
 }
 
-for (const failure of ["mismatch", "empty", "malformed", "wrong-name", "missing-sums", "corrupt-tar", "missing-entry", "hash-command"]) {
+for (const failure of ["mismatch", "empty", "malformed", "wrong-name", "missing-sums", "corrupt-tar", "hash-command"]) {
   test("installer fails closed and preserves installed runtime: " + failure, t => {
-    const h = fixture(t); h.pack(failure === "missing-entry" ? "dist/mcp/entry.js" : undefined);
+    const h = fixture(t); h.pack();
     if (failure === "mismatch") writeFileSync(h.sums, "0".repeat(64) + "  wanda-v-test.tar.gz\n");
     if (failure === "empty") writeFileSync(h.sums, "");
     if (failure === "malformed") writeFileSync(h.sums, "bad  wanda-v-test.tar.gz\n");
@@ -87,17 +94,27 @@ for (const failure of ["mismatch", "empty", "malformed", "wrong-name", "missing-
     const result = h.run(["--update", "--version", "v-test"], failure === "missing-sums" ? { NO_SUMS: "1" } : {});
     assert.notEqual(result.status, 0, result.stdout + result.stderr); h.intact();
     assert.doesNotMatch(h.logs(), /^git |^pnpm |^stage$/m);
-    if (!["corrupt-tar", "missing-entry"].includes(failure)) assert.doesNotMatch(h.logs(), /^tar /m);
+    if (failure !== "corrupt-tar") assert.doesNotMatch(h.logs(), /^tar /m);
   });
 }
-for (const update of [true, false]) test("installer accepts verified release with named multiline uppercase checksum: update=" + update, t => {
+for (const missing of Object.keys(releaseFiles)) test("verified archive missing " + missing + " fails without source fallback", t => {
+  const h = fixture(t); h.pack(missing);
+  const result = h.run(["--update", "--version", "v-test"]);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.ok(result.stderr.includes("Incomplete release runtime: " + missing), result.stderr);
+  h.intact();
+  assert.doesNotMatch(h.logs(), /^git |^pnpm |^stage$/m);
+});
+for (const update of [true, false]) test("installer accepts stable entrypoints alone with named multiline uppercase checksum: update=" + update, t => {
   const h = fixture(t); h.pack();
   const sum = readFileSync(h.sums, "utf8");
   writeFileSync(h.sums, "0".repeat(64) + "  unrelated.tar.gz\n" + sum.slice(0, 64).toUpperCase() + sum.slice(64));
   const result = h.run([...(update ? ["--update"] : []), "--version", "v-test"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(existsSync(resolve(h.app, "old-runtime")), false);
-  assert.ok(existsSync(resolve(h.app, "dist/mcp/entry.js")));
+  assert.ok(lstatSync(resolve(h.app, "install.sh")).mode & 0o100);
+  assert.equal(existsSync(resolve(h.app, "dist/mcp/entry.js")), false);
+  assert.equal(existsSync(resolve(h.app, "dist/commands/service/execute.js")), false);
   assert.doesNotMatch(h.logs(), /^git |^pnpm /m);
   if (update) assert.doesNotMatch(h.logs(), /^init /m);
   else assert.match(h.logs(), /^init init --non-interactive$/m);
