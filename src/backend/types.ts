@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { BrainWriteReceiptDraft } from "./brain-receipt.js";
 import type { AgentBackendKind } from "./kind.js";
 import type { NoticeCode } from "../notice-code.js";
 export { AGENT_BACKENDS, DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "./kind.js";
@@ -56,8 +57,12 @@ export const updateSchema = z.object({
   sessionUpdate: z.string(), content: z.unknown().optional(),
   toolCallId: z.string().nullish(), title: z.string().nullish(), status: z.string().nullish(),
   configOptions: z.array(configOptionSchema).nullish(),
-}).passthrough();
-export type SessionUpdate = z.infer<typeof updateSchema>;
+}).passthrough().transform(update => {
+  // Only local backend adapters can attest to a parsed business result.
+  delete update.brainWriteReceipt;
+  return update;
+});
+export type SessionUpdate = z.infer<typeof updateSchema> & { brainWriteReceipt?: BrainWriteReceiptDraft };
 export const permissionSchema = z.object({
   sessionId: z.string(),
   toolCall: z.object({ title: z.string().nullish(), kind: z.string().nullish(), rawInput: z.unknown() }).passthrough(),

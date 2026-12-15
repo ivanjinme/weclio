@@ -125,6 +125,12 @@ function reply(req) {
       title: '[WANDA_APPROVAL] {"toolName":"bash","summary":{"command":"sudo ls"}}', options: ["allow_once", "deny"] });
     return;
   }
+  if (text.startsWith("frames:")) {
+    const { frames, crash } = JSON.parse(text.slice("frames:".length));
+    for (const frame of frames) output(frame);
+    if (crash) return process.stdout.write("", () => process.exit(2));
+    return settled();
+  }
   if (text.startsWith("dialogs:")) {
     const frames = JSON.parse(text.slice("dialogs:".length));
     for (const frame of frames) pendingUi.add(frame.id);

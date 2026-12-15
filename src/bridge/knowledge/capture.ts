@@ -180,7 +180,9 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
       const old = loaded?.value.raw ?? renderDailyHeader(dateStr);
       const data = Buffer.from(old + (old.endsWith("\n\n") ? "" : old.endsWith("\n") ? "\n" : "\n\n") + renderAppendSection(args, timeStr));
       if (data.length > limits.maxAppendFileBytes) return failure("budget", "Daily capture file is full; use note mode.");
-      writeFileAtomic(file, data, { expectedStat: stat ?? null, maxBytes: limits.maxAppendFileBytes });
+      const written = writeFileAtomic(file, data, { expectedStat: stat ?? null, maxBytes: limits.maxAppendFileBytes });
+      if (written.uncertain) return { kind: "error", error: "uncertain", stopRetry: true,
+        message: "Daily capture was replaced but durability is uncertain. Check the file before retrying." };
       return done(file, data.length, !stat);
     } finally { lock.release(); }
   } catch (e) {

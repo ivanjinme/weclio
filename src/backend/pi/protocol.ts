@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isPlainObject } from "../../core/values.js";
 import { redact } from "../../logger.js";
+import { brainWriteCall, parseBrainWriteReceipt, type BrainWriteCall } from "../brain-receipt.js";
 import type { TypedFrame } from "../jsonl.js";
 import { BackendRpcError, type AcpConfigOption, type PromptContentBlock, type SessionUpdate } from "../types.js";
 import { modelValue } from "../model-selection.js";
@@ -72,20 +73,44 @@ export function commandUpdate(commands: z.infer<typeof commandsSchema>["commands
     .map(c => ({ name: c.name, ...(c.description ? { description: redact(c.description).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 120) } : {}) })) };
 }
 
-export function eventUpdate(frame: TypedFrame, tools: Map<string, { name: string; title: string }>): SessionUpdate | undefined {
+export interface PiToolCall { name: string; title: string; write?: BrainWriteCall }
+
+function textBlock(content: unknown): string | undefined {
+  if (!Array.isArray(content) || content.length !== 1) return;
+  const block = record(content[0]);
+  if (block.type === "text" && typeof block.text === "string") return block.text;
+}
+
+function writeReceipt(frame: TypedFrame, call: BrainWriteCall) {
+  // Pi's MCP adapter retains CallToolResult in structuredContent. Its display copy
+  // can be clipped or replaced by hooks; neither copy alone establishes success.
+  const result = record(frame.result), details = record(result.details), mcp = record(result.structuredContent);
+  const body = textBlock(mcp.content);
+  const agrees = (flag: unknown = false) => flag === frame.isError;
+  if (details.server !== "wanda-brain" || details.tool !== call.tool || "fullOutputPath" in details ||
+      !agrees(result.isError) || !agrees(mcp.isError) || body !== textBlock(result.content))
+    return { tool: call.tool, targetKind: call.targetKind, outcome: "uncertain" as const };
+  return parseBrainWriteReceipt(call, body, frame.isError);
+}
+
+export function eventUpdate(frame: TypedFrame, tools: Map<string, PiToolCall>, brainMcp = false): SessionUpdate | undefined {
   if (frame.type === "message_update") {
     const event = record(frame.assistantMessageEvent);
     if ((event.type === "text_delta" || event.type === "thinking_delta") && typeof event.delta === "string")
       return { sessionUpdate: event.type === "text_delta" ? "agent_message_chunk" : "agent_thought_chunk", content: { type: "text", text: event.delta } };
   } else if (frame.type === "tool_execution_start" && typeof frame.toolCallId === "string" && typeof frame.toolName === "string") {
     const title = formatPiToolTitle(frame.toolName, frame.args);
-    tools.set(frame.toolCallId, { name: frame.toolName, title });
+    const write = brainMcp && !tools.has(frame.toolCallId) && frame.toolName.startsWith("mcp__wanda_brain__")
+      ? brainWriteCall(frame.toolName, frame.args) : undefined;
+    tools.set(frame.toolCallId, { name: frame.toolName, title, write });
     return { sessionUpdate: "tool_call", toolCallId: frame.toolCallId, title, name: frame.toolName, status: "in_progress", rawInput: frame.args };
   } else if (frame.type === "tool_execution_end" && typeof frame.toolCallId === "string") {
     const tracked = tools.get(frame.toolCallId);
     const name = typeof frame.toolName === "string" ? frame.toolName : tracked?.name;
     tools.delete(frame.toolCallId);
-    return { sessionUpdate: "tool_call_update", toolCallId: frame.toolCallId, title: tracked?.title ?? name, name, status: frame.isError ? "failed" : "completed" };
+    const receipt = brainMcp && tracked?.write && tracked.name === frame.toolName ? writeReceipt(frame, tracked.write) : undefined;
+    return { sessionUpdate: "tool_call_update", toolCallId: frame.toolCallId, title: tracked?.title ?? name, name,
+      status: frame.isError ? "failed" : "completed", ...(receipt ? { brainWriteReceipt: receipt } : {}) };
   } else if (frame.type === "tool_execution_start" || frame.type === "tool_execution_end") {
     // Malformed identity still counts as tool activity for replay safety.
     return { sessionUpdate: "tool_call" };

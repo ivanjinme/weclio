@@ -15,6 +15,7 @@ export { log, registerSecret, redact, redactSecrets } from "./logger.js";
 export { readWandaVersion } from "./version.js";
 
 // Interactive backends and approval policy.
+export type { BrainWriteReceipt, BrainWriteTool, BrainWriteTargetKind, BrainWriteOutcome, BrainWriteErrorCode } from "./backend/brain-receipt.js";
 export {
   DEFAULT_BACKEND, AGENT_BACKENDS,
   type AgentBackend, type AgentBackendKind,
