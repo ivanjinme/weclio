@@ -101,6 +101,20 @@ for (const pad of ["", "  "]) test(`empty tag comments at indent ${pad.length}`,
   assert.equal(inspectFrontmatter(`---\ntags:\n${pad}- "#tag" # kept\n---`), undefined);
 });
 
+for (const pad of ["", "  "]) test(`frontmatter scans long tag whitespace without backtracking at indent ${pad.length}`, () => {
+  const spaces = " ".repeat(150 * 1024);
+  const lint = (item: string) => inspectFrontmatter(`---\ntags:\n${pad}- ${item}\n---`);
+  const start = performance.now();
+  assert.equal(lint("valid" + spaces), undefined);
+  assert.equal(lint("null" + spaces), "empty_tag");
+  assert.equal(lint("null" + spaces + "suffix"), undefined);
+  assert.equal(lint("null" + spaces + "# comment"), "empty_tag");
+  assert.equal(lint("null#attached # comment"), undefined);
+  // Allow ample headroom under parallel coverage; the quadratic scan took seconds per line.
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1000, `tag lint took ${elapsed} ms`);
+});
+
 test("capture bounds normalized content by UTF-8 bytes, not JS length", t => {
   const h = vault(t), content = "中🙂" + "a".repeat(16384 - 7);
   const note = ok(knowledgeCapture(h.options, { title: "limit", content }));
@@ -158,20 +172,33 @@ test("capture retains an explicit H1 and validates tags and source before writin
     fails(knowledgeCapture(h.options, { ...input, source }), "invalid_input");
   assert.equal(fs.readdirSync(h.path("Inbox")).length, 1);
 });
-for (const fault of ["write", "fsync"]) test(`exclusive note ${fault} failure preserves retry semantics`, t => {
-  const h = vault(t), file = `Inbox/${day}-fault.md`, write = fs.writeFileSync, sync = fs.fsyncSync;
+for (const fault of ["write", "fsync", "close", "fsync+close", "write+close"]) test(`exclusive note ${fault} failure preserves retry semantics`, t => {
+  const h = vault(t), file = `Inbox/${day}-fault.md`, write = fs.writeFileSync, sync = fs.fsyncSync, close = fs.closeSync;
+  const injected: string[] = [];
+  let partialFd: number | undefined;
   const noteFd = (fd: number) => fs.existsSync(h.path(file)) && fs.fstatSync(fd).ino === fs.statSync(h.path(file)).ino;
-  if (fault === "write") t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
-    if (typeof args[0] === "number" && noteFd(args[0])) { write(args[0], "partial"); throw new Error("write failed"); }
+  if (fault.includes("write")) t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
+    if (typeof args[0] === "number" && noteFd(args[0])) {
+      partialFd = args[0]; write(partialFd, "partial"); injected.push("write"); throw new Error("write failed");
+    }
     write(...args);
   });
-  else t.mock.method(fs, "fsyncSync", (fd: number) => { if (noteFd(fd)) throw new Error("sync failed"); sync(fd); });
+  if (fault.includes("fsync")) t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (noteFd(fd)) { injected.push("fsync"); throw new Error("sync failed"); }
+    sync(fd);
+  });
+  if (fault.includes("close")) t.mock.method(fs, "closeSync", (fd: number) => {
+    const target = fd === partialFd || noteFd(fd);
+    close(fd); // Release the real descriptor even when simulating a late close error.
+    if (target) { partialFd = undefined; injected.push("close"); throw new Error("close failed"); }
+  });
   syncBuiltinESMExports();
   const input = { title: "fault", content: "complete" };
   let result;
   try { result = knowledgeCapture(h.options, input); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.deepEqual(injected, fault.split("+"));
   assert.equal(result.kind, "error");
-  if (fault === "write") {
+  if (fault.includes("write")) {
     assert.equal(result.error, "unavailable"); assert.equal(result.stopRetry, undefined); assert.ok(!fs.existsSync(h.path(file)));
     assert.equal(ok(knowledgeCapture(h.options, input)).path, file);
   } else {

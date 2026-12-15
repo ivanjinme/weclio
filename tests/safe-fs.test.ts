@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs, { linkSync, symlinkSync, writeFileSync, renameSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
@@ -6,6 +7,31 @@ import { acquireLock } from "../src/core/file-lock.js";
 import { readBoundedFile, writeFileAtomic } from "../src/core/safe-fs.js";
 import { temp } from "./fixture-helpers.js";
 import { readEnvFileSafe } from "../src/env-file.js";
+
+test("temp removes state recreated by later test teardown without touching siblings", t => {
+  const root = temp(t), fixtures = resolve(root, "tests");
+  fs.mkdirSync(fixtures);
+  fs.mkdirSync(resolve(fixtures, ".tmp-unrelated"));
+  const script = `
+    import test from "node:test";
+    import { mkdirSync, writeFileSync } from "node:fs";
+    import { temp } from "${new URL("./fixture-helpers.ts", import.meta.url).href}";
+    test("late scheduler shutdown", t => {
+      const dir = temp(t);
+      t.after(() => {
+        mkdirSync(dir + "/state", { recursive: true });
+        writeFileSync(dir + "/state/cron-state.json", "{}");
+        console.log("late write complete");
+      });
+    });
+  `;
+  const child = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", script],
+    { cwd: root, env: { HOME: root }, encoding: "utf8", timeout: 15000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /late write complete/);
+  assert.deepEqual(fs.readdirSync(fixtures), [".tmp-unrelated"]);
+});
 
 for (const code of ["EINVAL", "EBADF", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]) test("directory sync unsupported: " + code, t => {
   const file = resolve(temp(t), "dir/file"), sync = fs.fsyncSync;

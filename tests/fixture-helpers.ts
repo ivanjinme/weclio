@@ -9,24 +9,22 @@ export async function until(predicate: () => unknown, timeout = 4000): Promise<v
 }
 export function deferred<T = void>() { return Promise.withResolvers<T>(); }
 
-const pending = new Set<string>();
+// TestContext.after hooks run in registration order. A later scheduler or manager
+// shutdown may recreate state after per-test removal. Sweep only our own paths at exit.
+const ownedDirs = new Set<string>();
 function cleanupOnExit() {
-  for (const dir of pending) {
+  for (const dir of ownedDirs) {
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort at exit */ }
   }
 }
 
 export function temp(t: TestContext, beforeRemove?: () => Promise<void>): string {
   const path = mkdtempSync(resolve("tests", ".tmp-"));
-  if (!pending.size) process.once("exit", cleanupOnExit);
-  pending.add(path);
+  if (!ownedDirs.size) process.once("exit", cleanupOnExit);
+  ownedDirs.add(path);
   t.after(async () => {
     try { await beforeRemove?.(); }
-    finally {
-      rmSync(path, { recursive: true, force: true });
-      pending.delete(path);
-      if (!pending.size) process.off("exit", cleanupOnExit);
-    }
+    finally { rmSync(path, { recursive: true, force: true }); }
   });
   return path;
 }

@@ -15,7 +15,11 @@ export function inspectFrontmatter(raw: string): FrontmatterIssueReason | undefi
   const close = lines.findIndex((l, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(l));
   if (close < 0) return "unclosed_frontmatter";
   const empty = (s: string) => /^(?:null|~|""|'')?$/i.test(s.trim());
-  const emptyItem = (line: string) => empty(line.trimStart().slice(1).replace(/\s+#.*$/, ""));
+  const emptyItem = (line: string) => {
+    const item = line.trimStart().slice(1);
+    const comment = item.search(/\s#/);
+    return empty(comment < 0 ? item : item.slice(0, comment));
+  };
   let tags = false, block = false, list = false, indent = 0;
   for (let i = 1; i < close; i++) {
     const line = lines[i]!;

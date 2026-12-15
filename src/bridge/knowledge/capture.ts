@@ -169,15 +169,18 @@ export function knowledgeCapture(options: KnowledgeCaptureOptions, input: unknow
           catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") continue; throw e; }
           let written = false;
           try {
-            writeFileSync(fd, data);
-            written = true;
-            fsyncSync(fd);
+            try {
+              writeFileSync(fd, data);
+              written = true;
+              fsyncSync(fd);
+            } finally { closeSync(fd); }
           } catch (error) {
+            // A late close error has the same retry risk as a failed sync.
             if (written) return { kind: "error", error: "uncertain", stopRetry: true,
               message: "Note was written but durability is uncertain. Check the file before retrying." };
             unlinkSync(file);
             throw error;
-          } finally { closeSync(fd); }
+          }
           return done(file, data.length, true);
         }
         return failure("conflict", "Use a distinct note title.");
