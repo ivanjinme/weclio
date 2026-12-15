@@ -921,6 +921,50 @@ function routedFixture(t: TestContext) {
   return { ...h, primary, stark, pepper, runtime, env: runtime() };
 }
 
+test("generic ACP routes only Wanda-owned options and preserves caller argv", async t => {
+  const h = routedFixture(t);
+  const tail = ["--env-file", "/must-not-read", "--help", "--all", "--quiet-if-clean", "--exec", "--", "-p", "acp"];
+  for (const flag of [["--exec", "adapter"], ["--exec=adapter"]]) {
+    const args = [...flag, ...tail];
+    for (const prefix of [["-p", "pepper"], ["--bot=pepper"], []]) {
+      let called = false;
+      const result = await h.cli([...prefix, "acp-proxy", ...args], { env: h.env, runProxy: async (actual, env, launch) => {
+        called = true;
+        assert.deepEqual(actual, args);
+        assert.equal(env.WANDA_RUNTIME_ROUTE, undefined);
+        assert.equal(env.WANDA_ENV_FILE, prefix.length ? h.pepper.envFile : h.stark.envFile);
+        assert.equal(launch?.env.DEFAULT_CWD, prefix.length ? undefined : h.stark.workspace);
+        assert.deepEqual(parseProxyArgs(actual, env).forwardArgs, tail);
+        return { code: 0, signal: null };
+      } });
+      assert.equal(result.code, 0, result.text); assert.ok(called);
+    }
+    const fallback = await h.cli(["acp-proxy", ...args], { runProxy: async (_, env) => {
+      assert.equal(env.WANDA_ENV_FILE, h.primary.envFile);
+      return { code: 0, signal: null };
+    } });
+    assert.equal(fallback.code, 0, fallback.text);
+  }
+  let calls = 0;
+  const runProxy = async () => { calls++; return { code: 0, signal: null }; };
+  const env = { WANDA_RUNTIME_ROUTE: "broken" };
+  for (const args of [["--exec", "adapter", ...tail], ["--exec=adapter", "-h"], ["--exec", "--help"],
+    ["acp", "--exec", "adapter"], ["--version", "--exec", "adapter"]])
+    assert.equal((await h.cli(["acp-proxy", ...args], { env, runProxy })).code, 1);
+  for (const prefix of [["-p", "stark"], []]) {
+    const result = await h.cli([...prefix, "acp-proxy", "--env-file", h.primary.envFile, "--exec=adapter"],
+      { env: { WANDA_PROFILE: "stark" }, runProxy });
+    assert.match(result.text, /Profile selection.*--env-file/);
+  }
+  fs.appendFileSync(h.stark.envFile, "STATE_FILE=" + h.primary.stateFile + "\n");
+  assert.match((await h.cli(["acp-proxy", "--exec", "adapter", ...tail], { env: h.env, runProxy })).text, /changed/);
+  assert.equal(calls, 0);
+  for (const args of [["--env-file", h.pepper.envFile, "--exec=adapter"], ["--env-file", "acp", "--version"],
+    ["--version", "--", "--exec", "adapter"]])
+    assert.equal((await h.cli(["acp-proxy", ...args], { env, runProxy })).code, 0);
+  assert.equal(calls, 3);
+});
+
 test("runtime Stark: all Brain commands use the selected physical workspace and protected store", async t => {
   const h = routedFixture(t);
   for (const p of [h.primary, h.pepper, h.stark]) {

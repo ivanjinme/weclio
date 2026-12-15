@@ -8,6 +8,7 @@ import { Readable, Writable } from "node:stream";
 import { loadBrainConfig } from "../src/config.js";
 import { sanitizeChildEnv } from "../src/backend/child-environment.js";
 import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
+import { parseProxyOptions } from "../src/acp-proxy/args.js";
 import { AcpProxy, forwardNdjson, ndjsonFrames, parseProxyArgs, MAX_FRAME_BYTES, MAX_TRACKED_SESSIONS } from "../src/acp-proxy/proxy.js";
 import { MAX_HISTORY_TEXT_CHARS } from "../src/bridge/memory/history.js";
 import { readSkillUsage } from "../src/bridge/skills/usage.js";
@@ -21,13 +22,13 @@ function putSkill(cwd: string, name = "demo", body = "workflow") {
 type Frame = Record<string, any>;
 const wire = (value: Frame) => JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n";
 const fixture = resolve("tests/fixture-acp-proxy.mjs");
-function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}) {
+function setup(t: TestContext, extra: NodeJS.ProcessEnv = {}, target?: "generic") {
   const root = realpathSync(mkdtempSync(resolve(tmpdir(), "acp-proxy-"))), cwd = resolve(root, "brain"), other = resolve(root, "project");
   mkdirSync(other);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { DEFAULT_CWD: cwd, STATE_FILE: resolve(root, "state.json"), ALLOWED_CWD_ROOTS: root,
     AUTO_SEED_SKILL_MANAGER: "false", AGY_BINARY: process.execPath, ...extra };
-  const config = loadBrainConfig(env, root), proxy = new AcpProxy(config);
+  const config = loadBrainConfig(env, root), proxy = new AcpProxy(config, { target });
   const up = (frame: Frame) => JSON.parse(proxy.upstream(wire(frame))) as Frame;
   const down = (frame: Frame) => proxy.downstream(wire(frame));
   const create = (sessionId = "s1", id: string | number = 1) => {
@@ -86,9 +87,9 @@ test("proxy does not treat ordinary prose or code quoting executor errors as fai
   }
 });
 
-function launch(t: TestContext, env: NodeJS.ProcessEnv, args = [fixture, "acp"]) {
-  const child = spawn(process.execPath, ["--import", "tsx", resolve("src/acp-proxy.ts"), ...args], {
-    env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"],
+function launch(t: TestContext, env: NodeJS.ProcessEnv, args = [fixture, "acp"], entry = "src/acp-proxy.ts") {
+  const child = spawn(process.execPath, ["--import", "tsx", "--", resolve(entry), ...args], {
+    env: { PATH: process.env.PATH, ...env }, stdio: ["pipe", "pipe", "pipe"],
   });
   child.stdin.on("error", () => { /* Expected EPIPE in shutdown/failure tests. */ });
   let stdout = "", stderr = "", buffer = "";
@@ -117,6 +118,144 @@ function launch(t: TestContext, env: NodeJS.ProcessEnv, args = [fixture, "acp"])
     send: (frame: Frame) => child.stdin.write(wire(frame)),
     request: async (frame: Frame) => { child.stdin.write(wire(frame)); return wait(f => f.id === frame.id); } };
 }
+
+test("generic argv parsing is strict, lossless and independent of launch configuration", () => {
+  const tail = ["--exec", "--env-file=other", "-h", "--all", "--", "", "acp", "two words", "$(literal)"];
+  for (const command of [["--exec", "./-tool"], ["--exec=./-tool"]]) {
+    const args = Object.freeze(["--env-file=brain.env", ...command, ...tail]);
+    assert.deepEqual(parseProxyOptions(args), { mode: "generic", acp: true, command: "./-tool", envFile: "brain.env", forwardArgs: tail });
+  }
+  assert.equal(parseProxyOptions(["--exec", "/dir with space/adapter"]).mode, "generic");
+  for (const value of ["", "  ", "-tool", "--", "a\0b", "a\nb", "\u0085", "\ud800"])
+    for (const args of [["--exec", value], ["--exec=" + value]]) assert.throws(() => parseProxyOptions(args), /executable/);
+  for (const args of [["--exec"], ["--env-file", "--exec", "tool"], ["--exec", "--exec", "tool"],
+    ["--env-file", "a", "--env-file=b", "--exec=adapter"], ["acp", "--exec", "tool"],
+    ["--version", "--exec=tool"], ["foo", "--exec", "tool"]]) assert.throws(() => parseProxyOptions(args));
+  for (const key of ["WANDA_PROFILE", "WANDA_BOT"])
+    assert.throws(() => parseProxyArgs(["--env-file=a", "--exec", "tool"], { [key]: "demo" }), /Profile selection/);
+  assert.throws(() => parseProxyArgs(["--exec", "tool", "--env-file=x"], { WANDA_RUNTIME_ROUTE: "broken" }), /unbound/);
+  assert.deepEqual(parseProxyArgs(["--exec", "tool", ...tail], {}), { forwardArgs: tail, mergedEnv: {} });
+  const legacy = parseProxyOptions(["--env-file", "a", "--env-file=acp", "--version", "--", "--exec", "acp"]);
+  assert.deepEqual(legacy, { mode: "agy", acp: false, envFile: "acp", forwardArgs: ["--version", "--", "--exec", "acp"] });
+});
+
+for (const backend of ["agy", "pi", "claude", "codex"]) test("external ACP: isolated " + backend + " profile, no acp argument", { timeout: 15_000 }, async t => {
+  const h = setup(t), home = resolve(h.root, "install"), dir = resolve(home, "bots/writing");
+  mkdirSync(dir, { recursive: true });
+  const file = resolve(dir, ".env"), secret = "opaque-fixture-credential";
+  writeFileSync(file, [
+    "DEFAULT_CWD=" + h.cwd, "STATE_FILE=" + h.config.stateFile, "ALLOWED_CWD_ROOTS=" + h.root,
+    "AGENT_BACKEND=" + backend, "AGY_BINARY=/not/installed", "FIXTURE_PRIVATE=profile", "FIXTURE_API_KEY=" + secret,
+    "AUTO_SEED_SKILL_MANAGER=false", "TELEGRAM_BOT_TOKEN=fake", "TELEGRAM_ALLOWED_USER_IDS=123456",
+    ...(backend === "pi" ? ["ACP_PROXY_SOURCE=zed"] : []),
+  ].join("\n"));
+  const tail = ["--exec", "--env-file", "/must-not-read", "-h", "--all", "--", "", "a b", "$HOME"];
+  const cli = launch(t, { HOME: h.root, WANDA_HOME: home, WANDA_RUNTIME_ROUTE: "stale",
+    GEMINI_API_KEY: "fake", FIXTURE_GENERIC: "1", FIXTURE_CALLER: "client" },
+  ["-p", "writing", "acp-proxy", "--exec", process.execPath, "--", fixture, ...tail], "src/cli.ts");
+  const { result } = await cli.request({ id: 10, method: "fixture/adapter" });
+  assert.deepEqual(result.args, tail); assert.deepEqual(result.leaked, []);
+  assert.equal(result.caller, "client"); assert.equal(result.agent, "1"); assert.equal(result.home, home);
+  assert.equal(result.route.kind, "profile"); assert.equal(result.route.profile, "writing");
+  assert.equal(result.route.envFile, file); assert.ok(!JSON.stringify(result.route).includes(secret));
+  await cli.request({ id: 1, method: "session/new", params: { cwd: h.cwd, mcpServers: [] } });
+  const reply = await cli.request({ id: 2, method: "session/prompt", params: {
+    sessionId: "s1", prompt: [{ type: "text", text: "echo " + secret }],
+  } });
+  assert.match(reply.result.echo.prompt[0].text, /Shared Brain Session Instructions/);
+  assert.ok(reply.result.echo.prompt[0].text.endsWith(secret));
+  assert.deepEqual(h.history().map(row => row.chatKey), Array(2).fill(backend === "pi" ? "zed" : "acp"));
+  assert.ok(!JSON.stringify(h.history()).includes(secret));
+  assert.match(cli.stderr(), /fixture authentication diagnostic/);
+  cli.child.stdin.end(); await cli.closed;
+});
+
+test("generic direct entry uses the caller environment and safe diagnostics", { timeout: 15_000 }, async t => {
+  const h = setup(t), file = resolve(h.root, "external.env"), blocked = resolve(h.root, "private-adapter");
+  writeFileSync(file, "FIXTURE_PRIVATE=hidden\nAGY_BINARY=/not/installed\n");
+  writeFileSync(blocked, "not executable", { mode: 0o600 });
+  const env = { ...h.env, HOME: h.root, FIXTURE_GENERIC: "1" };
+  const cli = launch(t, env, ["--env-file", file, "--exec=" + process.execPath, fixture]);
+  const reply = await cli.request({ id: 1, method: "fixture/adapter" });
+  assert.deepEqual(reply.result.args, []); assert.deepEqual(reply.result.leaked, []);
+  assert.equal(reply.result.route.kind, "unresolved"); // The caller overrode the file's brain.
+  cli.child.stdin.end(); await cli.closed;
+  for (const [command, reason] of [["--private-adapter", "executable"], [blocked, "EACCES"], [blocked + "-missing", "ENOENT"]] as const) {
+    const child = launch(t, env, ["--exec", command, "private-argument"]);
+    assert.equal((await child.closed).code, 1);
+    assert.equal(child.stdout(), ""); assert.ok(child.stderr().includes(reason));
+    assert.doesNotMatch(child.stderr(), /private-adapter|private-argument/);
+    assert.ok(child.stderr().length < 256);
+  }
+});
+
+test("generic ACP indexes local skills and preserves annotated blocks and extensions", t => {
+  for (const metadata of [{ annotations: { audience: ["user"] } }, { _meta: { vendor: 1 } }]) {
+    const h = setup(t, {}, "generic");
+    const path = putSkill(h.cwd, "demo", "---\nname: demo\ndescription: Local helper\n---\nPRIVATE_BODY");
+    h.up({ method: "session/new", id: 1, params: { cwd: h.cwd } }); h.down({ id: 1, result: { sessionId: "s1" } });
+    assert.equal(h.prompt("/compact").params.prompt, "/compact");
+    const blocks = [{ type: "resource_link", uri: "file:///a" }, { type: "text", text: "[System Auto-Recovery] hello", ...metadata },
+      { type: "audio", data: "eA==", mimeType: "audio/wav" }];
+    const result = h.prompt(blocks, 3).params.prompt;
+    assert.deepEqual(result.slice(1), blocks);
+    assert.equal(result[0].type, "text"); assert.ok(result[0].text.includes(path));
+    assert.doesNotMatch(result[0].text, /cross-cwd|PRIVATE_BODY|native discovery/);
+    assert.deepEqual(h.prompt(blocks, 4).params.prompt, blocks);
+    assert.deepEqual(h.history().map(row => row.text), Array(2).fill("[attachment]\n[System Auto-Recovery] hello\n[attachment]"));
+  }
+});
+
+test("generic updates use actual cwd, ignore agy heuristics and honor standard stop reasons", t => {
+  const h = setup(t, {}, "generic"), path = putSkill(h.cwd);
+  h.create();
+  const tool = (fields: Frame) => h.down({ method: "session/update", params: { sessionId: "s1", update: {
+    sessionUpdate: "tool_call", toolCallId: "01234567-89ab-cdef-0123-456789abcdef:child", ...fields,
+  } } });
+  h.prompt("work");
+  tool({ rawInput: { path: ".agents/skills/project/SKILL.md" } });
+  tool({ locations: [{ path }], status: "failed" });
+  h.chunk("⚠ agent executor error: 429 quota exceeded");
+  h.down({ id: 2, result: { stopReason: "end_turn" } });
+  assert.equal(h.history().at(-1)!.kind, "message");
+  const { skills } = readSkillUsage({ defaultCwd: h.cwd, allowedRoots: [h.root], stateFile: h.config.stateFile }).store;
+  assert.deepEqual(Object.keys(skills), ["demo"]); assert.equal(skills.demo!.turnFailures, 1);
+  for (const stopReason of ["max_tokens", "max_turn_requests", "cancelled"]) {
+    h.prompt("next", 3); h.chunk("incomplete"); h.down({ id: 3, result: { stopReason } });
+    assert.equal(h.history().at(-1)!.kind, "partial");
+  }
+});
+
+test("oversized identifiers and invalid RPC envelopes never consume injection or tracked state", t => {
+  const h = setup(t, {}, "generic"), long = "x".repeat(257);
+  for (const params of [{ cwd: "/" + long.repeat(8), sessionId: "s1" }, { cwd: h.cwd, sessionId: long }]) {
+    const raw = wire({ id: 1, method: "session/load", params: { ...params, mcpServers: [] } });
+    assert.equal(h.proxy.upstream(raw), raw); assert.equal(h.proxy["pending"].size, 0);
+  }
+  h.create(long); assert.equal(h.proxy["sessions"].size, 0); h.create();
+  for (const id of [undefined, null, long, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const raw = wire({ id, method: "session/prompt", params: { sessionId: "s1", prompt: "untracked" } });
+    assert.equal(h.proxy.upstream(raw), raw);
+  }
+  assert.equal(h.history().length, 0);
+  assert.match(h.prompt("live").params.prompt, /Shared Brain/);
+  h.down({ jsonrpc: "1.0", id: 2, result: {} });
+  h.down({ jsonrpc: "1.0", method: "session/update", params: { sessionId: "s1",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "wrong" } } } });
+  h.chunk("answer"); h.down({ id: 2, result: {} });
+  assert.deepEqual(h.history().map(row => row.text), ["live", "answer"]);
+});
+
+test("restore replay is isolated from active turns, including failed restores", t => {
+  const h = setup(t, {}, "generic"); h.create(); h.create("s2", 10);
+  h.prompt("one"); h.prompt("two", 3, { sessionId: "s2" });
+  const restore = { id: 4, method: "session/load", params: { sessionId: "s1", cwd: h.other } };
+  h.chunk("before"); h.up(restore); h.chunk("replay"); h.chunk("unrelated", "s2");
+  h.down({ id: 4, error: { code: -1 } }); h.chunk(" after"); h.down({ id: 3, result: {} });
+  h.up(restore); h.chunk("replay"); h.down({ id: 4, result: {} }); h.chunk("late"); h.down({ id: 2, result: {} });
+  assert.deepEqual(h.history().map(row => row.text), ["one", "two", "unrelated", "before after"]);
+  assert.equal(h.history().at(-1)!.kind, "partial");
+});
 
 test("brain configuration is Telegram-free, isolated, read-only when requested; env sanitizer copies", t => {
   const h = setup(t);

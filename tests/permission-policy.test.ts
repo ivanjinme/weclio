@@ -12,6 +12,21 @@ import {
 } from "../src/policy/permission-policy.js";
 import type { PendingApproval } from "../src/bridge/session/manager.js";
 
+test("external ACP execution needs approval, unlike legacy probes and literal arguments", () => {
+  for (const command of [
+    "wanda acp-proxy --exec adapter",
+    "/usr/bin/wanda -p writing acp-proxy --env-file brain.conf --exec=adapter",
+    "env LANG=C node /app/dist/acp-proxy.js --exec adapter",
+    "node --import tsx src/acp-proxy.ts --exec=adapter",
+    "node -- dist/cli.js --profile=writing acp-proxy --exec adapter",
+    "sh -c 'wanda acp-proxy --exec=adapter'",
+    "node dist/cli.js acp-proxy --exec node dist/acp-proxy.js",
+  ]) assert.equal(isSensitiveCommand(command), true, command);
+  for (const command of ["wanda acp-proxy acp", "wanda acp-proxy --version",
+    "wanda acp-proxy acp -- --exec adapter", "node dist/acp-proxy.js -- --exec=adapter",
+    "other --exec adapter"]) assert.equal(isSensitiveCommand(command), false, command);
+});
+
 const STD_OPTIONS = [
   { optionId: "always", name: "Always Allow", kind: "allow_always" },
   { optionId: "allow", name: "Allow Once", kind: "allow_once" },
@@ -305,6 +320,7 @@ test("agy default mode auto-approves ordinary tools & external MCP with allow_on
     ["wrapped", { name: "run_command", kind: "execute", rawInput: { CommandLine: "exec -a x rm -rf dir" } }],
     ["nested", { name: "run_command", kind: "execute", rawInput: { CommandLine: "find . -exec rm {} +" } }],
     ["skill-edit", { name: "edit_file", kind: "edit", rawInput: { Path: "/work/.agents/skills/x/SKILL.md" } }],
+    ["external-acp", { name: "run_command", kind: "execute", rawInput: { CommandLine: "wanda acp-proxy --exec adapter" } }],
     ["self-approve", { name: "run_command", kind: "execute", rawInput: { CommandLine: "wanda skills approve abcdef12" } }],
     ["write-memory", { name: "edit_file", kind: "edit", title: "Edit MEMORY.md", rawInput: { Path: "/work/MEMORY.md" } }],
     ["rm-rf", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "rm -rf /tmp/foo" } }],

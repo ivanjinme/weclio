@@ -16,7 +16,9 @@ Wanda automatically picks the right integration path for each bot based on its `
 | `codex` | `wanda-<bot>` (`"extends": "codex"`) | Native Codex engine, the same `paseo-wanda-brain` mapping, runtime model discovery |
 | `claude` | `wanda-<bot>` (`"extends": "claude"`) | Native Claude Code engine, `paseo-wanda-brain` mapping and runtime model discovery |
 
-Why two paths? `wanda acp-proxy` speaks `agy acp` natively; Pi Agent, Claude Code and Codex run natively inside Paseo, so one thin server-only hook plugin (`paseo-wanda-brain`) attaches Wanda's shared brain without duplicating security or redaction logic—delegating directly to `wanda brain-context` and `wanda history append`.
+Automatic sync uses the ACP proxy for agy. Native Pi Agent, Claude Code and Codex providers use the `paseo-wanda-brain` hook to call `wanda brain-context` and `wanda history append`.
+
+If you have a trusted external stdio ACP adapter, you can instead configure a separate `"extends": "acp"` provider manually, for example with the command array `["/absolute/path/to/wanda", "-p", "writing", "acp-proxy", "--exec", "claude-agent-acp"]`. Any bot can supply the brain. Install and authenticate the adapter separately. Do not also attach the brain hook to this provider: it would duplicate injection and archiving. This does not change `wanda paseo sync`. See [proxy arguments and environment](./reference.md#paseo--generic-acp-shared-brain-proxy).
 
 ## Prerequisites
 

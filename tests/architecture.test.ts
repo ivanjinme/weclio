@@ -241,6 +241,6 @@ test("src dependency boundaries and cycles including types", t => {
   assert.ok(!eager.get("commands/cli/run.ts")?.has("app.ts"));
   // --help and --version must not eagerly load command implementations, even via barrels.
   const startup = closure(eager, "cli.ts");
-  const deferred = new Set(["index.ts", "app.ts", "core-runtime.ts", "mcp/entry.ts"]);
+  const deferred = new Set(["index.ts", "app.ts", "core-runtime.ts", "mcp/entry.ts", "acp-proxy/proxy.ts"]);
   assert.deepEqual([...startup].filter(path => path.startsWith("commands/") || deferred.has(path)), []);
 });

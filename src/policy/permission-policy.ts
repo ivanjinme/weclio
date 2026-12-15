@@ -141,9 +141,19 @@ function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>,
   if (!exec) return false;
   const { cmd, args } = exec;
   if (outputRisk(cmd, args, sensitive)) return true;
+  // An external ACP adapter is arbitrary execution. Do not interpret its argv.
+  const runtime = /^(?:node(?:js)?|tsx|bun|deno)$/.test(cmd);
+  const wanda = /^wanda(?:\.cmd)?$/.test(cmd) || /^cli\.[cm]?[jt]s$/.test(cmd) ||
+    runtime && args.some(a => /(?:^|\/)cli\.[cm]?[jt]s$/.test(a));
+  const entry = args.findIndex(arg => (wanda && arg === "acp-proxy") || (runtime && /(?:^|\/)acp-proxy\.[cm]?[jt]s$/.test(arg)));
+  if (entry >= 0 || /^acp-proxy\.[cm]?[jt]s$/.test(cmd)) {
+    for (const arg of args.slice(entry + 1)) {
+      if (arg === "--") break;
+      if (arg === "--exec" || arg.startsWith("--exec=")) return true;
+    }
+  }
   // Selectors and dotenv options can precede the operation (including review --json approve).
-  if (/^wanda(?:\.cmd)?$/.test(cmd) || /^cli\.[cm]?[jt]s$/.test(cmd) ||
-      /^(?:node(?:js)?|tsx|bun|deno)$/.test(cmd) && args.some(a => /(?:^|\/)cli\.[cm]?[jt]s$/.test(a))) {
+  if (wanda) {
     const words = new Set(args);
     if ((words.has("skills") || words.has("review")) && (words.has("approve") || words.has("rollback")) ||
         words.has("memory") && words.has("restore")) return true;

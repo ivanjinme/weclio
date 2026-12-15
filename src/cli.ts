@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -11,6 +11,7 @@ import { log, setLogStream } from "./logger.js";
 import { resolveEnvFile, resolveWandaHome } from "./env-file.js";
 import { decodeRuntimeRouting, loadRuntimeLaunch, type RuntimeBotRouting } from "./runtime-routing.js";
 import { readWandaVersion } from "./version.js";
+import { parseProxyOptions, ProxyArgumentError } from "./acp-proxy/args.js";
 import type { CliContext } from "./commands/cli/context.js";
 
 const SERVICE_COMMANDS = new Set(["doctor", "install", "uninstall", "start", "stop", "restart", "status", "logs"]);
@@ -39,6 +40,8 @@ Setup & Runtime:
                                Initialize ~/.wanda directories and .env (0600)
   run [--env-file <path>]      Run Wanda in the foreground
   acp-proxy [args...]          Run the shared-brain ACP proxy (passes args to agy)
+  acp-proxy [--env-file <path>] --exec <command> [args...]
+                               Wrap a trusted external stdio ACP agent; pass all remaining args unchanged
   brain-context [--cwd <path>] [--json] [--env-file <path>]
                                Emit shared-brain instructions and wanda-brain MCP config
   paseo status|sync|unlink [options]
@@ -77,13 +80,13 @@ function helpRequested(options: string[]): boolean {
   return options.includes("--help") || options.includes("-h");
 }
 
-function applyRuntimeDefault(ctx: CliContext, route: RuntimeBotRouting | undefined, command: string, options: string[]): void {
+function applyRuntimeDefault(ctx: CliContext, route: RuntimeBotRouting | undefined, command: string, options: string[], proxy?: ReturnType<typeof parseProxyOptions>): void {
   if (command !== "acp-proxy" && helpRequested(options)) return;
   const version = versionCommands.has(command);
   const service = SERVICE_COMMANDS.has(command) || command === "paseo" || command === "init";
   if (!version && !service && !brainCommands.has(command)) return;
   if (allCommands.has(command) && options.includes("--all")) return;
-  if (command === "acp-proxy" && (!options.includes("acp") || ctx.env.AGY_BOT_ENV_FILE?.trim())) return;
+  if (proxy && (!proxy.acp || proxy.envFile || ctx.env.AGY_BOT_ENV_FILE?.trim())) return;
   const selector = options.find(arg => arg === "--env-file" || arg.startsWith("--env-file="));
   if (selector) {
     if (!version) return;
@@ -162,11 +165,13 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
       delete ctx.env.WANDA_BOT;
     } else {
       const selected = explicit || ctx.env.WANDA_PROFILE?.trim() || ctx.env.WANDA_BOT?.trim();
+      const proxy = argv[0] === "acp-proxy" ? parseProxyOptions(argv.slice(1)) : undefined;
       const endOfOptions = argv.indexOf("--");
-      const options = endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
+      // Never expose adapter arguments to global option checks.
+      const options = proxy ? [] : endOfOptions < 0 ? argv : argv.slice(0, endOfOptions);
       const command = (argv[0] === "gateway" || argv[0] === "service" ? argv[1] : argv[0]) ?? "";
       if (selected) {
-        if (options.some(arg => arg === "--env-file" || arg.startsWith("--env-file=")))
+        if (proxy?.envFile || options.some(arg => arg === "--env-file" || arg.startsWith("--env-file=")))
           throw new ProfileError("Profile selection cannot be combined with --env-file.");
         if (SERVICE_COMMANDS.has(command) && options.includes("--all"))
           throw new ProfileError("Profile selection cannot be combined with service --all.");
@@ -179,11 +184,11 @@ export async function runCli(argv: string[], overrides: Partial<CliContext> = {}
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
         ctx.env.WANDA_ENV_FILE = ctx.profile.envFile;
         ctx.env.WANDA_PROFILE = selected;
-      } else applyRuntimeDefault(ctx, route, command, options);
+      } else applyRuntimeDefault(ctx, route, command, options, proxy);
     }
     return await executeCli(argv, ctx);
   } catch (error) {
-    ctx.stderr("[FAIL] " + (error instanceof ProfileError ? error.message : "Profile operation failed (details suppressed to protect credentials)."));
+    ctx.stderr("[FAIL] " + (error instanceof ProfileError || error instanceof ProxyArgumentError ? error.message : "Profile operation failed (details suppressed to protect credentials)."));
     return 1;
   }
 }

@@ -24,7 +24,7 @@
 
 每个 profile 通过 `AGENT_BACKEND=agy|pi|codex|claude` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
 
-Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy` 仍仅代理 agy，不是 Pi-to-ACP 适配器。
+Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy --exec` 需要外部 ACP 适配器，不转换 Pi RPC。
 
 ### Pi 扩展、MCP 与技能
 
@@ -331,7 +331,7 @@ wanda skills rollback <entryId>
 wanda acp-proxy acp --disable-telemetry --process-per-session
 # 或显式指定独立的 brain.env
 wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
-# 源码目录直接运行：node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
+# 源码目录直接运行：node -- dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
 ```
 
 `brain.env` 示例（无需 Telegram 凭据）：
@@ -347,7 +347,23 @@ AUTO_SEED_SKILL_MANAGER=true
 ACP_PROXY_SOURCE=paseo
 ```
 
-默认值与 Bot 一致：大脑目录 `~/.wanda/workspace`，状态路径 `~/.wanda/state/state.json`，允许根目录 `[home]`，二进制 `agy`，归档、`wanda-brain` MCP 挂载与技能种子均开启。`STATE_FILE` 只作隔离校验，必须位于大脑目录之外。`ACP_PROXY_SOURCE` 默认为 `paseo`，作为归档的 `chatKey`，限 1–32 个字母、数字、点、下划线或短横线。`--env-file` 优先于 `WANDA_ENV_FILE`（并向后兼容 `AGY_BOT_ENV_FILE`）；显式环境变量（含空字符串）优先于文件值。启动子进程前始终删除两个 Telegram 环境变量。
+默认值与 Bot 一致：大脑目录 `~/.wanda/workspace`，状态路径 `~/.wanda/state/state.json`，允许根目录 `[home]`，二进制 `agy`，归档、`wanda-brain` MCP 挂载与技能种子均开启。`STATE_FILE` 只作隔离校验，必须位于大脑目录之外。`ACP_PROXY_SOURCE` 在 agy 模式默认为 `paseo`，在 `--exec` 模式默认为 `acp`，作为归档的 `chatKey`，限 1–32 个字母、数字、点、下划线或短横线。`--env-file` 优先于 `WANDA_ENV_FILE`（并向后兼容 `AGY_BOT_ENV_FILE`）；显式环境变量（含空字符串）优先于文件值。启动子进程前始终删除两个 Telegram 环境变量。
+
+### 外部 stdio ACP 适配器
+
+Zed、Paseo 等 stdio ACP 客户端可以使用单独安装的可信 ACP 程序。profile 只选择共享大脑；无论有效配置里的 `AGENT_BACKEND` 是什么，都能使用 `--exec`。Wanda 不转换原生 Agent 协议。
+
+```sh
+wanda -p writing acp-proxy --exec claude-agent-acp
+wanda -p coding acp-proxy --exec=codex-acp
+wanda acp-proxy --env-file /absolute/path/to/brain.env --exec /path/to/adapter --stdio
+node -- dist/acp-proxy.js --env-file /absolute/path/to/brain.env --exec /path/to/adapter
+```
+
+- `--exec` 前最多指定一个 Wanda 的 `--env-file`，不能与 profile 同用。可执行文件是一个参数，不是 shell 命令；名称以短横线开头时用 `./-name`。其后所有参数（包括 `--env-file`、`--exec`、`--help`、`--`）原样交给适配器。始终启用 ACP 拦截，不自动添加 `acp`。不使用 `--exec` 时，`--version` 等探测和从 `--` 开始的字面参数仍交给 agy。
+- 直接启动 Node 时，在脚本名前加 Node 自己的 `--`，防止提前扫描脚本参数里的 `--env-file`。安装器生成的 Wanda 启动脚本已处理。
+- 在调用方环境中配置适配器认证。适配器继承经 Wanda 过滤并设置运行时路由的调用方环境，不额外继承 profile 环境文件中的变量。适配器会收到大脑指令并可访问挂载的工具；权限由宿主处理，子进程原始 stderr 可能包含敏感信息。
+- 即使在 Bot 工作目录，新会话也会收到精简技能索引。通用模式将 `[System Auto-Recovery]` 当作普通文本，`max_tokens` 和 `max_turn_requests` 结束的回复也标为 `partial`。挂载 MCP 时，若无其他服务器应发送 `mcpServers: []`；仅通用模式的 `session/resume` 允许省略。格式错误或冲突的服务器配置不替换。
 
 ### 一键同步配置到 Paseo（推荐）
 
@@ -409,13 +425,13 @@ wanda -p loki paseo unlink --reload
 
 多 Bot 使用 `wanda -p <name> acp-proxy` 会自动读取 `~/.wanda/bots/<name>/.env` 并隔离各自的 `DEFAULT_CWD`、`STATE_FILE` 与 `KNOWLEDGE_ROOT`，无需重复手写 `env`；如需指定独立环境文件，可在 `acp` 前追加 `"--env-file", "/absolute/path/to/brain.env"`（注意 `-p <name>` 与显式 `--env-file` 互斥），或继续直接指向 `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]`。强烈建议保留 `--process-per-session`，以便 `session/close` 后通过 EOF 立即回收 `wanda-brain` MCP 子进程并让 ACP 挂载配置优先于同名全局配置。使用 `better-paseo-antigravity-*` 时不要添加 `extends: "acp"`，增删该前缀条目后先执行 `paseo plugin reload better-paseo-antigravity && paseo reload`；未安装该插件时可改用 `"extends": "acp"` + `wanda-<name>`。宿主不要通过 `pnpm` 启动，以免脚本横幅污染协议 stdout。`-p <name>` 与 `--env-file` 放在 `acp` 前，插件探测 `--version` 和 `-p /usage --output-format json` 时会保留此前缀。非 ACP 调用原样透传参数、退出码与信号，不校验或创建大脑目录。`AGY_BINARY` 必须指向真正的官方 CLI，不能指回代理自身。
 
-仅新会话的首条普通消息注入共享大脑指令；`session/load`、`session/resume` 恢复、斜杠命令和 `[System Auto-Recovery]` 不注入。`session/load` 与 `session/resume` 均保持跟踪以支持实时归档和 `wanda-brain` MCP 挂载，但绝不重复注入冻结记忆。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
+仅新会话的首条普通消息注入共享大脑指令；`session/load`、`session/resume` 恢复、斜杠命令和 agy 的 `[System Auto-Recovery]` 不注入。`session/load` 与 `session/resume` 均保持跟踪以支持实时归档和 `wanda-brain` MCP 挂载，但绝不重复注入冻结记忆。命令／恢复提示与历史回放不归档；普通用户原文和实时助手正文带会话 cwd 归档并复用已有脱敏，取消／错误回复标为 `partial`。设 `HISTORY_ARCHIVE_ENABLED=false` 可关闭归档写入与历史检索，设 `WANDA_MCP_ENABLED=false` 可关闭 MCP 挂载。代理内置指令不含 Telegram 文件回传或定时任务说明，但自定义 `BOT.md` 内容仍原样包含。
 
 单帧上限 16 MiB，跟踪表上限 512 条，助手归档沿用 16,000 字符上限。权限、工具和未知协议扩展原样透传，不改变官方 CLI 登录态，也不把新会话变成历史恢复。日志与子进程原始诊断只走 stderr（诊断可能含登录链接）；stdin 关闭或终止信号触发 POSIX 进程组清理。共享文件不是自动合并服务：多个 Agent 同时编辑记忆或技能时仍需协调。
 
 ### Pi Agent 等非 agy 后端在 Paseo 中共享大脑
 
-`wanda acp-proxy` 仅代理 `agy acp`，不是 Pi-to-ACP 适配器；对配置了 `AGENT_BACKEND=pi` 的 Bot，若强行配置 `wanda -p <name> acp-proxy`，Paseo 侧实际启动的仍是 `agy` 而非 Pi。
+不带 `--exec` 的 `wanda -p <name> acp-proxy acp` 即使选择了 Pi Bot 也仍启动 agy。使用外部 ACP 适配器时加 `--exec`；使用 Paseo 原生提供方时按下文配置钩子。
 
 要让 Pi Agent、Claude Code 和 Codex Bot 在 Paseo 中真正以原生引擎运行并共享同一大脑，统一复用仓库内置的单个极薄 Paseo 钩子插件 [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md)（推荐直接运行 `wanda paseo sync --all --install-plugin --reload`，或按以下三步手动配置）：
 
@@ -516,7 +532,7 @@ paseo reload
 - Wanda 先从会话后端的子进程环境中清除 Bot 配置、凭据和选择器，再写入内部变量 `WANDA_RUNTIME_ROUTE`，只传递路由路径、目标指纹等信息，不传递 dotenv 全文。嵌套命令安全重读文件，按原启动目录解释相对路径。来源不明确、文件缺失或不安全、大脑目标发生变化时，命令会拒绝隐式路由，不会回落到 `default`。请核查配置并重启 Bot，或显式指定目标。已有服务无需重装。
 - 命名 Bot 位于 `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`；`WANDA_HOME` 默认 `~/.wanda`。跨 Bot 共享基座位于 `<WANDA_HOME>/shared/{USER.md,skills/}`。若检测到旧版 `<WANDA_HOME>/profiles/` 目录，Wanda 会输出包含目录名的非破坏性 `[WARN]` 迁移指引，且绝不自动搬迁数据或误卸旧服务。
 - 名称匹配 `^[a-z0-9][a-z0-9_-]{0,31}$`。保留名 `default`、`all`、`app`、`bin`、`state`、`workspace`、`profiles`、`bots`、`shared` 不可作为命名 Bot 创建或删除。
-- 选择不存在的命名 Bot 会失败，并提示 `wanda bot create <name>`（若存在旧版 `profiles/<name>` 则给出定向迁移步骤）。选择 Bot 与 `--` 前显式的 `--env-file` / `--env-file=` 选项（含 `acp-proxy`）、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。使用 `wanda -p writing skills proposals` 或 `wanda -p writing review list` 查看待审提案。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。
+- 选择不存在的命名 Bot 会失败，并提示 `wanda bot create <name>`（若存在旧版 `profiles/<name>` 则给出定向迁移步骤）。选择 Bot 与 `--` 前（`acp-proxy` 还以 `--exec` 为界）显式的 `--env-file` / `--env-file=` 选项、服务 `--all`（含 `gateway` / `service` 别名）及服务 `--label` 覆盖互斥。使用 `wanda -p writing skills proposals` 或 `wanda -p writing review list` 查看待审提案。history 的 `--` 后为字面检索词，如 `wanda -p writing history search -- --env-file`；代理也将 `--` 及之后的参数原样交给 `agy`，不再作为 Wanda 选项解析。
 - 路由覆盖服务、`run`、`init`、`paseo`、`brain-context`、`history`、`memory`、`review`、`skills`、`acp-proxy`；`version` 展示所选名称与 dotenv 路径。代理接收 `WANDA_ENV_FILE`，全局选择参数不透传给 `agy`；直接以 `WANDA_BOT` 启动 `acp-proxy` 时同样走 `readProfileEnv` 安全读取。
 - `wanda mcp` 拒绝显式 `-p`/`-b`、忽略 `WANDA_PROFILE`/`WANDA_BOT`，绝不读取 dotenv，只接收显式大脑环境。Bot 生命周期命令管理整个安装，不受环境变量影响。
 

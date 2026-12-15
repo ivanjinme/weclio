@@ -283,7 +283,8 @@ if [ -z "\$NODE_BIN" ] || [ ! -x "\$NODE_BIN" ]; then
   echo "[FAIL] Node.js >= 24 not found." >&2
   exit 1
 fi
-exec "\$NODE_BIN" "\$WANDA_HOME/app/dist/cli.js" "\$@"
+# Stop Node's early --env-file scan before Wanda and adapter arguments.
+exec "\$NODE_BIN" -- "\$WANDA_HOME/app/dist/cli.js" "\$@"
 EOF
 chmod 755 "$WRAPPER"
 

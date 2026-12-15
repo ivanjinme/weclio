@@ -101,6 +101,12 @@ for (const update of [true, false]) test("installer accepts verified release wit
   assert.doesNotMatch(h.logs(), /^git |^pnpm /m);
   if (update) assert.doesNotMatch(h.logs(), /^init /m);
   else assert.match(h.logs(), /^init init --non-interactive$/m);
+  const wrapper = resolve(h.app, "../bin/wanda");
+  const proxy = spawnSync(wrapper, ["acp-proxy", "--exec", "adapter", "--env-file", "adapter-only.env"], {
+    env: { PATH: h.bin, TRACE: h.trace, HOME: resolve(h.root, "home") }, encoding: "utf8",
+  });
+  assert.equal(proxy.status, 0, proxy.stderr);
+  assert.match(h.logs(), /^init acp-proxy --exec adapter --env-file adapter-only.env$/m);
 });
 test("unavailable release archive still falls back to a locked source build", t => {
   const h = fixture(t);

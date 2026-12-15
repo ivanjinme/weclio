@@ -7,7 +7,7 @@ if (args.includes("worker")) {
   process.on("SIGTERM", () => {});
   process.stdout.write("ready\n");
   setInterval(() => {}, 1000);
-} else if (!args.includes("acp")) {
+} else if (!args.includes("acp") && process.env.FIXTURE_GENERIC !== "1") {
   if (process.env.FIXTURE_SIGNAL) process.kill(process.pid, process.env.FIXTURE_SIGNAL);
   else {
     process.stdout.write(JSON.stringify({ args, token: "TELEGRAM_BOT_TOKEN" in process.env,
@@ -42,6 +42,13 @@ if (args.includes("worker")) {
     } else if (method === "fixture/env") send({ id, result: { args,
       token: "TELEGRAM_BOT_TOKEN" in process.env, ids: "TELEGRAM_ALLOWED_USER_IDS" in process.env,
       choice: process.env.FIXTURE_CHOICE } });
+    else if (method === "fixture/adapter") send({ id, result: {
+      args, caller: process.env.FIXTURE_CALLER, agent: process.env.WANDA_AGENT_SUBPROCESS,
+      home: process.env.WANDA_HOME, route: JSON.parse(process.env.WANDA_RUNTIME_ROUTE),
+      leaked: ["FIXTURE_PRIVATE", "FIXTURE_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS",
+        "WANDA_PROFILE", "WANDA_BOT", "WANDA_ENV_FILE", "AGY_BOT_ENV_FILE", "AGY_BINARY", "AGENT_BACKEND",
+        "STATE_FILE", "DEFAULT_CWD", "ACP_PROXY_SOURCE", "GEMINI_API_KEY", "GEMINI_FALLBACK_API_KEY"].filter(k => k in process.env),
+    } });
     else if (method === "fixture/oversize") {
       process.stdout.write("x".repeat(16 * 1024 * 1024 + 1));
     } else if (method === "fixture/exit") {

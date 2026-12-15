@@ -258,6 +258,7 @@ wanda doctor | install | status | start | stop | restart | logs -n 50 | update |
 # 共享大脑、Paseo 与自动化工具
 wanda paseo status|sync|unlink [--all] [--install-plugin] [--reload]
 wanda acp-proxy acp --disable-telemetry --process-per-session
+wanda -p writing acp-proxy --exec claude-agent-acp  # 适用于任意 Bot，需另装可信的 stdio ACP 适配器
 wanda brain-context [--cwd <path>] [--json]
 wanda history search|scroll|sessions|append|index ...
 wanda memory read|write|topics|backups|restore ...

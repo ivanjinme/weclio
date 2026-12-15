@@ -28,6 +28,27 @@ for (const method of ["session/new", "session/load", "session/resume"]) test("pr
   const prompt = JSON.parse(h.proxy.upstream(h.wire({ jsonrpc: "2.0", id: 2, method: "session/prompt", params: { sessionId: sid, prompt: "hello" } })));
   assert.equal(prompt.params.prompt.includes("FROZEN_MEMORY"), method === "session/new");
 });
+test("only generic resume supplies omitted MCP servers, and only for a successful mount", t => {
+  const h = setup(t), generic = new AcpProxy(h.config, { target: "generic" });
+  const disabled = new AcpProxy({ ...h.config, mcpEnabled: false }, { target: "generic" });
+  const params = { sessionId: "restore", cwd: h.cwd, _meta: { keep: true } };
+  const request = (method: string, extra = {}) => "  " + JSON.stringify({
+    jsonrpc: "2.0", id: "id", method, params: { ...params, ...extra },
+  }) + "\r\n";
+  const frame = request("session/resume"), mounted = generic.upstream(frame);
+  assert.ok(mounted.endsWith("\r\n"));
+  assert.deepEqual(JSON.parse(mounted).params, { ...params, mcpServers: [buildBrainMcp(h.config)] });
+  assert.equal(h.proxy.upstream(frame), frame);
+  assert.equal(disabled.upstream(frame), frame);
+  for (const raw of [request("session/new", { sessionId: undefined }), request("session/load"),
+    request("session/resume", { cwd: "relative" }), request("session/resume", { mcpServers: null }),
+    request("session/resume", { mcpServers: [{}] }), request("session/resume", { mcpServers: {} })])
+    assert.equal(generic.upstream(raw), raw);
+  const server = buildBrainMcp(h.config)!;
+  const duplicate = request("session/resume", { mcpServers: [server, server] });
+  assert.deepEqual(JSON.parse(generic.upstream(duplicate)).params.mcpServers, [server]);
+});
+
 test("identical scope deduplicates; different config preserves all originals and logs only a closed event", t => {
   const h = setup(t), server = buildBrainMcp(h.config)!, params = { cwd: h.cwd, mcpServers: [server, { ...server, env: [...server.env].reverse(), extension: true }] };
   const merged = attachBrainMcp(params, server); assert.deepEqual(merged.mcpServers, [server]);

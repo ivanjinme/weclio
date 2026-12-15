@@ -176,10 +176,17 @@ void boot;
   // A real ACP pipe, but a local Node echo in place of agy. Keep stdin open until
   // the response drains: upstream EOF is intentionally a shutdown signal.
   const echo = `process.stdin.once('data', chunk => { process.stdout.write(chunk); process.stdin.destroy(); })`;
-  const proxy = spawn(process.execPath, ["dist/acp-proxy.js", "-e", echo, "acp"], { cwd: app, env, timeout: 15_000 });
-  proxy.stdin.write(ping);
-  const output = proxy.stdout.toArray();
-  const status = await new Promise<number | null>((done, fail) => proxy.once("error", fail).once("close", done));
-  assert.equal(status, 0);
-  assert.equal(Buffer.concat(await output).toString(), ping);
+  for (const args of [
+    ["dist/acp-proxy.js", "-e", echo, "acp"],
+    ["--", "dist/acp-proxy.js", "--env-file", envFile, "--exec", process.execPath, "-e", echo],
+    ["--", "dist/cli.js", "acp-proxy", "--env-file", envFile, "--exec=" + process.execPath, "-e", echo],
+    ["--", "dist/cli.js", "acp-proxy", "--env-file", envFile, "--exec", process.execPath, "-e", echo, "--", "--env-file", "/must-not-exist-adapter.env"],
+  ]) {
+    const proxy = spawn(process.execPath, args, { cwd: app, env, timeout: 15_000 });
+    proxy.stdin.write(ping);
+    const output = proxy.stdout.toArray();
+    const status = await new Promise<number | null>((done, fail) => proxy.once("error", fail).once("close", done));
+    assert.equal(status, 0);
+    assert.equal(Buffer.concat(await output).toString(), ping);
+  }
 });

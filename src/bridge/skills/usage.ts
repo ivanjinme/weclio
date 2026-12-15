@@ -51,10 +51,10 @@ class CorruptUsageError extends Error {}
 function reportInvalid(): void { try { log("skill_usage_state_invalid"); } catch { /* Observability never blocks a chat. */ } }
 
 /** Pure lexical extraction, not command execution or filesystem canonicalization. */
-export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Record<string, unknown>, allowedRoots?: string[], knowledgeRoot?: string): string[] {
+export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Record<string, unknown>, allowedRoots?: string[], knowledgeRoot?: string, sessionCwd?: string): string[] {
   if (knowledgeRoot) return [...new Set([
-    ...extractSkillNamesFromToolUpdate(defaultCwd, update, allowedRoots),
-    ...extractSkillNamesFromToolUpdate(knowledgeRoot, update, allowedRoots),
+    ...extractSkillNamesFromToolUpdate(defaultCwd, update, allowedRoots, undefined, sessionCwd),
+    ...extractSkillNamesFromToolUpdate(knowledgeRoot, update, allowedRoots, undefined, sessionCwd),
   ])].sort();
   try {
     const expand = (p: string) => p === "~" ? homedir() : p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : p;
@@ -84,9 +84,11 @@ export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Reco
     };
     const raw = update.rawInput;
     const input = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+    const origin = sessionCwd ?? cwd;
+    if (!isAbsolute(origin) || hasUnsafeDisplayControl(origin)) return [];
     const requestedCwd = input?.cwd;
     const base = typeof requestedCwd === "string" && !hasUnsafeDisplayControl(requestedCwd) && !requestedCwd.split("/").includes("..")
-      ? resolve(cwd, expand(requestedCwd)) : cwd;
+      ? resolve(origin, expand(requestedCwd)) : origin;
     if (Array.isArray(update.locations)) for (const location of update.locations.slice(0, 256)) {
       if (location && typeof location === "object") scan((location as Record<string, unknown>).path, base);
     }
@@ -95,7 +97,7 @@ export function extractSkillNamesFromToolUpdate(defaultCwd: string, update: Reco
       if (Array.isArray(value)) for (const part of value.slice(0, 256)) scan(part, base);
       else scan(value, base);
     }
-    else scan(raw, cwd);
+    else scan(raw, origin);
     scan(update.title, base);
     return [...names].sort();
   } catch { return []; }

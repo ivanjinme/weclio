@@ -56,6 +56,11 @@ test("Telegram and ACP builtin session instructions stay within byte budgets and
     assert.equal(acp.includes("[[send-file:"), false);
     assert.equal(acp.includes("Scheduled tasks:"), false);
     assert.equal(acp.includes("/cron"), false);
+    const generic = normalizeRoot(buildSessionInstructions({ ...options, channel: "acp", indexLocalSkills: true }).text, base);
+    assert.ok(Buffer.byteLength(generic) <= MAX_ACP_BUILTIN_BYTES);
+    assert.match(generic, /New sessions refresh the skill index/);
+    assert.doesNotMatch(generic, /native discovery|Telegram|send-file:|\/new|\/cron/);
+    assert.match(acp, /native discovery in new sessions/);
   }
 
   // Unnormalized realistic home, named-bot, and multi-byte CJK paths must also fit within raw byte budgets

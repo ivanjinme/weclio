@@ -24,7 +24,7 @@ This document holds the full behavioral specifications, security boundaries, env
 
 Each profile selects `AGENT_BACKEND=agy|pi|codex|claude`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model).
 
-Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi; `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. The `wanda acp-proxy` entry remains agy-only, not a Pi-to-ACP adapter.
+Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi; `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. `wanda acp-proxy --exec` requires an external ACP adapter; it does not translate Pi RPC.
 
 ### Pi extensions, MCP and skills
 
@@ -332,7 +332,7 @@ Use `wanda acp-proxy` (or `dist/acp-proxy.js` directly) as an official-CLI-compa
 wanda acp-proxy acp --disable-telemetry --process-per-session
 # Or point to a dedicated brain.env
 wanda acp-proxy --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
-# Direct from source checkout: node dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
+# Direct from source checkout: node -- dist/acp-proxy.js --env-file /absolute/path/to/brain.env acp --disable-telemetry --process-per-session
 ```
 
 Example `brain.env` (no Telegram credentials needed):
@@ -348,7 +348,23 @@ AUTO_SEED_SKILL_MANAGER=true
 ACP_PROXY_SOURCE=paseo
 ```
 
-Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allowed roots `[home]`, binary `agy`, history, `wanda-brain` MCP mounting and skill seeding enabled. `STATE_FILE` is only an isolation guard and must be outside the brain directory. `ACP_PROXY_SOURCE` defaults to `paseo`; use 1–32 letters, digits, dots, underscores or hyphens for the archive's `chatKey`. `--env-file` overrides `WANDA_ENV_FILE` (with backward compatibility for `AGY_BOT_ENV_FILE`); explicitly defined environment variables (including empty strings) win over file values. Both Telegram environment keys are always removed before spawning the CLI.
+Defaults match the bot: `~/.wanda/workspace`, `~/.wanda/state/state.json`, allowed roots `[home]`, binary `agy`, history, `wanda-brain` MCP mounting and skill seeding enabled. `STATE_FILE` is only an isolation guard and must be outside the brain directory. `ACP_PROXY_SOURCE` defaults to `paseo` for agy or `acp` for `--exec`; use 1–32 letters, digits, dots, underscores or hyphens for the archive's `chatKey`. `--env-file` overrides `WANDA_ENV_FILE` (with backward compatibility for `AGY_BOT_ENV_FILE`); explicitly defined environment variables (including empty strings) win over file values. Both Telegram environment keys are always removed before spawning the CLI.
+
+### External stdio ACP adapters
+
+Use a trusted, separately installed ACP executable with Zed, Paseo or another stdio ACP client. The profile selects the brain, not the executable: `--exec` works with any valid profile regardless of `AGENT_BACKEND`. Wanda does not translate native agent protocols.
+
+```sh
+wanda -p writing acp-proxy --exec claude-agent-acp
+wanda -p coding acp-proxy --exec=codex-acp
+wanda acp-proxy --env-file /absolute/path/to/brain.env --exec /path/to/adapter --stdio
+node -- dist/acp-proxy.js --env-file /absolute/path/to/brain.env --exec /path/to/adapter
+```
+
+- Use at most one Wanda `--env-file` before `--exec`, never together with a profile. The executable is one argument, not a shell command. Use `./-name` for names starting with a dash. All following arguments (even `--env-file`, `--exec`, `--help` and `--`) belong to the adapter. ACP mode is always active; no `acp` subcommand is added. Without `--exec`, probes such as `--version` and literal arguments starting at `--` still go to agy.
+- For direct Node launches, put Node's `--` before the script to prevent early scanning of `--env-file` in script arguments. The installed Wanda wrapper already does this.
+- Authenticate the adapter in the calling environment. It inherits that environment after Wanda's filtering and runtime routing, not additional profile dotenv variables. The adapter receives brain instructions and can access mounted tools. Permissions are handled by the host; raw child stderr may contain sensitive data.
+- New sessions include a compact skills index even at the bot workspace. Generic mode treats `[System Auto-Recovery]` as ordinary text and also marks `max_tokens` and `max_turn_requests` replies partial. For MCP mounting, send `mcpServers: []` if there are no other servers. Only generic `session/resume` supports omission. Malformed or conflicting server configurations are not replaced.
 
 ### One-command Paseo configuration sync (recommended)
 
@@ -410,13 +426,13 @@ With `better-paseo-antigravity >= 0.12.0` (supporting any `better-paseo-antigrav
 
 Using `wanda -p <name> acp-proxy` automatically loads `~/.wanda/bots/<name>/.env` and isolates `DEFAULT_CWD`, `STATE_FILE`, and `KNOWLEDGE_ROOT` without repeating `env` overrides. Pass `"--env-file", "/absolute/path/to/brain.env"` before `"acp"` if you want a standalone env file (mutually exclusive with `-p <name>`), or invoke `["/absolute/path/to/node", "/Users/YOUR_USER/.wanda/app/dist/acp-proxy.js", ...]` directly. Including `--process-per-session` is strongly recommended so `session/close` immediately reclaims the `wanda-brain` MCP subprocess via EOF and ACP-mounted server config takes precedence over global same-name entries. Do not add `extends: "acp"` to `better-paseo-antigravity-*` overrides; after adding or removing such entries, run `paseo plugin reload better-paseo-antigravity && paseo reload`. Without that plugin, use `"extends": "acp"` under `wanda-<name>` instead. Do not launch through `pnpm`, whose script banners can contaminate protocol stdout. Keep `-p <name>` and `--env-file` before `acp`: the plugin retains that prefix for `--version` and `-p /usage --output-format json` probes. Non-ACP calls pass through without validating or creating the brain directory; exit codes/signals are preserved. Point `AGY_BINARY` to the real official CLI, never back to this proxy.
 
-Only a new session's first ordinary prompt receives shared-brain instructions; `session/load`, `session/resume`, slash commands and `[System Auto-Recovery]` prompts are not injected. Both `session/load` and `session/resume` stay tracked for live archiving and `wanda-brain` MCP mounting without reinjecting frozen memory. Commands/recovery inputs and history replay are not archived. User originals and live assistant text are archived with session cwd and existing secret redaction; cancelled/error replies are marked `partial`. Set `HISTORY_ARCHIVE_ENABLED=false` to disable writes and history search, or `WANDA_MCP_ENABLED=false` to disable MCP mounting. The proxy adds no Telegram file directives or scheduling instructions; custom `BOT.md` content is still included unchanged.
+Only a new session's first ordinary prompt receives shared-brain instructions; `session/load`, `session/resume`, slash commands and agy’s `[System Auto-Recovery]` prompts are not injected. Both `session/load` and `session/resume` stay tracked for live archiving and `wanda-brain` MCP mounting without reinjecting frozen memory. Commands/recovery inputs and history replay are not archived. User originals and live assistant text are archived with session cwd and existing secret redaction; cancelled/error replies are marked `partial`. Set `HISTORY_ARCHIVE_ENABLED=false` to disable writes and history search, or `WANDA_MCP_ENABLED=false` to disable MCP mounting. The proxy adds no Telegram file directives or scheduling instructions; custom `BOT.md` content is still included unchanged.
 
 Frames are limited to 16 MiB; tracking is bounded to 512 entries and assistant archives use the existing 16,000-character limit. Permissions, tools and unknown protocol extensions pass through unchanged. The proxy does not change official CLI authentication or turn a new session into a restored conversation. Logs and raw child diagnostics go to stderr (diagnostics may contain sign-in URLs). POSIX process-group cleanup is used on stdin closure and termination signals. Shared files are not a synchronization/merge service: concurrent agents should coordinate edits to memory and skills.
 
 ### Sharing a Wanda brain with Pi Agent (and non-agy backends) in Paseo
 
-`wanda acp-proxy` is strictly `agy acp`-only, not a Pi-to-ACP adapter. Pointing a bot configured with `AGENT_BACKEND=pi` at `wanda -p <name> acp-proxy` would launch `agy` rather than Pi.
+Without `--exec`, `wanda -p <name> acp-proxy acp` still launches agy even on a Pi profile. For an external ACP adapter use `--exec`; for native Paseo providers use the hook below.
 
 To run Pi Agent, Claude Code and Codex bots natively in Paseo while sharing the same Wanda brain, reuse the single bundled thin Paseo hook plugin [`plugins/paseo-wanda-brain`](../plugins/paseo-wanda-brain/README.md) (recommended via `wanda paseo sync --all --install-plugin --reload`, or manually below):
 
@@ -517,7 +533,7 @@ One profile is one independent Node process, dotenv file, workspace, state direc
 - Wanda removes bot configuration, credentials and selectors from session backend environments before adding the internal `WANDA_RUNTIME_ROUTE` (paths and target fingerprint, not dotenv contents). Nested commands safely reload the file relative to the original launch directory. An ambiguous source, missing or unsafe file, or changed brain target stops implicit routing instead of falling back to `default`. Check the configuration and restart the bot, or select the intended target explicitly. Existing services need no reinstall.
 - Named bots live at `<WANDA_HOME>/bots/<name>/{.env,workspace/,state/}`; `WANDA_HOME` defaults to `~/.wanda`. Cross-bot shared assets live at `<WANDA_HOME>/shared/{USER.md,skills/}`. If a legacy `<WANDA_HOME>/profiles/` directory is present, Wanda emits a non-destructive `[WARN]` listing detected names and migration steps without moving files or uninstalling legacy services.
 - Names match `^[a-z0-9][a-z0-9_-]{0,31}$`. Reserved: `default`, `all`, `app`, `bin`, `state`, `workspace`, `profiles`, `bots`, `shared`. These cannot be created or removed as named bots.
-- Selecting a missing named bot fails with a `wanda bot create <name>` hint (or targeted migration steps when a legacy `profiles/<name>` exists). Selection cannot be combined with explicit `--env-file` / `--env-file=` options before `--` (including in `acp-proxy`), service `--all` (including `gateway` / `service` aliases), or a service `--label` override. List pending proposals with `wanda -p writing skills proposals` or `wanda -p writing review list`. History terms after `--`, such as `wanda -p writing history search -- --env-file`, are literal; the proxy likewise preserves `--` and all following arguments for `agy` without treating them as Wanda options.
+- Selecting a missing named bot fails with a `wanda bot create <name>` hint (or targeted migration steps when a legacy `profiles/<name>` exists). Selection cannot be combined with explicit `--env-file` / `--env-file=` options before `--` (or before `--exec` in `acp-proxy`), service `--all` (including `gateway` / `service` aliases), or a service `--label` override. List pending proposals with `wanda -p writing skills proposals` or `wanda -p writing review list`. History terms after `--`, such as `wanda -p writing history search -- --env-file`, are literal; the proxy likewise preserves `--` and all following arguments for `agy` without treating them as Wanda options.
 - Routing covers services, `run`, `init`, `paseo`, `brain-context`, `history`, `memory`, `review`, `skills`, and `acp-proxy`. `version` shows the selected bot and dotenv path. The proxy receives `WANDA_ENV_FILE`; global selectors never reach `agy`, and direct `WANDA_BOT` invocation of `acp-proxy` also uses `readProfileEnv` safety checks.
 - `wanda mcp` rejects explicit `-p`/`-b`, ignores `WANDA_PROFILE`/`WANDA_BOT`, and never loads dotenv: only explicit brain environment is accepted. Bot lifecycle commands manage the whole installation, independent of environment selectors.
 

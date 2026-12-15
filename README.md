@@ -258,6 +258,7 @@ wanda doctor | install | status | start | stop | restart | logs -n 50 | update |
 # Shared brain, Paseo & automation utilities
 wanda paseo status|sync|unlink [--all] [--install-plugin] [--reload]
 wanda acp-proxy acp --disable-telemetry --process-per-session
+wanda -p writing acp-proxy --exec claude-agent-acp  # Any profile; install the trusted stdio ACP adapter separately
 wanda brain-context [--cwd <path>] [--json]
 wanda history search|scroll|sessions|append|index ...
 wanda memory read|write|topics|backups|restore ...

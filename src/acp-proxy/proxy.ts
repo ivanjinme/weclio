@@ -1,16 +1,16 @@
 import { spawn } from "node:child_process";
+import { parseProxyOptions, ProxyArgumentError } from "./args.js";
 import { executorFailure, isRelayedToolUpdate } from "../backend/agy/quirks.js";
 import { attachBrainMcp, buildBrainMcp, type StdioMcpServer } from "../backend/brain-mcp.js";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
-import { readProfileEnv, resolveProfileLayout } from "../profiles.js";
+import { readProfileEnv, rememberSensitive, resolveProfileLayout } from "../profiles.js";
 import { launchPath, mergeEnv, mergeLaunchEnv, readEnvFileSafe, resolveWandaHome } from "../env-file.js";
 import { decodeRuntimeRouting, loadRuntimeLaunch, resolveRuntimeBotRouting, type LaunchContext } from "../runtime-routing.js";
-import { buildBackendChildEnv } from "../backend/child-environment.js";
+import { buildBackendChildEnv, sanitizeChildEnv } from "../backend/child-environment.js";
 import type { Readable, Writable } from "node:stream";
 import { loadBrainConfig, type BrainConfig } from "../config.js";
-import { sanitizeChildEnv } from "../backend/child-environment.js";
-import { log, setLogStream } from "../logger.js";
+import { log, registerSecret, setLogStream } from "../logger.js";
 import { extractSkillNamesFromToolUpdate, recordSkillUsage } from "../bridge/skills/usage.js";
 import { appendHistory, MAX_HISTORY_TEXT_CHARS, type HistoryKind } from "../bridge/memory/history.js";
 import { applySessionInstructions, buildSessionInstructions } from "../bridge/session/instructions.js";
@@ -39,8 +39,12 @@ type ObjectValue = Record<string, unknown>;
 function object(value: unknown): ObjectValue | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : undefined;
 }
+// Bound retained strings as well as map sizes. Never truncate a correlation key.
+function sessionKey(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 256;
+}
 function rpcId(value: unknown): value is RpcId {
-  return typeof value === "string" || typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  return typeof value === "string" ? value.length <= 256 : Number.isSafeInteger(value);
 }
 function parse(frame: string): ObjectValue | undefined { try { return object(JSON.parse(frame)); } catch { return; } }
 function boundedSet<K, V>(map: Map<K, V>, key: K, value: V): void {
@@ -60,7 +64,9 @@ export class AcpProxy {
   private readonly current = new Map<string, RpcId>();
   private readonly brain;
   private readonly brainMcp?: StdioMcpServer;
-  constructor(private readonly config: BrainConfig) {
+  private readonly generic: boolean;
+  constructor(private readonly config: BrainConfig, options?: { target?: "agy" | "generic" }) {
+    this.generic = options?.target === "generic";
     this.brain = { knowledgeRoot: config.knowledgeRoot, knowledgeSkills: config.knowledgeSkills, wandaHome: config.wandaHome,
       sharedContextEnabled: config.sharedContextEnabled, rosterEnabled: config.rosterEnabled, defaultCwd: config.defaultCwd,
       allowedRoots: config.allowedCwdRoots, stateFile: config.stateFile, historyArchiveEnabled: config.historyArchiveEnabled };
@@ -85,9 +91,13 @@ export class AcpProxy {
     if (!message || message.jsonrpc !== "2.0" || !params || "result" in message || "error" in message) return frame;
     const id = message.id, sessionId = params.sessionId;
     if ((message.method === "session/new" || message.method === "session/load" || message.method === "session/resume") && rpcId(id)) {
-      if (typeof params.cwd === "string" && (message.method === "session/new" || typeof sessionId === "string")) {
-        const mounted = attachBrainMcp(params, this.brainMcp);
-        if (mounted !== params) {
+      if (typeof params.cwd === "string" && params.cwd.length > 0 && params.cwd.length <= 2048 &&
+          (message.method === "session/new" && sessionId === undefined || sessionKey(sessionId))) {
+        // Only resume permits omission. Never repair malformed arrays or rewrite a failed mount.
+        const candidate = this.generic && message.method === "session/resume" && this.brainMcp && params.mcpServers === undefined
+          ? { ...params, mcpServers: [] } : params;
+        const mounted = attachBrainMcp(candidate, this.brainMcp);
+        if (mounted !== candidate) {
           const next = JSON.stringify({ ...message, params: mounted }) + (frame.endsWith("\r\n") ? "\r\n" : frame.endsWith("\n") ? "\n" : "");
           if (Buffer.byteLength(next) <= MAX_FRAME_BYTES) frame = next;
           else log("mcp_mount_unavailable"); // Keep normal session setup, never retry/replay it.
@@ -96,28 +106,28 @@ export class AcpProxy {
           sessionId: typeof sessionId === "string" ? sessionId : undefined });
       }
     }
-    if (typeof sessionId !== "string") return frame;
+    if (!sessionKey(sessionId)) return frame;
     if (message.method === "session/close") {
       this.sessions.delete(sessionId);
       for (const [key, pending] of this.pending) if (pending.sessionId === sessionId) this.pending.delete(key);
       for (const [key, prompt] of this.prompts) if (prompt.sessionId === sessionId) this.finish(key, true);
       return frame;
     }
-    if (message.method !== "session/prompt") return frame;
+    if (message.method !== "session/prompt" || !rpcId(id)) return frame;
     const session = this.sessions.get(sessionId), content = params.prompt;
     if (!session || !(typeof content === "string" || Array.isArray(content))) return frame;
     // Malformed content is left to the upstream implementation, not repaired here.
-    if (Array.isArray(content) && !content.every(block => object(block) &&
-      (block.type !== "text" || typeof block.text === "string"))) return frame;
+    if (Array.isArray(content) && (!content.length || !content.every(block => object(block) &&
+      typeof block.type === "string" && (block.type !== "text" || typeof block.text === "string")))) return frame;
     const text = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-    if (text.trim().startsWith("/") || text.trim().startsWith("[System Auto-Recovery]")) return frame;
+    if (text.trim().startsWith("/") || (!this.generic && text.trim().startsWith("[System Auto-Recovery]"))) return frame;
     const rawUserText = typeof content === "string" ? content : content.map(b =>
       b.type === "text" ? b.text : b.type === "image" ? "[image]" : "[attachment]").join("\n");
     let forwarded = frame;
     const currentSkills = snapshotBotSkills(this.brain), previousSkills = session.skillSnapshot;
     let instructionText: string | undefined;
     if (session.instructionsPending) {
-      const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, firstUserText: text, channel: "acp" });
+      const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, firstUserText: text, channel: "acp", indexLocalSkills: this.generic });
       if (instructions.customSkipped) log("bot_instructions_skipped");
       if (instructions.sharedUserSkipped) log("shared_user_skipped");
       if (instructions.sharedUserTruncated) log("shared_user_truncated");
@@ -127,7 +137,10 @@ export class AcpProxy {
       instructionText = instructions.text;
     } else if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
     if (instructionText) {
-      const prompt = applySessionInstructions(content as string | PromptContentBlock[], instructionText);
+      const firstText = Array.isArray(content) && content.find(block => block.type === "text");
+      const prompt = firstText && ("annotations" in firstText || "_meta" in firstText)
+        ? [{ type: "text", text: instructionText }, ...content]
+        : applySessionInstructions(content as string | PromptContentBlock[], instructionText);
       forwarded = JSON.stringify({ ...message, params: { ...params, prompt } }) + (frame.endsWith("\r\n") ? "\r\n" : frame.endsWith("\n") ? "\n" : "");
       if (Buffer.byteLength(forwarded) > MAX_FRAME_BYTES) throw new Error("frame_too_large");
     }
@@ -137,23 +150,25 @@ export class AcpProxy {
       if (currentSkills && session.skillSnapshot === previousSkills) session.skillSnapshot = currentSkills;
     });
     if (this.config.historyArchiveEnabled) this.archive(sessionId, session.cwd, "user", rawUserText, "message");
-    if (rpcId(id)) {
-      if (this.prompts.has(id)) this.finish(id, true);
-      if (this.prompts.size >= MAX_TRACKED_SESSIONS) this.finish(this.prompts.keys().next().value!, true);
-      this.prompts.set(id, { sessionId, cwd: session.cwd, text: "", usedSkills: new Set(), hadToolFailure: false });
-      boundedSet(this.current, sessionId, id);
-    }
+    if (this.prompts.has(id)) this.finish(id, true);
+    if (this.prompts.size >= MAX_TRACKED_SESSIONS) this.finish(this.prompts.keys().next().value!, true);
+    this.prompts.set(id, { sessionId, cwd: session.cwd, text: "", usedSkills: new Set(), hadToolFailure: false });
+    boundedSet(this.current, sessionId, id);
     return forwarded;
   };
   downstream = (frame: string): string => {
     const message = parse(frame);
-    if (!message) return frame;
+    if (message?.jsonrpc !== "2.0") return frame;
     const params = object(message.params);
-    if (message.method === "session/update" && typeof params?.sessionId === "string") {
+    if (message.method === "session/update" && sessionKey(params?.sessionId)) {
+      // Replayed chunks carry only a session ID, even if a previous turn is still in flight.
+      if (this.pending.size) for (const pending of this.pending.values())
+        if (pending.restore && pending.sessionId === params.sessionId) return frame;
       const id = this.current.get(params.sessionId), update = object(params.update), content = object(update?.content);
       const prompt = id === undefined ? undefined : this.prompts.get(id);
-      if (prompt && update && !isRelayedToolUpdate(update) && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
-        for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot))
+      if (prompt && update && (this.generic || !isRelayedToolUpdate(update)) && (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")) {
+        for (const name of extractSkillNamesFromToolUpdate(this.config.defaultCwd, update, this.config.allowedCwdRoots, this.config.knowledgeRoot,
+          this.generic ? prompt.cwd : undefined))
           if (prompt.usedSkills.size < 64) prompt.usedSkills.add(name);
         prompt.hadToolFailure ||= update.status === "failed";
       }
@@ -170,40 +185,36 @@ export class AcpProxy {
         this.pending.delete(message.id);
         // load/resume may return {}; the requested id remains authoritative.
         const sessionId = pending.restore ? pending.sessionId : result?.sessionId;
-        if (!("error" in message) && result && typeof sessionId === "string") {
+        if (!("error" in message) && result && sessionKey(sessionId)) {
+          if (pending.restore) {
+            const previous = this.current.get(sessionId);
+            if (previous !== undefined) this.finish(previous, true);
+          }
           boundedSet(this.sessions, sessionId, { cwd: pending.cwd, instructionsPending: !pending.restore,
             skillSnapshot: pending.restore ? snapshotBotSkills(this.brain) : undefined });
         }
       }
       const prompt = this.prompts.get(message.id);
       this.finish(message.id, "error" in message || result?.stopReason === "cancelled" ||
-        (result?.stopReason === "end_turn" && !!prompt && executorFailure(prompt.text) !== undefined));
+        (this.generic ? result?.stopReason === "max_tokens" || result?.stopReason === "max_turn_requests"
+          : result?.stopReason === "end_turn" && !!prompt && executorFailure(prompt.text) !== undefined));
     }
     return frame;
   };
 }
 
 function resolveProxyInvocation(args: string[], env: NodeJS.ProcessEnv, runtimeLaunch?: LaunchContext) {
-  let envFile = env.WANDA_ENV_FILE?.trim() || env.AGY_BOT_ENV_FILE?.trim();
+  const options = parseProxyOptions(args), { acp } = options;
   const profile = env.WANDA_PROFILE?.trim() || env.WANDA_BOT?.trim() || undefined;
-  const forwardArgs: string[] = [];
-  let acp = false;
-  for (let i = 0; i < args.length; i++) {
-    // End of Wanda options: preserve the delimiter and all following literal agy arguments.
-    if (args[i] === "--") { forwardArgs.push(...args.slice(i)); break; }
-    const arg = args[i]!;
-    if (arg === "acp") acp = true;
-    if (arg !== "--env-file" && !arg.startsWith("--env-file=")) { forwardArgs.push(arg); continue; }
-    const path = arg === "--env-file" ? args[++i] : arg.slice("--env-file=".length);
-    if (!path || path.startsWith("--")) throw new Error("Missing --env-file path");
-    envFile = path;
-  }
+  if (options.mode === "generic" && profile && options.envFile)
+    throw new ProxyArgumentError("Profile selection cannot be combined with --env-file.");
+  let envFile = options.envFile || env.WANDA_ENV_FILE?.trim() || env.AGY_BOT_ENV_FILE?.trim();
   const baseDir = process.cwd(), home = homedir();
-  if (acp && runtimeLaunch) return { acp, forwardArgs, launch: runtimeLaunch };
+  if (acp && runtimeLaunch) return { ...options, launch: runtimeLaunch };
   if (acp && !profile && !envFile) {
     const route = decodeRuntimeRouting(env.WANDA_RUNTIME_ROUTE);
     if (route?.kind === "unresolved") throw new Error("Runtime Bot unbound; specify -p <name> or --env-file <path>.");
-    if (route) return { acp, forwardArgs, launch: loadRuntimeLaunch(route, env, home) };
+    if (route) return { ...options, launch: loadRuntimeLaunch(route, env, home) };
   }
   if (acp && profile && !envFile) envFile = resolveProfileLayout(resolveWandaHome(env), profile).envFile;
   const resolvedEnvFile = envFile ? launchPath(envFile, baseDir, home) : undefined;
@@ -215,7 +226,7 @@ function resolveProxyInvocation(args: string[], env: NodeJS.ProcessEnv, runtimeL
     baseDir, home, proxy: true,
     source: resolvedEnvFile && fileEnv ? { profile, envFile: resolvedEnvFile, fileEnv } : undefined,
   };
-  return { acp, forwardArgs, launch };
+  return { ...options, launch };
 }
 
 export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.env): { forwardArgs: string[]; mergedEnv: NodeJS.ProcessEnv } {
@@ -224,21 +235,40 @@ export function parseProxyArgs(args: string[], env: NodeJS.ProcessEnv = process.
 }
 export interface ProxyExit { code: number | null; signal: NodeJS.Signals | null }
 
+function reportSpawnFailure(error: unknown): ProxyExit {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  const reason = code && /^(ENOENT|EACCES|EPERM|ENOEXEC|E2BIG|EMFILE|ENFILE|ENOMEM|EAGAIN|ENOTDIR)$/.test(code) ? code : "unknown";
+  process.stderr.write("acp-proxy: spawn failed (" + reason + ")\n");
+  return { code: 1, signal: null };
+}
+
 /** CLI lifecycle kept injectable through args/env; all protocol logic is above. */
 export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.env, runtimeLaunch?: LaunchContext): Promise<ProxyExit> {
   // Before config loading, seeding or any operation capable of logging.
   setLogStream("stderr");
-  const { forwardArgs, acp, launch } = resolveProxyInvocation(args, env, runtimeLaunch);
+  const invocation = resolveProxyInvocation(args, env, runtimeLaunch);
+  const { forwardArgs, acp, launch, mode } = invocation;
   const mergedEnv = launch.env;
+  if (acp) {
+    const secrets = new Set<string>();
+    rememberSensitive(mergedEnv, secrets);
+    for (const secret of secrets) registerSecret(secret);
+  }
   const config = acp ? loadBrainConfig(mergedEnv, launch.home) : undefined;
-  const binary = config?.agyBinary ?? mergedEnv.AGY_BINARY ?? "agy";
+  if (config && mode === "generic" && mergedEnv.ACP_PROXY_SOURCE === undefined) config.proxySource = "acp";
+  const binary = invocation.mode === "generic" ? invocation.command : config?.agyBinary ?? mergedEnv.AGY_BINARY ?? "agy";
   if (!binary) throw new Error("Invalid AGY_BINARY");
   if (config?.autoSeedSkillManager) {
     try { seedSkillManager({ ...config, allowedRoots: config.allowedCwdRoots }); }
     catch { log("skill_seed_failed"); }
   }
-  const childEnv = config ? buildBackendChildEnv(mergedEnv, resolveRuntimeBotRouting(config, launch)) : sanitizeChildEnv(mergedEnv);
-  const child = spawn(binary, forwardArgs, { detached: acp, stdio: acp ? ["pipe", "pipe", "pipe"] : "inherit", env: childEnv });
+  // A profile selects the brain, not the external adapter's credentials or PATH.
+  const childEnv = config ? buildBackendChildEnv(mode === "generic" ? env : mergedEnv, resolveRuntimeBotRouting(config, launch))
+    : sanitizeChildEnv(mergedEnv);
+  let child;
+  try {
+    child = spawn(binary, forwardArgs, { shell: false, detached: acp, stdio: acp ? ["pipe", "pipe", "pipe"] : "inherit", env: childEnv });
+  } catch (error) { return reportSpawnFailure(error); }
   const expectedStartTime = captureProcessFingerprint(child.pid)?.startTime;
   let stopping = false, failed = false, requestedSignal: NodeJS.Signals | null = null;
   let cleanup: Promise<void> | undefined;
@@ -257,7 +287,7 @@ export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.
   const interrupt = () => signal("SIGINT"), terminate = () => signal("SIGTERM");
   process.on("SIGINT", interrupt); process.on("SIGTERM", terminate);
   const exited = new Promise<ProxyExit>(resolve => {
-    child.once("error", () => { failed = true; resolve({ code: 1, signal: null }); });
+    child.once("error", error => { failed = true; resolve(reportSpawnFailure(error)); });
     child.once("exit", (code, sig) => resolve({ code, signal: sig }));
   });
   // Permanent error handlers also cover EPIPE between writes and during shutdown.
@@ -266,7 +296,7 @@ export async function runProxy(args: string[], env: NodeJS.ProcessEnv = process.
     try { const result = await exited; return requestedSignal ? { code: null, signal: requestedSignal } : result; }
     finally { process.off("SIGINT", interrupt); process.off("SIGTERM", terminate); }
   }
-  const proxy = new AcpProxy(config!);
+  const proxy = new AcpProxy(config!, { target: mode });
   child.stdin!.on("error", pipeError);
   process.stdout.on("error", pipeError); process.stderr.on("error", pipeError);
   const guard = async (task: Promise<void>, ignoreDuringStop = false) => {

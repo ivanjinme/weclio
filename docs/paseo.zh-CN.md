@@ -16,7 +16,9 @@ Wanda 会按每个 Bot 的 `AGENT_BACKEND` 自动选择最干净的接入方式�
 | `codex` | `wanda-<bot>`（`"extends": "codex"`） | Paseo 原生 Codex 引擎，复用 `paseo-wanda-brain` 映射，运行时发现模型 |
 | `claude` | `wanda-<bot>`（`"extends": "claude"`） | 原生 Claude Code 引擎，复用 `paseo-wanda-brain`，模型由 Paseo 发现 |
 
-之所以拆成两条路径，是因为 `wanda acp-proxy` 只代理 `agy acp`，不能把 Pi 伪装成 ACP；而 Pi Agent、Claude Code 和 Codex 直接在 Paseo 里跑原生引擎，只需要一个极薄的纯服务端钩子插件 `paseo-wanda-brain`，在会话打开和回合结束时分别调用 `wanda brain-context` 与 `wanda history append`，彻底复用 Wanda 主仓的路径隔离、技能过滤和脱敏逻辑。
+自动同步对 agy 使用 ACP 代理。Pi Agent、Claude Code 和 Codex 的原生 Paseo 提供方通过 `paseo-wanda-brain` 调用 `wanda brain-context` 与 `wanda history append`，复用 Wanda 的大脑和归档。
+
+如果已有可信的外部 stdio ACP 适配器，也可以手动配置一个独立的 `"extends": "acp"` 提供方，命令数组例如 `["/absolute/path/to/wanda", "-p", "writing", "acp-proxy", "--exec", "claude-agent-acp"]`。任何后端的 Bot 都能提供大脑；适配器需自行安装和认证。不要再给同一提供方挂载大脑钩子，否则会重复注入和归档。`wanda paseo sync` 不会自动选择此路径。详见[代理参数与环境](./reference.zh-CN.md#paseo--通用-acp-共享大脑代理)。
 
 ## 前置条件
 
