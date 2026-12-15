@@ -43,6 +43,10 @@ interface DeliveryOptions {
   interactiveAt?: number;
 }
 
+export function rolloverDue(lastInteractiveAt: string | undefined, at: number, idleMs = 0): boolean {
+  return idleMs > 0 && !!lastInteractiveAt && at - Date.parse(lastInteractiveAt) >= idleMs;
+}
+
 function cleanMime(mime: string): string {
   return mime.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").slice(0, 100);
 }
@@ -76,8 +80,8 @@ export class PromptDelivery {
   ensureInteractive(r: Runtime, chatKey: string, gen: number, at?: number): Promise<void> {
     const idle = this.env.config.sessionAutoResetIdleMs ?? 0;
     if (at === undefined || idle <= 0) return this.host.lifecycle.ensure(r, chatKey, gen);
-    return this.host.lifecycle.ensure(r, chatKey, gen, undefined, () => !!r.state.lastInteractiveAt &&
-      at - Date.parse(r.state.lastInteractiveAt) >= idle && !this.rolloverBlocked(chatKey, r));
+    return this.host.lifecycle.ensure(r, chatKey, gen, undefined, () =>
+      rolloverDue(r.state.lastInteractiveAt, at, idle) && !this.rolloverBlocked(chatKey, r));
   }
   private commitInteraction(chatKey: string, r: Runtime, at?: number, instructionsSent = false): void {
     // Late writes and delayed queue dispatch must not move the baseline backwards.

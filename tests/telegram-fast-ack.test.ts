@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
 import { TurnTracker } from "../src/bridge/session/turn-tracker.js";
@@ -6,7 +6,8 @@ import { t as text, UiError, UiErrorCode } from "../src/i18n.js";
 import { ProgressRenderer } from "../src/telegram/progress-renderer.js";
 import { MAX_ATTACHMENT_BYTES } from "../src/telegram/attachments.js";
 import { DeletedTopicError } from "../src/telegram/ui-host.js";
-import { until } from "./fixture-helpers.js";
+import { deferred, until } from "./fixture-helpers.js";
+import { idleClock } from "./hibernation-helpers.js";
 import { cardMessageId, elicit, mockTelegram } from "./telegram-helpers.js";
 
 type Harness = ReturnType<typeof mockTelegram>;
@@ -37,6 +38,135 @@ test("idle probe creates nothing and respects foreground work, queues and pauses
   const pending = t.mock.method(manager["interactions"], "hasForegroundPending", () => true);
   assert.ok(!idle()); pending.mock.restore();
   await manager.prompt("1", "hold"); assert.ok(!idle());
+});
+
+async function dormant(t: TestContext, messageBatchMs: number, chatKey = "1") {
+  const download = deferred<Response>(), restore = deferred();
+  const fetch = t.mock.fn(() => download.promise);
+  const h = mockTelegram(t, { fetch }, "normal", { messageBatchMs, hasTopicsEnabled: true, historyArchiveEnabled: false });
+  h.files.set("doc", { file_path: "input.txt" });
+  const advance = idleClock(h.manager);
+  h.manager["config"].sessionAutoResetIdleMs = 300_000;
+  await h.manager.ensureSession(chatKey);
+  const state = h.manager["runtimes"].get(chatKey)!.state;
+  state.lastInteractiveAt = new Date(0).toISOString(); h.store.set(chatKey, state);
+  await advance();
+  assert.equal(h.manager.snapshot(chatKey).sessionStatus, "hibernated");
+  const resume = h.client.resumeSession.bind(h.client);
+  const resumed = t.mock.method(h.client, "resumeSession", async (id: string, cwd: string) => {
+    await restore.promise;
+    return resume(id, cwd);
+  });
+  const submit = t.mock.method(h.manager, "submitBatch"), warmup = t.mock.method(h.manager, "warmupSession");
+  return { ...h, download, fetch, restore, resumed, submit, warmup, id: state.activeSessionId! };
+}
+
+for (const mode of ["debounce", "download", "immediate"] as const)
+  test(`hibernated ${mode} input keeps one ack and resumes exactly once`, async t => {
+    const h = await dormant(t, mode === "debounce" ? 300 : 0);
+    if (mode === "debounce") t.mock.timers.enable({ apis: ["setTimeout"] });
+    if (mode === "download") await h.media(doc); else await h.message("continue");
+    await tick();
+    assert.deepEqual(sends(h), [processing]); assert.equal(calls(h, "sendChatAction").length, 1);
+    assert.equal(h.warmup.mock.callCount(), Number(mode !== "immediate"));
+    assert.equal(h.resumed.mock.callCount(), 1);
+    assert.equal(h.submit.mock.callCount(), Number(mode === "immediate"));
+    if (mode === "debounce") {
+      // Submit while the warmup still owns control: the second idle check must keep the ack.
+      t.mock.timers.tick(300); await tick(); t.mock.timers.reset();
+      assert.equal(h.submit.mock.callCount(), 1); assert.equal(calls(h, "deleteMessage").length, 0);
+    }
+    if (mode === "download") {
+      assert.equal(h.fetch.mock.callCount(), 1);
+      h.restore.resolve(); await until(() => h.manager.snapshot("1").loaded);
+      assert.equal(h.submit.mock.callCount(), 0);
+      h.download.resolve(new Response("file"));
+    } else h.restore.resolve();
+    await until(() => h.events.some(e => e.kind === "turn-end") && calls(h, "editMessageText").length > 0);
+    assert.equal(h.submit.mock.callCount(), 1); assert.equal(h.resumed.mock.callCount(), 1);
+    assert.equal(h.sent.filter(f => f.method === "session/resume").length, 1);
+    assert.deepEqual(h.sent.filter(f => f.method === "session/prompt").map(f => (f.params as { sessionId: string }).sessionId), [h.id]);
+    assert.deepEqual(sends(h), [processing]); assert.equal(calls(h, "deleteMessage").length, 0);
+    assert.equal(calls(h, "editMessageText").at(-1)?.payload.message_id, 100);
+  });
+
+test("zero text debounce still overlaps a single resume with the entire album window", async t => {
+  const h = await dormant(t, 0);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const id of ["first", "second"]) {
+    h.files.set(id, { file_path: id });
+    await h.media({ media_group_id: "album", photo: [{ file_id: id, file_unique_id: id, width: 1, height: 1 }] });
+    await tick(); assert.equal(h.resumed.mock.callCount(), 1);
+  }
+  t.mock.timers.tick(799); await tick();
+  assert.deepEqual(sends(h), [processing]); assert.equal(h.warmup.mock.callCount(), 1);
+  assert.equal(calls(h, "getFile").length, 0); assert.equal(h.submit.mock.callCount(), 0);
+  t.mock.timers.tick(1); await tick(); t.mock.timers.reset();
+  assert.equal(h.fetch.mock.callCount(), 1);
+  h.fetch.mock.mockImplementation(async () => new Response("second"));
+  h.download.resolve(new Response("first")); await tick();
+  assert.equal(h.submit.mock.calls[0]?.arguments[1].images.length, 2);
+  assert.equal(calls(h, "deleteMessage").length, 0);
+  h.restore.resolve(); await until(() => h.events.some(e => e.kind === "turn-end"));
+  assert.equal(h.resumed.mock.callCount(), 1); assert.equal(h.submit.mock.callCount(), 1);
+  assert.equal(sends(h).filter(s => s === processing).length, 1);
+});
+
+for (const command of ["/cancel", "/new force"] as const)
+  test(`${command} drops the collecting batch and its ack during resume`, async t => {
+    const h = await dormant(t, 5000);
+    await h.message("discard"); await tick();
+    assert.deepEqual(sends(h), [processing]); assert.equal(h.resumed.mock.callCount(), 1);
+    const action = h.message(command); await tick();
+    assert.deepEqual(calls(h, "deleteMessage").map(c => c.payload.message_id), [100]);
+    h.restore.resolve(); await action; await tick();
+    assert.equal(h.submit.mock.callCount(), 0); assert.equal(h.warmup.mock.callCount(), 1);
+    assert.equal(h.manager["warmupJobs"].size, 0); assert.equal(h.manager.snapshot("1").turn, undefined);
+    assert.equal(h.store.get("1")?.activeSessionId === h.id, command === "/cancel");
+    assert.equal(sends(h).length, 2);
+    assert.ok(String(sends(h)[1]).startsWith(text("zh", command === "/cancel" ? "cancelled" : "newSession")));
+  });
+
+test("topic deletion fences both a late restore and a late attachment download", async t => {
+  const h = await dormant(t, 0, "1:10");
+  await h.media(doc, 1, "private", 10); await tick();
+  assert.deepEqual(sends(h), [processing]); assert.equal(h.resumed.mock.callCount(), 1); assert.equal(h.fetch.mock.callCount(), 1);
+  const deleting = h.message("/topic delete", 1, "private", 10); await tick();
+  assert.ok(h.manager["controls"].isDeleting("1:10"));
+  h.restore.resolve(); await deleting;
+  const before = h.calls.length; h.download.resolve(new Response("late")); await tick();
+  assert.equal(h.calls.length, before); assert.deepEqual(sends(h), [processing]); assert.equal(h.submit.mock.callCount(), 0);
+  assert.equal(h.store.get("1:10"), undefined); assert.ok(!h.manager["runtimes"].has("1:10"));
+  assert.equal(h.manager["warmupJobs"].size, 0);
+  assert.equal(h.sent.filter(f => f.method === "session/close").length, 2);
+});
+
+test("an expired binding acknowledges immediately but rolls over only on submission", async t => {
+  const h = await dormant(t, 300);
+  h.manager["now"] = () => 300_000;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await h.message("continue"); await tick();
+  assert.deepEqual(sends(h), [processing]); assert.equal(h.submit.mock.callCount(), 0);
+  assert.equal(h.resumed.mock.callCount(), 0); assert.equal(h.store.get("1")?.activeSessionId, h.id);
+  t.mock.timers.tick(300); t.mock.timers.reset();
+  await until(() => h.events.some(e => e.kind === "turn-end") && calls(h, "editMessageText").length > 0);
+  assert.equal(h.resumed.mock.callCount(), 0); assert.notEqual(h.store.get("1")?.activeSessionId, h.id);
+  assert.equal(h.sent.filter(f => f.method === "session/new").length, 2);
+  assert.deepEqual(sends(h), [processing]); assert.equal(calls(h, "editMessageText").at(-1)?.payload.message_id, 100);
+});
+
+test("speculative failure is silent and only the real restore failure edits the ack", async t => {
+  const h = await dormant(t, 300);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await h.message("continue"); await tick();
+  h.restore.reject(Error("private resume failure")); await tick();
+  assert.equal(h.resumed.mock.callCount(), 1); assert.deepEqual(sends(h), [processing]);
+  assert.equal(calls(h, "editMessageText").length, 0); assert.equal(h.submit.mock.callCount(), 0);
+  t.mock.timers.tick(300); await tick(); t.mock.timers.reset();
+  assert.equal(h.resumed.mock.callCount(), 2); assert.equal(h.submit.mock.callCount(), 1);
+  assert.deepEqual(calls(h, "editMessageText").map(c => [c.payload.message_id, c.payload.text]), [[100, text("zh", "genericError")]]);
+  assert.deepEqual(sends(h), [processing]); assert.equal(calls(h, "deleteMessage").length, 0);
+  assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated"); assert.equal(h.ui.outputQueueStats().pending, 0);
 });
 
 test("idle input acknowledges before 300ms debounce, counts batching and shares foreground typing", async t => {
@@ -143,13 +273,25 @@ test("a terminal ack during debounce skips download, releases the slot and lets 
   assert.deepEqual(sends(h), [processing, processing]); assert.equal(submit.mock.callCount(), 0);
 });
 
+test("commands and oversized files never trigger speculative resume, even with a usable caption", async t => {
+  const h = mockTelegram(t, {}, "normal", { messageBatchMs: 5000 });
+  const warmup = t.mock.method(h.manager, "warmupSession");
+  await h.message("/help");
+  await h.media({ document: { ...doc.document, file_size: MAX_ATTACHMENT_BYTES + 1 }, caption: "keep" });
+  await tick();
+  assert.equal(warmup.mock.callCount(), 0); assert.equal(sends(h).at(-1), processing);
+  await h.message("/cancel");
+  assert.equal(warmup.mock.callCount(), 0); assert.equal(calls(h, "getFile").length, 0);
+});
+
 test("a valid second item starts the ack after an oversized attachment, submitting only useful input", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
   const h = mockTelegram(t, {}, "normal", { messageBatchMs: 300 });
   const submit = t.mock.method(h.manager, "submitBatch", async () => {});
+  const warmup = t.mock.method(h.manager, "warmupSession");
   await h.media({ document: { ...doc.document, file_size: MAX_ATTACHMENT_BYTES + 1 } }); await tick();
-  assert.deepEqual(sends(h), []);
-  await h.message("keep"); await tick(); assert.deepEqual(sends(h), [processing]);
+  assert.deepEqual(sends(h), []); assert.equal(warmup.mock.callCount(), 0);
+  await h.message("keep"); await tick(); assert.deepEqual(sends(h), [processing]); assert.equal(warmup.mock.callCount(), 1);
   t.mock.timers.tick(300); await tick();
   assert.equal(calls(h, "getFile").length, 0); assert.equal(submit.mock.callCount(), 1);
   assert.deepEqual(submit.mock.calls[0]!.arguments[1], { images: [], documents: [], text: "keep" });

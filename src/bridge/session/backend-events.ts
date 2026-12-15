@@ -18,6 +18,7 @@ interface EventPorts {
   asyncOutput: Pick<AsyncOutputBuffer, "recordTurnUpdate" | "hasPending" | "observe" | "flush" | "resetSession">;
   interactions: Pick<InteractionCoordinator, "handlePermission" | "handleQuestion" | "withdraw" | "invalidateApprovals" | "invalidateQuestions">;
   queue: Pick<SessionTaskQueue, "pause">;
+  isWarming(key: string): boolean;
   isolated(): Pick<IsolatedRunner, "getRun" | "abortForClient" | "observe">;
   cancelRuntime(key: string, r: Runtime, source: "loop"): Promise<boolean>;
 }
@@ -163,7 +164,8 @@ export class BackendEvents {
     if (sessionId) this.earlyMetadata.delete(sessionId); else this.earlyMetadata.clear();
     for (const [chatKey, r] of this.host.runtimes.all) {
       // An intentional per-session close can emit a disconnect after we fenced it.
-      // Global backend failures retain their existing notifications, including unloaded chats.
+      // A speculative connection failure must not notify a dormant chat.
+      const warming = !r.session && this.host.isWarming(chatKey);
       if (sessionId && (!r.session || r.state.activeSessionId !== sessionId)) continue;
       if (!this.env.isStopping()) this.host.asyncOutput.flush(chatKey);
       this.host.asyncOutput.resetSession(chatKey);
@@ -172,7 +174,7 @@ export class BackendEvents {
       this.host.interactions.invalidateQuestions(chatKey, { code: "reset" }, false);
       this.host.interactions.invalidateApprovals(chatKey, { code: "reset" }, false);
       r.tracker.abort(); this.host.queue.pause(chatKey, r);
-      if (!this.env.isStopping()) this.env.emit({ kind: "notice", chatKey, code: reason === "authentication_required"
+      if (!warming && !this.env.isStopping()) this.env.emit({ kind: "notice", chatKey, code: reason === "authentication_required"
         ? "authNotice" : reason === "cancel_timeout" ? "cancelTimeoutNotice" : "resetNotice" });
     }
   }

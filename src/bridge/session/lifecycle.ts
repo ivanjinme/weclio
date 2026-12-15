@@ -132,8 +132,27 @@ export class SessionLifecycle {
     this.env.controls.checkGeneration(chatKey, gen);
   }
 
+  async warmupExisting(r: Runtime, chatKey: string, gen: number, sessionId: string): Promise<void> {
+    if (!sessionId) return;
+    const client = this.env.client(), provider = this.host.runtimes.provider(), backend = client.capabilities.kind;
+    const cwd = this.host.runtimes.cwd(r.state.activeSessionCwd ?? r.state.defaultCwd);
+    const matches = (state?: Runtime["state"]) => state?.activeSessionId === sessionId &&
+      normalizedCwd(state.activeSessionCwd ?? state.defaultCwd) === cwd && sessionBackend(state) === backend &&
+      (state.activeSessionProvider ?? "subscription") === provider;
+    const assertLive = () => {
+      this.env.controls.checkGeneration(chatKey, gen);
+      if (this.env.isStopping() || this.env.isSwitching() || this.env.client() !== client ||
+        this.host.runtimes.provider() !== provider || client.capabilities.kind !== backend ||
+        r.session || !matches(r.state) || !matches(this.env.store.get(chatKey))) throw new StaleChatOperation();
+    };
+    assertLive();
+    await client.ensureConnected();
+    assertLive();
+    await this.openSession(chatKey, r, cwd, gen, { sessionId, assertLive, warmup: true });
+  }
+
   private async openSession(chatKey: string, r: Runtime, cwd: string, gen: number, options: {
-    sessionId?: string; explicitResume?: boolean; assertLive?: () => void; rolloverFrom?: string;
+    sessionId?: string; explicitResume?: boolean; assertLive?: () => void; rolloverFrom?: string; warmup?: boolean;
   } = {}): Promise<void> {
     const { sessionId, explicitResume, assertLive, rolloverFrom } = options;
     this.env.controls.checkGeneration(chatKey, gen);
@@ -173,7 +192,8 @@ export class SessionLifecycle {
         if (!sessionId || explicitResume) delete state.lastInteractiveAt;
         if (explicitResume) delete state.sessionInstructionsPending;
         if (!sessionId && this.env.config.sessionInstructions !== false) state.sessionInstructionsPending = true;
-        this.host.runtimes.save(chatKey, { state });
+        // Speculative adoption only loads the handle; even updatedAt stays untouched.
+        if (!options.warmup) this.host.runtimes.save(chatKey, { state });
         this.env.controls.checkGeneration(chatKey, gen);
         r.state = state; r.session = live; r.version++; r.sessionEpoch++; r.idleMs = 0;
         if (rolloverFrom) r.handoffPending = this.env.config.sessionRolloverHandoff === false ? undefined :

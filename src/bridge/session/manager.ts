@@ -1,7 +1,7 @@
 import { BackendEvents } from "./backend-events.js";
 import { SessionRuntimes, sessionManagerOptions, type SessionEnvironment, type SessionManagerOptions } from "./runtime.js";
 export { sessionManagerOptions, type SessionManagerOptions } from "./runtime.js";
-import { PromptDelivery } from "./prompt-delivery.js";
+import { PromptDelivery, rolloverDue } from "./prompt-delivery.js";
 export { MEMORY_FLUSH_PROMPT } from "./prompt-delivery.js";
 import { TurnCompletion } from "./turn-completion.js";
 import {
@@ -15,7 +15,7 @@ import { providerFallback } from "../../config.js";
 import { inheritedSessionOptions } from "./session-options.js";
 import { Watch } from "./watch.js";
 import { log } from "../../logger.js";
-import { StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
+import { sessionBackend, StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
 import { FailedInputs, type FailedInput } from "./failed-inputs.js";
 import type { CancelSource } from "./turn-tracker.js";
 import { UiError, UiErrorCode, type Locale } from "../../i18n.js";
@@ -38,7 +38,11 @@ export type { PendingApproval, BackgroundTaskInfo, IsolatedTaskResult } from "./
 export type { IsolatedTaskOptions } from "./isolated-runner.js";
 export { MAX_TASK_QUEUE_SIZE, MAX_TASK_TEXT_CHARS, type AvailableCommand, type BridgeEvent, type InboundBatch, type QueuedTask } from "./types.js";
 
+const MAX_CONCURRENT_WARMUPS = 3;
+const WARMUP_ROLLOVER_MARGIN_MS = 60_000;
+
 export class SessionManager {
+  private readonly warmupJobs = new Map<string, Promise<void>>();
   private readonly controls = new ChatControl({
     hasRuntime: key => this.runtimes.has(key),
     isSwitching: () => !!this.switching,
@@ -106,7 +110,8 @@ export class SessionManager {
     });
     const events = this.events = new BackendEvents(env, {
       runtimes, interactions, queue, watch: this.watch, asyncOutput: this.asyncOutput,
-      isolated: () => this.isolatedRunner, cancelRuntime: (key, r, source) => this.cancelRuntime(key, r, source),
+      isolated: () => this.isolatedRunner, isWarming: key => this.warmupJobs.has(key),
+      cancelRuntime: (key, r, source) => this.cancelRuntime(key, r, source),
     });
     this.isolatedRunner = new IsolatedRunner(env, {
       runtimes, subscriptionClient, retain: client => events.retain(client),
@@ -290,7 +295,8 @@ export class SessionManager {
   setFooterEnabled(chatKey: string, enabled: boolean): boolean { return this.runtimes.setFooterEnabled(chatKey, enabled); }
   // Admission hint only: never create a runtime or count background work as a turn.
   isChatIdleForTurn(chatKey: string): boolean {
-    if (this.stopping || this.switching || this.controls.isDeleting(chatKey) || this.controls.queues.has(chatKey)) return false;
+    const tail = this.controls.queues.get(chatKey);
+    if (this.stopping || this.switching || this.controls.isDeleting(chatKey) || (tail && tail !== this.warmupJobs.get(chatKey))) return false;
     const r = this.runtimes.get(chatKey);
     return !r || (!r.tracker.activeTurn && !r.compactFlushPending && !r.queueDrain &&
       (r.queuePaused || !r.taskQueue.length) && !this.interactions.hasForegroundPending(chatKey));
@@ -370,6 +376,38 @@ export class SessionManager {
       }
     } finally { this.readOnlyInFlight--; }
   }
+  private warmupTarget(chatKey: string) {
+    const r = this.runtimes.get(chatKey);
+    if (r?.session || !this.isChatIdleForTurn(chatKey)) return;
+    const saved = this.store.get(chatKey), state = r?.state ?? saved;
+    if (!state?.activeSessionId || state.activeSessionId !== saved?.activeSessionId ||
+      sessionBackend(state) !== this.client.capabilities.kind ||
+      (state.activeSessionProvider ?? "subscription") !== this.provider ||
+      rolloverDue(state.lastInteractiveAt, this.now() + WARMUP_ROLLOVER_MARGIN_MS, this.config.sessionAutoResetIdleMs) ||
+      this.failedInputs.get(chatKey) || this.asyncOutput.hasPending(chatKey) || this.listBackgroundTasks(chatKey).length ||
+      this.client.hasBackgroundWork?.(state.activeSessionId) || this.lifecycle.isSessionInUse(chatKey, state.activeSessionId)) return;
+    return { sessionId: state.activeSessionId, cwd: state.activeSessionCwd ?? state.defaultCwd };
+  }
+
+  /** Best-effort resume of a dormant binding. Never creates a session or submits input. */
+  warmupSession(chatKey: string): void {
+    try {
+      // Reserve capacity synchronously; never build a backlog of speculative work.
+      if (this.warmupJobs.size >= MAX_CONCURRENT_WARMUPS || this.warmupJobs.has(chatKey)) return;
+      const expected = this.warmupTarget(chatKey);
+      if (!expected) return;
+      const job = this.controls.guarded(chatKey, async gen => {
+        const target = this.warmupTarget(chatKey);
+        if (target?.sessionId !== expected.sessionId || target.cwd !== expected.cwd) return;
+        await this.lifecycle.warmupExisting(this.runtimes.acquire(chatKey), chatKey, gen, expected.sessionId);
+      }, undefined);
+      this.warmupJobs.set(chatKey, job);
+      void job.finally(() => {
+        if (this.warmupJobs.get(chatKey) === job) this.warmupJobs.delete(chatKey);
+      }).catch(() => {});
+    } catch { /* Only a real submission should surface a backend or state error. */ }
+  }
+
   ensureSession(chatKey: string): Promise<void> { return this.controls.guarded(chatKey, gen => this.lifecycle.ensure(this.runtimes.acquire(chatKey), chatKey, gen), undefined); }
   prompt(chatKey: string, content: string | PromptContentBlock[], archiveText?: string, explicitSkill?: string): Promise<void> {
     return this.delivery.prompt(chatKey, content, archiveText, explicitSkill);

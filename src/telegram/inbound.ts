@@ -27,7 +27,8 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
   interface Flight { chatKey: string; invalidated: boolean; ack?: PendingAck }
   const inboundFlights = new Set<Flight>();
   interface InboundItem extends InboundEntry { text: string; source?: AttachmentSource }
-  const eligible = ({ text, source }: InboundItem) => !!text || !!source && (source.size ?? 0) <= MAX_ATTACHMENT_BYTES;
+  const downloadable = (source: AttachmentSource) => (source.size ?? 0) <= MAX_ATTACHMENT_BYTES;
+  const eligible = ({ text, source }: InboundItem) => !!text || !!source && downloadable(source);
   const inboundJobs = new Map<string, Promise<void>>();
   let stopping = false;
   const terminal = (error: unknown) => shutdownSignal.aborted || error instanceof DeletedTopicError ||
@@ -181,7 +182,12 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
   const batcher = new InboundBatcher<InboundItem, Flight>({
     messageBatchMs: config.messageBatchMs ?? 0, albumDebounceMs: config.albumDebounceMs ?? 800,
     onCollect: (chatKey, item, flight = { chatKey, invalidated: false }) => {
-      if (!flight.ack && eligible(item) && !inboundJobs.has(chatKey)) flight.ack = startAck(chatKey, flight);
+      if (!flight.ack && eligible(item) && !inboundJobs.has(chatKey)) {
+        flight.ack = startAck(chatKey, flight);
+        // Overlap resume with collection or download. Immediate text goes straight to submission.
+        const canOverlap = item.source ? downloadable(item.source) : !!(config.messageBatchMs || item.mediaGroupId);
+        if (canOverlap && inboundFlights.size < MAX_PENDING_DELIVERIES) manager.warmupSession(chatKey);
+      }
       return flight;
     },
     onFlush: (chatKey, items, flight = { chatKey, invalidated: false }) => {
