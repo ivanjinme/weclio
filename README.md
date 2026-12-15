@@ -9,8 +9,9 @@
   </p>
   <p>
     <a href="./PHILOSOPHY.md">Design Philosophy</a> ·
-    <a href="./docs/paseo.md">Paseo Setup</a> ·
+    <a href="./docs/channels.md">Channels &amp; Clients</a> ·
     <a href="./docs/memory-architecture.md">Memory Architecture</a> ·
+    <a href="./docs/permissions.md">Permissions &amp; Safety</a> ·
     <a href="./docs/usage-guide.md">Usage Guide</a> ·
     <a href="./TODO.md">Roadmap</a> ·
     <a href="./docs/reference.md">Detailed Reference</a>
@@ -58,7 +59,7 @@ Paseo (claude / codex / pi)     <-- hook plugin  -->  paseo-wanda-brain    <-- w
 └── bots/           # Optional named bots: <name>/.env, state/, workspace/
 ```
 
-Wanda focuses on Telegram (Bot Mode) and Paseo (Agent Mode), without building a multi-platform chat gateway or an in-process channel plugin framework. Third parties can build independent integrations using the headless `wanda/core` entry point—supplying their own transport, interaction layer, scheduling, and explicit `channel` / `channelInstructions` / `CORE_UPLOAD_DIR_NAME` options. Issues and PRs addressing general-purpose gaps in `wanda/core` are welcome.
+Wanda focuses on Telegram (Bot Mode) and Paseo (Agent Mode), without building a multi-platform chat gateway or an in-process channel plugin framework. Third parties can build independent integrations using the headless `wanda/core` entry point—supplying their own transport, interaction layer, scheduling, and explicit `channel` / `channelInstructions` / `CORE_UPLOAD_DIR_NAME` options—or connect any stdio ACP client via `wanda acp-proxy`. Issues and PRs addressing general-purpose gaps in `wanda/core` are welcome. See the [Channel & Client Integration Guide](./docs/channels.md) for the full map.
 
 Read [PHILOSOPHY.md](./PHILOSOPHY.md) for the full design philosophy, compounding-asset rationale, and strict scope boundaries.
 

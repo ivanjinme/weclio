@@ -1,6 +1,6 @@
 # Wanda Design Philosophy
 
-English | [简体中文](./PHILOSOPHY.zh-CN.md) · [README](./README.md) · [Usage Guide](./docs/usage-guide.md) · [Roadmap](./TODO.md)
+English | [简体中文](./PHILOSOPHY.zh-CN.md) · [README](./README.md) · [Channels & Clients](./docs/channels.md) · [Usage Guide](./docs/usage-guide.md) · [Roadmap](./TODO.md)
 
 ## What Actually Compounds in the Agent Era
 
@@ -38,7 +38,7 @@ Keeping the two layers physically separate yet seamlessly connected turns a chat
 To protect that long-term asset, Wanda does not spend energy building UI/UX, nor does it reinvent an agent loop. It focuses strictly on doing the personal bot hub in the middle exceptionally well:
 
 ```text
-Agent loop (agy / codex / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
+Agent loop (agy / claude / codex / pi)  <--->  Personal Bot Hub (Wanda)  <--->  UI / Entry (Telegram / Paseo)
 ```
 
 ### No Custom UI/UX on Top: Bot Mode and Agent Mode in Their Lanes
@@ -48,13 +48,13 @@ An agent workbench and a personal bot solve different jobs: a workbench is for h
 Wanda keeps each mode natural while sharing one local brain underneath:
 
 - Bot Mode on Telegram: mobile check-ins, quick commands, proactive notifications, and parallel private threads.
-- Agent Mode on Paseo: focused desktop heavy lifting via one-command `wanda paseo sync` (`agy` via `wanda acp-proxy`; `codex` and `pi` via the bundled `paseo-wanda-brain` hook plugin), loading the exact same memory, skills, and history and feeding new experience right back into your brain.
+- Agent Mode on Paseo: focused desktop heavy lifting via one-command `wanda paseo sync` (`agy` via `wanda acp-proxy`; `claude`, `codex`, and `pi` via the bundled `paseo-wanda-brain` hook plugin), loading the exact same memory, skills, and history and feeding new experience right back into your brain.
 
-### No Custom Agent Loop Underneath: `agy` + `codex` + `pi`
+### No Custom Agent Loop Underneath: `agy` + `claude` + `codex` + `pi`
 
 Model adapters, subscription reuse, tool calling, sandboxing, MCP servers, and general skill loading belong to native local coding agent CLIs.
 
-Today, Wanda natively bridges the official Google Antigravity CLI (`agy acp`, default), Codex CLI (`codex app-server --stdio`), and Pi Agent (`pi --mode rpc`), selectable per profile—reusing your existing local logins and subscriptions with zero embedded LLM SDKs.
+Today, Wanda natively bridges the official Google Antigravity CLI (`agy acp`, default), Claude Code (`claude -p`), Codex CLI (`codex app-server --stdio`), and Pi Agent (`pi --mode rpc`), selectable per profile—reusing your existing local logins and subscriptions with zero embedded LLM SDKs.
 
 ### What Wanda Owns in the Middle
 
@@ -62,10 +62,10 @@ With the fast-moving outer layers delegated to specialized tools, Wanda invests 
 
 - Progressive long-term memory & instant history recall: L0 always-on frozen core (`USER.md` / `BOT.md` / 16 KiB `MEMORY.md`) hitting Prompt Cache, L1 compact topic index, and L2 cwd/topic auto-loading—paired with anti-entropy `/review`, atomic pre-write backups, and plain-text JSONL + private rebuildable SQLite FTS5 history search.
 - Self-evolving bot skills: proposal-first drafting, human approval before writing, supporting scripts and references, usage telemetry, read-only audits (`/skills audit`), and multi-file snapshot rollback—preventing opaque skill bloat.
-- Per-role credentials and safety boundaries: strict state/workspace separation, path allowlists, sensitive-file guards, and full 64-character SHA-256 digest confirmation flows.
+- Per-role credentials and safety boundaries: strict state/workspace separation, path allowlists, sensitive-file guards, and one-tap confirmation with short IDs.
 - Proactive schedules: temporary sessions, `preflight` filters, workspace files for progress, delivery retries and follow-up by direct reply.
 - Native personal knowledge base integration: mount an existing local vault via `KNOWLEDGE_ROOT` with five `rg`-powered local MCP primitives and zero-token `/note` capture, surface knowledge skills as direct Telegram `/<skill>` slash commands, and follow the vault's `AGENTS.md` on demand while keeping the default workspace private.
-- Multi-role profiles & heterogeneous collaboration: one-process-per-profile isolation, per-profile `agy` / `codex` / `pi` backend selection, shared `USER.md` + active roster, and `KNOWLEDGE_ROOT` / `KNOWLEDGE_SKILLS` domain subsets are already in place; cross-bot messaging, task delegation, and shared-resource queueing remain on the roadmap.
+- Multi-role profiles & heterogeneous collaboration: one-process-per-profile isolation, per-profile `agy` / `claude` / `codex` / `pi` backend selection, shared `USER.md` + active roster, and `KNOWLEDGE_ROOT` / `KNOWLEDGE_SKILLS` domain subsets are already in place; cross-bot messaging, task delegation, and shared-resource queueing remain on the roadmap.
 
 ## Why Build a Custom Personal Bot System
 
@@ -81,7 +81,7 @@ With the fast-moving outer layers delegated to specialized tools, Wanda invests 
 4. Plain local files are durable assets: `USER.md`, `BOT.md`, `MEMORY.md`, `memory/<topic>.md`, `schedules.json`, `.agents/skills/`, and `history/YYYY-MM.jsonl` remain readable, auditable, hand-editable, and portable. The private SQLite FTS5 index used for history search is strictly a rebuildable cache derived from plain-text JSONL—never an opaque lock-in database.
 5. Know what not to build: no custom web/desktop UIs, no general-purpose LLM API routing gateways, no audio transcription/TTS pipelines, no multi-platform chat sprawl, and no team collaboration boards.
 
-Automatic read-only review is opt-in (`REVIEW_AUTO_ENABLED=false` by default) and runs on the selected backend (`agy`, `codex`, or `pi`) under isolated workspaces and restricted tool policies—defense in depth, not an OS-enforced write-isolation sandbox.
+Automatic read-only review is opt-in (`REVIEW_AUTO_ENABLED=false` by default) and runs on the selected backend (`agy`, `claude`, `codex`, or `pi`) under isolated workspaces and restricted tool policies—defense in depth, not an OS-enforced write-isolation sandbox.
 
 ## Built to Evolve Over Years
 

@@ -1,16 +1,16 @@
 # Wanda 使用边界与日常工作流指南
 
-[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [Paseo 接入指南](./paseo.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
+[English](./usage-guide.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [通道与客户端接入](./channels.zh-CN.md) · [Paseo 接入指南](./paseo.zh-CN.md) · [记忆架构指南](./memory-architecture.zh-CN.md) · [产品设计哲学](../PHILOSOPHY.zh-CN.md) · [演进路线](../TODO.zh-CN.md)
 
 ## 核心原则：按“资产复利”和“上下文纯度”划分入口
 
-在日常工作流里，我们同时拥有原生 Agent CLI（`agy` / `pi`）和建在其上的 Wanda（Telegram + Paseo 共享大脑）。到底什么时候直接裸用 Agent，什么时候走 Wanda？
+在日常工作流里，我们同时拥有原生 Agent CLI（`agy` / `claude` / `codex` / `pi`）和建在其上的 Wanda（Telegram + Paseo 共享大脑）。到底什么时候直接裸用 Agent，什么时候走 Wanda？
 
 最清晰的判断方法是排除法：先划出适合直接裸用 Agent 的三类场景（约占日常 20%–30%）；除此之外，只要这件事围绕你个人的长期事务、希望沉淀可复利的个人数据资产，就一律走 Wanda（约占 70%–80%）。
 
 ## 什么场景适合直接裸用 Agent CLI（约 20%–30%）
 
-裸用 `agy` 或 `pi` 不是为了省那点记忆 Token，而是为了保持工作上下文高度纯粹，同时避免把大量一次性工程噪音灌进你的个人历史归档：
+裸用 `agy`、`claude`、`codex` 或 `pi` 不是为了省那点记忆 Token，而是为了保持工作上下文高度纯粹，同时避免把大量一次性工程噪音灌进你的个人历史归档：
 
 ### 1. 纯代码仓库内的埋头重活
 
@@ -26,7 +26,7 @@
 
 ## 除此之外：默认一律走 Wanda（约 70%–80%）
 
-只要不属于上面三类场景，并且符合“值得长期积累、越用越懂你”的特征，就应该默认通过 Wanda 完成（手机端用 Telegram，桌面端通过 `wanda paseo` 接入 Paseo——`agy` Bot 走 `wanda acp-proxy`，`pi` Bot 走 `paseo-wanda-brain`，详见 [Paseo 接入指南](./paseo.zh-CN.md)）：
+只要不属于上面三类场景，并且符合“值得长期积累、越用越懂你”的特征，就应该默认通过 Wanda 完成（手机端用 Telegram，桌面端通过 `wanda paseo` 接入 Paseo——`agy` Bot 走 `wanda acp-proxy`，`claude` / `codex` / `pi` Bot 走 `paseo-wanda-brain`，详见 [Paseo 接入指南](./paseo.zh-CN.md)）：
 
 - 日常沟通、灵感捕捉、思考推演、方案决策与信息整理；
 - 跨项目统筹、需要依赖你个人偏好和长期背景的工作；
@@ -68,5 +68,5 @@
 ## 推荐的日常闭环节奏
 
 - 思考、规划、跨项目推进与个人日常助理事务：默认走 Wanda（Telegram 随时聊 + Paseo 共享大脑干重活），自然积累历史与上下文。
-- 进入具体代码仓库做纯工程重活、白纸视角评审或批量脚本跑数：在 Paseo 或终端直接开裸 `agy` / `pi`，保持上下文干净不污染个人归档；若期间提炼出跨项目可复用的经验，事后顺手在 Wanda 会话里记入记忆或用 `/skills draft` 沉淀下来。
+- 进入具体代码仓库做纯工程重活、白纸视角评审或批量脚本跑数：在 Paseo 或终端直接开裸 `agy` / `claude` / `codex` / `pi`，保持上下文干净不污染个人归档；若期间提炼出跨项目可复用的经验，事后顺手在 Wanda 会话里记入记忆或用 `/skills draft` 沉淀下来。
 - 定期通过 `/review run` 收割长期记忆，通过 `/skills draft` 与 `/skills audit` 进化专属技能，让你的个人数据资产越用越准、越用越轻快。

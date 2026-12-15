@@ -1,6 +1,6 @@
 # Wanda 产品设计哲学
 
-[English](./PHILOSOPHY.md) | 简体中文 · [README](./README.zh-CN.md) · [使用边界指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.zh-CN.md)
+[English](./PHILOSOPHY.md) | 简体中文 · [README](./README.zh-CN.md) · [通道与客户端接入](./docs/channels.zh-CN.md) · [使用边界指南](./docs/usage-guide.zh-CN.md) · [演进路线](./TODO.zh-CN.md)
 
 ## Agent 时代真正有复利的资产
 
@@ -38,7 +38,7 @@ Wanda 存在的核心意义，就是用最干净、克制、完全属于你自�
 为了守住这份长期资产，Wanda 不把精力浪费在做 UI/UX 上，也不重复造 Agent loop，而是把全部精力集中在做好 Personal Bot 中枢这一件事上：
 
 ```text
-Agent loop (agy / codex / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
+Agent loop (agy / claude / codex / pi)  <--->  Personal Bot 中枢 (Wanda)  <--->  交互入口 (Telegram / Paseo)
 ```
 
 ### 上层不做 UI/UX：Bot 模式与 Agent 模式各归其位
@@ -48,13 +48,13 @@ Bot 平台与 Agent 工作台解决的本就是两类不同的使用场景：工
 Wanda 让两种模式各归其位，但底层共享同一颗本地大脑：
 
 - Bot 模式走 Telegram：手机端碎片沟通、随时发指令、接收主动推送与定时巡检、多话题并行互不干扰。
-- Agent 模式走 Paseo：坐到电脑前专注处理复杂任务时，通过 `wanda paseo sync` 一键接入（`agy` 走 `wanda acp-proxy`，`codex` 与 `pi` 复用内置钩子插件 `paseo-wanda-brain`），自动加载同一份记忆、技能与历史，干完活沉淀的新经验还能自然反哺回大脑。
+- Agent 模式走 Paseo：坐到电脑前专注处理复杂任务时，通过 `wanda paseo sync` 一键接入（`agy` 走 `wanda acp-proxy`，`claude`、`codex` 与 `pi` 复用内置钩子插件 `paseo-wanda-brain`），自动加载同一份记忆、技能与历史，干完活沉淀的新经验还能自然反哺回大脑。
 
-### 底层不造 Agent loop：`agy` + `codex` + `pi`
+### 底层不造 Agent loop：`agy` + `claude` + `codex` + `pi`
 
 模型适配、订阅复用、工具调用、沙箱权限、MCP 与通用技能加载，全部交给底层成熟的本机原生 Agent CLI。
 
-当前 Wanda 已原生桥接官方 Google Antigravity CLI（`agy acp`，默认）、Codex CLI（`codex app-server --stdio`）与 Pi Agent（`pi --mode rpc`），按 profile 自由选择：直接复用你本机已完成的登录认证与模型订阅，Wanda 永远不用追着几十家模型厂商的 SDK 和 OAuth 跑，核心零 LLM SDK 依赖。
+当前 Wanda 已原生桥接官方 Google Antigravity CLI（`agy acp`，默认）、Claude Code（`claude -p`）、Codex CLI（`codex app-server --stdio`）与 Pi Agent（`pi --mode rpc`），按 profile 自由选择：直接复用你本机已完成的登录认证与模型订阅，Wanda 永远不用追着几十家模型厂商的 SDK 和 OAuth 跑，核心零 LLM SDK 依赖。
 
 ### 中间层 Wanda 专注沉淀核心资产
 
@@ -62,10 +62,10 @@ Wanda 让两种模式各归其位，但底层共享同一颗本地大脑：
 
 - 分层渐进长期记忆与极速历史检索：L0 常驻冻结（`USER.md` / `BOT.md` / 16 KiB `MEMORY.md`）命中 Prompt Cache、L1 极简主题索引、L2 按目录或话题自动展开；配合防熵增 `/review`、改前原子纯文本轻备份，以及明文月度 JSONL + 私有可重建 SQLite FTS5 缓存带来的毫秒级历史回溯。
 - Bot 专属技能自进化：提案先行、人工审核落盘、配套脚本与参考资料联动、使用观测、只读衰减巡检（`/skills audit`）与多文件快照回滚，彻底杜绝黑盒自动攒垃圾技能。
-- 各角色独立凭据与安全边界：状态目录与工作区严格隔离、路径白名单、敏感路径拦截与完整 64 位 SHA-256 摘要绑定确认。
+- 各角色独立凭据与安全边界：状态目录与工作区严格隔离、路径白名单、敏感路径拦截与短 ID 一键确认。
 - 定时任务与主动触达：临时会话、`preflight` 前置过滤、工作区文件保存任务进度、投递重试与回复播报续聊。
 - 原生个人知识库整合：通过可选 `KNOWLEDGE_ROOT` 挂载本地知识库，内置 `rg` 驱动的 5 大本地 MCP 原语与 `/note` 零 Token 速记，自动发现知识库技能并支持 Telegram `/<技能名>` 直达调用，保持默认工作区私有不污染知识库。
-- 多角色分身与异构协作：一 profile 一独立进程、per-profile 自由选配 `agy` / `codex` / `pi` 与 `KNOWLEDGE_ROOT` / `KNOWLEDGE_SKILLS` 领域子集挂载已落地，并共享 `shared/USER.md` 与动态花名册；跨 Bot 通信、异构任务委派与共享资源排队仍在演进路线中。
+- 多角色分身与异构协作：一 profile 一独立进程、per-profile 自由选配 `agy` / `claude` / `codex` / `pi` 与 `KNOWLEDGE_ROOT` / `KNOWLEDGE_SKILLS` 领域子集挂载已落地，并共享 `shared/USER.md` 与动态花名册；跨 Bot 通信、异构任务委派与共享资源排队仍在演进路线中。
 
 ## 为什么选择深度定制自己的个人 Bot 系统
 
@@ -81,7 +81,7 @@ Wanda 让两种模式各归其位，但底层共享同一颗本地大脑：
 4. 本地明文文件即长期资产：`USER.md`、`BOT.md`、`MEMORY.md`、`memory/<topic>.md`、`schedules.json`、`.agents/skills/` 与 `history/YYYY-MM.jsonl` 全是透明可读的本地文件；历史搜索使用的 SQLite FTS5 仅为可随时从明文 JSONL 重建的私有缓存，不把资产锁进黑盒数据库，随时可审计、可手改、可迁移。
 5. 清楚什么坚决不做：不做自建 Web／桌面 UI、不做通用 LLM API 路由网关、不做语音转写与播报链路、不做全平台聊天适配器大杂烩，也不做多人团队协作系统。
 
-自动只读复盘默认关闭（`REVIEW_AUTO_ENABLED=false`，须主动开启），使用所选后端（`agy`、`codex` 或 `pi`）在独立隔离与受限工具策略下运行；属于纵深防护，并非操作系统级强写隔离沙箱。
+自动只读复盘默认关闭（`REVIEW_AUTO_ENABLED=false`，须主动开启），使用所选后端（`agy`、`claude`、`codex` 或 `pi`）在独立隔离与受限工具策略下运行；属于纵深防护，并非操作系统级强写隔离沙箱。
 
 ## 可长期演进的数据主权
 

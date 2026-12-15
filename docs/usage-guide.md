@@ -1,16 +1,16 @@
 # Wanda Usage Boundaries & Daily Workflow Guide
 
-English | [简体中文](./usage-guide.zh-CN.md) · [Back to README](../README.md) · [Paseo Setup](./paseo.md) · [Memory Architecture](./memory-architecture.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
+English | [简体中文](./usage-guide.zh-CN.md) · [Back to README](../README.md) · [Channels & Clients](./channels.md) · [Paseo Setup](./paseo.md) · [Memory Architecture](./memory-architecture.md) · [Philosophy](../PHILOSOPHY.md) · [Roadmap](../TODO.md)
 
 ## Core Principle: Decide by Asset Compounding and Context Purity
 
-When you have both native local agent CLIs (`agy` / `pi`) and Wanda (Telegram + Paseo shared brain) on the same machine, when should you invoke the raw agent directly, and when should you go through Wanda?
+When you have both native local agent CLIs (`agy` / `claude` / `codex` / `pi`) and Wanda (Telegram + Paseo shared brain) on the same machine, when should you invoke the raw agent directly, and when should you go through Wanda?
 
 The cleanest rule is exclusion: reserve raw agent CLIs for three specific situations (~20%–30% of daily usage). For everything else—whenever an interaction touches your ongoing work or can compound your personal data assets—go through Wanda by default (~70%–80%).
 
 ## When to Use Raw Agent CLIs Directly (~20%–30%)
 
-Using raw `agy` or `pi` is not about pinching a few kilobytes of memory tokens. It is about keeping execution context pure and preventing one-off engineering noise from diluting your personal archive:
+Using raw `agy`, `claude`, `codex`, or `pi` is not about pinching a few kilobytes of memory tokens. It is about keeping execution context pure and preventing one-off engineering noise from diluting your personal archive:
 
 ### 1. Heads-Down Work Inside a Single Code Repository
 
@@ -26,7 +26,7 @@ Examples: running `pi -p` or `agy -p` across dozens of documents for extraction,
 
 ## Everything Else: Default to Wanda (~70%–80%)
 
-Outside those three cases, default to Wanda (Telegram on mobile, or Paseo via `wanda paseo`—using `wanda acp-proxy` for `agy` bots and `paseo-wanda-brain` for `pi` bots—on desktop; see [Paseo Setup Guide](./paseo.md)) so every session compounds your personal data asset:
+Outside those three cases, default to Wanda (Telegram on mobile, or Paseo via `wanda paseo`—using `wanda acp-proxy` for `agy` bots and `paseo-wanda-brain` for `claude` / `codex` / `pi` bots—on desktop; see [Paseo Setup Guide](./paseo.md)) so every session compounds your personal data asset:
 
 - Daily thinking, idea exploration, decision-making, planning, and information triage;
 - Cross-project coordination and work that benefits from knowing your personal habits and history;
@@ -66,5 +66,5 @@ While chats are archived automatically into `history/YYYY-MM.jsonl`, turning raw
 ## Recommended Daily Loop
 
 - Thinking, planning, cross-project work, and personal assistant tasks: run through Wanda (Telegram + Paseo shared brain) to continuously compound memory, skills, and searchable history.
-- Isolated single-repo coding, blank-slate reviews, or scripted batch runs: use raw `agy` / `pi` directly for maximum context purity; if a broadly reusable lesson emerges, capture it afterward in Wanda via memory or `/skills draft`.
+- Isolated single-repo coding, blank-slate reviews, or scripted batch runs: use raw `agy` / `claude` / `codex` / `pi` directly for maximum context purity; if a broadly reusable lesson emerges, capture it afterward in Wanda via memory or `/skills draft`.
 - Periodically harvest durable facts with `/review run` and sharpen workflows with `/skills draft` and `/skills audit` so your personal brain gets sharper over years rather than heavier.

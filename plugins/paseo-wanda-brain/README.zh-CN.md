@@ -26,19 +26,67 @@ wanda paseo sync --all --dry-run
 wanda paseo status --all
 ```
 
-### 手动安装插件
+### 手动配置
 
-随 Wanda 发行版安装（运行时无需 `pnpm install`）：
+1. 在 `~/.paseo/config.json` 定义自定义 Provider（以 `pi` 为例，`claude` / `codex` 同理指定对应 `extends`）：
+
+```json
+{
+  "agents": {
+    "providers": {
+      "wanda-karen": {
+        "extends": "pi",
+        "label": "Karen · 共享大脑",
+        "models": [
+          {
+            "id": "ollama-cloud/deepseek-v4.1-flash",
+            "label": "DeepSeek V4.1 Flash",
+            "isDefault": true,
+            "thinkingOptions": [
+              { "id": "low", "label": "Low" },
+              { "id": "high", "label": "High", "isDefault": true },
+              { "id": "max", "label": "Max" }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+2. 在 `~/.wanda/paseo-providers.json`（`chmod 600`）中将 Provider ID 映射到 Wanda profile：
+
+```json
+{
+  "wandaBinary": "/Users/YOUR_USER/.local/bin/wanda",
+  "providers": {
+    "wanda-karen": {
+      "profile": "karen",
+      "archiveHistory": true
+    }
+  }
+}
+```
+
+- `profile`：`"default"` 对应默认 Bot，命名 Bot（如 `"karen"`）对应 `wanda -p karen ...`。
+- `archiveHistory` / `mcpEnabled`（可选）：只可进一步收紧（关闭）；Bot 自身的 `HISTORY_ARCHIVE_ENABLED=false` 或 `WANDA_MCP_ENABLED=false` 始终优先。
+- 请勿在同一绑定 Provider 上重复挂载同名 `wanda-brain` MCP，否则 Paseo 打开会话时会拒绝重复的 MCP 名称。
+
+3. 安装插件并重载 Paseo：
+
+随 Wanda 发行版安装（推荐，运行时无需 `pnpm install`）：
 
 ```bash
 paseo plugin install ~/.wanda/app/plugins/paseo-wanda-brain
 paseo reload
 ```
 
-直接从 GitHub 仓库安装：
+从 Paseo 插件市场或 GitHub 仓库安装：
 
 ```bash
-paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v2.0.0
+# Paseo 插件市场（已上架为 robbin/wanda-brain），或直接按仓库路径安装：
+paseo plugin install git:robbin/wanda:plugins/paseo-wanda-brain --ref v2.5.2
 paseo reload
 ```
 

@@ -9,9 +9,10 @@
   </p>
   <p>
     <a href="./PHILOSOPHY.zh-CN.md">产品设计哲学</a> ·
-    <a href="./docs/paseo.zh-CN.md">Paseo 接入指南</a> ·
-    <a href="./docs/memory-architecture.zh-CN.md">记忆架构指南</a> ·
-    <a href="./docs/usage-guide.zh-CN.md">日常工作流指南</a> ·
+    <a href="./docs/channels.zh-CN.md">通道与客户端接入</a> ·
+    <a href="./docs/memory-architecture.zh-CN.md">记忆架构</a> ·
+    <a href="./docs/permissions.zh-CN.md">权限与安全</a> ·
+    <a href="./docs/usage-guide.zh-CN.md">日常工作流</a> ·
     <a href="./TODO.zh-CN.md">演进路线</a> ·
     <a href="./docs/reference.zh-CN.md">详细参考手册</a>
   </p>
@@ -58,7 +59,7 @@ Paseo（claude / codex / pi）  <-- 钩子插件  --> paseo-wanda-brain    <-- w
 └── bots/           # 可选命名 Bot：<name>/.env、state/、workspace/
 ```
 
-Wanda 官方聚焦 Telegram（Bot 模式）与 Paseo（Agent 模式），不在本体内建设多平台聊天网关或进程内渠道插件框架。第三方可在独立项目中通过 `wanda/core` 无头入口复用核心能力，自行负责渠道接入、交互与调度（构造 `SessionManager` 时显式传入自定义 `channel`、`channelInstructions` 与 `CORE_UPLOAD_DIR_NAME`）。如遇到通用能力缺口，欢迎提交聚焦 `wanda/core` 的 Issue 或 PR。
+Wanda 官方聚焦 Telegram（Bot 模式）与 Paseo（Agent 模式），不在本体内建设多平台聊天网关或进程内渠道插件框架。第三方可在独立项目中通过 `wanda/core` 无头入口复用核心能力，自行负责渠道接入、交互与调度（构造 `SessionManager` 时显式传入自定义 `channel`、`channelInstructions` 与 `CORE_UPLOAD_DIR_NAME`），或通过 `wanda acp-proxy` 直接接入任意 stdio ACP 客户端。如遇到通用能力缺口，欢迎提交聚焦 `wanda/core` 的 Issue 或 PR。完整接入方式见 [通道与客户端接入指南](./docs/channels.zh-CN.md)。
 
 完整的设计理念、复利个人资产视角与边界定义见 [PHILOSOPHY.zh-CN.md](./PHILOSOPHY.zh-CN.md)。
 
