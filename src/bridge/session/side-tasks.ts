@@ -68,7 +68,7 @@ export class SideTasks {
     const context = kind === "btw" ?
       "[Side-Channel Quick Ask] Give a direct, concise answer. This is a standalone read-only session: do not modify files, execute commands, or start long tasks. No interactive approvals are available. Use any attached main-chat reference context only to understand the user's question; this reply will not be added back to the main session." +
         (sideContext ? "\n\n" + sideContext : "") :
-      `[Background Task #${id}] Work independently on the user task. Interactive tool approvals are available. Report final results and requested artifacts with send-file directives.`;
+      `[Background Task #${id}] Work independently on the user task. Interactive tool approvals are available. Report final results and deliver any requested artifacts.`;
     run.done = this.runner.runSide({ id, name: id, chatKey, prompt, cwd, mode,
       source: "manual", timeoutSeconds: kind === "btw" ? 120 : cfg.bgTimeoutSeconds ?? 1200,
       signal: run.controller.signal }, {

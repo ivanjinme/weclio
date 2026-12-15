@@ -34,6 +34,8 @@ for (const kind of ["agy", "pi"] as const) {
     const h = uiSetup(t, kind); registerSecret("BUSY_UI_SYNTHETIC_SECRET");
     writeFileSync(resolve(h.cwd, "artifact.txt"), "artifact");
     await h.message("/bg make artifact"); await until(() => h.prompts.length === 1);
+    assert.match(h.prompts[0]!.text, /Report final results and deliver any requested artifacts\./);
+    assert.doesNotMatch(h.prompts[0]!.text, /send-file directives/);
     assert.ok(h.calls.some(c => String(c.payload.text).includes("Started:")));
     assert.match(JSON.stringify(h.calls), /bg:c:[a-f0-9]{4}/);
     const other = resolve(h.root, "other"); mkdirSync(other); await h.manager.setCwd("1:7", other);

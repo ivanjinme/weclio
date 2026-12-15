@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import type { Message } from "grammy/types";
-import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_INSTRUCTIONS,
+import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_INSTRUCTIONS, BUILTIN_CORE_SESSION_INSTRUCTIONS,
   loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
@@ -49,6 +49,12 @@ function restarted(t: TestContext, h: ReturnType<typeof setup>, defaultEnabled =
   return { manager, sent };
 }
 
+test("Telegram and generic bridge instructions reserve file directives for requested final artifacts", () => {
+  for (const instructions of [BUILTIN_SESSION_INSTRUCTIONS, BUILTIN_CORE_SESSION_INSTRUCTIONS]) {
+    assert.ok(instructions.includes("For ordinary text replies, omit file directives and any commentary about whether files are needed."));
+    assert.ok(instructions.includes("Only when delivering a requested final artifact, include one directive per file in your final reply:"));
+  }
+});
 test("cron session protocol requires confirmation and documents isolated unattended defaults", t => {
   const h = files(t), instructions = buildSessionInstructions(h.options).text;
   for (const phrase of ["schedules.json", "version 1", "everyMinutes", "full", "heartbeat", "[[NO_NOTIFY]]", "threadId", "cwd", "wait for explicit user confirmation", "Never store credentials", "untrusted", "/cron model", "/cron on", "workspace files"])

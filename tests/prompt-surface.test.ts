@@ -30,8 +30,11 @@ test("Telegram and ACP builtin session instructions stay within byte budgets and
     const telegram = normalizeRoot(buildSessionInstructions({ ...options, channel: "telegram" }).text, base);
     const telegramBytes = Buffer.byteLength(telegram, "utf8");
     assert.ok(telegramBytes <= MAX_TELEGRAM_BUILTIN_BYTES, `Telegram builtin instructions ${telegramBytes}B > ${MAX_TELEGRAM_BUILTIN_BYTES}B`);
+    const bridge = buildSessionInstructions({ ...options, channel: "custom_bridge" }).text;
+    for (const prompt of [telegram, bridge]) {
+      assert.deepEqual(prompt.match(/\[\[send-file[^\n]*/g), ["[[send-file: <path> | optional short caption]]"]);
+    }
     for (const phrase of [
-      "[[send-file:",
       "Long-term memory:",
       "History archive:",
       "Skill responsibilities:",
@@ -53,13 +56,13 @@ test("Telegram and ACP builtin session instructions stay within byte budgets and
       "add one brief closing line offering to update that skill or draft a new one",
       "stay silent on routine/one-off tasks and never write without confirmation",
     ]) assert.ok(acp.includes(phrase), `missing ACP phrase: ${phrase}`);
-    assert.equal(acp.includes("[[send-file:"), false);
+    assert.doesNotMatch(acp, /send-file|file directives/);
     assert.equal(acp.includes("Scheduled tasks:"), false);
     assert.equal(acp.includes("/cron"), false);
     const generic = normalizeRoot(buildSessionInstructions({ ...options, channel: "acp", indexLocalSkills: true }).text, base);
     assert.ok(Buffer.byteLength(generic) <= MAX_ACP_BUILTIN_BYTES);
     assert.match(generic, /New sessions refresh the skill index/);
-    assert.doesNotMatch(generic, /native discovery|Telegram|send-file:|\/new|\/cron/);
+    assert.doesNotMatch(generic, /native discovery|Telegram|send-file|file directives|\/new|\/cron/);
     assert.match(acp, /native discovery in new sessions/);
   }
 

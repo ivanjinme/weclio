@@ -51,6 +51,10 @@ test("protocol parses independent lines, captions and first pipe without touchin
   assert.deepEqual(extractOutboundFiles("[[send-file: a]]"), { text: "", requests: [{ rawPath: "a" }], truncated: 0 });
   assert.deepEqual(extractOutboundFiles("[[send-file: | caption]]"), { text: "", requests: [], truncated: 0 });
 });
+test("a bare send-file marker in ordinary prose stays visible without requesting files", () => {
+  const text = "[[send-file]] 不需要文件，如果你要，我可以整理成一份可保存的简报。";
+  assert.deepEqual(extractOutboundFiles(text), { text, requests: [], truncated: 0 });
+});
 test("protocol honors fence character/length, CRLF, unclosed fences and preserves code whitespace exactly", () => {
   for (const marker of ["```", "~~~~", "`````", "~~~"]) {
     const code = `  ${marker}text\r\n[[send-file: hidden]]\r\n\r\n\r\n${marker[0] === "`" ? "~~~" : "```"}\r\n${marker.slice(1)}\r\n[[send-file: still-hidden]]\r\n${marker}not-a-close\r\n${marker + marker[0]}\r\n`;
