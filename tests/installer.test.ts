@@ -36,7 +36,10 @@ done
 echo "curl $url" >> "$TRACE"
 case "$url" in
   */releases/latest) printf 'https://github.com/offline/wanda/releases/tag/v-test';;
-  *.tar.gz) [ "\${NO_ARCHIVE:-0}" = 0 ] || exit 22; cp "$ARCHIVE" "$out";;
+  *.tar.gz)
+    [ "\${PARTIAL:-0}" = 0 ] || printf 'incomplete archive' > "$out"
+    [ "\${CURL_RC:-0}" = 0 ] || exit "$CURL_RC"
+    cp "$ARCHIVE" "$out";;
   */SHA256SUMS) [ "\${NO_SUMS:-0}" = 0 ] || exit 22; cp "$SUMS" "$out";;
   *) exit 22;;
 esac`);
@@ -64,12 +67,12 @@ cpSync(new URL('../dist', import.meta.url), out + '/dist', {recursive:true});\n`
   const run = (args: string[], extra: Record<string, string> = {}) => spawnSync("/bin/bash", [installer, ...args], {
     env: { ...env, ...extra }, encoding: "utf8", timeout: 15_000,
   });
-  const pack = (missing?: string) => {
+  const pack = (missing?: string, installerMode = 0o755) => {
     const payload = resolve(root, "payload"); mkdirSync(payload);
     for (const [path, content] of Object.entries(releaseFiles)) {
       if (path === missing) continue;
       mkdirSync(dirname(resolve(payload, path)), { recursive: true });
-      writeFileSync(resolve(payload, path), content, { mode: path === "install.sh" ? 0o755 : 0o644 });
+      writeFileSync(resolve(payload, path), content, { mode: path === "install.sh" ? installerMode : 0o644 });
     }
     execFileSync(realTar, ["-czf", archive, "-C", payload, "."]);
     checksum();
@@ -125,9 +128,25 @@ for (const update of [true, false]) test("installer accepts stable entrypoints a
   assert.equal(proxy.status, 0, proxy.stderr);
   assert.match(h.logs(), /^init acp-proxy --exec adapter --env-file adapter-only.env$/m);
 });
+for (const [code, partial] of [[18, true], [22, true], [28, false], [56, false]] as const) {
+  test(`archive download failure (curl ${code}, partial=${partial}) never falls back to source`, t => {
+    const h = fixture(t);
+    const result = h.run(["--update"], { CURL_RC: String(code), PARTIAL: partial ? "1" : "0" });
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.ok(result.stderr.includes("[FAIL] Release archive download failed (curl exit " + code + ")"));
+    h.intact();
+    assert.doesNotMatch(h.logs(), /^git |^pnpm |^stage$|^tar |SHA256SUMS/m);
+  });
+}
+test("update restores the executable bit on a verified 0644 installer", t => {
+  const h = fixture(t); h.pack(undefined, 0o644);
+  const result = h.run(["--update", "--version", "v-test"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(lstatSync(resolve(h.app, "install.sh")).mode & 0o777, 0o755);
+});
 test("unavailable release archive still falls back to a locked source build", t => {
   const h = fixture(t);
-  const result = h.run(["--update", "--version", "v-test"], { NO_ARCHIVE: "1" });
+  const result = h.run(["--update", "--version", "v-test"], { CURL_RC: "22" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(h.logs(), /^git clone .*--branch v-test /m);
   assert.match(h.logs(), /^pnpm install --frozen-lockfile\npnpm build\nstage$/m);

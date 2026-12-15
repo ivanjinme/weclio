@@ -902,6 +902,24 @@ for (const platform of ["darwin", "linux"] as const) {
   });
 }
 
+test("doctor keeps process network defaults for Telegram but never forwards NODE_OPTIONS to child probes", async t => {
+  const h = fixture(t), original = net.getDefaultAutoSelectFamilyAttemptTimeout();
+  t.after(() => net.setDefaultAutoSelectFamilyAttemptTimeout(original));
+  net.setDefaultAutoSelectFamilyAttemptTimeout(3000);
+  fs.appendFileSync(h.envFile, "NODE_OPTIONS=--network-family-autoselection-attempt-timeout=4500\n");
+  let attempt: unknown;
+  const request = ((_url: unknown, opts: Record<string, unknown>) => {
+    attempt = opts.autoSelectFamilyAttemptTimeout;
+    throw new Error("offline");
+  }) as unknown as Parameters<typeof probeTelegramApi>[1];
+  h.deps.checkTelegramReachable = () => probeTelegramApi(undefined, request);
+  const result = await h.call("doctor", "--env-file", h.envFile);
+  assert.equal(result.exitCode, 0, result.output);
+  assert.equal(attempt, 3000);
+  assert.ok(h.calls.length > 0);
+  assert.ok(h.calls.every(call => call.env.NODE_OPTIONS === undefined));
+});
+
 test("doctor diagnoses stale and unsafe instance locks without reclaiming them", async t => {
   const h = fixture(t), path = resolve(h.home, ".wanda/state/wanda.lock");
   fs.mkdirSync(dirname(path), { recursive: true });

@@ -193,7 +193,15 @@ try_release_install() {
   local archive="$tmp_dir/wanda-${tag}.tar.gz"
   local sums="$tmp_dir/SHA256SUMS"
   echo "[INFO] Downloading Wanda release ${tag} ..."
-  curl -fsSL "${base_url}/wanda-${tag}.tar.gz" -o "$archive" 2>/dev/null || return 1
+  local curl_rc=0
+  rm -f "$archive" || return 2
+  curl -fsSL "${base_url}/wanda-${tag}.tar.gz" -o "$archive" 2>/dev/null || curl_rc=$?
+  if [ "$curl_rc" -ne 0 ]; then
+    # Only an HTTP failure without any payload permits a source fallback.
+    if [ "$curl_rc" -eq 22 ] && [ ! -s "$archive" ]; then return 1; fi
+    echo "[FAIL] Release archive download failed (curl exit $curl_rc); refusing source fallback." >&2
+    return 2
+  fi
   # Once an archive exists, missing/invalid verification data is fatal, not a
   # reason to install different source code. 1 = unavailable; 2 = unsafe release.
   curl -fsSL "${base_url}/SHA256SUMS" -o "$sums" 2>/dev/null || return 2
@@ -205,6 +213,8 @@ try_release_install() {
   for entry in package.json install.sh dist/cli.js dist/index.js dist/acp-proxy.js; do
     [ -f "$stage_dir/$entry" ] || { echo "[FAIL] Incomplete release runtime: $entry" >&2; return 2; }
   done
+  [ ! -L "$stage_dir/install.sh" ] || return 2
+  chmod 755 "$stage_dir/install.sh" || return 2
   return 0
 }
 

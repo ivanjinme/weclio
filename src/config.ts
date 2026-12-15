@@ -137,7 +137,8 @@ const brainEnvSchema = envSchema.pick({
 }).extend({ ACP_PROXY_SOURCE: z.string().regex(/^[a-zA-Z0-9._-]{1,32}$/).default("paseo") });
 
 const LEGACY_WANDA_CONFIG_KEYS = ["PERMISSION_POLICY"];
-export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...LEGACY_WANDA_CONFIG_KEYS, ...Object.keys(envSchema.shape), ...Object.keys(brainEnvSchema.shape)]);
+export const BRAIN_CONFIG_KEYS = Object.freeze(Object.keys(brainEnvSchema.shape));
+export const WANDA_CONFIG_KEYS: ReadonlySet<string> = new Set([...LEGACY_WANDA_CONFIG_KEYS, ...Object.keys(envSchema.shape), ...BRAIN_CONFIG_KEYS]);
 
 type BrainEnv = z.infer<typeof brainEnvSchema>;
 type CoreRuntimeEnv = z.infer<typeof coreRuntimeEnvSchema>;

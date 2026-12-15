@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
+import { BRAIN_CONFIG_KEYS } from "../../config.js";
 import { isPlainObject } from "../../core/values.js";
 import { ProfileError, validateProfileName, type ProfileLayout } from "../../profiles.js";
 import { isAgentBackendKind, type AgentBackendKind } from "../../backend/kind.js";
@@ -144,13 +145,20 @@ function targetProviderIdError(id: string, mode: ProviderMode): string | undefin
     return "Plugin suffix must start with a letter or digit.";
 }
 
+export function shellQuote(value: string): string {
+  return /^[A-Za-z0-9._/@:-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
 function matchesAgyEnv(env: unknown, profile: string, wandaHome?: string): boolean {
   if (env === undefined) return true;
   if (!isPlainObject(env) || Object.getPrototypeOf(env) !== Object.prototype) return false;
-  const compatible = (value: unknown, expected?: string) =>
-    value === undefined || typeof value === "string" && (!value.trim() || value.trim() === expected);
-  return compatible(env.WANDA_ENV_FILE) && compatible(env.AGY_BOT_ENV_FILE) && compatible(env.WANDA_HOME, wandaHome) &&
-    compatible(env.WANDA_PROFILE, profile) && compatible(env.WANDA_BOT, profile);
+  // mergeEnv prefers process values over the profile, even when an override clears a setting.
+  if (BRAIN_CONFIG_KEYS.some(key => env[key] !== undefined)) return false;
+  // The installed wrapper uses ${WANDA_HOME:-...} verbatim, before Node loads the profile.
+  const compatible = (value: unknown, expected?: string) => value === undefined || value === "" || value === expected;
+  return compatible(env.WANDA_HOME, wandaHome) && compatible(env.WANDA_PROFILE, profile) && compatible(env.WANDA_BOT, profile) &&
+    compatible(env.WANDA_ENV_FILE) && compatible(env.AGY_BOT_ENV_FILE) && compatible(env.WANDA_RUNTIME_ROUTE) &&
+    compatible(env.HOME) && compatible(env.PATH) && compatible(env.NODE_OPTIONS);
 }
 
 function buildAgyCommand(wandaBinary: string, profileName: string): string[] {
@@ -194,12 +202,15 @@ export function planPaseo(input: PlanInput) {
       : entry.extends === (kind === "acp" ? "acp" : undefined) && equal(entry.command, command) &&
         matchesAgyEnv(entry.env, profile, input.canonicalWandaHome));
     // Native extends alone never identifies a bot. Only suggest unowned, unbound proxy launches.
-    if (!hook && args.action !== "unlink" && args.providerId === undefined && !managedId && !(expected in providers)) {
+    const occupied = expected in providers || expected in owners || expected in bindings;
+    if (!hook && args.action !== "unlink" && args.providerId === undefined && !managedId && !occupied) {
       const candidates = Object.keys(providers).filter(id => !(id in owners) && !(id in bindings) &&
         !targetProviderIdError(id, mode) && matches(providers[id], mode));
       if (candidates.length) {
         const single = candidates.length === 1 ? candidates[0] : undefined;
-        const sync = `wanda -p ${profile} paseo sync${args.mode === "auto" ? "" : " --mode " + mode} --provider-id`;
+        const modeFlag = args.mode === "auto" ? "" : " --mode " + mode;
+        const homeFlag = args.paseoHome === undefined ? "" : " --paseo-home " + shellQuote(home);
+        const sync = `wanda -p ${profile} paseo sync${modeFlag}${homeFlag} --provider-id`;
         const note = `Found unmanaged matching provider${single ? "" : "s"} ${candidates.join(", ")}; run ${sync} ${single ?? "<id>"} to adopt.`;
         if (args.action === "status") {
           items.push({ profile, backend, expectedProviderId: expected, expectedMode: mode, status: "unlinked", note });
@@ -215,18 +226,23 @@ export function planPaseo(input: PlanInput) {
       ? bound(id, profile) : !(id in bindings) && (id === canonical || args.action === "sync" && args.providerId === id));
     if (args.action === "status") {
       // An older mode can explain a backend switch, but must not hide an occupied target.
-      const id = expected in providers || expected in owners || expected in bindings ? expected : managed[0] ?? expected;
+      const id = occupied ? expected : managed[0] ?? expected;
       const entry = providers[id], mapped = bound(id, profile), owner = owners[id];
       const actual = owner?.mode ?? (isPlainObject(entry) && isHookMode(entry.extends) ? entry.extends : mode);
       const disabled = isPlainObject(entry) && entry.enabled === false, exactLegacy = legacy(id);
-      const note = disabled ? "Provider is disabled in Paseo." : exactLegacy ? "Exact legacy configuration; run sync to record ownership." : undefined;
-      let status: BotStatus["status"];
-      if (disabled) status = "drift";
+      let status: BotStatus["status"] = "drift", note: string | undefined;
+      if (!isHookMode(actual) && id in bindings) {
+        note = (disabled ? "Provider is disabled in Paseo. " : "") + "Proxy provider has a conflicting brain mapping.";
+      } else if (disabled) note = "Provider is disabled in Paseo.";
       else if (!entry) status = owner || mapped ? "drift" : "unlinked";
-      else if (actual !== mode && (isHookMode(actual) || hook)) status = "backend_mismatch";
-      else if ((!exactLegacy && !managed.includes(id)) || !matches(entry, actual) ||
-        (isHookMode(actual) ? !mapped || !brain : actual === "plugin" && !bpa)) status = "drift";
-      else status = "synced";
+      else if (actual !== mode) {
+        if (isHookMode(actual) || hook) status = "backend_mismatch";
+        else if (occupied) note = `Provider ID is already managed in ${actual} mode, not ${mode} mode.`;
+        else note = `Configured in ${actual} mode; default sync will create a ${mode} provider (or pass --mode ${actual}).`;
+      } else if (exactLegacy || managed.includes(id)) {
+        if (exactLegacy) note = "Exact legacy configuration; run sync to record ownership.";
+        if (matches(entry, actual) && (hook ? mapped && brain : mode !== "plugin" || bpa)) status = "synced";
+      }
       items.push({ profile, backend, expectedProviderId: expected, expectedMode: mode, status, note,
         ...(entry ? { configuredProviderId: id, configuredMode: actual } : {}), brainMapped: hook ? mapped : undefined });
       if (hook && !brain) steps.add("Install and enable " + BRAIN_PLUGIN_ID + " in Paseo so " +

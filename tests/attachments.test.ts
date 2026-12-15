@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { downloadAttachment, imagePrompt, MAX_ATTACHMENT_BYTES, ATTACHMENT_TOO_LARGE, ATTACHMENT_DOWNLOAD_FAILED } from "../src/telegram/attachments.js";
+import { AttachmentError, downloadAttachment, imagePrompt, MAX_ATTACHMENT_BYTES, ATTACHMENT_TOO_LARGE, ATTACHMENT_DOWNLOAD_FAILED } from "../src/telegram/attachments.js";
 import { sanitizeFilename, UPLOAD_FAILED } from "../src/bridge/uploads.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
 import { mockTelegram, TEST_TOKEN } from "./telegram-helpers.js";
@@ -96,6 +96,44 @@ test("download errors never disclose token-bearing URLs in chat or logs", async 
   assert.ok(!JSON.stringify(h.calls).includes(TEST_TOKEN)); assert.ok(!lines.join().includes(TEST_TOKEN));
   assert.equal(h.launches(), 0);
 });
+test("attachment errors retain only safe fetch, HTTP and getFile codes in Telegram logs", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "log", (line: string) => lines.push(line));
+  const h = mockTelegram(t, {
+    fetch: async url => {
+      if (String(url).endsWith("/timeout")) throw new Error(String(url), { cause: { code: "ETIMEDOUT" } });
+      return new Response(String(url), { status: 503 });
+    },
+  }, "phase2", { api(method, payload) {
+    if (method === "getFile" && payload.file_id === "metadata") throw { error_code: 429, description: TEST_TOKEN };
+  } });
+  for (const id of ["timeout", "http", "metadata"]) {
+    h.files.set(id, { file_path: "private/" + id });
+    await h.media({ document: { file_id: id, file_unique_id: id } });
+  }
+  assert.deepEqual(lines.map(line => JSON.parse(line)).filter(e => e.event === "telegram_error").map(e => e.code),
+    ["ETIMEDOUT", "503", "429"]);
+  const output = lines.join("") + JSON.stringify(h.calls);
+  assert.ok(!output.includes(TEST_TOKEN));
+  assert.doesNotMatch(output, /api\.telegram\.org|private\//);
+});
+
+test("a fetch exception posing as an AttachmentError cannot escape the download boundary", async () => {
+  await assert.rejects(downloadAttachment(TEST_TOKEN, { fileId: "id", image: false, mimeType: "text/plain" }, {
+    getFile: async () => ({ file_path: "private/file" }),
+    fetch: async url => { throw Object.assign(new AttachmentError(ATTACHMENT_DOWNLOAD_FAILED), {
+      message: String(url), cause: new Error(String(url)), safeCode: TEST_TOKEN,
+    }); },
+  }), (error: unknown) => {
+    assert.ok(error instanceof AttachmentError);
+    assert.equal(error.message, ATTACHMENT_DOWNLOAD_FAILED);
+    assert.equal(error.cause, undefined);
+    assert.equal(error.safeCode, undefined);
+    assert.ok(!JSON.stringify(error).includes(TEST_TOKEN));
+    return true;
+  });
+});
+
 test("unsafe Telegram file paths and upload-directory symlinks cannot redirect storage", async t => {
   await assert.rejects(downloadAttachment(TEST_TOKEN, { fileId: "id", image: false, mimeType: "text/plain" }, {
     getFile: async () => ({ file_path: "../private" }), fetch: async () => { assert.fail("unsafe path must not fetch"); },

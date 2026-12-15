@@ -82,7 +82,7 @@ wanda paseo status --all --json
 - 要原地接管其中一个，运行 `wanda -p <bot> paseo sync --provider-id <id>`，例如 `wanda -p default paseo sync --provider-id better-paseo-antigravity-custom`。接管时保留 ID、标签（除非指定 `--label`）和禁用状态。
 - 要另建一个 Provider，显式指定规范 ID，例如 `wanda -p default paseo sync --provider-id better-paseo-antigravity-wanda`。
 
-可执行文件、参数列表和 `extends` 必须完全一致。`env` 中指定了环境文件，或覆盖了 Wanda 主目录或 Bot 选择且与当前值冲突，均不匹配。若规范 ID 已被占用，仍按原规则检查冲突。
+可执行文件、参数列表和 `extends` 必须完全一致。`env` 中指定了环境文件、覆盖了大脑配置或运行时路径，或选择了其他 Bot，均不匹配。非空的 `WANDA_HOME` 必须与规范路径逐字一致，不忽略首尾空格。若规范 ID 已被占用，仍按原规则检查冲突。
 
 ### `wanda paseo sync` 内部执行流程
 
@@ -94,7 +94,7 @@ wanda paseo status --all --json
    - `codex` Bot 不复制 `codex.models`，也不把 `CODEX_MODEL` 固定到 Paseo。后续同步保留手写 `models`。切换后端前先检查 `status`；`extends` 或 profile 不符时不会接管旧绑定。
    - `claude` 同样不复制模型，也不固定 `CLAUDE_MODEL`。Paseo 使用自己的审批设置；其会话不会列入 Telegram `/sessions`。
 4. 写盘前先完成全部门禁检查（`--install-plugin`、`--reload`、`pluginsEnabled` 与默认 daemon 保护），任何门禁未通过绝不改动磁盘。
-5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。从 v2.2 升级时，默认 `sync` 仍会接管规范 ID 下启动配置精确匹配且未绑定的 `agy` 条目，或 `extends` 一致、无 `command` 且已绑定同一 Bot 的原生 Provider。请先检查 `status` 和 `sync --dry-run`。已禁用的 Provider 统一报告 `drift`，不会自动启用。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
+5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。从 v2.2 升级时，默认 `sync` 仍会接管规范 ID 下启动配置精确匹配且未绑定的 `agy` 条目，或 `extends` 一致、无 `command` 且已绑定同一 Bot 的原生 Provider。请先检查 `status` 和 `sync --dry-run`。已托管或使用规范 ID 的 Provider 若已禁用，会报告 `drift` 并保持禁用。其他 ID 下已禁用的未托管候选项在接管前仍显示 `unlinked`。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
 6. 按需执行 `paseo plugin install` 安装插件，以及 `paseo plugin reload better-paseo-antigravity` + `paseo reload` 使新槽位立即生效。
 
 ## 独立安装 `paseo-wanda-brain` 插件

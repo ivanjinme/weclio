@@ -7,7 +7,7 @@ import { canonicalPath, expandPath } from "../../core/paths.js";
 import { isMissing, optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
 import { discoverProfiles, ProfileError, readProfileEnv, resolveProfileLayout, type ProfileLayout } from "../../profiles.js";
 import { DEFAULT_BACKEND, isAgentBackendKind } from "../../backend/kind.js";
-import { BPA_PLUGIN_ID, BRAIN_PLUGIN_ID, detectPluginEnabled, planPaseo, validateAndExtractObjects,
+import { BPA_PLUGIN_ID, BRAIN_PLUGIN_ID, detectPluginEnabled, planPaseo, shellQuote, validateAndExtractObjects,
   type BotMetadata, type Json, type ParsedPaseoArgs, type PaseoCommandResult } from "./planner.js";
 
 export const PASEO_CONFIG_MAX_BYTES = 2 * 1024 * 1024;
@@ -55,10 +55,6 @@ export function resolveTargetBots(args: ParsedPaseoArgs, deps: PaseoCommandDeps)
   }
   const layout = deps.selectedProfile ?? resolveProfileLayout(deps.wandaHome, "default", platform, home);
   return { bots: [inspectBot(layout)], warnings: [] };
-}
-
-function shellQuote(value: string): string {
-  return /^[A-Za-z0-9._/@:~-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function resolvePaseoHome(override: string | undefined, env: NodeJS.ProcessEnv, home: string): string {

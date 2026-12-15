@@ -630,9 +630,9 @@ wanda status --label com.example.wanda
 
 `doctor` is read-only and works before building: it checks the selected Node, the profile's `agy >= 1.5.15`, `claude >= 2.1.346`, `codex >= 0.177.3` or `pi >= 1.8.0`, build artifact, dotenv configuration and permissions, workspace/state isolation, existing state permissions, and service configuration/status. It does not create the workspace or verify account login. `[FAIL]` returns exit code 1; only `[OK]`/`[WARN]` returns 0. Missing/unloaded services and overly broad file permissions are warnings, so it can be used before installation.
 
-Unless run with `--dry-run`, `doctor` checks `https://api.telegram.org/` with a credential-free HEAD request and a 5000 ms total deadline. The daemon, `wanda run` and `doctor` set a 2000 ms floor on Node’s Happy Eyeballs timeout per address attempt, preserving larger defaults.
+Unless run with `--dry-run`, `doctor` checks `https://api.telegram.org/` with a credential-free HEAD request and a 5000 ms total deadline. The HEAD request runs in the current Node process with its existing options; `doctor` does not apply `NODE_OPTIONS` from the bot’s `.env`. The daemon, `wanda run` and `doctor` set a 2000 ms floor on Node’s Happy Eyeballs timeout per address attempt, preserving larger defaults.
 
-Credentials remain exclusively in `.env`, referenced with `--env-file=...`, never embedded in service files. External command errors/output are not echoed verbatim: status shows only a summary, and structured bot events can include a validated network or HTTP/Telegram error code, never the raw exception. Probes and manager commands use a minimal environment without credentials or `NODE_OPTIONS`.
+Credentials remain exclusively in `.env`, referenced with `--env-file=...`, never embedded in service files. External command errors/output are not echoed verbatim: status shows only a summary, and structured bot events can include a validated network or HTTP/Telegram error code, never the raw exception. For spawned probes and service-manager commands, `childEnvironment()` excludes credentials and `NODE_OPTIONS`.
 
 Inside a source checkout, `pnpm service:doctor`, `pnpm service:install`, `pnpm service:start`, `pnpm service:stop`, `pnpm service:restart`, `pnpm service:status`, `pnpm service:logs`, and `pnpm service:uninstall` remain available for development.
 

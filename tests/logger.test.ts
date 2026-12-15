@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { BotError, GrammyError, HttpError, type Context } from "grammy";
 import { extractSafeErrorCode, log, logTelegramError } from "../src/logger.js";
 
@@ -33,12 +35,60 @@ test("error traversal is cycle-safe, bounded and resilient to throwing propertie
   assert.equal(extractSafeErrorCode({ errors: [...Array(100), { code: "ETIMEDOUT" }] }), undefined);
 });
 
+test("logger reads only known fields once, isolating throwing and mutating getters", t => {
+  const lines: string[] = []; t.mock.method(console, "log", (line: string) => lines.push(line));
+  const fields = { pid: 12, attempt: 1, count: 3, version: "1.2.3", code: "ETIMEDOUT" };
+  const reads = new Set<PropertyKey>();
+  log("started", new Proxy(fields, { get(target, key) {
+    if (reads.has(key)) return "PRIVATE_TOKEN";
+    reads.add(key);
+    return Reflect.get(target, key);
+  } }));
+  const { time, event, ...logged } = JSON.parse(lines[0]!);
+  assert.deepEqual(logged, fields);
+  assert.deepEqual(reads, new Set(Object.keys(fields)));
+  for (const key of Object.keys(fields)) {
+    log("started", new Proxy(fields, { get(target, name) {
+      if (name === key) throw new Error("PRIVATE_TOKEN");
+      return Reflect.get(target, name);
+    } }));
+    const line = JSON.parse(lines.at(-1)!);
+    assert.equal(line.event, "started");
+    assert.equal(key in line, false);
+    assert.equal(line.code, key === "code" ? undefined : "ETIMEDOUT");
+  }
+  assert.doesNotMatch(lines.join(""), /PRIVATE_TOKEN/);
+});
+
+test("startup failure logging survives a missing or corrupt versions manifest", t => {
+  const lines: string[] = []; t.mock.method(console, "log", (line: string) => lines.push(line));
+  const read = fs.readFileSync;
+  let manifest: string | undefined;
+  t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+    if (!String(args[0]).endsWith("/versions.json")) return read(...args);
+    if (manifest === undefined) throw new Error("PRIVATE_TOKEN");
+    return manifest;
+  });
+  syncBuiltinESMExports();
+  try {
+    for (manifest of [undefined, "invalid JSON", JSON.stringify({ current: "1.0.0", versions: ["1.0.0"],
+      requirements: { backends: { agy: "PRIVATE_TOKEN" } } })]) {
+      log("startup_failed", { code: "ECONNRESET" });
+      const entry = JSON.parse(lines.at(-1)!);
+      assert.equal(entry.event, "startup_failed");
+      assert.equal(entry.code, "ECONNRESET");
+      assert.match(entry.hint, /Telegram/);
+      assert.doesNotMatch(entry.hint, /PRIVATE_TOKEN|agy >=/);
+    }
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
 test("logger revalidates codes and never prints arbitrary fields, messages, URLs or tokens", t => {
   const lines: string[] = []; t.mock.method(console, "log", (line: string) => lines.push(line));
   const token = "123456789:TEST_ONLY_PRIVATE_BOT_TOKEN";
   const url = "https://api.telegram.org/bot" + token + "/sendMessage";
   for (const code of ["PRIVATE_TOKEN", url, token, "ETIMEDOUT\n", "399", "600", "429.0", " 500", "500\n"]) {
-    assert.equal(extractSafeErrorCode({ code, error_code: code, message: "ETIMEDOUT" }), undefined);
+    assert.equal(extractSafeErrorCode({ code, error_code: code, safeCode: code, message: "ETIMEDOUT" }), undefined);
     log("telegram_error", { code });
   }
   logTelegramError({ message: url, stack: token, payload: { code: "ETIMEDOUT" }, description: "ECONNRESET" });

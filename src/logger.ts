@@ -1,4 +1,5 @@
 import { localizeRedactions, type Locale } from "./i18n.js";
+import { isAgentBackendKind } from "./backend/kind.js";
 import { backendRequirements, isValidVersionString } from "./version.js";
 import { redactSecrets } from "./core/secrets.js";
 export { registerSecret, redactSecrets, redactStreamingSecrets } from "./core/secrets.js";
@@ -47,7 +48,8 @@ export function extractSafeErrorCode(error: unknown): string | undefined {
     visited.add(value);
     try {
       const e = value as Record<string, unknown>;
-      const code = safeErrorCode(e.error_code) ?? safeErrorCode(e.code) ?? visit(e.error, depth + 1) ?? visit(e.cause, depth + 1);
+      const code = safeErrorCode(e.error_code) ?? safeErrorCode(e.code) ?? safeErrorCode(e.safeCode) ??
+        visit(e.error, depth + 1) ?? visit(e.cause, depth + 1);
       if (code) return code;
       const errors = e.errors;
       if (Array.isArray(errors)) {
@@ -65,16 +67,32 @@ export function logTelegramError(error: unknown): void {
   log("telegram_error", { code: extractSafeErrorCode(error) });
 }
 
+function startupFailureHint(): string {
+  let versions = "";
+  try {
+    const requirements = Object.entries(backendRequirements());
+    if (requirements.length && requirements.every(([kind, value]) =>
+      isAgentBackendKind(kind) && typeof value === "string" && /^>=\d+\.\d+\.\d+$/.test(value))) {
+      versions = "（" + requirements.map(([kind, value]) => kind + " " + value).join("、") + "）";
+    }
+  } catch { /* The manifest itself may be the reason startup failed. */ }
+  return `请检查 .env、Telegram 网络连接与代理设置、Node.js >=24 与所选后端${versions}；认证失败请在宿主机终端完成对应 CLI 登录。`;
+}
+
 export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string; code?: string } = {}): void {
-  const code = safeErrorCode(fields.code);
+  const read = (key: keyof typeof fields): unknown => {
+    try { return fields[key]; } catch { return undefined; }
+  };
+  const pid = read("pid"), attempt = read("attempt"), count = read("count");
+  const version = event === "started" ? read("version") : undefined, code = safeErrorCode(read("code"));
   const line = JSON.stringify({ time: new Date().toISOString(), event,
     ...(event === "deprecated_permission_policy_strict" ? { hint: "PERMISSION_POLICY=strict 已取消。/mode default 自动放行常规编辑、命令和 MCP，高危操作仍需单次确认。只读请用 /mode plan。" } : {}),
-    ...(event === "startup_failed" ? { hint: `请检查 .env、Telegram 网络连接与代理设置、Node.js >=24 与所选后端（${Object.entries(backendRequirements()).map(([k, v]) => k + " " + v).join("、")}）；认证失败请在宿主机终端完成对应 CLI 登录。` } : {}),
+    ...(event === "startup_failed" ? { hint: startupFailureHint() } : {}),
     ...(code ? { code } : {}),
-    ...(typeof fields.pid === "number" ? { pid: fields.pid } : {}),
-    ...(typeof fields.attempt === "number" ? { attempt: fields.attempt } : {}),
-    ...(typeof fields.count === "number" ? { count: fields.count } : {}),
-    ...(event === "started" && isValidVersionString(fields.version) ? { version: fields.version.trim() } : {}) });
+    ...(typeof pid === "number" ? { pid } : {}),
+    ...(typeof attempt === "number" ? { attempt } : {}),
+    ...(typeof count === "number" ? { count } : {}),
+    ...(isValidVersionString(version) ? { version: version.trim() } : {}) });
   if (logStream === "stderr") process.stderr.write(line + "\n");
   else console.log(line);
 }

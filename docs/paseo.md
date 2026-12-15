@@ -82,7 +82,7 @@ For `agy` in plugin or ACP mode, if there is no managed provider for this bot an
 - To adopt one in place, run `wanda -p <bot> paseo sync --provider-id <id>`, for example `wanda -p default paseo sync --provider-id better-paseo-antigravity-custom`. This preserves the ID, label (unless you pass `--label`) and disabled state.
 - To create a separate provider instead, specify the canonical ID, e.g. `wanda -p default paseo sync --provider-id better-paseo-antigravity-wanda`.
 
-The executable, argument list and `extends` must match exactly. File selectors or conflicting Wanda home or bot overrides in `env` prevent a match. An occupied canonical ID still goes through the usual conflict checks.
+The executable, argument list and `extends` must match exactly. Overrides in `env` that select a file, change the brain or runtime, or conflict with the bot prevent a match. A nonempty `WANDA_HOME` must match the canonical path exactly, including whitespace. An occupied canonical ID still goes through the usual conflict checks.
 
 ### What `wanda paseo sync` Actually Does
 
@@ -94,7 +94,7 @@ The executable, argument list and `extends` must match exactly. File selectors o
    - `codex` bots never copy `codex.models` or pin `CODEX_MODEL` in Paseo. Later syncs preserve manually configured `models`. Check `status` before switching backends; mismatched `extends` or profile bindings are not taken over.
    - `claude` likewise does not copy models or pin `CLAUDE_MODEL`. Paseo keeps its own permissions and its sessions are not listed by Telegram `/sessions`.
 4. Preflights all external gates (`--install-plugin`, `--reload`, `pluginsEnabled`, default daemon guard) before writing any file.
-5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. For v2.2 upgrades, default `sync` still adopts an exact, unbound `agy` launch at the canonical ID, or a native provider with matching `extends`, no command and an existing binding to the same bot. Check `status` and `sync --dry-run` first. Disabled providers report `drift` and stay disabled. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
+5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. For v2.2 upgrades, default `sync` still adopts an exact, unbound `agy` launch at the canonical ID, or a native provider with matching `extends`, no command and an existing binding to the same bot. Check `status` and `sync --dry-run` first. Disabled managed or canonical providers report `drift` and stay disabled. Disabled unmanaged candidates under other IDs remain `unlinked` until adopted. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
 6. Installs `paseo-wanda-brain` (when `--install-plugin` is passed and needed) and reloads `better-paseo-antigravity` + Paseo config (when `--reload` is passed).
 
 ## Installing `paseo-wanda-brain` Independently

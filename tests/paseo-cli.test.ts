@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.js";
@@ -103,6 +104,30 @@ test("v1.3.x manual BPA provider stays unlinked and untouched through status, sy
   assert.deepEqual((await run("paseo", "unlink", "--all")).changes, []);
   assert.deepEqual(readFileSync(config), before);
   assert.equal(existsSync(map), false);
+});
+
+test("adopt and create suggestions target the explicitly selected Paseo home, even with shell metacharacters", async t => {
+  const { run, config, owners, paseoHome } = legacySandbox(t);
+  const other = join(paseoHome, "..", "Paseo team's $HOME");
+  mkdirSync(other);
+  const before = readFileSync(config), alternate = join(other, "config.json");
+  writeFileSync(alternate, before);
+  const [bot] = (await run("paseo", "status", "--paseo-home", other)).bots;
+  const [skip] = (await run("paseo", "sync", "--paseo-home", other)).changes;
+  assert.equal(skip.action, "skip");
+  const adopt = bot.note.match(/run (wanda .*?) to adopt\./)[1];
+  const create = skip.reason.match(/instead, run (wanda .*)\.$/)[1];
+  assert.ok(skip.reason.includes(adopt));
+  // Let a real shell parse each suggestion, but dispatch only to the sandboxed CLI.
+  for (const [suggestion, id] of [[adopt, legacyId], [create, canonicalId]] as const) {
+    const args = execFileSync("/bin/sh", ["-c", `wanda() { printf '%s\\0' "$@"; }; ${suggestion}`],
+      { env: { PATH: "", HOME: other }, encoding: "utf8" }).split("\0").slice(0, -1);
+    assert.deepEqual(args, ["-p", "default", "paseo", "sync", "--paseo-home", other, "--provider-id", id]);
+    await run(...args);
+    assert.equal(owners()[id].paseoHome, other);
+    assert.deepEqual(readFileSync(config), before);
+  }
+  assert.ok(JSON.parse(readFileSync(alternate, "utf8")).agents.providers[canonicalId]);
 });
 
 test("explicit adoption preserves a disabled custom ID and reports drift until re-enabled", async t => {
