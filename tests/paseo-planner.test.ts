@@ -9,7 +9,7 @@ test("Paseo diff is repeatable and cannot mutate either input document or detect
   const brainMap = { providers: {} };
   const input = {
     args: parsePaseoArgs(["sync"]), configPath: "/example/config.json", providersMapPath: "/example/providers.json",
-    canonicalPaseoHome: "/example", wandaBinary: "wanda", bpaPluginEnabled: false, brainPluginEnabled: true,
+    canonicalPaseoHome: "/example", nonDefaultPaseoHome: false, wandaBinary: "wanda", bpaPluginEnabled: false, brainPluginEnabled: true,
     bots: [{ profile: resolveProfileLayout("/example", "default", "linux", "/example"), backend: "pi" as const,
       historyArchiveEnabled: false, mcpEnabled: false, piModel: "small" }],
     documents: { ...validateAndExtractObjects(config, brainMap), brainMap },
@@ -34,7 +34,7 @@ function planner(providers: Record<string, unknown>, brainMap: Record<string, un
   const run = (...args: string[]) => {
     const input = {
       args: parsePaseoArgs(args), configPath: "/paseo/config.json", providersMapPath: "/wanda/providers.json",
-      canonicalPaseoHome: "/paseo", canonicalWandaHome: wandaHome ?? undefined, wandaBinary: "wanda",
+      canonicalPaseoHome: "/paseo", nonDefaultPaseoHome: false, canonicalWandaHome: wandaHome ?? undefined, wandaBinary: "wanda",
       bpaPluginEnabled: bpa, brainPluginEnabled: true,
       bots: [{ profile: resolveProfileLayout("/wanda", profile, "linux", "/example"), backend,
         historyArchiveEnabled: true, mcpEnabled: true }], documents,
@@ -103,6 +103,7 @@ test("selectors, non-object env and inexact commands prevent both discovery and 
 test("brain and runtime overrides prevent discovery, adoption and deletion, including literal wrapper paths", () => {
   for (const env of [
     { WANDA_HOME: "   " }, { WANDA_HOME: " /wanda " }, { KNOWLEDGE_ROOT: "" },
+    { HOME: "" }, { PATH: "" }, { NODE_OPTIONS: "" }, { WANDA_RUNTIME_ROUTE: "" },
     ...["STATE_FILE", "DEFAULT_CWD", "ALLOWED_CWD_ROOTS", "KNOWLEDGE_ROOT", "KNOWLEDGE_INBOX", "KNOWLEDGE_SKILLS",
       "SHARED_CONTEXT_ENABLED", "HISTORY_ARCHIVE_ENABLED", "WANDA_MCP_ENABLED", "AGENT_BACKEND", "AGY_BINARY",
       "WANDA_RUNTIME_ROUTE", "NODE_OPTIONS", "HOME", "PATH"].map(key => ({ [key]: "other" })),
@@ -120,7 +121,10 @@ test("brain and runtime overrides prevent discovery, adoption and deletion, incl
     assert.deepEqual(unlink.paseoProviders, providers);
     assert.equal(unlink.brainMapDirty, false);
   }
-  assert.equal(planner({ [custom]: { command, env: { WANDA_HOME: "" } } }).changes("sync").changes[0]?.action, "skip");
+  const env = { WANDA_HOME: "", WANDA_ENV_FILE: "", AGY_BOT_ENV_FILE: "", WANDA_PROFILE: "", WANDA_BOT: "" };
+  const fallback = planner({ [custom]: { command, env } });
+  assert.equal(fallback.changes("sync").changes[0]?.action, "skip");
+  assert.deepEqual(fallback.changes("sync", "--provider-id", custom).managedProviders[custom], owner);
 });
 
 test("a brain mapping on a managed proxy is a conflict even when bound to the same bot", () => {

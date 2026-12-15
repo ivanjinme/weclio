@@ -71,16 +71,17 @@ function legacySandbox(t: test.TestContext) {
     command: [wandaBinary, "-p", "default", "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"] };
   writeFileSync(config, JSON.stringify({ pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } },
     agents: { providers: { [legacyId]: entry } } }));
-  const run = async (...args: string[]) => {
+  const runWithEnv = async (env: NodeJS.ProcessEnv, ...args: string[]) => {
     const output: string[] = [];
     const code = await runCli([...args, "--json"], { home, appRoot, cwd: home, wandaBinary,
-      env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, stdout: s => output.push(s), stderr: s => output.push(s) });
+      env: { WANDA_HOME: wandaHome, ...env }, stdout: s => output.push(s), stderr: s => output.push(s) });
     assert.equal(code, 0, output.join(""));
     return JSON.parse(output.join(""));
   };
   const providers = () => JSON.parse(readFileSync(config, "utf8")).agents.providers;
   const owners = () => JSON.parse(readFileSync(map, "utf8")).managedProviders;
-  return { run, config, map, providers, owners, entry, paseoHome, wandaHome };
+  const run = (...args: string[]) => runWithEnv({}, ...args);
+  return { run, runWithEnv, config, map, providers, owners, entry, paseoHome, wandaHome };
 }
 
 test("v1.3.x manual BPA provider stays unlinked and untouched through status, sync and unlink --all", async t => {
@@ -106,14 +107,19 @@ test("v1.3.x manual BPA provider stays unlinked and untouched through status, sy
   assert.equal(existsSync(map), false);
 });
 
-test("adopt and create suggestions target the explicitly selected Paseo home, even with shell metacharacters", async t => {
-  const { run, config, owners, paseoHome } = legacySandbox(t);
+for (const via of ["--paseo-home", "PASEO_HOME"]) test(`adopt and create suggestions retain ${via} without ambient settings`, async t => {
+  const { run, runWithEnv, config, owners, paseoHome } = legacySandbox(t);
   const other = join(paseoHome, "..", "Paseo team's $HOME");
   mkdirSync(other);
   const before = readFileSync(config), alternate = join(other, "config.json");
-  writeFileSync(alternate, before);
-  const [bot] = (await run("paseo", "status", "--paseo-home", other)).bots;
-  const [skip] = (await run("paseo", "sync", "--paseo-home", other)).changes;
+  const target = JSON.parse(before.toString());
+  delete target.agents.providers[legacyId].label; // Adoption will write a label and require a reload.
+  writeFileSync(alternate, JSON.stringify(target));
+  const inspect = (action: string) => via === "PASEO_HOME"
+    ? runWithEnv({ PASEO_HOME: other }, "paseo", action)
+    : run("paseo", action, "--paseo-home", other);
+  const [bot] = (await inspect("status")).bots;
+  const [skip] = (await inspect("sync")).changes;
   assert.equal(skip.action, "skip");
   const adopt = bot.note.match(/run (wanda .*?) to adopt\./)[1];
   const create = skip.reason.match(/instead, run (wanda .*)\.$/)[1];
@@ -123,11 +129,24 @@ test("adopt and create suggestions target the explicitly selected Paseo home, ev
     const args = execFileSync("/bin/sh", ["-c", `wanda() { printf '%s\\0' "$@"; }; ${suggestion}`],
       { env: { PATH: "", HOME: other }, encoding: "utf8" }).split("\0").slice(0, -1);
     assert.deepEqual(args, ["-p", "default", "paseo", "sync", "--paseo-home", other, "--provider-id", id]);
-    await run(...args);
+    const { nextSteps } = await run(...args);
     assert.equal(owners()[id].paseoHome, other);
+    assert.ok(nextSteps.some((step: string) => step.includes(other) && step.includes("better-paseo-antigravity")));
+    assert.doesNotMatch(nextSteps.join("\n"), /paseo (plugin )?reload/);
     assert.deepEqual(readFileSync(config), before);
   }
   assert.ok(JSON.parse(readFileSync(alternate, "utf8")).agents.providers[canonicalId]);
+  const { nextSteps } = await inspect("unlink");
+  assert.ok(nextSteps.some((step: string) => step.includes(other)));
+  assert.doesNotMatch(nextSteps.join("\n"), /paseo (plugin )?reload/);
+  assert.deepEqual(readFileSync(config), before);
+});
+
+test("a remote Paseo host gets scoped reload guidance without disclosing its value", async t => {
+  const { runWithEnv, paseoHome } = legacySandbox(t);
+  const { nextSteps } = await runWithEnv({ PASEO_HOST: "private-host" }, "paseo", "sync", "--provider-id", canonicalId);
+  assert.ok(nextSteps.some((step: string) => step.includes("PASEO_HOST") && step.includes(paseoHome)));
+  assert.doesNotMatch(nextSteps.join("\n"), /paseo (plugin )?reload|private-host/);
 });
 
 test("explicit adoption preserves a disabled custom ID and reports drift until re-enabled", async t => {

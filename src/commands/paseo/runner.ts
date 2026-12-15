@@ -124,7 +124,9 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
     result.brainPluginEnabled = detectPluginEnabled(config.data, BRAIN_PLUGIN_ID);
     const { bots, warnings } = resolveTargetBots(args, deps);
     result.warnings.push(...warnings);
-    const plan = planPaseo({ args, bots, configPath, providersMapPath, wandaBinary, canonicalPaseoHome: canonicalPath(paseoHome),
+    const canonicalPaseoHome = canonicalPath(paseoHome);
+    const nonDefaultPaseoHome = canonicalPaseoHome !== canonicalPath(resolve(home, ".paseo"));
+    const plan = planPaseo({ args, bots, configPath, providersMapPath, wandaBinary, canonicalPaseoHome, nonDefaultPaseoHome,
       canonicalWandaHome: canonicalPath(deps.wandaHome), bpaPluginEnabled: result.bpaPluginEnabled, brainPluginEnabled: result.brainPluginEnabled,
       documents: { ...validateAndExtractObjects(config.data, map.data), brainMap: map.data } });
     if (plan.kind === "status") return { ...result, bots: plan.items, nextSteps: plan.nextSteps };
@@ -164,7 +166,15 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
       if (reloadBpa) { const error = run(["plugin", "reload", BPA_PLUGIN_ID]); if (error) return error; }
       return run(["reload"]) ?? result;
     }
-    if (plan.paseoConfigDirty) result.nextSteps.push((reloadBpa ? "paseo plugin reload " + BPA_PLUGIN_ID + " && " : "") + "paseo reload");
+    if (plan.paseoConfigDirty) {
+      const host = env.PASEO_HOST?.trim();
+      if (nonDefaultPaseoHome || host) {
+        const target = host ? "the Paseo instance selected by PASEO_HOST" : "the Paseo instance";
+        result.nextSteps.push(`Reload ${reloadBpa ? BPA_PLUGIN_ID + " and " : ""}the configuration on ${target} (home: ${paseoHome}).`);
+      } else {
+        result.nextSteps.push((reloadBpa ? "paseo plugin reload " + BPA_PLUGIN_ID + " && " : "") + "paseo reload");
+      }
+    }
     return result;
   } catch (error) {
     if (error instanceof ProfileError) throw error;

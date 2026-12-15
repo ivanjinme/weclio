@@ -149,16 +149,16 @@ export function shellQuote(value: string): string {
   return /^[A-Za-z0-9._/@:-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+const AGY_LAUNCH_OVERRIDES = [...BRAIN_CONFIG_KEYS, "HOME", "PATH", "NODE_OPTIONS", "WANDA_RUNTIME_ROUTE"];
 function matchesAgyEnv(env: unknown, profile: string, wandaHome?: string): boolean {
   if (env === undefined) return true;
   if (!isPlainObject(env) || Object.getPrototypeOf(env) !== Object.prototype) return false;
   // mergeEnv prefers process values over the profile, even when an override clears a setting.
-  if (BRAIN_CONFIG_KEYS.some(key => env[key] !== undefined)) return false;
+  if (AGY_LAUNCH_OVERRIDES.some(key => env[key] !== undefined)) return false;
   // The installed wrapper uses ${WANDA_HOME:-...} verbatim, before Node loads the profile.
   const compatible = (value: unknown, expected?: string) => value === undefined || value === "" || value === expected;
   return compatible(env.WANDA_HOME, wandaHome) && compatible(env.WANDA_PROFILE, profile) && compatible(env.WANDA_BOT, profile) &&
-    compatible(env.WANDA_ENV_FILE) && compatible(env.AGY_BOT_ENV_FILE) && compatible(env.WANDA_RUNTIME_ROUTE) &&
-    compatible(env.HOME) && compatible(env.PATH) && compatible(env.NODE_OPTIONS);
+    compatible(env.WANDA_ENV_FILE) && compatible(env.AGY_BOT_ENV_FILE);
 }
 
 function buildAgyCommand(wandaBinary: string, profileName: string): string[] {
@@ -171,6 +171,7 @@ interface PlanInput {
   bots: readonly BotMetadata[];
   documents: ReturnType<typeof validateAndExtractObjects> & { brainMap: Record<string, unknown> };
   canonicalPaseoHome: string;
+  nonDefaultPaseoHome: boolean;
   canonicalWandaHome?: string;
   wandaBinary: string;
   configPath: string;
@@ -209,7 +210,7 @@ export function planPaseo(input: PlanInput) {
       if (candidates.length) {
         const single = candidates.length === 1 ? candidates[0] : undefined;
         const modeFlag = args.mode === "auto" ? "" : " --mode " + mode;
-        const homeFlag = args.paseoHome === undefined ? "" : " --paseo-home " + shellQuote(home);
+        const homeFlag = args.paseoHome !== undefined || input.nonDefaultPaseoHome ? " --paseo-home " + shellQuote(home) : "";
         const sync = `wanda -p ${profile} paseo sync${modeFlag}${homeFlag} --provider-id`;
         const note = `Found unmanaged matching provider${single ? "" : "s"} ${candidates.join(", ")}; run ${sync} ${single ?? "<id>"} to adopt.`;
         if (args.action === "status") {

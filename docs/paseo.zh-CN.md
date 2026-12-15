@@ -82,7 +82,9 @@ wanda paseo status --all --json
 - 要原地接管其中一个，运行 `wanda -p <bot> paseo sync --provider-id <id>`，例如 `wanda -p default paseo sync --provider-id better-paseo-antigravity-custom`。接管时保留 ID、标签（除非指定 `--label`）和禁用状态。
 - 要另建一个 Provider，显式指定规范 ID，例如 `wanda -p default paseo sync --provider-id better-paseo-antigravity-wanda`。
 
-可执行文件、参数列表和 `extends` 必须完全一致。`env` 中指定了环境文件、覆盖了大脑配置或运行时路径，或选择了其他 Bot，均不匹配。非空的 `WANDA_HOME` 必须与规范路径逐字一致，不忽略首尾空格。若规范 ID 已被占用，仍按原规则检查冲突。
+建议命令会把非默认的 `PASEO_HOME` 显式写入 `--paseo-home` 参数。使用非默认目录或设置了 `PASEO_HOST` 时，请按提示重载目标 Paseo 实例，不要重载默认实例。
+
+可执行文件、参数列表和 `extends` 必须完全一致。`env` 中指定了环境文件、覆盖了大脑配置或运行时路径，或选择了其他 Bot，均不匹配。非空的 `WANDA_HOME` 必须与规范路径逐字一致，不忽略首尾空格。若设置了 `HOME`、`PATH`、`NODE_OPTIONS` 或 `WANDA_RUNTIME_ROUTE`，即使值为空也不匹配。若规范 ID 已被占用，仍按原规则检查冲突。
 
 ### `wanda paseo sync` 内部执行流程
 

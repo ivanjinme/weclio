@@ -82,7 +82,9 @@ For `agy` in plugin or ACP mode, if there is no managed provider for this bot an
 - To adopt one in place, run `wanda -p <bot> paseo sync --provider-id <id>`, for example `wanda -p default paseo sync --provider-id better-paseo-antigravity-custom`. This preserves the ID, label (unless you pass `--label`) and disabled state.
 - To create a separate provider instead, specify the canonical ID, e.g. `wanda -p default paseo sync --provider-id better-paseo-antigravity-wanda`.
 
-The executable, argument list and `extends` must match exactly. Overrides in `env` that select a file, change the brain or runtime, or conflict with the bot prevent a match. A nonempty `WANDA_HOME` must match the canonical path exactly, including whitespace. An occupied canonical ID still goes through the usual conflict checks.
+Suggestions keep a non-default `PASEO_HOME` as an explicit `--paseo-home` argument. If you use a non-default home or set `PASEO_HOST`, reload the indicated Paseo instance rather than the default daemon.
+
+The executable, argument list and `extends` must match exactly. Overrides in `env` that select a file, change the brain or runtime, or conflict with the bot prevent a match. A nonempty `WANDA_HOME` must match the canonical path exactly, including whitespace. Setting `HOME`, `PATH`, `NODE_OPTIONS` or `WANDA_RUNTIME_ROUTE` prevents a match even if the value is empty. An occupied canonical ID still goes through the usual conflict checks.
 
 ### What `wanda paseo sync` Actually Does
 
