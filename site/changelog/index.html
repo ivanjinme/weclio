@@ -95,12 +95,10 @@
             <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
           </div>
           <div class="cl-jump" aria-label="Jump to version">
-            <a href="#v2.5.1">v2.5.1</a>
-            <a href="#v2.5.0">v2.5.0</a>
+            <a href="#v2.5.0">v2.5.x</a>
             <a href="#v2.4.0">v2.4.0</a>
             <a href="#v2.3.0">v2.3.0</a>
-            <a href="#v2.2.1">v2.2.1</a>
-            <a href="#v2.2.0">v2.2.0</a>
+            <a href="#v2.2.0">v2.2.x</a>
             <a href="#v2.1.0">v2.1.0</a>
             <a href="#v2.0.0">v2.0.0</a>
             <a href="#v1.4.0">v1.4.0</a>
@@ -118,43 +116,23 @@
       <div class="container">
         <div class="cl-list">
 
-          <article class="cl-entry" id="v2.5.1">
-            <div class="cl-meta">
-              <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.5.1"><span class="cl-hash">#</span>v2.5.1</a>
-                <span class="cl-badge cl-badge-latest">Latest</span>
-              </div>
-              <time class="cl-date" datetime="2026-12-15">December 15, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.1" target="_blank" rel="noopener">GitHub Release ↗</a>
-            </div>
-            <div class="cl-body">
-              <h2>Headless <code>wanda/core</code> Type Exports &amp; Boundary Polish</h2>
-              <p class="cl-summary">A focused patch release that completes consumer-facing TypeScript type exports for the headless <code>wanda/core</code> entry point, neutralizes a remaining Telegram-specific error message, and documents integration boundaries in the bilingual READMEs.</p>
-              <ul class="cl-highlights">
-                <li><span class="cl-item-title">Complete headless type contract:</span> Re-exported 14 missing consumer-facing TypeScript types from <code>wanda/core</code> (<code>SessionInfo</code>, <code>PermissionRequest</code>, <code>RateLimitWindow</code>, <code>AvailableCommand</code>, <code>BackgroundTaskInfo</code>, <code>IsolatedTaskOptions</code>, <code>IsolatedTaskResult</code>, <code>RetryOffer</code>, <code>QuestionForm</code>, <code>QuestionOption</code>, <code>HistoryOrigin</code>, <code>NoticeCode</code>, <code>CardStatus</code>, and <code>AttachmentErrorCode</code>) with zero runtime or dependency changes.</li>
-                <li><span class="cl-item-title">External consumer smoke coverage:</span> Expanded strict external TypeScript contract verification in <code>tests/dist-smoke.test.ts</code> against the built <code>wanda/core</code> package export.</li>
-                <li><span class="cl-item-title">Neutral error wording &amp; clearer scope docs:</span> Neutralized <code>outboundSendFailed</code> in <code>src/i18n/messages.ts</code> and documented the Telegram/Paseo focus alongside the headless <code>wanda/core</code> integration model in <code>README.md</code> and <code>README.zh-CN.md</code>.</li>
-              </ul>
-            </div>
-          </article>
-
           <article class="cl-entry" id="v2.5.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0</a>
+                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.2</a>
+                <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
               <time class="cl-date" datetime="2026-12-15">December 15, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.2" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>Core Architecture Refactoring &amp; Headless Kernel Hardening</h2>
-              <p class="cl-summary">A deep, zero-regression architectural overhaul that enforces strict acyclic layering across the entire codebase, decomposes the session and Telegram hubs into cohesive single-owner modules, strengthens native provider isolation for unattended Cron runs, and prepares a clean, backward-compatible <code>wanda/core</code> kernel for future performance work and Wanda-Cloud.</p>
+              <h2>Acyclic Core Refactor, Memory Governance &amp; Generic ACP Proxy</h2>
+              <p class="cl-summary">Completed a zero-regression core architecture overhaul with strict acyclic boundaries, added memory health and backup inspection, completed headless <code>wanda/core</code> exports, and opened <code>wanda acp-proxy --exec</code> for third-party stdio ACP clients.</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">Strict acyclic layering &amp; shared policy core:</span> Eliminated all type-inclusive dependency cycles (2 → 0) and backend reverse imports (6 → 0), extracted a lean 5-file <code>src/policy/</code> layer with a single zero-dependency Brain tool fact table and standalone <code>src/brain-tool-schemas.ts</code>, moved shared NDJSON framing to <code>src/core/ndjson.ts</code>, and locked every boundary in AST-based <code>tests/architecture.test.ts</code>.</li>
-                <li><span class="cl-item-title">High-cohesion session kernel &amp; backend encapsulation:</span> Slimmed <code>SessionManager</code> by 60% (1,267 → 508 lines) into explicit state owners (<code>runtime</code>, <code>backend-events</code>, <code>prompt-delivery</code>, <code>turn-completion</code>, <code>session-options</code>, <code>side-tasks</code>, and unified pure <code>agent-output</code> parsing); moved <code>agy</code> dual-provider defaults, <code>pi</code> protocol/model resolution, and <code>claude</code> skill indexing back into <code>src/backend/</code>; persisted native <code>preferredModelProvider</code> (v1 backward-compatible) with strict fail-closed confirmation across restarts, <code>/new</code> replay, and Cron runs.</li>
-                <li><span class="cl-item-title">Decoupled Telegram frontend &amp; internal headless assembly:</span> Stopped Telegram from mutating kernel approval/question cards by tracking card message IDs in local <code>WeakMap</code>s, exposed read-only <code>BridgeEventView</code> collections without per-chunk cloning, introduced internal <code>src/runtime/create-core.ts</code> assembly while keeping all <code>wanda/core</code> public exports 100% backward-compatible, and split <code>telegram/bot.ts</code> (579 → 196 lines), <code>bot-commands.ts</code>, and <code>progress-renderer.ts</code> cleanly by domain.</li>
-                <li><span class="cl-item-title">Modularized Skills, Review, Paseo, CLI &amp; file locks:</span> Separated <code>src/core/file-lock.ts</code> from <code>safe-fs.ts</code>, decomposed <code>skills</code>, <code>review</code>, <code>paseo</code>, and <code>i18n</code> into focused modules, moved brain CLI adapters under <code>src/commands/cli/brain/</code>, and extracted <code>src/app.ts</code> to keep CLI startup strictly lazy.</li>
-                <li><span class="cl-item-title">Hardened headless Review, bounded local diagnostics &amp; reliability fixes:</span> Hardened headless <code>ReviewService</code> with explicit model environment isolation, added bounded redacted stderr diagnostics (<code>reportLocalDiagnostic</code>) for local configuration/state/cron errors without exposing user or RPC payloads, included target file and topic hints in <code>memory_write</code> errors, and fixed unquoted systemd <code>WorkingDirectory</code> rendering.</li>
+                <li><span class="cl-item-title">Strict acyclic kernel &amp; complete <code>wanda/core</code> SDK:</span> Eliminated all dependency cycles, slimmed <code>SessionManager</code> and Telegram modules into focused single-owner files locked by AST architecture tests, and completed consumer-facing TypeScript exports for third-party channels (WeChat, Feishu, Discord, etc.).</li>
+                <li><span class="cl-item-title">Memory health, backup inspection &amp; write receipts:</span> Added read-only memory health checks, sanitized CLI backup inspection/preview, deterministic write receipts, and clearer oversized-file boundaries.</li>
+                <li><span class="cl-item-title">Generic external stdio ACP proxy (<code>--exec</code>):</span> Enabled <code>wanda -p &lt;name&gt; acp-proxy --exec &lt;adapter&gt;</code> to attach any profile's shared brain to trusted external ACP adapters (such as <code>claude-agent-acp</code> or <code>codex-acp</code>) with isolated child environments and command approval gating.</li>
+                <li><span class="cl-item-title">Channel &amp; client integration docs:</span> Added the bilingual <code>docs/channels.md</code> guide covering Bot Mode (Telegram / <code>wanda/core</code>) and Agent Mode (Paseo / ACP / MCP) and refreshed core documentation across all four backends.</li>
               </ul>
             </div>
           </article>
@@ -168,14 +146,12 @@
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>Three-Mode Permissions, Responsive Telegram &amp; Optional Idle Session Rollover</h2>
-              <p class="cl-summary">A focused minor release simplifying Wanda's permission model to three clear modes with one-shot approvals, making Telegram replies feel instantaneous with early acknowledgements and smoother streaming previews, adding opt-in idle session auto-rollover with lightweight handoff and Pi native compaction sync, and exposing the generic headless <code>wanda/core</code> runtime surface.</p>
+              <h2>Three-Mode Permissions, Responsive Telegram &amp; Idle Rollover</h2>
+              <p class="cl-summary">Simplified permissions to three clear modes with one-shot approvals, sped up Telegram responses, added opt-in idle session rollover with lightweight handoff, and exposed the headless <code>wanda/core</code> entry point.</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">Three-mode permission overhaul &amp; one-shot approvals:</span> Collapsed permissions onto three clear modes (<code>plan</code>, <code>default</code>, and <code>auto</code>) with one-shot approvals and tightened read-only ACP verification across backends, eliminating overlapping approval edge cases.</li>
-                <li><span class="cl-item-title">Instant Telegram responsiveness &amp; streaming polish:</span> Added early idle-chat acknowledgements, smarter streaming preview scheduling, retryable ack cleanup, and missed progress transition recovery, alongside cleaner <code>/cron model</code>, <code>/cron show</code>, and <code>/review</code> UX.</li>
-                <li><span class="cl-item-title">Opt-in idle session auto-rollover &amp; 12-message handoff:</span> Added <code>SESSION_AUTO_RESET_IDLE_MINUTES</code> (off by default; e.g. <code>240</code> for 4 hours) and <code>SESSION_ROLLOVER_HANDOFF</code> to lazily rotate stale sessions after long idle gaps—atomically preserving the prior binding on failure, deferring when queues or approvals are active, and carrying up to 12 recent same-session messages (16 KiB, within 24 hours) via indexed SQLite history with zero summarization cost.</li>
-                <li><span class="cl-item-title">Pi native compaction synchronization:</span> Handled Pi 1.10+ <code>compaction_start</code> / <code>compaction_end</code> RPC events, deduplicated manual vs. native compaction, invalidated stale high-water usage marks, handled <code>tokens: null</code> safely without reporting zero, and distinguished estimated vs. measured context usage in <code>/status</code> and reply footers.</li>
-                <li><span class="cl-item-title">Headless <code>wanda/core</code> surface &amp; cleaner repository:</span> Exposed a thin generic <code>wanda/core</code> runtime entry point for external headless consumers and retired opinionated starter skill templates from the core repository.</li>
+                <li><span class="cl-item-title">Three-mode permissions &amp; one-shot approvals:</span> Unified approvals onto <code>plan</code>, <code>default</code>, and <code>full</code> modes with single-use confirmation cards and tightened read-only ACP verification.</li>
+                <li><span class="cl-item-title">Faster Telegram replies &amp; streaming previews:</span> Added early idle-chat acknowledgements, smoother preview scheduling, and cleaner <code>/cron</code> and <code>/review</code> interactions.</li>
+                <li><span class="cl-item-title">Opt-in idle session rollover &amp; Pi compaction sync:</span> Added <code>SESSION_AUTO_RESET_IDLE_MINUTES</code> (off by default) with zero-summarization 12-message SQLite handoff, plus native Pi 1.10+ compaction and context-usage tracking.</li>
               </ul>
             </div>
           </article>
@@ -189,34 +165,11 @@
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>Personal Bot Architecture Simplification</h2>
-              <p class="cl-summary">A ground-up architectural refactoring focused on Wanda's north star—radically simple, blazing fast, effortlessly intuitive for a single owner on a personal Mac or VPS. Production TypeScript slimmed by 36.9% (−13,263 lines across 41 fewer files) and full test runtime dropped 2.6× while keeping every core capability intact and strengthening human-approval, concurrency, and upgrade boundaries.</p>
+              <h2>Personal Bot Simplification &amp; −36.9% Codebase Slimming</h2>
+              <p class="cl-summary">Refocused the entire codebase on Wanda's single-owner personal bot north star—trimming production TypeScript by 36.9% and speeding up the test suite 2.6× while keeping every core capability intact.</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">Unified IO, locks &amp; personal-bot guardrails:</span> Consolidated safe file IO and PID-fingerprint locking into <code>src/core/safe-fs.ts</code> with atomic <code>fsync</code> + hardlink publication, serialized stale-lock reclaim, and hardlinked user-file reads; simplified shell classification while gating agent self-approval, managed skill writes, and common wrapper/output-dir bypasses; restored redacted real local logs and preflight <code>stderr</code>.</li>
-                <li><span class="cl-item-title">Shared four-backend transport &amp; Agy encapsulation:</span> Shared <code>JsonlProcess</code> (bounded leader-exit drain and pre-write RPC cancellation), <code>RpcChannel</code>, and a manifest-driven version registry across <code>agy</code>, <code>pi</code>, <code>claude</code>, and <code>codex</code>; isolated Gemini API fallback, dual-provider switching, and <code>STALL_RECOVERY</code> strictly inside <code>src/backend/agy/</code>; consolidated Claude ownership into <code>.claude-sessions.json</code> with automatic v2.2 receipt migration.</li>
-                <li><span class="cl-item-title">Direct SQLite WAL history &amp; ephemeral Review clients:</span> Retired <code>worker_threads</code>, <code>fs.watch</code>, and in-memory FTS copies in favor of write-through monthly JSONL + direct SQLite WAL/FTS5 (releasing write locks before reads and preserving plaintext on busy/corrupt SQLite); replaced four bespoke review wire runners with real backend clients in ephemeral <code>plan</code>/no-tool mode, lock-revalidated cursors, and atomic same-file batch merging.</li>
-                <li><span class="cl-item-title">One-tap / short-ID approvals, Cron &amp; plain-Markdown Memory:</span> Replaced 64-character SHA-256 manual digest ceremonies with 8-character short IDs and one-tap Telegram confirmations across Skills, Review, and Cron; moved Skills to inline rollback snapshots (<code>skill-history.json</code>) and retired tool-count <code>skill-nudge</code>; collapsed Cron onto a single <code>cron-state.json</code> with bot-wide same-provider <code>CRON_MODEL</code> / <code>CRON_EFFORT</code> (<code>/cron model</code>, subscription-bound, backend &amp; resolved-preflight-path consent) while <code>/bg</code> inherits chat settings; simplified topic memory (<code>memory/&lt;topic&gt;.md</code>) to plain Markdown + first-turn index.</li>
-                <li><span class="cl-item-title">Leaner Session, Telegram, Paseo &amp; CLI:</span> Added atomic <code>LiveSession</code> publication, demand-driven watch timers, non-blocking <code>/btw</code> with strict <code>plan</code> enforcement, first-send inline keyboards, exact v2.2 Paseo provider adoption in <code>paseo-sync.ts</code>, a slimmed <code>paseo-wanda-brain</code> plugin with open-time frozen bindings, and direct <code>node:util</code> <code>parseArgs</code> CLI entry points—keeping runtime dependencies strictly to <code>grammy</code> and <code>zod</code>.</li>
-              </ul>
-            </div>
-          </article>
-
-          <article class="cl-entry" id="v2.2.1">
-            <div class="cl-meta">
-              <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.2.1"><span class="cl-hash">#</span>v2.2.1</a>
-              </div>
-              <time class="cl-date" datetime="2026-12-13">December 13, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.1" target="_blank" rel="noopener">GitHub Release ↗</a>
-            </div>
-            <div class="cl-body">
-              <h2>Reliability Polish, Default Reply Footer &amp; Dual-Platform CI</h2>
-              <p class="cl-summary">A focused stability and usability patch following v2.2.0—enabling reply metadata footers by default, fixing slash-path messages, tightening storage durability, Cron cwd/incident bindings, upload isolation, MCP frame bounds, cross-backend version gates, and adding Linux + macOS CI across 3,664 passing tests.</p>
-              <ul class="cl-highlights">
-                <li><span class="cl-item-title">Better Telegram ergonomics:</span> Enabled <code>/footer</code> reply metadata by default (<code>REPLY_FOOTER_ENABLED=true</code>), routed path-like inputs such as <code>/Users/...</code> and dotted paths as ordinary text instead of <code>unknownCommand</code>, unified steer image archiving and MIME sanitization, and aligned Pi reserved commands.</li>
-                <li><span class="cl-item-title">Durability &amp; Cron safety fixes:</span> Preserved published snapshots with explicit <code>uncertain</code> degradation on real directory fsync I/O errors while degrading cleanly on filesystems without dir fsync; verified temp-file inodes before cleanup; fenced <code>CronDeliveryStore</code> with expected stat, enforced canonical cwd equality on Cron execution and redelivery, and bound incident ack cards to unique <code>incidentId</code>s.</li>
-                <li><span class="cl-item-title">Upload isolation, MCP bounds &amp; cross-backend version probes:</span> Excluded <code>.telegram-uploads</code> from knowledge search (both <code>rg</code> and Node fallback) with conservative 7-day TTL cleanup; capped MCP request IDs and returned bounded <code>-32001</code> errors for &gt;1 MiB responses without crashing the MCP process; added cached on-demand minimum-version probes for cross-backend Cron and <code>/bg</code> tasks.</li>
-                <li><span class="cl-item-title">Release &amp; CI hygiene:</span> Advertised <code>readWandaVersion()</code> dynamically in ACP and MCP handshakes, refreshed multi-backend CLI help, stabilized subprocess test fixtures, and added push/PR CI on Ubuntu + macOS (Node 24).</li>
+                <li><span class="cl-item-title">One-tap short-ID approvals &amp; simpler Cron/Memory:</span> Replaced 64-character SHA-256 ceremonies with 8-character short IDs across Skills, Review, and Cron; added bot-wide <code>/cron model</code> overrides and plain-Markdown topic notes.</li>
+                <li><span class="cl-item-title">Direct SQLite WAL history &amp; shared four-backend transport:</span> Retired background workers and in-memory FTS copies for direct write-through JSONL + SQLite WAL, unified process/RPC plumbing across all four CLIs, and kept runtime dependencies strictly to <code>grammy</code> and <code>zod</code>.</li>
               </ul>
             </div>
           </article>
@@ -224,40 +177,18 @@
           <article class="cl-entry" id="v2.2.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0</a>
+                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0 &amp; v2.2.1</a>
               </div>
               <time class="cl-date" datetime="2026-12-13">December 13, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.1" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>Total Architectural Refactoring &amp; Execution Boundary Hardening</h2>
-              <p class="cl-summary">Completed a total end-to-end architectural refactoring across the entire codebase without adding a single new production dependency (still strictly <code>grammy</code> + <code>zod</code>)—locking down dependency boundaries, multi-backend execution ownership, secure persistence, and read-only snapshots across 3,630 verified tests.</p>
+              <h2>Execution Boundary Hardening, Default Footer &amp; Dual-Platform CI</h2>
+              <p class="cl-summary">Tightened module boundaries, multi-backend execution ownership, atomic persistence, and everyday Telegram ergonomics, backed by Linux and macOS CI.</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">Zero runtime cycles &amp; automated architecture gates:</span> Split <code>history-archive.ts</code> from FTS5 index readers to eliminate the final runtime cycle, extracted shared primitives into <code>src/core/</code> and <code>src/backend/framing.ts</code>, and added static boundary &amp; CLI cold-start gates.</li>
-                <li><span class="cl-item-title">ExecutionTarget &amp; ClientLease ownership:</span> Replaced the legacy binary <code>sub:</code>/<code>api:</code> assumption with reference-counted client leases, strict <code>/bg</code> permission inheritance (same-backend preserved, cross-backend conservatively downgraded to <code>plan</code>), fail-closed model/effort constraints, and structured <code>authentication_required</code> propagation.</li>
-                <li><span class="cl-item-title">Unified Cron normalization &amp; native Pi identity:</span> <code>normalizeCronExecution</code> drives <code>/cron show</code>, SHA-256 digests, execution, and attribution from one source of truth; quota backoff is isolated per <code>backend:provider</code>; <code>PiRpcClient.getModelSnapshot()</code> verifies native structured <code>(provider, id)</code> pairs before prompts.</li>
-                <li><span class="cl-item-title">StateStore hardening &amp; pure read-only snapshots:</span> Upgraded <code>StateStore</code> to bounded <code>O_NOFOLLOW</code> reads, full parent directory chain verification, read-only construction, and explicit <code>not_committed</code> / <code>committed</code> / <code>uncertain</code> commit semantics; separated pure read-only snapshots and <code>AttentionSource</code> for future <code>/inbox</code>.</li>
+                <li><span class="cl-item-title">Execution ownership &amp; storage hardening:</span> Added reference-counted client leases, unified Cron normalization, bounded <code>StateStore</code> writes with explicit commit status, and static cold-start architecture checks.</li>
+                <li><span class="cl-item-title">Telegram polish &amp; CI (v2.2.1):</span> Enabled compact <code>/footer</code> reply metadata by default, fixed slash-path inputs (e.g. <code>/Users/...</code>), isolated upload cleanup from knowledge search, and added Ubuntu + macOS (Node 24) CI.</li>
               </ul>
-              <details class="cl-details">
-                <summary>Show all changes</summary>
-                <div class="cl-details-body">
-                  <div class="cl-group">
-                    <h3>Architecture &amp; Build</h3>
-                    <ul>
-                      <li>Clean <code>dist/</code> builds via native <code>rmSync</code> prior to TypeScript compilation, backed by offline entry-point smoke tests (<code>tests/dist-smoke.test.ts</code>) and legacy consent golden samples (<code>tests/compatibility.test.ts</code>).</li>
-                      <li>Decomposed oversized modules across <code>src/bridge/cron/</code>, <code>src/bridge/skills/</code>, <code>src/bridge/knowledge/</code>, <code>src/commands/{paseo,service,cli}/</code>, and <code>src/telegram/{output-queue,ui-registry}.ts</code> while keeping Pi extension at 4 local files with zero Node dependencies.</li>
-                    </ul>
-                  </div>
-                  <div class="cl-group">
-                    <h3>Session, Backend &amp; Cron Correctness</h3>
-                    <ul>
-                      <li>Added <code>deferEffort</code> so unattended Codex and Claude runs replay reviewed default effort against the final selected model instead of silently resetting.</li>
-                      <li>Fixed Claude <code>setConfigOption</code> disconnect race so authentication errors are no longer overwritten by generic <code>unknown</code> disconnect status.</li>
-                      <li>Fixed concurrent <code>locale</code> adoption race during session creation in <code>SessionLifecycle.adopt()</code> and extracted <code>ChatControl</code>, <code>reapIdleSessions</code>, and <code>switchForegroundProvider</code>.</li>
-                    </ul>
-                  </div>
-                </div>
-              </details>
             </div>
           </article>
 

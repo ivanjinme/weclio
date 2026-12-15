@@ -95,12 +95,10 @@
             <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
           </div>
           <div class="cl-jump" aria-label="快速跳转版本">
-            <a href="#v2.5.1">v2.5.1</a>
-            <a href="#v2.5.0">v2.5.0</a>
+            <a href="#v2.5.0">v2.5.x</a>
             <a href="#v2.4.0">v2.4.0</a>
             <a href="#v2.3.0">v2.3.0</a>
-            <a href="#v2.2.1">v2.2.1</a>
-            <a href="#v2.2.0">v2.2.0</a>
+            <a href="#v2.2.0">v2.2.x</a>
             <a href="#v2.1.0">v2.1.0</a>
             <a href="#v2.0.0">v2.0.0</a>
             <a href="#v1.4.0">v1.4.0</a>
@@ -118,43 +116,23 @@
       <div class="container">
         <div class="cl-list">
 
-          <article class="cl-entry" id="v2.5.1">
-            <div class="cl-meta">
-              <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.5.1"><span class="cl-hash">#</span>v2.5.1</a>
-                <span class="cl-badge cl-badge-latest">最新</span>
-              </div>
-              <time class="cl-date" datetime="2026-12-15">2026 年 12 月 15 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.1" target="_blank" rel="noopener">GitHub Release ↗</a>
-            </div>
-            <div class="cl-body">
-              <h2>无头入口 <code>wanda/core</code> 类型导出补全与边界说明</h2>
-              <p class="cl-summary">一次轻量补丁发布：补齐 <code>wanda/core</code> 无头入口面向外部宿主的 TypeScript 类型导出，将残留的文件发送失败文案中性化，并在双语 README 中明确官方渠道边界与无头复用方式。</p>
-              <ul class="cl-highlights">
-                <li><span class="cl-item-title">补齐无头类型契约：</span>从 <code>wanda/core</code> 新增导出 14 个纯类型（<code>SessionInfo</code>、<code>PermissionRequest</code>、<code>RateLimitWindow</code>、<code>AvailableCommand</code>、<code>BackgroundTaskInfo</code>、<code>IsolatedTaskOptions</code>、<code>IsolatedTaskResult</code>、<code>RetryOffer</code>、<code>QuestionForm</code>、<code>QuestionOption</code>、<code>HistoryOrigin</code>、<code>NoticeCode</code>、<code>CardStatus</code>、<code>AttachmentErrorCode</code>），零运行时与依赖变更。</li>
-                <li><span class="cl-item-title">补强外部契约编译验证：</span>在 <code>tests/dist-smoke.test.ts</code> 中补充针对 <code>wanda/core</code> 构建产物的外部严格 TypeScript 契约测试。</li>
-                <li><span class="cl-item-title">文案中性化与文档边界说明：</span>将 <code>src/i18n/messages.ts</code> 中的 <code>outboundSendFailed</code> 调整为渠道中性表达，并在 <code>README.md</code> 与 <code>README.zh-CN.md</code> 中明确聚焦 Telegram / Paseo 及通过 <code>wanda/core</code> 独立扩展的集成约定。</li>
-              </ul>
-            </div>
-          </article>
-
           <article class="cl-entry" id="v2.5.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0</a>
+                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.2</a>
+                <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-15">2026 年 12 月 15 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.2" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>内核架构深度重构与无头运行时加固</h2>
-              <p class="cl-summary">一次零回归的深度架构重构：全仓落地严格单向无环分层，将会话编排与 Telegram 入口拆分为高内聚、低耦合的单所有权模块，全面加固 Pi 定时任务跨重启与在线会话的原生供应商隔离，在保持 <code>wanda/core</code> 100% 向后兼容的前提下，为后续性能优化与 Wanda-Cloud 奠定清晰内核。</p>
+              <h2>无环内核重构、记忆治理与通用外部 ACP 代理</h2>
+              <p class="cl-summary">完成全仓严格单向无环分层与无头 <code>wanda/core</code> 契约收口，新增记忆健康体检与备份预览，开放 <code>wanda acp-proxy --exec</code> 对接任意第三方 stdio ACP 客户端，并补齐双语通道与客户端接入指南。</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">严格单向无环分层与共享策略底座：</span>彻底清零全仓含类型循环依赖（2 → 0）与后端反向依赖（6 → 0）；建立精简 5 文件 <code>src/policy/</code> 层并统一零依赖 Brain 工具权限事实表与独立 <code>src/brain-tool-schemas.ts</code>；将共享 NDJSON 帧原语下沉至 <code>src/core/ndjson.ts</code>，并通过基于 AST 的 <code>tests/architecture.test.ts</code> 锁死全部架构门禁。</li>
-                <li><span class="cl-item-title">高内聚会话内核与后端能力彻底归位：</span><code>SessionManager</code> 瘦身 60%（1,267 → 508 行），按明确状态所有权拆分为 <code>runtime</code>、<code>backend-events</code>、<code>prompt-delivery</code>、<code>turn-completion</code>、<code>session-options</code>、<code>side-tasks</code> 与统一纯解析 <code>agent-output</code>；将 <code>agy</code> 双通道默认策略、<code>pi</code> 协议与模型解析、<code>claude</code> 本地技能索引收回 <code>src/backend/</code>；向后兼容持久化原生 <code>preferredModelProvider</code>，在重启、<code>/new</code> 回放、模型切换与 Cron 中统一执行 fail-closed 确认。</li>
-                <li><span class="cl-item-title">Telegram 前端解耦与内部无头内核组装：</span>Telegram 改用本地 <code>WeakMap</code> 维护审批与提问卡片消息 ID，不再写回内核对象；提供进程内只读 <code>BridgeEventView</code> 视图（零逐块深拷贝开销）；引入内部 <code>src/runtime/create-core.ts</code> 组装入口并完整保留 <code>wanda/core</code> 全部公开导出；将 <code>telegram/bot.ts</code>（579 → 196 行）、<code>bot-commands.ts</code> 与 <code>progress-renderer.ts</code> 按职责清晰拆分。</li>
-                <li><span class="cl-item-title">Skills、Review、Paseo、CLI 与文件锁模块化：</span>将 <code>src/core/file-lock.ts</code> 与 <code>safe-fs.ts</code> 单向拆分，按职责拆解 <code>skills</code>、<code>review</code>、<code>paseo</code> 与 <code>i18n</code>；将大脑 CLI 适配器归位至 <code>src/commands/cli/brain/</code>，抽出 <code>src/app.ts</code> 保持 CLI 严格懒加载。</li>
-                <li><span class="cl-item-title">无头 Review 加固、受控本地诊断与细节修复：</span>强化无头 <code>ReviewService</code> 的显式模型环境隔离；新增白名单受控本地 stderr 诊断（<code>reportLocalDiagnostic</code>），在不暴露用户正文与 RPC 载荷的前提下清晰定位本地配置、状态与 Cron 故障；<code>memory_write</code> 错误补充目标文件与 topic 提示，修复 systemd <code>WorkingDirectory</code> 渲染与尾随空白校验。</li>
+                <li><span class="cl-item-title">严格无环内核与完整 <code>wanda/core</code> SDK：</span>彻底清零循环依赖，将 <code>SessionManager</code> 与 Telegram 模块按职责拆小并以 AST 架构测试锁死边界，补齐无头 TypeScript 类型导出，支持微信、飞书、Discord 等第三方渠道独立扩展。</li>
+                <li><span class="cl-item-title">记忆健康检查、备份预览与写入回执：</span>提供只读记忆健康体检、CLI 脱敏备份预览、写入回执记录，以及更清晰的超限文件防误写边界。</li>
+                <li><span class="cl-item-title">通用外部 stdio ACP 包装（<code>--exec</code>）：</span>支持通过 <code>wanda -p &lt;name&gt; acp-proxy --exec &lt;adapter&gt;</code> 把任意 Bot 大脑接入外部可信 ACP 适配器（如 <code>claude-agent-acp</code>、<code>codex-acp</code>），隔离外部子进程环境并纳入命令审批门禁。</li>
+                <li><span class="cl-item-title">通道与客户端接入指南：</span>新增双语 <code>docs/channels.zh-CN.md</code>，系统梳理 Bot Mode（Telegram / <code>wanda/core</code>）与 Agent Mode（Paseo / ACP / MCP）接入路径，并全面对齐四后端文档。</li>
               </ul>
             </div>
           </article>
@@ -168,14 +146,12 @@
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>三模式权限重构、Telegram 回复提速与可选空闲会话轮换</h2>
-              <p class="cl-summary">本次大版本带来四项核心升级：将权限模型彻底收敛为三套清晰模式并统一一次性审批；大幅优化 Telegram 空闲首响与流式回复预览体验；新增可选的空闲自动会话轮换、12 条轻量交接与 Pi 原生压缩状态同步；并正式开放通用无头运行时入口 <code>wanda/core</code>。</p>
+              <h2>三模式权限重构、Telegram 回复提速与空闲轮换</h2>
+              <p class="cl-summary">将权限收敛为三套清晰模式与一次性审批，显著提升 Telegram 响应与流式预览手感，新增可选空闲自动轮换与轻量交接，并开放无头运行时入口 <code>wanda/core</code>。</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">权限系统彻底重构（三模式 + 一次性审批）：</span>将复杂的权限配置收敛为 <code>plan</code>、<code>default</code> 与 <code>auto</code> 三套清晰模式，统一采用一次性审批机制，并全面收紧只读 ACP 校验边界。</li>
-                <li><span class="cl-item-title">Telegram 回复响应与流式体验优化：</span>新增空闲会话提前即时确认、更顺滑的流式进度预览调度、ack 清理重试与漏发状态转换恢复，同时打磨 <code>/cron model</code>、<code>/cron show</code> 与 <code>/review</code> 交互体验。</li>
-                <li><span class="cl-item-title">可选空闲自动轮换与 12 条轻量交接：</span>新增 <code>SESSION_AUTO_RESET_IDLE_MINUTES</code>（默认关闭，如设为 <code>240</code> 即 4 小时）与 <code>SESSION_ROLLOVER_HANDOFF</code>，长时间空闲后在下次对话前惰性切换新会话（启动失败保留旧绑定，存在队列或待确认审批时自动推迟），通过 SQLite 索引零成本附带 24 小时内同会话最近 12 条消息（上限 16 KiB），兼顾长对话注意力与 Token 成本。</li>
-                <li><span class="cl-item-title">Pi 原生压缩事件与上下文水位同步：</span>接入 Pi 1.10+ 的 <code>compaction_start</code> / <code>compaction_end</code> 事件并与手动压缩去重，压缩后立即作废陈旧高水位、安全处理 <code>tokens: null</code>（绝不误报为零或沿用旧值），并在 <code>/status</code> 与回复底栏区分估算与实测占用。</li>
-                <li><span class="cl-item-title">无头 <code>wanda/core</code> 入口与核心仓精简：</span>暴露极薄的通用无头运行时入口 <code>wanda/core</code> 供外部渠道复用，并移除核心仓库中固化的 Starter 技能模板。</li>
+                <li><span class="cl-item-title">三模式权限与一次性审批：</span>统一收敛为 <code>plan</code>、<code>default</code>、<code>full</code> 三种模式并采用单次确认卡片，收紧只读 ACP 校验边界。</li>
+                <li><span class="cl-item-title">更顺滑的 Telegram 响应与预览：</span>新增空闲会话提前即时确认、流式进度平滑调度，以及更清晰的 <code>/cron</code> 与 <code>/review</code> 交互体验。</li>
+                <li><span class="cl-item-title">可选空闲自动轮换与 Pi 压缩同步：</span>新增 <code>SESSION_AUTO_RESET_IDLE_MINUTES</code>（默认关闭）与零模型开销的 12 条 SQLite 交接，并接入 Pi 1.10+ 原生压缩与上下文水位同步。</li>
               </ul>
             </div>
           </article>
@@ -189,34 +165,11 @@
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>个人 Bot 定位架构大重构与全仓瘦身</h2>
-              <p class="cl-summary">围绕“极简、极快、自然顺手”的个人 Bot 定位完成全仓系统性重构：生产 TypeScript 代码净减 36.9%（减少 41 个文件、13,263 行代码），全量测试耗时缩短约 2.6 倍；完整保留四后端、共享大脑、知识库与自动化能力，同时进一步收紧人工审批、并发锁与老版本升级边界。</p>
+              <h2>个人 Bot 定位重构与全仓瘦身 36.9%</h2>
+              <p class="cl-summary">围绕“极简、极快、顺手”的个人 Bot 定位完成系统性瘦身：生产代码净减 36.9%，全量测试提速 2.6 倍，完整保留四后端、共享大脑、知识库与自动化能力。</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">统一安全 IO、原子锁与个人 Bot 护栏：</span>将分散的文件 IO 与 PID 指纹锁收敛为 <code>src/core/safe-fs.ts</code>，实现 <code>fsync</code> + 硬链接原子发布、串行化陈旧锁回收并放开用户可编辑文件硬链接读取；精简 Shell 词法与权限策略，补齐 Agent 自批拦截、受管技能写入门禁及常见包装器／输出目录防护；恢复本地脱敏真实诊断与 preflight <code>stderr</code>。</li>
-                <li><span class="cl-item-title">四后端共享传输底座与 Agy 彻底收口：</span>在 <code>agy</code>、<code>pi</code>、<code>claude</code>、<code>codex</code> 间共享 <code>JsonlProcess</code>（统一有界退出排空与发送前撤销）、<code>RpcChannel</code> 与版本注册表；将 Gemini API 回退、双通道切换与 <code>STALL_RECOVERY</code> 严格收口到 <code>src/backend/agy/</code>；Claude 会话归属收敛为单文件 <code>.claude-sessions.json</code> 并自动兼容迁移 v2.2 旧回执目录。</li>
-                <li><span class="cl-item-title">History 直写 SQLite WAL 与 Review 复用真实客户端：</span>移除 <code>worker_threads</code>、<code>fs.watch</code> 与内存全表 FTS 拷贝，改为月度明文 JSONL 直写同步 SQLite WAL/FTS5（读前释放写锁，索引不可用时幂等回退不丢明文）；删除 4 套独立 Review wire runner，改为复用真实后端客户端在隔离 <code>plan</code> 无工具模式下运行，并在锁内复核版本、自动合并同文件多操作为原子 <code>batch</code>。</li>
-                <li><span class="cl-item-title">短 ID 一键确认、Cron 极简模型与纯 Markdown 记忆：</span>Skills、Review、Cron 全面告别手抄 64 位 SHA-256 摘要，改用 8 位短 ID 与 Telegram 一键确认；Skills 改为内联快照回滚（<code>skill-history.json</code>）并移除机械 <code>skill-nudge</code>；Cron 5 套存储合一为 <code>cron-state.json</code>，新增 Bot 级同 provider <code>CRON_MODEL</code>／<code>CRON_EFFORT</code>（<code>/cron model</code>，固定走订阅客户端，审批绑定后端与规范化 preflight 目标路径），<code>/bg</code> 直接继承主会话设置；主题记忆（<code>memory/&lt;topic&gt;.md</code>）回归纯 Markdown + 首轮索引。</li>
-                <li><span class="cl-item-title">Session、Telegram、Paseo 与 CLI 全面减负：</span>实现 <code>LiveSession</code> 原子发布、按需启停 Watch、不阻塞 polling 且严格校验 <code>plan</code> 的 <code>/btw</code>、首发按钮卡片、<code>paseo-sync.ts</code> 精确接管 v2.2 旧配置、极薄 <code>paseo-wanda-brain</code> 插件及基于 <code>node:util</code> <code>parseArgs</code> 的直连 CLI——生产依赖依然严格只有 <code>grammy</code> 与 <code>zod</code>。</li>
-              </ul>
-            </div>
-          </article>
-
-          <article class="cl-entry" id="v2.2.1">
-            <div class="cl-meta">
-              <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.2.1"><span class="cl-hash">#</span>v2.2.1</a>
-              </div>
-              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.1" target="_blank" rel="noopener">GitHub Release ↗</a>
-            </div>
-            <div class="cl-body">
-              <h2>稳定性加固、默认回复页脚与双平台 CI</h2>
-              <p class="cl-summary">面向 v2.2.0 的集中稳定性与日常体验补丁：默认开启回复元数据页脚，修复路径文本误判命令问题，收紧持久化落盘容错、Cron 目录与故障卡绑定、临时附件隔离、MCP 超大响应降级与跨后端版本准入，并补齐 Linux + macOS 双平台持续集成（3,664 项测试全绿）。</p>
-              <ul class="cl-highlights">
-                <li><span class="cl-item-title">更顺手的 Telegram 交互细节：</span>默认开启 <code>/footer</code> 回复页脚（<code>REPLY_FOOTER_ENABLED=true</code>）；以 <code>/Users/...</code> 等绝对路径或带点路径开头的消息改为普通消息进入对话、归档与重试流程，不再误报 <code>unknownCommand</code>；统一 steer 图片归档文案与 MIME 清洗，补齐 Pi 保留命令。</li>
-                <li><span class="cl-item-title">落盘一致性与 Cron 安全补丁：</span>区分不支持目录 fsync 的文件系统降级与真实 I/O 错误，在 <code>rename</code> 后保留已发布快照并进入受控 <code>uncertain</code> 态；异常清理临时文件前重验 inode；为 <code>CronDeliveryStore</code> 补齐 expected stat，强制核验 Cron 执行与补发的规范 cwd 绑定，并为每起故障分配独立 <code>incidentId</code> 防止误点旧卡静默新故障。</li>
-                <li><span class="cl-item-title">上传隔离、MCP 边界与跨后端版本准入：</span>将 <code>.telegram-uploads</code> 排除出知识库检索（覆盖 <code>rg</code> 与 Node 回退）并增加保守的 7 天 TTL 清理；限制 MCP 请求 ID 预算，单次响应超过 1 MiB 时返回有界 <code>-32001</code> 错误而不退出进程；为跨后端 Cron 与 <code>/bg</code> 任务补齐带进程内缓存的按需最低版本检查。</li>
-                <li><span class="cl-item-title">版本与工程基础设施：</span>ACP 与 MCP 握手统一动态读取 <code>readWandaVersion()</code>，刷新多后端 CLI help 文案，消除两处子进程测试竞态，新增 Ubuntu + macOS（Node 24）双平台 CI。</li>
+                <li><span class="cl-item-title">短 ID 一键确认与 Cron／记忆极简化：</span>Skills、Review 与 Cron 全面改用 8 位短 ID 与 Telegram 一键确认；新增 Bot 级 <code>/cron model</code> 覆盖，主题记忆回归纯 Markdown + 首轮索引。</li>
+                <li><span class="cl-item-title">直写 SQLite WAL 与共享四后端底座：</span>移除后台工作线程与内存全表拷贝，改为明文月度 JSONL 直写同步 SQLite WAL；在四后端间统一进程与 RPC 传输，生产依赖严守 <code>grammy</code> 与 <code>zod</code>。</li>
               </ul>
             </div>
           </article>
@@ -224,40 +177,18 @@
           <article class="cl-entry" id="v2.2.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0</a>
+                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0 &amp; v2.2.1</a>
               </div>
               <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.1" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>完成了一次 totally 的重构与执行边界全面加固</h2>
-              <p class="cl-summary">在不新增任何生产依赖（依然严守 <code>grammy</code> + <code>zod</code>）的前提下，围绕依赖边界、多后端执行权、安全持久化与纯只读快照，完成了 5 个阶段的系统性代码重构与多轮独立审查，全量 3,630 项自动化测试全部通过。</p>
+              <h2>执行边界加固、默认回复页脚与双平台 CI</h2>
+              <p class="cl-summary">收紧模块边界、多后端执行所有权、原子落盘容错与 Telegram 日常交互细节，并补齐 Linux 与 macOS 双平台持续集成。</p>
               <ul class="cl-highlights">
-                <li><span class="cl-item-title">零运行时循环依赖与架构门禁：</span>拆分 <code>history-archive.ts</code> 彻底消除全仓唯一运行时环，下沉共享原语至 <code>src/core/</code> 与 <code>src/backend/framing.ts</code>，新增静态跨层依赖与 CLI 冷启动门禁测试。</li>
-                <li><span class="cl-item-title">ExecutionTarget 与 ClientLease 执行所有权：</span>淘汰 <code>sub:</code>/<code>api:</code> 二元客户端假设，实现引用计数租约与 <code>(clientKey, sessionId)</code> 路由；<code>/bg</code> 同后端保留前台权限模式、跨后端保守降为 <code>plan</code>；显式模型与 effort 约束严格 fail-closed，保留结构化 <code>authentication_required</code> 错误。</li>
-                <li><span class="cl-item-title">Cron 单一规范化定义与 Pi 原生身份核验：</span><code>normalizeCronExecution</code> 统一驱动 <code>/cron show</code>、SHA-256 审批摘要、执行与归因；配额退避按 <code>backend:provider</code> 隔离；<code>PiRpcClient.getModelSnapshot()</code> 在发 prompt 前直接核验原生结构化 <code>(provider, id)</code> 字段。</li>
-                <li><span class="cl-item-title">StateStore 安全加固与纯只读快照：</span>升级为有界 <code>O_NOFOLLOW</code> 安全读、完整父目录链与硬链接校验、只读构造（不隐式改权限）及 <code>not_committed</code> / <code>committed</code> / <code>uncertain</code> 三态提交；分离 Cron/Review/Skills 纯只读快照并引入 <code>AttentionSource</code> 契约。</li>
+                <li><span class="cl-item-title">执行所有权与存储可靠性加固：</span>引入引用计数客户端租约、Cron 统一规范化定义、带明确提交语义的 <code>StateStore</code> 有界安全读写，以及静态冷启动架构门禁。</li>
+                <li><span class="cl-item-title">Telegram 体验细节与双平台 CI（v2.2.1）：</span>默认开启紧凑 <code>/footer</code> 回复页脚，修复 <code>/Users/...</code> 路径消息误判命令问题，将临时上传目录排除出知识库检索，并上线 Ubuntu + macOS（Node 24）CI。</li>
               </ul>
-              <details class="cl-details">
-                <summary>查看全部变更细节</summary>
-                <div class="cl-details-body">
-                  <div class="cl-group">
-                    <h3>架构与构建保障</h3>
-                    <ul>
-                      <li><code>pnpm build</code> 改为先清理旧 <code>dist/</code> 再编译，配套离线发布入口冒烟测试（<code>tests/dist-smoke.test.ts</code>）与旧版审批/状态黄金兼容样本（<code>tests/compatibility.test.ts</code>）。</li>
-                      <li>精准拆解 <code>src/bridge/cron/</code>、<code>src/bridge/skills/</code>、<code>src/bridge/knowledge/</code>、<code>src/commands/{paseo,service,cli}/</code> 及 <code>src/telegram/{output-queue,ui-registry}.ts</code>，并守住 Pi extension 4 文件零 Node 依赖红线。</li>
-                    </ul>
-                  </div>
-                  <div class="cl-group">
-                    <h3>会话并发与四后端协议正确性</h3>
-                    <ul>
-                      <li>新增 <code>deferEffort</code>，确保 Codex 与 Claude 无人值守任务切换模型后，按最新模型菜单重新应用审批绑定的默认 effort。</li>
-                      <li>修复 Claude 配置阶段认证失败触发断连微任务覆盖 <code>authentication_required</code> 的竞态。</li>
-                      <li>修复 <code>SessionLifecycle.adopt()</code> 并发覆盖 <code>locale</code> 竞态，抽离 <code>ChatControl</code>、<code>reapIdleSessions</code> 与 <code>switchForegroundProvider</code>。</li>
-                    </ul>
-                  </div>
-                </div>
-              </details>
             </div>
           </article>
 
