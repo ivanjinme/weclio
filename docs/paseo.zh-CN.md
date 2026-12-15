@@ -67,13 +67,22 @@ wanda -p karen paseo sync --provider-id wanda-karen --label "Karen · 共享大�
 # 仅针对自定义 Paseo Home 同步（绝不误操作默认 daemon）
 wanda paseo sync --all --paseo-home ~/.paseo-dev
 
-# 安全解绑单个或全部 Bot（自动保留用户手工创建的 Paseo Provider）
+# 安全解绑单个或全部 Bot（保留未托管的 Paseo Provider）
 wanda -p karen paseo unlink --reload
 wanda paseo unlink --all --reload
 
 # 输出机器可读 JSON
 wanda paseo status --all --json
 ```
+
+### 已有的手动或历史配置
+
+对 `agy` 的插件或 ACP 模式，如果当前 Bot 在该模式下没有托管条目，且规范 ID 不存在，Wanda 会查找启动配置完全匹配、未托管且未绑定的 Provider。例如，v1.3.x 的默认 Bot 可能已使用 `better-paseo-antigravity-custom`。找到一个或多个匹配项时，`status` 显示 `unlinked` 并列出候选项；默认 `sync` 显示 `skip`，既不重复创建，也不自动接管。
+
+- 要原地接管其中一个，运行 `wanda -p <bot> paseo sync --provider-id <id>`，例如 `wanda -p default paseo sync --provider-id better-paseo-antigravity-custom`。接管时保留 ID、标签（除非指定 `--label`）和禁用状态。
+- 要另建一个 Provider，显式指定规范 ID，例如 `wanda -p default paseo sync --provider-id better-paseo-antigravity-wanda`。
+
+可执行文件、参数列表和 `extends` 必须完全一致。`env` 中指定了环境文件，或覆盖了 Wanda 主目录或 Bot 选择且与当前值冲突，均不匹配。若规范 ID 已被占用，仍按原规则检查冲突。
 
 ### `wanda paseo sync` 内部执行流程
 
@@ -85,7 +94,7 @@ wanda paseo status --all --json
    - `codex` Bot 不复制 `codex.models`，也不把 `CODEX_MODEL` 固定到 Paseo。后续同步保留手写 `models`。切换后端前先检查 `status`；`extends` 或 profile 不符时不会接管旧绑定。
    - `claude` 同样不复制模型，也不固定 `CLAUDE_MODEL`。Paseo 使用自己的审批设置；其会话不会列入 Telegram `/sessions`。
 4. 写盘前先完成全部门禁检查（`--install-plugin`、`--reload`、`pluginsEnabled` 与默认 daemon 保护），任何门禁未通过绝不改动磁盘。
-5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。升级 v2.2 时，`sync` 只会接管无托管记录且精确匹配的旧配置：agy 需规范 ID、完整命令和 extends 一致；原生 Provider 需 extends 一致、无 command 且已绑定同一 Bot。请先检查 `status` 和 `sync --dry-run`。`unlink` 不推断删除权限。已禁用的 Provider 报告 drift，不自动启用。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
+5. 用 `managedProviders` 按规范化的 `paseoHome` 记录托管关系，不再从启动参数猜测所有权。从 v2.2 升级时，默认 `sync` 仍会接管规范 ID 下启动配置精确匹配且未绑定的 `agy` 条目，或 `extends` 一致、无 `command` 且已绑定同一 Bot 的原生 Provider。请先检查 `status` 和 `sync --dry-run`。已禁用的 Provider 统一报告 `drift`，不会自动启用。`sync` 先写映射再写 Paseo 配置，`unlink` 相反；单文件原子替换，无跨文件事务或全局锁。请勿并发修改，失败后检查两份文件。
 6. 按需执行 `paseo plugin install` 安装插件，以及 `paseo plugin reload better-paseo-antigravity` + `paseo reload` 使新槽位立即生效。
 
 ## 独立安装 `paseo-wanda-brain` 插件
@@ -193,7 +202,7 @@ paseo reload
 - 插件自身不读取任何 Bot `.env`，启动 `wanda` 子进程时采用最小 OS/运行时环境变量白名单，不透传宿主凭据。
 - `agent.open.before` 读取一次绑定和归档开关。运行中删除、改绑或关闭映射归档不会撤销已有会话；要立即停止，请关闭或归档该会话。重新打开才读取新映射。每次写入仍核验 `defaultCwd`。
 - Bot 自身 `.env` 中的 `HISTORY_ARCHIVE_ENABLED=false` 与 `WANDA_MCP_ENABLED=false` 始终优先于映射文件配置。
-- `wanda paseo unlink` 只会删除由 Wanda 创建并记录在当前 `paseoHome` 下的 Provider；用户手工创建的 Provider 只会解除映射，绝不误删。
+- `wanda paseo unlink` 不会删除未托管的手动 Provider，最多解除其大脑映射。由 Wanda 在当前 `paseoHome` 下创建或接管、配置仍匹配的 Provider 则可被删除。
 
 ## 常见问题排查
 

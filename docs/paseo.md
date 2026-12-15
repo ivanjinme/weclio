@@ -67,13 +67,22 @@ wanda -p karen paseo sync --provider-id wanda-karen --label "Karen · Shared Bra
 # Target a non-default Paseo home directory (without touching the default daemon)
 wanda paseo sync --all --paseo-home ~/.paseo-dev
 
-# Unlink one bot or all bots (preserves manually created Paseo providers)
+# Unlink one bot or all bots (preserves unmanaged Paseo providers)
 wanda -p karen paseo unlink --reload
 wanda paseo unlink --all --reload
 
 # Machine-readable JSON output for scripts
 wanda paseo status --all --json
 ```
+
+### Existing manual or legacy providers
+
+For `agy` in plugin or ACP mode, if there is no managed provider for this bot and mode and the canonical ID is absent, Wanda checks for unmanaged, unbound providers with the same launch configuration. For example, a v1.3.x installation may already have `better-paseo-antigravity-custom` for the default bot. If one or more entries match, `status` reports `unlinked` and lists them. Default `sync` reports `skip`: it neither creates a duplicate nor claims ownership.
+
+- To adopt one in place, run `wanda -p <bot> paseo sync --provider-id <id>`, for example `wanda -p default paseo sync --provider-id better-paseo-antigravity-custom`. This preserves the ID, label (unless you pass `--label`) and disabled state.
+- To create a separate provider instead, specify the canonical ID, e.g. `wanda -p default paseo sync --provider-id better-paseo-antigravity-wanda`.
+
+The executable, argument list and `extends` must match exactly. File selectors or conflicting Wanda home or bot overrides in `env` prevent a match. An occupied canonical ID still goes through the usual conflict checks.
 
 ### What `wanda paseo sync` Actually Does
 
@@ -85,7 +94,7 @@ wanda paseo status --all --json
    - `codex` bots never copy `codex.models` or pin `CODEX_MODEL` in Paseo. Later syncs preserve manually configured `models`. Check `status` before switching backends; mismatched `extends` or profile bindings are not taken over.
    - `claude` likewise does not copy models or pin `CLAUDE_MODEL`. Paseo keeps its own permissions and its sessions are not listed by Telegram `/sessions`.
 4. Preflights all external gates (`--install-plugin`, `--reload`, `pluginsEnabled`, default daemon guard) before writing any file.
-5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. For v2.2 upgrades, `sync` can adopt an unowned entry only for the canonical agy ID with the exact command and extends, or a native provider with the matching extends, no command and an existing binding to the same bot. Check `status` and `sync --dry-run` first. `unlink` never infers deletion rights. Disabled providers report drift and stay disabled. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
+5. `managedProviders` tracks ownership by canonical `paseoHome`, never by parsing launch arguments. For v2.2 upgrades, default `sync` still adopts an exact, unbound `agy` launch at the canonical ID, or a native provider with matching `extends`, no command and an existing binding to the same bot. Check `status` and `sync --dry-run` first. Disabled providers report `drift` and stay disabled. Sync writes the map first, unlink writes it last. Each file is replaced atomically, without a global lock or cross-file transaction. Avoid concurrent edits and inspect both files after a failure.
 6. Installs `paseo-wanda-brain` (when `--install-plugin` is passed and needed) and reloads `better-paseo-antigravity` + Paseo config (when `--reload` is passed).
 
 ## Installing `paseo-wanda-brain` Independently
@@ -193,7 +202,7 @@ Notes:
 - `paseo-wanda-brain` never reads bot `.env` files and spawns `wanda` with a minimal OS/runtime environment allowlist (zero host credential leakage).
 - `agent.open.before` reads the binding and archive policy once. Removing, rebinding or disabling a mapping does not revoke an open agent. Close or archive the agent to stop it immediately; reopen to pick up changes. Each append still checks `defaultCwd`.
 - Bot-level `HISTORY_ARCHIVE_ENABLED=false` and `WANDA_MCP_ENABLED=false` always take precedence over mapping flags.
-- Manual Paseo providers not created by Wanda are never deleted by `wanda paseo unlink` (for manual Pi, Claude Code or Codex providers, only the `~/.wanda/paseo-providers.json` mapping is removed).
+- `wanda paseo unlink` never deletes unmanaged manual providers. It can remove their brain mapping, and can delete matching providers created or adopted by Wanda in the current `paseoHome`.
 
 ## Troubleshooting
 

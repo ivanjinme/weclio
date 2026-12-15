@@ -136,13 +136,23 @@ function expectedProviderIdFor(profileName: string, mode: ProviderMode): string 
   return profileName === "default" ? "wanda" : `wanda-${slug}`;
 }
 
-function validateTargetProviderId(id: string, mode: ProviderMode) {
+function targetProviderIdError(id: string, mode: ProviderMode): string | undefined {
   if (!PROVIDER_ID_RE.test(id) || RESERVED_PROVIDER_IDS.has(id) || id in Object.prototype)
-    throw new ProfileError("Invalid or reserved Paseo provider ID.");
-  if (id.startsWith(BPA_PREFIX) !== (mode === "plugin")) throw new ProfileError("Invalid provider prefix for this mode.");
+    return "Invalid or reserved Paseo provider ID.";
+  if (id.startsWith(BPA_PREFIX) !== (mode === "plugin")) return "Invalid provider prefix for this mode.";
   if (mode === "plugin" && !BPA_SUFFIX_RE.test(id.slice(BPA_PREFIX.length)))
-    throw new ProfileError("Plugin suffix must start with a letter or digit.");
+    return "Plugin suffix must start with a letter or digit.";
 }
+
+function matchesAgyEnv(env: unknown, profile: string, wandaHome?: string): boolean {
+  if (env === undefined) return true;
+  if (!isPlainObject(env) || Object.getPrototypeOf(env) !== Object.prototype) return false;
+  const compatible = (value: unknown, expected?: string) =>
+    value === undefined || typeof value === "string" && (!value.trim() || value.trim() === expected);
+  return compatible(env.WANDA_ENV_FILE) && compatible(env.AGY_BOT_ENV_FILE) && compatible(env.WANDA_HOME, wandaHome) &&
+    compatible(env.WANDA_PROFILE, profile) && compatible(env.WANDA_BOT, profile);
+}
+
 function buildAgyCommand(wandaBinary: string, profileName: string): string[] {
   // Always pass explicit -p <profile> (including "default") to prevent ambient selector drift.
   return [wandaBinary, "-p", profileName, "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"];
@@ -153,6 +163,7 @@ interface PlanInput {
   bots: readonly BotMetadata[];
   documents: ReturnType<typeof validateAndExtractObjects> & { brainMap: Record<string, unknown> };
   canonicalPaseoHome: string;
+  canonicalWandaHome?: string;
   wandaBinary: string;
   configPath: string;
   providersMapPath: string;
@@ -173,28 +184,52 @@ export function planPaseo(input: PlanInput) {
     const { backend, profile: { name: profile } } = bot;
     const mode = backend !== "agy" ? backend : args.mode === "auto" ? bpa ? "plugin" : "acp" : args.mode;
     const managed = Object.keys(owners).filter(id => owners[id]!.profile === profile && owners[id]!.paseoHome === home);
-    const expected = args.providerId ?? managed.find(id => owners[id]!.mode === mode) ?? expectedProviderIdFor(profile, mode);
+    const managedId = managed.find(id => owners[id]!.mode === mode);
+    const canonical = expectedProviderIdFor(profile, mode), expected = args.providerId ?? managedId ?? canonical;
+    const hook = isHookMode(mode);
     const command = buildAgyCommand(wandaBinary, profile);
     // Never infer ownership from arbitrary argv, names or another daemon's records.
     const matches = (entry: unknown, kind: ProviderMode) => isPlainObject(entry) && (isHookMode(kind)
       ? entry.extends === kind && entry.command === undefined
-      : entry.extends === (kind === "acp" ? "acp" : undefined) && equal(entry.command, command));
-    // v2.2 had no owner row. Only sync may claim an exact launch/binding;
-    // status is observational and unlink must never infer deletion rights.
-    const legacy = (id: string) => !owners[id] && matches(providers[id], mode) && (isHookMode(mode)
-      ? bound(id, profile) : id === expectedProviderIdFor(profile, mode) && !(id in bindings));
+      : entry.extends === (kind === "acp" ? "acp" : undefined) && equal(entry.command, command) &&
+        matchesAgyEnv(entry.env, profile, input.canonicalWandaHome));
+    // Native extends alone never identifies a bot. Only suggest unowned, unbound proxy launches.
+    if (!hook && args.action !== "unlink" && args.providerId === undefined && !managedId && !(expected in providers)) {
+      const candidates = Object.keys(providers).filter(id => !(id in owners) && !(id in bindings) &&
+        !targetProviderIdError(id, mode) && matches(providers[id], mode));
+      if (candidates.length) {
+        const single = candidates.length === 1 ? candidates[0] : undefined;
+        const sync = `wanda -p ${profile} paseo sync${args.mode === "auto" ? "" : " --mode " + mode} --provider-id`;
+        const note = `Found unmanaged matching provider${single ? "" : "s"} ${candidates.join(", ")}; run ${sync} ${single ?? "<id>"} to adopt.`;
+        if (args.action === "status") {
+          items.push({ profile, backend, expectedProviderId: expected, expectedMode: mode, status: "unlinked", note });
+        } else {
+          changes.push({ profile, backend, mode, providerId: single ?? expected, action: "skip",
+            reason: `${note} To create the canonical provider instead, run ${sync} ${expected}.` });
+        }
+        continue;
+      }
+    }
+    // v2.2 had no owner row. A noncanonical proxy requires explicit opt-in even on an exact match.
+    const legacy = (id: string) => !(id in owners) && matches(providers[id], mode) && (hook
+      ? bound(id, profile) : !(id in bindings) && (id === canonical || args.action === "sync" && args.providerId === id));
     if (args.action === "status") {
-      const id = managed.includes(expected) ? expected : managed[0] ?? expected;
+      // An older mode can explain a backend switch, but must not hide an occupied target.
+      const id = expected in providers || expected in owners || expected in bindings ? expected : managed[0] ?? expected;
       const entry = providers[id], mapped = bound(id, profile), owner = owners[id];
       const actual = owner?.mode ?? (isPlainObject(entry) && isHookMode(entry.extends) ? entry.extends : mode);
-      const disabled = isPlainObject(entry) && entry.enabled === false;
-      const note = disabled ? "Provider is disabled in Paseo." : legacy(id) ? "Exact legacy configuration; run sync to record ownership." : undefined;
-      const status = disabled ? "drift" : !entry ? owner || mapped ? "drift" : "unlinked" : actual !== mode && (isHookMode(actual) || isHookMode(mode))
-        ? "backend_mismatch" : (!legacy(id) && (owner?.paseoHome !== home || owner.profile !== profile)) || !matches(entry, actual) ||
-          (isHookMode(actual) ? !mapped || !brain : actual === "plugin" && !bpa) ? "drift" : "synced";
+      const disabled = isPlainObject(entry) && entry.enabled === false, exactLegacy = legacy(id);
+      const note = disabled ? "Provider is disabled in Paseo." : exactLegacy ? "Exact legacy configuration; run sync to record ownership." : undefined;
+      let status: BotStatus["status"];
+      if (disabled) status = "drift";
+      else if (!entry) status = owner || mapped ? "drift" : "unlinked";
+      else if (actual !== mode && (isHookMode(actual) || hook)) status = "backend_mismatch";
+      else if ((!exactLegacy && !managed.includes(id)) || !matches(entry, actual) ||
+        (isHookMode(actual) ? !mapped || !brain : actual === "plugin" && !bpa)) status = "drift";
+      else status = "synced";
       items.push({ profile, backend, expectedProviderId: expected, expectedMode: mode, status, note,
-        ...(entry ? { configuredProviderId: id, configuredMode: actual } : {}), brainMapped: isHookMode(mode) ? mapped : undefined });
-      if (isHookMode(mode) && !brain) steps.add("Install and enable " + BRAIN_PLUGIN_ID + " in Paseo so " +
+        ...(entry ? { configuredProviderId: id, configuredMode: actual } : {}), brainMapped: hook ? mapped : undefined });
+      if (hook && !brain) steps.add("Install and enable " + BRAIN_PLUGIN_ID + " in Paseo so " +
         ({ pi: "Pi", claude: "Claude", codex: "Codex" })[mode] + " bots receive shared-brain hooks.");
       continue;
     }
@@ -214,13 +249,14 @@ export function planPaseo(input: PlanInput) {
       }
       continue;
     }
-    validateTargetProviderId(expected, mode);
-    const id = expected, owner = owners[id], current = providers[id], hook = isHookMode(mode);
+    const invalid = targetProviderIdError(expected, mode);
+    if (invalid) throw new ProfileError(invalid);
+    const id = expected, owner = owners[id], current = providers[id];
     const b = inspectBrainBinding(bindings, id);
     if (!hook && b.kind !== "absent") throw new ProfileError("Provider already has a mapping: " + id);
     if (b.kind === "external_or_invalid") throw new ProfileError("Refusing to overwrite independent envFile or unrecognized mapping.");
     if ((owner && (!managed.includes(id) || owner.mode !== mode)) || (b.kind === "profile" && b.profile !== profile) ||
-        (current !== undefined && ((!owner && !legacy(id)) || !matches(current, mode) || hook && !bound(id, profile))))
+        (current !== undefined && (owner ? !matches(current, mode) || hook && !bound(id, profile) : !legacy(id))))
       throw new ProfileError("Refusing to overwrite existing non-Wanda or differently bound Paseo provider " + id);
     const before = object(current, "provider"), label = args.label ?? (typeof before.label === "string" ? before.label : defaultLabel(profile));
     const models = mode === "pi" ? buildPiModels(before, isPlainObject(providers.pi) ? providers.pi : undefined, bot.piModel) : undefined;
@@ -236,7 +272,8 @@ export function planPaseo(input: PlanInput) {
     if (mode === "plugin" && !bpa) warnings.push(BPA_PLUGIN_ID + " is not enabled.");
     owners[id] = { profile, mode, paseoHome: home };
     providers[id] = next;
-    changes.push({ profile, backend, providerId: id, mode, label, action: !current ? "create" : changed ? "update" : "unchanged" });
+    changes.push({ profile, backend, providerId: id, mode, label, action: !current ? "create" : changed ? "update" : "unchanged",
+      ...(!hook && current && !owner && args.providerId === id ? { reason: "adopted existing provider" } : {}) });
   }
   if (args.action === "status") return { kind: "status" as const, items, nextSteps: [...steps] };
   return { kind: "changes" as const, ...docs, changes, warnings,

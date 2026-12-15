@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../src/cli.js";
 
-function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>) {
+function setupDefaultSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "wanda-paseo-cli-")));
   t.after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -14,14 +14,8 @@ function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>
   const appRoot = join(wandaHome, "app");
   const pluginDir = join(appRoot, "plugins", "paseo-wanda-brain");
   const defaultWs = join(wandaHome, "workspace");
-  const lokiDir = join(wandaHome, "bots", "loki");
-  const lokiWs = join(lokiDir, "workspace");
-  const karenDir = join(wandaHome, "bots", "karen");
-  const karenWs = join(karenDir, "workspace");
 
   mkdirSync(defaultWs, { recursive: true });
-  mkdirSync(lokiWs, { recursive: true });
-  mkdirSync(karenWs, { recursive: true });
   mkdirSync(paseoHome, { recursive: true });
   mkdirSync(pluginDir, { recursive: true });
   writeFileSync(join(pluginDir, "paseo-plugin.json"), JSON.stringify({ id: "paseo-wanda-brain" }), "utf8");
@@ -31,6 +25,23 @@ function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>
     `TELEGRAM_BOT_TOKEN=111111:SECRET_DEFAULT\nDEFAULT_CWD=${defaultWs}\n`,
     "utf8",
   );
+  if (paseoConfig !== undefined) {
+    writeFileSync(join(paseoHome, "config.json"), JSON.stringify(paseoConfig, null, 2) + "\n", "utf8");
+  }
+
+  return { home, wandaHome, paseoHome, appRoot, pluginDir };
+}
+
+function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>) {
+  const sandbox = setupDefaultSandbox(t, paseoConfig);
+  const { wandaHome } = sandbox;
+  const lokiDir = join(wandaHome, "bots", "loki");
+  const lokiWs = join(lokiDir, "workspace");
+  const karenDir = join(wandaHome, "bots", "karen");
+  const karenWs = join(karenDir, "workspace");
+
+  mkdirSync(lokiWs, { recursive: true });
+  mkdirSync(karenWs, { recursive: true });
   writeFileSync(
     join(lokiDir, ".env"),
     `TELEGRAM_BOT_TOKEN=222222:SECRET_LOKI\nDEFAULT_CWD=${lokiWs}\n`,
@@ -47,12 +58,92 @@ function setupSandbox(t: test.TestContext, paseoConfig?: Record<string, unknown>
     "utf8",
   );
 
-  if (paseoConfig !== undefined) {
-    writeFileSync(join(paseoHome, "config.json"), JSON.stringify(paseoConfig, null, 2) + "\n", "utf8");
-  }
-
-  return { home, wandaHome, paseoHome, appRoot, pluginDir };
+  return sandbox;
 }
+
+const legacyId = "better-paseo-antigravity-custom", canonicalId = "better-paseo-antigravity-wanda";
+function legacySandbox(t: test.TestContext) {
+  const { home, wandaHome, paseoHome, appRoot } = setupDefaultSandbox(t);
+  const config = join(paseoHome, "config.json"), map = join(wandaHome, "paseo-providers.json");
+  const wandaBinary = "/usr/local/bin/wanda";
+  const entry = { label: "My old sessions", enabled: false,
+    command: [wandaBinary, "-p", "default", "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"] };
+  writeFileSync(config, JSON.stringify({ pluginsEnabled: true, plugins: { "better-paseo-antigravity": { enabled: true } },
+    agents: { providers: { [legacyId]: entry } } }));
+  const run = async (...args: string[]) => {
+    const output: string[] = [];
+    const code = await runCli([...args, "--json"], { home, appRoot, cwd: home, wandaBinary,
+      env: { WANDA_HOME: wandaHome, PASEO_HOME: paseoHome }, stdout: s => output.push(s), stderr: s => output.push(s) });
+    assert.equal(code, 0, output.join(""));
+    return JSON.parse(output.join(""));
+  };
+  const providers = () => JSON.parse(readFileSync(config, "utf8")).agents.providers;
+  const owners = () => JSON.parse(readFileSync(map, "utf8")).managedProviders;
+  return { run, config, map, providers, owners, entry, paseoHome, wandaHome };
+}
+
+test("v1.3.x manual BPA provider stays unlinked and untouched through status, sync and unlink --all", async t => {
+  const { run, config, map } = legacySandbox(t);
+  const before = readFileSync(config);
+  const [bot] = (await run("paseo", "status", "--all")).bots;
+  assert.equal(bot.status, "unlinked");
+  assert.equal(bot.expectedProviderId, canonicalId);
+  assert.equal(bot.configuredProviderId, undefined);
+  assert.match(bot.note, /wanda -p default paseo sync --provider-id better-paseo-antigravity-custom/);
+  for (const flags of [["--dry-run"], []]) {
+    const { changes } = await run("paseo", "sync", "--all", ...flags);
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].providerId, legacyId);
+    assert.equal(changes[0].action, "skip");
+    assert.ok(changes[0].reason.includes("--provider-id " + legacyId));
+    assert.ok(changes[0].reason.includes("--provider-id " + canonicalId));
+    assert.deepEqual(readFileSync(config), before);
+    assert.equal(existsSync(map), false);
+  }
+  assert.deepEqual((await run("paseo", "unlink", "--all")).changes, []);
+  assert.deepEqual(readFileSync(config), before);
+  assert.equal(existsSync(map), false);
+});
+
+test("explicit adoption preserves a disabled custom ID and reports drift until re-enabled", async t => {
+  const { run, config, providers, owners, entry, paseoHome, wandaHome } = legacySandbox(t);
+  const original = JSON.parse(readFileSync(config, "utf8"));
+  original.agents.providers[legacyId].env = { WANDA_HOME: wandaHome };
+  writeFileSync(config, JSON.stringify(original));
+  const sync = ["-p", "default", "paseo", "sync", "--provider-id", legacyId];
+  const [adopted] = (await run(...sync)).changes;
+  assert.equal(adopted.action, "update");
+  assert.match(adopted.reason, /adopted existing provider/);
+  assert.deepEqual(owners(), { [legacyId]: { profile: "default", mode: "plugin", paseoHome } });
+  assert.deepEqual(providers(), { [legacyId]: { ...entry, env: { WANDA_HOME: wandaHome } } });
+  assert.equal((await run(...sync)).changes[0].action, "unchanged");
+  assert.equal((await run("paseo", "sync", "--all")).changes[0].action, "unchanged");
+  assert.equal(providers()[legacyId].enabled, false);
+  const [disabled] = (await run("paseo", "status", "--all")).bots;
+  assert.equal(disabled.configuredProviderId, legacyId);
+  assert.equal(disabled.status, "drift");
+  assert.equal(disabled.note, "Provider is disabled in Paseo.");
+
+  original.agents.providers[legacyId].enabled = true;
+  writeFileSync(config, JSON.stringify(original));
+  const [enabled] = (await run("paseo", "status", "--all")).bots;
+  assert.equal(enabled.configuredProviderId, legacyId);
+  assert.equal(enabled.status, "synced");
+  assert.equal(enabled.note, undefined);
+  assert.equal((await run("paseo", "unlink", "--all")).changes[0].action, "remove");
+  assert.deepEqual(providers(), {});
+});
+
+test("explicit canonical ID creates a distinct BPA provider without adopting the old one", async t => {
+  const { run, providers, owners, entry } = legacySandbox(t);
+  const [change] = (await run("-p", "default", "paseo", "sync", "--provider-id", canonicalId)).changes;
+  assert.equal(change.action, "create");
+  assert.deepEqual(Object.keys(owners()), [canonicalId]);
+  assert.deepEqual(providers()[legacyId], entry);
+  assert.deepEqual(providers()[canonicalId].command, entry.command);
+  await run("paseo", "unlink", "--all");
+  assert.deepEqual(providers(), { [legacyId]: entry });
+});
 
 test("wanda paseo sync --all uses BPA plugin mode when enabled, wanda-<bot> for Pi, and is truly idempotent", async (t) => {
   const { home, wandaHome, paseoHome, appRoot } = setupSandbox(t, {

@@ -22,3 +22,143 @@ test("Paseo diff is repeatable and cannot mutate either input document or detect
   assert.deepEqual(planPaseo(input), first);
   assert.deepEqual(input, original);
 });
+
+const custom = "better-paseo-antigravity-custom", canonical = "better-paseo-antigravity-wanda";
+const command = ["wanda", "-p", "default", "acp-proxy", "acp", "--disable-telemetry", "--process-per-session"];
+const owner = { profile: "default", mode: "plugin", paseoHome: "/paseo" };
+
+function planner(providers: Record<string, unknown>, brainMap: Record<string, unknown> = {},
+  { backend = "agy", profile = "default", bpa = true, wandaHome = "/wanda" }:
+  { backend?: "agy" | "pi" | "claude" | "codex"; profile?: string; bpa?: boolean; wandaHome?: string | null } = {}) {
+  const documents = { ...validateAndExtractObjects({ agents: { providers } }, brainMap), brainMap };
+  const run = (...args: string[]) => {
+    const input = {
+      args: parsePaseoArgs(args), configPath: "/paseo/config.json", providersMapPath: "/wanda/providers.json",
+      canonicalPaseoHome: "/paseo", canonicalWandaHome: wandaHome ?? undefined, wandaBinary: "wanda",
+      bpaPluginEnabled: bpa, brainPluginEnabled: true,
+      bots: [{ profile: resolveProfileLayout("/wanda", profile, "linux", "/example"), backend,
+        historyArchiveEnabled: true, mcpEnabled: true }], documents,
+    };
+    const original = structuredClone(input);
+    try {
+      const result = planPaseo(input);
+      assert.deepEqual(planPaseo(input), result);
+      return result;
+    } finally { assert.deepEqual(input, original); }
+  };
+  return {
+    status() {
+      const plan = run("status");
+      assert.equal(plan.kind, "status");
+      return plan.items[0]!;
+    },
+    changes(...args: string[]) {
+      const plan = run(...args);
+      assert.equal(plan.kind, "changes");
+      return plan;
+    },
+  };
+}
+
+test("manual proxy discovery and adoption are repeatable and do not mutate either document", () => {
+  const entry = { command, label: "Manual", enabled: false, env: {
+    WANDA_HOME: "/wanda", WANDA_PROFILE: "default", WANDA_BOT: "default", WANDA_ENV_FILE: "", OTHER: "kept",
+  } };
+  const p = planner({ [custom]: entry });
+  assert.equal(p.status().status, "unlinked");
+  const skip = p.changes("sync");
+  assert.equal(skip.changes[0]?.action, "skip");
+  assert.equal(skip.brainMapDirty, false);
+  assert.equal(skip.paseoConfigDirty, false);
+  const adopt = p.changes("sync", "--provider-id", custom);
+  assert.equal(adopt.paseoConfigDirty, false);
+  assert.equal(adopt.brainMapDirty, true);
+  assert.deepEqual(adopt.managedProviders, { [custom]: owner });
+  const rename = p.changes("sync", "--provider-id", custom, "--label", "Renamed");
+  assert.deepEqual(rename.paseoProviders[custom], { ...entry, label: "Renamed" });
+  assert.deepEqual(p.changes("unlink", "--provider-id", custom).changes, []);
+});
+
+test("selectors, non-object env and inexact commands prevent both discovery and adoption", () => {
+  for (const env of [null, [], "bad", { WANDA_ENV_FILE: "/private" }, { AGY_BOT_ENV_FILE: "/private" },
+    { WANDA_HOME: "/other" }, { WANDA_HOME: "~/.wanda" }, { WANDA_PROFILE: "other" }, { WANDA_BOT: "other" },
+    { WANDA_PROFILE: 1 }]) {
+    const p = planner({ [custom]: { command, env } });
+    assert.equal(p.status().note, undefined);
+    assert.equal(p.changes("sync").changes[0]?.action, "create");
+    assert.throws(() => p.changes("sync", "--provider-id", custom), /Refusing to overwrite/);
+  }
+  const unknown = planner({ [custom]: { command, env: { WANDA_HOME: "/wanda" } } }, {}, { wandaHome: null });
+  assert.throws(() => unknown.changes("sync", "--provider-id", custom), /Refusing to overwrite/);
+  for (const argv of [["~/bin/wanda", ...command.slice(1)], [...command, "--extra"], command.slice(0, -1)]) {
+    const p = planner({ [custom]: { command: argv } });
+    assert.equal(p.changes("sync").changes[0]?.action, "create");
+    assert.throws(() => p.changes("sync", "--provider-id", custom), /Refusing to overwrite/);
+  }
+  const altered = planner({ [custom]: { command, env: { WANDA_BOT: "other" } } }, { managedProviders: { [custom]: owner } });
+  assert.equal(altered.status().status, "drift");
+  assert.deepEqual(altered.changes("unlink").warnings, ["Changed provider kept: " + custom]);
+});
+
+test("occupied canonical ID wins over alternatives, even with an older managed mode", () => {
+  const both = planner({ [canonical]: { command }, [custom]: { command } });
+  assert.equal(both.status().configuredProviderId, canonical);
+  assert.deepEqual(both.changes("sync").managedProviders, { [canonical]: owner });
+  const old = { managedProviders: { wanda: { ...owner, mode: "acp" } } };
+  const providers = { wanda: { extends: "acp", command }, [custom]: { command } };
+  const conflict = planner({ ...providers, [canonical]: { command: ["other", ...command.slice(1)] } }, old);
+  assert.equal(conflict.status().status, "drift");
+  assert.throws(() => conflict.changes("sync"), /Refusing to overwrite/);
+  const switched = planner(providers, old);
+  assert.equal(switched.status().status, "unlinked");
+  assert.ok(switched.status().note?.includes(custom));
+  assert.equal(switched.changes("sync").changes[0]?.action, "skip");
+});
+
+test("multiple candidates need disambiguation; invalid suffixes and wrong prefixes never qualify", () => {
+  const other = "better-paseo-antigravity-personal";
+  const p = planner({ [custom]: { command }, [other]: { command }, "better-paseo-antigravity--bad": { command }, manual: { command } });
+  const change = p.changes("sync").changes[0]!;
+  assert.equal(change.action, "skip");
+  assert.equal(change.providerId, canonical);
+  for (const message of [change.reason!, p.status().note!]) {
+    assert.ok(message.includes(custom) && message.includes(other));
+    assert.match(message, /--provider-id <id>/);
+    assert.doesNotMatch(message, /--bad|manual/);
+  }
+  assert.deepEqual(p.changes("sync", "--provider-id", other).managedProviders, { [other]: owner });
+  const named = planner({ [custom]: { command: command.map(arg => arg === "default" ? "custom" : arg) } }, {}, { profile: "custom" });
+  assert.equal(named.changes("sync").managedProviders[custom]?.profile, "custom");
+});
+
+test("owners in any home and existing brain bindings exclude a manual candidate", () => {
+  for (const brainMap of [{ managedProviders: { [custom]: { ...owner, paseoHome: "/other" } } },
+    { managedProviders: { [custom]: { ...owner, profile: "other" } } }, { providers: { [custom]: "default" } }]) {
+    const p = planner({ [custom]: { command } }, brainMap);
+    assert.equal(p.changes("sync").changes[0]?.action, "create");
+    assert.throws(() => p.changes("sync", "--provider-id", custom), /Refusing to overwrite|already has a mapping/);
+    assert.equal(p.changes("unlink").paseoConfigDirty, false);
+  }
+});
+
+test("ACP adoption requires an exact ACP launch under a non-reserved, non-plugin ID", () => {
+  const acp = { command, extends: "acp" };
+  const ignored = { [custom]: { command }, "better-paseo-antigravity-wrong": acp, pi: acp, constructor: acp };
+  assert.equal(planner(ignored, {}, { bpa: false }).changes("sync").changes[0]?.action, "create");
+  const p = planner({ ...ignored, personal: acp }, {}, { bpa: false });
+  assert.equal(p.status().status, "unlinked");
+  assert.equal(p.changes("sync").changes[0]?.providerId, "personal");
+  assert.equal(p.changes("sync", "--provider-id", "personal").managedProviders.personal?.mode, "acp");
+  assert.throws(() => p.changes("sync", "--provider-id", custom), /prefix/);
+  const unsafe = planner({ personal: { ...acp, env: { AGY_BOT_ENV_FILE: "/other" } } }, {}, { bpa: false });
+  assert.throws(() => unsafe.changes("sync", "--provider-id", "personal"), /Refusing to overwrite/);
+});
+
+test("native hook modes never infer a match from extends alone", () => {
+  for (const backend of ["pi", "claude", "codex"] as const) {
+    const p = planner({ personal: { extends: backend } }, {}, { backend });
+    assert.equal(p.status().note, undefined);
+    assert.equal(p.changes("sync").changes[0]?.action, "create");
+    assert.throws(() => p.changes("sync", "--provider-id", "personal"), /Refusing to overwrite/);
+  }
+});

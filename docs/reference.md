@@ -393,7 +393,8 @@ Behavior and safety boundaries:
 - For `pi` bots: `sync` configures `wanda-<bot>` (`"extends": "pi"`, preserving existing custom `models` or inheriting `pi.models` with the bot's `PI_MODEL` marked default) and atomically writes the `0600` mapping in `~/.wanda/paseo-providers.json`.
 - For `codex` bots: `extends: "codex"` uses the same brain plugin mapping. Paseo discovers models at runtime; sync does not copy the base `models` or overwrite manual selections.
 - `claude` similarly uses `extends: "claude"` without pinning models.
-- Preserves existing sessions and manual entries: an existing binding for the same bot/mode (such as a legacy `better-paseo-antigravity-custom` entry) is reused in place rather than renamed; collisions with reserved or non-Wanda provider IDs fail closed; atomic writes use optimistic stat verification and never copy `.env` secrets into Paseo config.
+- For `agy` plugin or ACP mode, if no provider is managed for this bot and mode and the canonical ID is absent, an exact unmanaged, unbound match (e.g. the legacy `better-paseo-antigravity-custom`) stays `unlinked`. Default `sync` skips duplicate creation. Run `wanda -p <bot> paseo sync --provider-id <id>` to adopt it in place, or specify the canonical ID to create a separate provider. `unlink` never deletes unmanaged manual providers.
+- Sync reuses managed IDs for the same bot and mode. Reserved IDs and non-Wanda collisions are refused. Atomic writes use optimistic stat verification and never copy `.env` secrets into Paseo config.
 
 ### Manual multi-bot `agy` configuration (reference)
 

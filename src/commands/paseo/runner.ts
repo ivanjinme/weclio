@@ -129,7 +129,7 @@ export function runPaseoCommand(args: ParsedPaseoArgs, deps: PaseoCommandDeps): 
     const { bots, warnings } = resolveTargetBots(args, deps);
     result.warnings.push(...warnings);
     const plan = planPaseo({ args, bots, configPath, providersMapPath, wandaBinary, canonicalPaseoHome: canonicalPath(paseoHome),
-      bpaPluginEnabled: result.bpaPluginEnabled, brainPluginEnabled: result.brainPluginEnabled,
+      canonicalWandaHome: canonicalPath(deps.wandaHome), bpaPluginEnabled: result.bpaPluginEnabled, brainPluginEnabled: result.brainPluginEnabled,
       documents: { ...validateAndExtractObjects(config.data, map.data), brainMap: map.data } });
     if (plan.kind === "status") return { ...result, bots: plan.items, nextSteps: plan.nextSteps };
     result.changes = plan.changes; result.warnings.push(...plan.warnings);

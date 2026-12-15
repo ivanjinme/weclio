@@ -392,7 +392,8 @@ wanda -p loki paseo unlink --reload
 - 对 `pi` Bot：自动生成 `extends: "pi"` 的 `wanda-<bot名>`（保留已有自定义 `models`，新建时可继承 `pi.models` 并将 `PI_MODEL` 标为默认），同时以 `0600` 权限原子写入 `~/.wanda/paseo-providers.json` 映射。
 - 对 `codex` Bot：使用 `extends: "codex"` 和同一大脑插件映射；模型由 Paseo 运行时发现，不复制基底 `models`，保留已有手写设置。
 - `claude` 同理使用 `extends: "claude"`，不固定模型。
-- 保护既有会话与手写配置：若目标 Bot 在当前模式下已有绑定条目（如历史遗留的 `better-paseo-antigravity-custom`），原地复用不擅自改名；若目标 Provider ID 已被非 Wanda 的其他配置占用或属于保留内置 ID，直接 fail-closed 拒绝覆盖；使用乐观锁原子写回，且绝不把 `.env` 凭据写入 Paseo 配置。
+- 对 `agy` 的插件或 ACP 模式，如果当前 Bot 在该模式下没有托管条目，且规范 ID 不存在，启动配置完全匹配、未托管且未绑定的 Provider（如历史遗留的 `better-paseo-antigravity-custom`）仍显示为 `unlinked`。默认 `sync` 跳过重复创建。运行 `wanda -p <bot> paseo sync --provider-id <id>` 可原地接管；要另建一个 Provider，显式指定规范 ID。`unlink` 不会删除未托管的手动 Provider。
+- 同一 Bot 和模式复用已托管的 ID。若目标 ID 已被非 Wanda 配置占用或属于保留内置 ID，则拒绝覆盖。使用乐观锁原子写回，不把 `.env` 凭据写入 Paseo 配置。
 
 ### 手动配置 `agy` 多 Bot（参考）
 
