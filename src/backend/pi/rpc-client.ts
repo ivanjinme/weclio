@@ -2,7 +2,7 @@ import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { assistantResult, commandUpdate, commandsSchema, compactSchema, configOptions, eventUpdate, levelsSchema, modelsSchema,
-  promptContent, record, stateSchema, statsSchema, type PiModel, type PiState } from "./protocol.js";
+  promptContent, record, stateSchema, statsSchema, type PiModel, type PiState, type PiToolCall } from "./protocol.js";
 import { nativeModel, resolveModelSelection } from "../model-selection.js";
 import type { AcpConfigOption, ElicitationResult, PermissionOutcome,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
@@ -31,7 +31,7 @@ interface ProcessSession {
   alive: boolean; closing?: Promise<void>;
   compacting?: boolean; usageRevision: number; awaitingUsage?: boolean;
   state?: PiState; models: PiModel[]; levels: string[];
-  turn?: Turn; tools: Map<string, { name: string; title: string }>; approvalMode: ApprovalMode; isolated: boolean;
+  turn?: Turn; tools: Map<string, PiToolCall>; brainMcp: boolean; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
   resolveSkillPaths?: (brain: BrainMcpOptions) => string[];
@@ -101,13 +101,14 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
     if (isolated) env.WANDA_PI_ISOLATED = "1";
-    const brain = this.brain && buildBrainMcp(this.brain);
+    const brain = !this.options.noTools && this.brain && buildBrainMcp(this.brain);
     if (brain) env.WANDA_PI_BRAIN_MCP = JSON.stringify({ command: brain.command, args: brain.args,
       env: Object.fromEntries(brain.env.map(({ name, value }) => [name, value])) });
     const proc = new JsonlProcess<TypedFrame>({ ...this.options, binary: this.options.binary ?? "pi", cwd, env, args,
       decoder: emit => typedJsonl(emit), frame: frame => this.receive(p, frame), fail: reason => this.fail(p, reason) });
     const rpc = new RpcChannel(reason => this.fail(p, reason));
-    const p: ProcessSession = { proc, rpc, sessionId, alive: true, usageRevision: 0, models: [], levels: [], tools: new Map(), approvalMode, isolated };
+    const p: ProcessSession = { proc, rpc, sessionId, alive: true, usageRevision: 0, models: [], levels: [],
+      tools: new Map(), brainMcp: !!brain, approvalMode, isolated };
     this.processes.add(p);
     return p;
   }
@@ -184,7 +185,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       if (frame.type === "tool_execution_start" && typeof frame.toolCallId === "string" && typeof frame.toolName === "string" && p.tools.size >= 2048) {
         this.emit(p, { sessionUpdate: "tool_call" }); this.fail(p, "invalid_protocol"); return;
       }
-      const update = eventUpdate(frame, p.tools);
+      const update = eventUpdate(frame, p.tools, p.brainMcp && !!p.turn);
       if (update) this.emit(p, update);
     }
   }

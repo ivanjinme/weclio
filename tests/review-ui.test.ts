@@ -77,8 +77,15 @@ test("review progress counts the actual input, multiline batches preserve markdo
   assert.deepEqual(ok(review.show(p.proposalId)).proposal!.sourceAnchors, [anchor]);
 });
 
+function distinctProposals(f: ReturnType<typeof reviewFixture>) {
+  return f.service(async ({ events }) => {
+    const anchor = events[0]!.anchor;
+    return { proposals: [f.candidate([anchor], "Preference " + anchor + "\n")] };
+  });
+}
+
 test("numbered list, next pending and failed decision edit with status fallback", async t => {
-  const f = reviewFixture(t), review = f.service();
+  const f = reviewFixture(t), review = distinctProposals(f);
   f.archive([f.row("a")]); ok(await review.run());
   f.archive([f.row("b", { ts: "2026-01-02T00:00:00Z" })], "2026-01", true); ok(await review.run());
   let failEdit = false;
@@ -101,7 +108,7 @@ test("numbered list, next pending and failed decision edit with status fallback"
 
 test("reject-all applies only to the displayed IDs; later proposals survive", async t => {
   const f = reviewFixture(t); f.archive([f.row("a")]);
-  const review = f.service(); ok(await review.run());
+  const review = distinctProposals(f); ok(await review.run());
   f.archive([f.row("b", { ts: "2026-01-02T00:00:00Z" })], "2026-01", true); ok(await review.run());
   const h = mockTelegram(t, { review });
   await h.message("/review list"); const list = card(h);

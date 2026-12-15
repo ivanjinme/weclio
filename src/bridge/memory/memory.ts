@@ -8,9 +8,9 @@ import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-pa
 import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
 
+import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES } from "../../core/memory-budget.js";
+export { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES };
 export const MEMORY_FILENAME = "MEMORY.md";
-export const MAX_MEMORY_BYTES = 16 * 1024;
-export const MAX_MEMORY_FILE_BYTES = 256 * 1024;
 export interface MemoryOptions { knowledgeRoot?: string; knowledgeSkills?: string[]; knowledgeInbox?: string; wandaHome?: string; sharedContextEnabled?: boolean; rosterEnabled?: boolean; defaultCwd: string; allowedRoots: string[]; stateFile: string }
 export type MemoryWarning = "credential_pattern" | "injection_pattern";
 export type LongTermMemory = { kind: "missing" | "skipped" } | {

@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { accessSync, constants, existsSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { loadBrainConfig, loadConfig } from "../src/config.js";
@@ -212,6 +212,24 @@ test("extractMarkdownLinks stays linear O(n) on adversarial unclosed brackets/pa
   const timedOut = extractMarkdownLinks("x" + "[a](".repeat(4000), () => { checks++; return true; });
   assert.equal(timedOut.timedOut, true);
   assert.ok(checks >= 1);
+});
+
+test("knowledge_capture stops retries after append publication if directory sync fails", t => {
+  const h = fixture(t);
+  const options = { ...h.options, now: new Date("2026-12-11T10:30:00+08:00") };
+  const first = knowledgeCapture(options, { mode: "append", content: "First entry" });
+  assert.equal(first.kind, "ok");
+  const path = resolve(options.knowledgeRoot, first.path);
+  const sync = fs.fsyncSync;
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (fs.fstatSync(fd).isDirectory() && readFileSync(path, "utf8").includes("Second entry"))
+      throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
+    sync(fd);
+  });
+  const result = knowledgeCapture(options, { mode: "append", content: "Second entry" });
+  assert.equal(result.kind, "error");
+  assert.equal(result.error, "uncertain"); assert.equal(result.stopRetry, true);
+  assert.match(readFileSync(path, "utf8"), /First entry[\s\S]*Second entry/);
 });
 
 test("knowledge_capture creates inbox by default, serializes YAML tags safely, blocks all secret forms, and shares cross-profile locks", t => {

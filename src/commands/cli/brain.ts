@@ -143,7 +143,7 @@ function refuseSelfApproval(ctx: CliContext, json = false) {
 }
 
 export async function runMemoryCommand(args: string[], ctx: CliContext, help: boolean): Promise<number> {
-  const { parseMemoryArgs, formatMemoryResult, MEMORY_USAGE } = await import("./brain/memory.js");
+  const { parseMemoryArgs, formatMemoryResult, displayBackup, MEMORY_USAGE } = await import("./brain/memory.js");
   if (help) { ctx.stdout(MEMORY_USAGE); return 0; }
   let parsed;
   try { parsed = parseMemoryArgs(args); }
@@ -151,7 +151,7 @@ export async function runMemoryCommand(args: string[], ctx: CliContext, help: bo
   if (parsed.action === "restore" && parsed.yes && ctx.env.WANDA_AGENT_SUBPROCESS === "1") return refuseSelfApproval(ctx, parsed.json);
   try {
     const { options } = loadCliBrainConfig(ctx, parsed.envFile);
-    const { memoryRead, memoryWrite, memoryRestore } = await import("../../bridge/memory/store.js");
+    const { memoryRead, memoryWrite, memoryRestore, inspectMemoryBackup } = await import("../../bridge/memory/store.js");
     let result;
     if (parsed.action === "read") result = memoryRead(options, parsed.topic);
     else if (parsed.action === "write") result = memoryWrite(options, parsed.input);
@@ -162,6 +162,8 @@ export async function runMemoryCommand(args: string[], ctx: CliContext, help: bo
     } else if (parsed.action === "backups") {
       const { listMemoryBackups } = await import("../../bridge/memory/backups.js");
       result = listMemoryBackups(options, parsed.topic);
+    } else if (parsed.action === "backup-read") {
+      result = displayBackup(inspectMemoryBackup(options, parsed.backupId));
     } else {
       result = memoryRestore(options, parsed.backupId, parsed.yes);
     }

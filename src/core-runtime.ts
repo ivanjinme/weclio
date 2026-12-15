@@ -15,6 +15,7 @@ export { log, registerSecret, redact, redactSecrets } from "./logger.js";
 export { readWandaVersion } from "./version.js";
 
 // Interactive backends and approval policy.
+export type { BrainWriteReceipt, BrainWriteTool, BrainWriteTargetKind, BrainWriteOutcome, BrainWriteErrorCode } from "./backend/brain-receipt.js";
 export {
   DEFAULT_BACKEND, AGENT_BACKENDS,
   type AgentBackend, type AgentBackendKind,
@@ -44,7 +45,11 @@ export { type InstructionsOptions, type ChannelInstructions } from "./bridge/ses
 
 // Workspace assets and history.
 export { seedSkillManager } from "./bridge/skills/skills.js";
-export { loadLongTermMemory, MAX_MEMORY_BYTES, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
+export { DEFAULT_MEMORY_SOFT_LIMIT_BYTES, MAX_MEMORY_FILE_BYTES, classifyMemoryBudget, type MemoryBudgetState } from "./core/memory-budget.js";
+export { inspectMemoryHealth, type MemoryHealthOptions, type MemoryHealthSummary, type MemoryFileHealthStatus } from "./bridge/memory/health.js";
+export { loadLongTermMemory, MAX_MEMORY_BYTES, type MemoryWarning, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
+export { listMemoryBackups, type BackupEntry } from "./bridge/memory/backups.js";
+export { inspectMemoryBackup, type MemoryBackupInspectResult, type MemoryBackupBlockedReason } from "./bridge/memory/store.js";
 export { queryHistory, type HistoryOptions } from "./bridge/memory/history.js";
 export type { HistoryQuery, HistoryQueryResult, QueryMessage, QuerySession, QueryError } from "./bridge/memory/history-query.js";
 export {

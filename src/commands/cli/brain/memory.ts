@@ -1,12 +1,15 @@
+import { stripVTControlCharacters } from "node:util";
+import { cleanHistoryField } from "../../../core/text-redaction.js";
 import { argumentsFor, brainFlags, flag, value } from "../../../core/args.js";
 import type { BackupEntry } from "../../../bridge/memory/backups.js";
-import type { MemoryFailure, MemoryReadResult, MemoryRestoreResult, MemoryWriteResult } from "../../../bridge/memory/store.js";
+import type { MemoryBackupInspectResult, MemoryFailure, MemoryReadResult, MemoryRestoreResult, MemoryWriteResult } from "../../../bridge/memory/store.js";
 import type { TopicMemorySummary } from "../../../bridge/memory/topics.js";
 
 export const MEMORY_USAGE = `Usage: wanda memory read [--topic <slug>] [--json] [--env-file <path>]
        wanda memory write '<JSON>' [--topic <slug>] [--json] [--env-file <path>]
        wanda memory topics [--json] [--env-file <path>]
        wanda memory backups [--topic <slug>] [--json] [--env-file <path>]
+       wanda memory backup-read <backup-id> [--json] [--env-file <path>]
        wanda memory restore <backup-id> [--yes|--apply] [--json] [--env-file <path>]
 Write JSON: {"expectedVersion":"missing","op":"add","text":"A durable fact.\\n"}
 patch: oldText + text; remove: oldText; batch: operations array (add/patch/remove).
@@ -19,10 +22,16 @@ export type ParsedMemoryArgs =
   | { action: "write"; topic?: string; input: unknown; json: boolean; envFile?: string }
   | { action: "topics"; json: boolean; envFile?: string }
   | { action: "backups"; topic?: string; json: boolean; envFile?: string }
+  | { action: "backup-read"; backupId: string; json: boolean; envFile?: string }
   | { action: "restore"; backupId: string; yes: boolean; json: boolean; envFile?: string };
 
 export function parseMemoryArgs(args: string[]): ParsedMemoryArgs {
   const action = args[0];
+  if (action === "backup-read") {
+    const { values, positionals } = argumentsFor(args.slice(1), brainFlags, true);
+    if (positionals.length !== 1) throw new Error("usage");
+    return { action, backupId: positionals[0]!, json: !!values.json, envFile: values["env-file"] };
+  }
   if (action !== "read" && action !== "write" && action !== "topics" && action !== "backups" && action !== "restore") {
     throw new Error("usage");
   }
@@ -48,7 +57,19 @@ export function parseMemoryArgs(args: string[]): ParsedMemoryArgs {
   return { action, ...(topic !== undefined ? { topic } : {}), input, json, envFile };
 }
 
+type BackupDisplay = Omit<MemoryBackupInspectResult, "text"> & { text?: string; safetyNote?: string };
+
+// Inspection scans the complete, original snapshot before either output mode sees it.
+export function displayBackup(result: MemoryBackupInspectResult | MemoryFailure): BackupDisplay | MemoryFailure {
+  if (result.kind === "error") return result;
+  const { text, ...metadata } = result;
+  if (metadata.warnings?.includes("injection_pattern"))
+    return { ...metadata, safetyNote: "Body omitted: possible prompt injection detected." };
+  return { ...metadata, text: cleanHistoryField(stripVTControlCharacters(text)) };
+}
+
 export type MemoryCliResult =
+  | BackupDisplay
   | MemoryReadResult
   | MemoryWriteResult
   | MemoryRestoreResult
@@ -67,6 +88,12 @@ export function formatMemoryResult(result: MemoryCliResult): string {
   if ("backups" in result) {
     if (!result.backups.length) return "No pre-write memory backups found.";
     return result.backups.map(b => `${b.id}  target=${b.target}  bytes=${b.bytes}  at=${b.createdAt}`).join("\n");
+  }
+  if ("entry" in result) {
+    const { id, target, bytes } = result.entry;
+    return `Backup: ${id} (${bytes}B)\ntarget: ${target}\nversion: ${result.version}\n` +
+      `Direct restore: ${result.canDirectRestore ? "ready" : "blocked (" + result.blockedReason + ")"}` +
+      (result.warnings ? "\nwarnings: " + result.warnings.join(", ") : "") + "\n\n" + (result.safetyNote ?? result.text);
   }
   if ("dryRun" in result) {
     if (result.dryRun) {

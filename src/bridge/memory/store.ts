@@ -128,14 +128,50 @@ export function memoryWrite(options: MemoryOptions, value: unknown): MemoryWrite
     : previewMemoryWrite(raw.text, input));
 }
 
+export type MemoryBackupBlockedReason = "budget" | "unsafe_content" | "target_unavailable";
+export interface MemoryBackupInspectResult {
+  kind: "ok";
+  entry: BackupEntry;
+  version: string;
+  text: string;
+  warnings?: MemoryWarning[];
+  canDirectRestore: boolean;
+  blockedReason?: MemoryBackupBlockedReason;
+  currentExists?: boolean;
+  currentBytes?: number;
+  currentVersion?: string;
+}
+
+function restoreBlock(entry: BackupEntry, warnings: MemoryWarning[], current: RawMemory) {
+  if (warnings.length) return "unsafe_content";
+  if (isOverMemoryBudget(entry.bytes, current.data.length)) return "budget";
+}
+
+/** Trusted, authorized hosts only. Returns the full, unredacted snapshot; not for MCP model tools. */
+export function inspectMemoryBackup(options: MemoryOptions, id: string): MemoryBackupInspectResult | MemoryFailure {
+  const backup = readMemoryBackup(options, id);
+  if (backup.kind === "error") return backup;
+  const { entry, text, version } = backup, warnings = scanMemory(text);
+  const snapshot = { kind: "ok" as const, entry, text, version, ...(warnings.length ? { warnings } : {}) };
+  try {
+    const current = readMemoryFile(memoryLocation(options, entry.topic), true);
+    const blockedReason = restoreBlock(entry, warnings, current);
+    return { ...snapshot, currentExists: current.exists, currentBytes: current.data.length, currentVersion: current.version,
+      canDirectRestore: !blockedReason, ...(blockedReason ? { blockedReason } : {}) };
+  } catch {
+    return { ...snapshot, canDirectRestore: false, blockedReason: "target_unavailable" };
+  }
+}
+
 export function memoryRestore(options: MemoryOptions, id: string, apply = false): MemoryRestoreResult | MemoryFailure {
   const backup = readMemoryBackup(options, id);
   if (backup.kind === "error") return backup;
   const { topic, target } = backup.entry;
   const check = (raw: RawMemory) => {
     const warnings = scanMemory(backup.text);
-    if (warnings.length) return failure("unsafe_content", "Unsafe backup content.", { warnings });
-    if (isOverMemoryBudget(backup.data.length, raw.data.length)) return failure("budget", "Backup exceeds the 16 KiB memory budget.");
+    const reason = restoreBlock(backup.entry, warnings, raw);
+    if (reason === "unsafe_content") return failure(reason, "Unsafe backup content.", { warnings });
+    if (reason === "budget") return failure(reason, "Backup exceeds the 16 KiB memory budget.");
     return { kind: "ok" as const, text: backup.text };
   };
   try {

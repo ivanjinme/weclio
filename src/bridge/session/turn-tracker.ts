@@ -1,5 +1,6 @@
 import { joinOutputSegments } from "../agent-output.js";
 import { SKILL_NAME_PATTERN } from "../skills/skills.js";
+import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
 import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
@@ -8,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
 export const MAX_TURN_TEXT_CHARS = 512 * 1024;
 const MAX_TOOL_IDS = 2048;
+const MAX_WRITE_RECEIPTS = 32;
+type PendingWrite = Pick<BrainWriteReceipt, "tool" | "targetKind">;
 function remember(ids: Set<string>, id: string): void {
   ids.add(id);
   if (ids.size > MAX_TOOL_IDS) ids.delete(ids.values().next().value!);
@@ -31,6 +34,8 @@ export interface ActiveTurn {
   textTruncated?: boolean; textChars?: number; activeToolsOverflow?: boolean;
   thoughtChars: number; currentSegmentText: string; completedSegments: string[];
   completedTools: number; failedTools: number; cancelledTools: number; launchedAgents: number; lastFinishedTool?: string;
+  brainWriteReceipts?: readonly BrainWriteReceipt[];
+  brainWriteReceiptsOverflow?: boolean;
   recentTools?: Array<{ title: string; status: "completed" | "failed" | "cancelled" }>;
   usedSkills: Set<string>; explicitSkills: Set<string>;
   activeTools: Map<string, ToolSummary>; pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
@@ -53,6 +58,8 @@ export class TurnTracker {
   done: Promise<void> = Promise.resolve();
   private failed = false;
   private finishedToolIds = new Set<string>();
+  // Retain settled IDs as tombstones for the entire turn, independently of tool UI eviction.
+  private readonly brainWrites = new Map<string, PendingWrite | null>();
   private readonly readTools = new Set<string>();
   private agentToolIds = new Set<string>();
   constructor(private changed: (turn: ActiveTurn, start: boolean) => void,
@@ -70,7 +77,7 @@ export class TurnTracker {
         canceling: false, replayRisk: false, hadToolCalls: false, substantiveProgress: false, textChars: 0, textTruncated: false, thoughtChars: 0, currentSegmentText: "", completedSegments: [],
         completedTools: 0, failedTools: 0, cancelledTools: 0, launchedAgents: 0, lastFinishedTool: undefined, recentTools: [],
         usedSkills: new Set(), explicitSkills: new Set(), activeTools: new Map(), pendingApprovals: new Set(), pendingQuestions: new Set(), startedAt: now, lastActivityAt: now };
-      this.failed = false; this.readTools.clear(); this.finishedToolIds.clear(); this.agentToolIds.clear();
+      this.failed = false; this.readTools.clear(); this.finishedToolIds.clear(); this.agentToolIds.clear(); this.brainWrites.clear();
       this.done = new Promise(resolve => { this.resolveDone = resolve; });
     } else this.activeTurn.steerCount++;
     this.activeTurn.inFlightPrompts.add(rpcId);
@@ -111,6 +118,37 @@ export class TurnTracker {
       classifyReplayRisk(this.options.backendKind ?? DEFAULT_BACKEND, update) !== "readonly") turn.replayRisk = true;
     else this.readTools.add(id);
   }
+  private appendWrite(turn: ActiveTurn, draft: BrainWriteReceiptDraft): void {
+    const receipts = turn.brainWriteReceipts ?? [];
+    const { tool, targetKind, outcome, errorCode, stopRetry, budgetState } = draft;
+    const receipt: BrainWriteReceipt = { seq: receipts.length + 1, tool, targetKind, outcome };
+    if (stopRetry === true) receipt.stopRetry = true;
+    if (errorCode && (outcome === "error" || outcome === "uncertain")) receipt.errorCode = errorCode;
+    if (budgetState && tool === "memory_write" && outcome === "ok") receipt.budgetState = budgetState;
+    turn.brainWriteReceipts = [...receipts, receipt];
+  }
+  private observeWrite(turn: ActiveTurn, update: SessionUpdate, id: string, status: string, mcp: ReturnType<typeof unwrapMcpTool>): void {
+    if (update.sessionUpdate === "tool_call" && !this.brainWrites.has(id)) {
+      const call = brainWriteCall(mcp?.qualifiedName ?? update.name, mcp ? mcp.arguments : update.rawInput ?? update.args);
+      if (!call) return;
+      if (this.brainWrites.size >= MAX_WRITE_RECEIPTS) { turn.brainWriteReceiptsOverflow = true; return; }
+      this.brainWrites.set(id, { tool: call.tool, targetKind: call.targetKind });
+    }
+    const pending = this.brainWrites.get(id);
+    if (!pending) return;
+    const cancelled = status === "cancelled" || status === "canceled";
+    if (!cancelled && status !== "completed" && status !== "failed") return;
+    this.brainWrites.set(id, null);
+    const draft = update.sessionUpdate === "tool_call_update" ? update.brainWriteReceipt : undefined;
+    const verified = draft && draft.tool === pending.tool && draft.targetKind === pending.targetKind &&
+      !(status === "failed" && draft.outcome === "ok" || status === "completed" && draft.outcome === "error");
+    if (cancelled) {
+      const outcome = !draft || (verified && draft.outcome === "cancelled") ? "cancelled" : "uncertain";
+      this.appendWrite(turn, verified && draft.outcome === "uncertain" ? draft : { ...pending, outcome });
+      return;
+    }
+    this.appendWrite(turn, verified ? draft : { ...pending, outcome: "uncertain" });
+  }
   update(update: SessionUpdate): void {
     const t = this.activeTurn;
     if (!t) return;
@@ -137,6 +175,7 @@ export class TurnTracker {
       const old = t.activeTools.get(update.toolCallId);
       const status = update.status ?? old?.status ?? "pending";
       const mcp = unwrapMcpTool(update);
+      this.observeWrite(t, update, update.toolCallId, status, mcp);
       const title = (!update.title?.trim() || update.title.trim() === "call_mcp_tool")
         ? (old?.title?.trim() && old.title.trim() !== "call_mcp_tool" ? old.title : mcp?.qualifiedName ?? old?.title ?? update.title ?? "")
         : update.title;
@@ -179,6 +218,10 @@ export class TurnTracker {
   private finish(outcome: TurnOutcome): void {
     const t = this.activeTurn!;
     if (t.cancelConfirmed && !t.cancelSource && !t.loopAborted && !t.terminationReason) t.terminationReason = "upstream_aborted";
+    for (const pending of this.brainWrites.values()) {
+      if (pending) this.appendWrite(t, { ...pending, outcome: "cancelled" });
+    }
+    this.brainWrites.clear();
     this.readTools.clear();
     this.activeTurn = undefined;
     this.resolveDone?.(); this.resolveDone = undefined;
