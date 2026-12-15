@@ -165,6 +165,8 @@ wanda memory read [--topic <slug>] --json
 wanda memory write '{"expectedVersion":"<sha256-or-missing>","op":"add","text":"User prefers concise replies.\n"}' [--topic <slug>] --json
 wanda memory topics [--json]
 wanda memory backups [--topic <slug>] [--json]
+# Read-only preview: both text and JSON redact secrets and omit bodies flagged for prompt injection.
+wanda memory backup-read <backup-id> [--json] [--env-file <path>]
 wanda memory restore <backup-id> [--yes] [--json]
 
 # Review creates proposals only. Inspect details, then use the 8-character ID.

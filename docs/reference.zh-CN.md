@@ -164,6 +164,8 @@ wanda memory read [--topic <slug>] --json
 wanda memory write '{"expectedVersion":"<sha256或missing>","op":"add","text":"用户偏好简洁回复。\n"}' [--topic <slug>] --json
 wanda memory topics [--json]
 wanda memory backups [--topic <slug>] [--json]
+# 只读预览：文本和 JSON 均脱敏；检测到提示注入时隐藏正文。
+wanda memory backup-read <backup-id> [--json] [--env-file <path>]
 wanda memory restore <backup-id> [--yes] [--json]
 
 # 人工复盘只生成提案。查看详情后，用 8 位 ID 审批。

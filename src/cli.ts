@@ -45,7 +45,7 @@ Setup & Runtime:
                                Inspect or sync Wanda bots as Paseo providers (--all, --dry-run, --reload, --json)
   history search|scroll|sessions|append|index [options]
                                Read or safely append archived history (--json, --env-file supported)
-  memory read|write [options]   Cooperative MEMORY.md maintenance (--json, --env-file supported)
+  memory <action> [options]     Read, write, list topics/backups, backup-read or restore (--json, --env-file supported)
   review [list|run|show <id>|approve <id>|reject <id>|reject-all]
                                Manual incremental review and pending proposals (--json, --env-file)
   skills propose|proposals|show|approve|reject|history|rollback|audit [options]
