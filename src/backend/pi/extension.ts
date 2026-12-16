@@ -270,14 +270,9 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
           tool.mcpServer === "wanda-brain" && !brainReadTools.has(toolName) && !brainWriteTools.has(toolName) ||
           tool.mcpServer === SANDBOXED_FS_MCP_SERVER_NAME && !fsTools.has(toolName))
         return { block: true, reason: "Blocked by capability policy." };
-      if (fsTools.has(toolName)) {
-        if (fsTools.get(toolName)) return;
-        if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
-        if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
-        return;
-      }
     }
     if (mode === "auto") return;
+    if (fsTools.get(toolName)) return;
     const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     const read = BASE_READ_ONLY_TOOLS.has(toolName) || brainReadTools.has(toolName);
     if (read) try {
@@ -285,6 +280,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     } catch { /* Uninspectable reads require approval too. */ }
     if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
+    if (fsTools.has(toolName)) return;
 
     // A gated native call must never be reconsidered as an ordinary extension.
     if (!read) try {

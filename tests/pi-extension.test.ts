@@ -110,14 +110,24 @@ test("Pi rejects untrusted extensions, native file aliases and dynamic calls eve
   assert.equal(h.prompts.length + files.prompts.length, 0);
 });
 
-test("registered filesystem reads are unattended-safe but edits require an interactive non-plan session", async () => {
-  for (const mode of ["default", "plan"]) for (const isolated of [true, false]) {
+test("registered filesystem tools honor auto approval in isolated sessions without relaxing capability checks", async () => {
+  for (const mode of ["default", "plan", "auto"]) for (const isolated of [true, false]) {
     const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_ISOLATED: isolated ? "1" : "0" });
     for (const name of ["fs_read", "fs_list", "fs_search"]) assert.equal(await h.call("mcp__wanda_fs__" + name), undefined);
     for (const name of ["fs_write", "fs_edit"]) assert.deepEqual(await h.call("mcp__wanda_fs__" + name),
-      isolated ? isolatedDenied : mode === "plan" ? planDenied : undefined);
+      mode === "auto" ? undefined : isolated ? isolatedDenied : mode === "plan" ? planDenied : undefined);
+    assert.equal((await h.call("bash"))?.block, true);
     assert.equal(h.prompts.length, 0);
   }
+});
+
+test("isolated auto cannot use a filesystem tool excluded by a per-tool allowlist", async () => {
+  const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: "auto", WANDA_PI_ISOLATED: "1",
+    WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ ...restricted, allowedTools: ["mcp__wanda_fs__fs_read"] }) });
+  assert.equal(await h.call("mcp__wanda_fs__fs_read"), undefined);
+  for (const name of ["fs_write", "fs_edit"]) assert.deepEqual(await h.call("mcp__wanda_fs__" + name),
+    { block: true, reason: "Blocked by capability policy." });
+  assert.equal(h.prompts.length, 0);
 });
 
 test("malformed policy or missing/malformed required stdio mount locks down Pi even in auto", async () => {

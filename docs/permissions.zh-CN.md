@@ -29,9 +29,11 @@ Claude 和 Codex 按规范路径检查写入目标，允许范围为当前工作
 
 ### 受限 Pi 会话
 
-非空 `capabilityPolicy`（包括 `WANDA_DISABLE_SHELL=true`）使用独立的临时 Pi 配置目录，不继承日常 Pi 登录、扩展、技能、上下文文件或全局及项目 MCP 设置。请通过启动环境单独提供模型服务认证。Wanda 在接纳会话前核验扩展、策略和实际工具清单；切换模式（包括 `auto`）不能恢复被禁用的工具。
+仅禁用 Shell（`WANDA_DISABLE_SHELL=true`）时保留原有 Pi 配置与资源发现。配置工具或 MCP 白名单、文件访问限制或 `disableUntrustedExtensions` 后，会话使用独立的临时配置目录，只复制大小受限、无软链且仅有一个硬链接的普通文件 `auth.json` 和 `models.json`，不回写更改。将 `PI_CODING_AGENT_DIR` 显式设为空串可跳过复制。
 
-启用 `filesystem.enforceRoots: true` 时，须在 `allowedRoots` 中指定至少一个绝对路径。Pi 原生文件工具将关闭。允许 `wanda-fs` 后，可限量读取 UTF-8 文本、原子写入、精确替换、列目录及按字面量搜索。相对路径从会话工作目录起算。禁止访问链接、敏感文件和受保护状态；`deniedPaths` 隐藏整个子树，`readOnlyPaths` 禁止写入。`plan` 和无人值守会话不能通过 `wanda-fs` 写入。
+`disableUntrustedExtensions` 关闭扩展、技能、模板和上下文文件的自动发现，并忽略项目配置。宿主仍可通过 `createSessionClient` 的 `piExtensions` 传入经审计的扩展绝对路径，扩展工具仍受能力策略约束。持久会话可加载显式指定的技能目录。Wanda 在接纳会话前核验扩展、策略和实际工具清单；切换模式（包括 `auto`）不能恢复被禁用的工具。
+
+启用 `filesystem.enforceRoots: true` 时，须在 `allowedRoots` 中指定至少一个绝对路径。Pi 原生文件工具将关闭。允许 `wanda-fs` 后，可限量读取 UTF-8 文本、原子写入、精确替换、列目录及按字面量搜索。相对路径从会话工作目录起算。禁止访问链接、敏感文件和受保护状态；`deniedPaths` 隐藏整个子树，`readOnlyPaths` 禁止写入。`plan` 会话及未获 `auto` 批准的无人值守任务不能通过 `wanda-fs` 写入。
 
 这些限制作用于工具，不提供操作系统沙箱。隔离文件访问时还须禁用 Shell 和动态发现，并限制扩展及 MCP 服务器。空的 `allowedMcpServers` 禁用全部 MCP。显式配置服务器列表时，只有 `allowedTools` 包含 `mcp__` 条目才会进一步限制 MCP 工具。加入白名单不会安装工具。
 

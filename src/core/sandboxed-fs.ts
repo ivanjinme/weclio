@@ -47,7 +47,7 @@ function limit(value: number | undefined, maximum: number) {
 }
 function valid(path: string) {
   if (typeof path !== "string" || !path.trim() || path.includes("\0") || !path.isWellFormed()) fail("invalid_path");
-  if (path.split("/").includes("..")) fail("outside_roots");
+  if (path.split(/[\\/]/).includes("..")) fail("outside_roots");
   return path;
 }
 function absolute(path: string) {
@@ -175,13 +175,15 @@ export function sandboxedWrite(path: string, content: string, policy: SandboxedF
 }
 
 export function sandboxedEdit(path: string, edit: { oldText: string; newText: string; replaceAll?: boolean }, policy: SandboxedFsPolicy) {
+  const { oldText, newText, replaceAll } = edit ?? {};
+  if (typeof oldText !== "string" || typeof newText !== "string") fail("invalid_path");
   const { content, stat } = sandboxedRead(path, policy);
   guarded(() => new Sandbox(policy).inspect(path, true));
-  const { oldText, newText, replaceAll } = edit;
   const first = content.indexOf(oldText);
   if (!oldText || first < 0 || (!replaceAll && content.indexOf(oldText, first + 1) >= 0)) fail("edit_conflict");
   const pieces = content.split(oldText), replacements = pieces.length - 1;
-  if (replacements * Buffer.byteLength(newText) > limit(policy.maxWriteBytes, defaults.maxWriteBytes)) fail("size_limit");
+  const bytes = Buffer.byteLength(content) + replacements * (Buffer.byteLength(newText) - Buffer.byteLength(oldText));
+  if (bytes > limit(policy.maxWriteBytes, defaults.maxWriteBytes)) fail("size_limit");
   return { ...sandboxedWrite(path, pieces.join(newText), policy, { expectedStat: stat }), replacements };
 }
 

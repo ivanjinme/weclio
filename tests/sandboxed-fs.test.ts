@@ -79,6 +79,28 @@ test("bounded UTF-8 reads, private atomic creation, literal edits and concurrent
   assert.throws(() => sandboxedWrite(name, "中文", { ...policy, maxWriteBytes: 4 }), blocked("size_limit"));
 });
 
+test("edits reject mixed-separator traversal and non-string inputs, and bound the complete UTF-8 result before joining", t => {
+  const { policy, cwd } = setup(t);
+  writeNote(cwd, "note", "文a文a");
+  for (const path of ["..\\note", "sub/..\\note", "sub\\../note"])
+    assert.throws(() => sandboxedEdit(path, { oldText: "文", newText: "a" }, policy), blocked("outside_roots"));
+  for (const edit of [{ oldText: 1, newText: "ok" }, { oldText: "文a文a", newText: null }])
+    assert.throws(() => sandboxedEdit("note", edit as unknown as Parameters<typeof sandboxedEdit>[1], policy), blocked("invalid_path"));
+  const edit = { oldText: "a", newText: "字", replaceAll: true };
+  // The over-limit edit must be rejected by the preflight, not the write
+  // limit applied to an already materialized result.
+  const measured = t.mock.method(Buffer, "byteLength");
+  try {
+    assert.throws(() => sandboxedEdit("note", edit, { ...policy, maxWriteBytes: 11 }), blocked("size_limit"));
+    assert.ok(!measured.mock.calls.some(call => call.arguments[0] === "文字文字"));
+  } finally { measured.mock.restore(); }
+  assert.equal(sandboxedRead("note", policy).content, "文a文a");
+  sandboxedEdit("note", edit, { ...policy, maxWriteBytes: 12 });
+  assert.equal(sandboxedRead("note", policy).content, "文字文字");
+  sandboxedEdit("note", { oldText: "文字", newText: "a", replaceAll: true }, { ...policy, maxWriteBytes: 2 });
+  assert.equal(sandboxedRead("note", policy).content, "aa");
+});
+
 test("a competing create at publication cannot be overwritten", t => {
   const { path, policy } = setup(t);
   const link = fs.linkSync;

@@ -36,9 +36,8 @@ export function piToolAllowed(policy: NormalizedCapabilityPolicy, name: string) 
 }
 
 export function piPolicyArgs(policy: NormalizedCapabilityPolicy, servers: string[]) {
-  // --no-extensions also disables builtin:mcp. Re-enable only that implementation,
-  // with an isolated agent directory and no trusted project configuration.
-  const args = ["--no-extensions", "--no-approve", "--no-prompt-templates", "--no-context-files", "--no-skills"];
+  const args = policy.disableUntrustedExtensions
+    ? ["--no-extensions", "--no-approve", "--no-prompt-templates", "--no-context-files", "--no-skills"] : [];
   const excluded = [...(policy.disableShell ? shell : []), ...(policy.disableDynamicToolDiscovery ? dynamic : []),
     ...(policy.filesystem ? files : [])];
   if (excluded.length) args.push("--exclude-tools", excluded.join(","));
@@ -52,7 +51,8 @@ export function piPolicyArgs(policy: NormalizedCapabilityPolicy, servers: string
     if (allowed.length) args.push("--tools", allowed.join(","));
     else args.push("--no-tools");
   }
-  if (!servers.length || allowed && !allowed.some(name => name.startsWith("mcp__"))) args.push("--no-mcp");
-  else args.push("-e", "builtin:mcp");
+  if (policy.allowedMcpServers?.length === 0 || allowed && !allowed.some(name => name.startsWith("mcp__"))) args.push("--no-mcp");
+  // --no-extensions disables builtin:mcp as well as extension discovery.
+  else if (policy.disableUntrustedExtensions) args.push(...(servers.length ? ["-e", "builtin:mcp"] : ["--no-mcp"]));
   return args;
 }

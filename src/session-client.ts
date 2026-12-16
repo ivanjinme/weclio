@@ -11,7 +11,8 @@ import { PiRpcClient } from "./backend/pi/rpc-client.js";
 import { knowledgeSkillDirectories, privateAndSharedSkillPaths } from "./bridge/skills/native.js";
 
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
-const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
+const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting,
+  env: NodeJS.ProcessEnv, piExtensions?: readonly string[]) => AgentBackend> = {
   agy: (config, runtimeRouting, env) => {
     const { agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, startupTimeoutMs, geminiFallbackApiKey,
       geminiFallbackModel, geminiFallbackEffort, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries } = config;
@@ -34,16 +35,16 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
     binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
     approvalMode: config.codexApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
-  pi: (config, runtimeRouting, env) => new PiRpcClient({
-    capabilityPolicy: config.capabilityPolicy, runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
+  pi: (config, runtimeRouting, env, piExtensions) => new PiRpcClient({
+    piExtensions, capabilityPolicy: config.capabilityPolicy, runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
     approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
 };
 
 export function createSessionClient(kind: AgentBackendKind, config: CoreRuntimeConfig, routing: RuntimeBotRouting,
-  env: NodeJS.ProcessEnv, options?: { capabilityPolicy?: CapabilityPolicy }): AgentBackend {
+  env: NodeJS.ProcessEnv, options?: { capabilityPolicy?: CapabilityPolicy; piExtensions?: readonly string[] }): AgentBackend {
   const capabilityPolicy = validateCapabilityPolicy(kind,
     options?.capabilityPolicy === undefined ? config.capabilityPolicy : options.capabilityPolicy);
-  return createClient[kind]({ ...config, capabilityPolicy }, routing, env);
+  return createClient[kind]({ ...config, capabilityPolicy }, routing, env, options?.piExtensions);
 }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { readdirSync, existsSync, appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
 import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
@@ -13,12 +14,92 @@ import { temp, until } from "./fixture-helpers.js";
 import { serializeCapabilityPolicy } from "../src/policy/capability-policy.js";
 import { idleClock } from "./hibernation-helpers.js";
 import { piExtensionPath } from "../src/backend/pi/resources.js";
+import { createSessionClient, loadCoreRuntimeConfig } from "../src/core-runtime.js";
 import { piSetup } from "./pi-helpers.js";
 
 const restricted = (root: string) => ({
   disableShell: true, disableDynamicToolDiscovery: true, disableUntrustedExtensions: true,
   allowedTools: ["web_search", "fetch_content", "bash", "read", "tool_search"],
   allowedMcpServers: ["wanda-brain", "wanda-fs"], filesystem: { enforceRoots: true, allowedRoots: [root] },
+});
+
+test("Pi copies only bounded private auth and model files into a disposable restricted profile", async t => {
+  const root = temp(t), source = resolve(root, "profile");
+  mkdirSync(source);
+  for (const file of ["auth.json", "models.json", "mcp.json", "settings.json"]) writeFileSync(resolve(source, file), JSON.stringify({ file }));
+  for (const dir of ["extensions", "packages"]) mkdirSync(resolve(source, dir));
+  const h = piSetup(t, { capabilityPolicy: { allowedMcpServers: [] }, env: { PI_CODING_AGENT_DIR: source } }, root);
+  const { sessionId } = await h.client.newSession(h.cwd);
+  const profile = h.launches[0]!.env.PI_CODING_AGENT_DIR!;
+  assert.notEqual(profile, source);
+  assert.equal(h.launches[0]!.args.includes("--no-extensions"), false);
+  assert.equal(statSync(profile).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(profile).sort(), ["auth.json", "models.json"]);
+  for (const file of ["auth.json", "models.json"]) {
+    assert.equal(statSync(resolve(profile, file)).mode & 0o777, 0o600);
+    assert.equal(readFileSync(resolve(profile, file), "utf8"), JSON.stringify({ file }));
+  }
+  writeFileSync(resolve(profile, "auth.json"), "{}");
+  assert.notEqual(readFileSync(resolve(source, "auth.json"), "utf8"), "{}");
+  await h.client.closeSession(sessionId);
+  assert.equal(existsSync(profile), false);
+});
+
+test("Pi discards a partially copied profile when provider data exceeds the bound", async t => {
+  const source = temp(t);
+  writeFileSync(resolve(source, "auth.json"), "{}");
+  writeFileSync(resolve(source, "models.json"), Buffer.alloc(4 * 1024 * 1024 + 1, 32));
+  const h = piSetup(t, { capabilityPolicy: { allowedTools: ["read"] }, env: { PI_CODING_AGENT_DIR: source } });
+  await assert.rejects(h.client.newSession(h.cwd), { message: "pi_provider_config_unavailable" });
+  assert.equal(h.launches.length, 0);
+  assert.deepEqual(readdirSync(h.client.sessionDir), []);
+});
+
+test("Pi ignores linked profile files and never falls back to the home profile for an explicit empty directory", async t => {
+  const home = temp(t), profile = resolve(home, ".pi/agent"), linked = resolve(home, "linked");
+  mkdirSync(profile, { recursive: true }); mkdirSync(linked);
+  writeFileSync(resolve(profile, "models.json"), "{}");
+  symlinkSync(resolve(profile, "models.json"), resolve(linked, "models.json"));
+  linkSync(resolve(profile, "models.json"), resolve(linked, "auth.json"));
+  writeFileSync(resolve(profile, "auth.json"), "{}");
+  t.mock.method(os, "homedir", () => home);
+  for (const PI_CODING_AGENT_DIR of [undefined, "", linked]) {
+    const h = piSetup(t, { capabilityPolicy: { disableUntrustedExtensions: true }, env: { PI_CODING_AGENT_DIR } });
+    await h.client.newSession(h.cwd);
+    assert.deepEqual(readdirSync(h.launches[0]!.env.PI_CODING_AGENT_DIR!), PI_CODING_AGENT_DIR === undefined ? ["auth.json"] : []);
+  }
+});
+
+test("shell-only policy preserves local resources and verifies the extension without a temporary profile", async t => {
+  const source = temp(t), skill = resolve(source, "skills");
+  const h = piSetup(t, { capabilityPolicy: { disableShell: true }, resolveSkillPaths: () => [skill], env: { PI_CODING_AGENT_DIR: source } });
+  await h.client.newSession(h.cwd);
+  const { args, env } = h.launches[0]!;
+  assert.equal(env.PI_CODING_AGENT_DIR, source);
+  for (const flag of ["--agent-dir", "--no-extensions", "--no-approve", "--no-prompt-templates", "--no-context-files", "--no-skills", "--no-mcp", "builtin:mcp"])
+    assert.ok(!args.includes(flag), flag);
+  assert.equal(args[args.indexOf("--exclude-tools") + 1], "bash,powershell");
+  assert.equal(args[args.indexOf("--skill") + 1], skill);
+  assert.ok(h.sent().some(f => f.message === "/wanda-internal-policy"));
+});
+
+test("Pi snapshots host-approved extension paths, keeps explicit skills only on persistent sessions and rejects invalid paths", async t => {
+  const root = temp(t), first = resolve(root, "extension one.js"), second = resolve(root, "two.ts"), skill = resolve(root, "skills");
+  const piExtensions = [first, second];
+  const h = piSetup(t, { piExtensions, capabilityPolicy: { disableUntrustedExtensions: true }, resolveSkillPaths: () => [skill] }, root);
+  piExtensions[0] = "changed";
+  for (const ephemeral of [false, true]) {
+    await h.client.newSession(h.cwd, { ephemeral });
+    const { args } = h.launches.at(-1)!;
+    assert.ok(args.includes("--no-extensions") && args.includes("--no-skills"));
+    assert.deepEqual(args.flatMap((flag, i) => flag === "-e" ? [args[i + 1]] : []), [piExtensionPath(), first, second, "builtin:mcp"]);
+    assert.equal(args.includes("--skill"), !ephemeral);
+    if (!ephemeral) assert.equal(args[args.indexOf("--skill") + 1], skill);
+  }
+  const config = loadCoreRuntimeConfig({ DEFAULT_CWD: h.cwd, STATE_FILE: h.stateFile }, root, { readOnly: true });
+  for (const path of ["", "relative.js", "builtin:mcp", "/bad\0file", "/bad\nname", "/bad\u007fname"]) {
+    assert.throws(() => createSessionClient("pi", config, { kind: "unresolved" }, {}, { piExtensions: [path] }), /invalid_pi_extension/);
+  }
 });
 
 test("Pi restricts native discovery, enforces both MCP mounts and re-verifies after mode, compact and hibernation", async t => {

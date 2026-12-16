@@ -29,9 +29,11 @@ Claude and Codex check canonical write targets against the working directory, `K
 
 ### Restricted Pi sessions
 
-A nonempty `capabilityPolicy` (including `WANDA_DISABLE_SHELL=true`) uses a fresh private Pi configuration directory. It does not inherit the normal Pi login, extensions, skills, context files or global/project MCP settings. Provide provider authentication separately via the launch environment. Wanda verifies the extension, policy and exposed tools before accepting the session; changing modes, including to `auto`, cannot grant excluded tools.
+Disabling only the shell (`WANDA_DISABLE_SHELL=true`) preserves the normal Pi profile and resource discovery. Tool or MCP allowlists, filesystem restrictions and `disableUntrustedExtensions` use a temporary private profile. Only bounded, regular, single-link `auth.json` and `models.json` files are copied; changes are not written back. Set `PI_CODING_AGENT_DIR` to an empty string to skip copying.
 
-With `filesystem.enforceRoots: true`, specify nonempty absolute `allowedRoots`. Pi's native file tools are disabled. Allow `wanda-fs` for bounded UTF-8 reads, atomic writes, exact edits, directory listings and literal searches. Relative paths start at the session working directory. Links, sensitive files and protected state are blocked; `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. Plan and unattended sessions cannot write via `wanda-fs`.
+`disableUntrustedExtensions` disables extension, skill, template and context discovery and ignores project settings. Hosts can still provide audited absolute `piExtensions` paths to `createSessionClient`; their tools remain subject to policy. Persistent sessions can load explicitly supplied skill directories. Wanda verifies the extension, policy and exposed tools before accepting the session; changing modes, including to `auto`, cannot grant excluded tools.
+
+With `filesystem.enforceRoots: true`, specify nonempty absolute `allowedRoots`. Pi's native file tools are disabled. Allow `wanda-fs` for bounded UTF-8 reads, atomic writes, exact edits, directory listings and literal searches. Relative paths start at the session working directory. Links, sensitive files and protected state are blocked; `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. Plan sessions and unattended tasks without approved `auto` access cannot write via `wanda-fs`.
 
 These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. An empty `allowedMcpServers` disables MCP. With an explicit server list, `allowedTools` only narrows MCP access if it includes an `mcp__` entry. Allowlisting a tool does not install it.
 
