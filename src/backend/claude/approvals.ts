@@ -5,7 +5,10 @@ import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import { MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, SESSION_SEARCH_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
   KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../../brain-tool-schemas.js";
-import { brainToolEnabled } from "../../policy/brain-tools.js";
+import { SANDBOXED_FS_TOOL_SCHEMAS } from "../../sandboxed-fs-tool-schemas.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
+import { brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
 import { safePath, sensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { within } from "../../core/paths.js";
@@ -15,18 +18,42 @@ import type { ElicitationRequest, ElicitationResult } from "../types.js";
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
 export const readTools = ["Read", "Glob", "Grep"];
 export const tools = [...readTools, "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "AskUserQuestion"];
-const prefix = "mcp__wanda-brain__";
 const brainTools = [MEMORY_READ_TOOL, SESSION_SEARCH_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
   KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_CAPTURE_TOOL];
-export const deniedInPlan = brainTools.filter(t => !t.annotations.readOnlyHint).map(t => prefix + t.name);
-const schemas = new Map(brainTools.map(t => [prefix + t.name, z.fromJSONSchema(t.inputSchema as z.core.JSONSchema.BaseSchema)]));
-export function availableTools(mode: Mode, brain?: BrainMcpOptions) {
-  const allowed = new Set(mode === "plan" ? readTools : tools);
-  if (brain) for (const t of brainTools) {
-    if (mode === "plan" && !t.annotations.readOnlyHint || !brainToolEnabled(t.name, brain)) continue;
-    allowed.add(prefix + t.name);
+const mcpTools = [...brainTools, ...SANDBOXED_FS_TOOL_SCHEMAS].map(tool => {
+  const server = isBrainTool(tool.name) ? "wanda-brain" : SANDBOXED_FS_MCP_SERVER_NAME;
+  return { server, tool, name: `mcp__${server}__${tool.name}`,
+    schema: z.fromJSONSchema(tool.inputSchema as z.core.JSONSchema.BaseSchema) };
+});
+const mcp = new Map(mcpTools.map(t => [t.name, t]));
+export const mcpServer = (name: string) => mcp.get(name)?.server;
+
+export function serverEnabled(server: string, brain?: BrainMcpOptions, policy?: CapabilityPolicy) {
+  if (!mcpServerAllowed(policy, server)) return false;
+  return server === SANDBOXED_FS_MCP_SERVER_NAME ? !!policy?.filesystem : server === "wanda-brain" && !!brain && brain.mcpEnabled !== false;
+}
+function mcpDenied({ name, server, tool }: typeof mcpTools[number], mode: Mode, policy?: CapabilityPolicy) {
+  return mode === "plan" && !tool.annotations.readOnlyHint || capabilityDenial(policy, { name, mcpServer: server });
+}
+export function allowedNativeTools(mode: Mode, policy?: CapabilityPolicy) {
+  return (mode === "plan" ? readTools : tools).filter(name => !capabilityDenial(policy, { name }));
+}
+export function availableTools(mode: Mode, brain?: BrainMcpOptions, policy?: CapabilityPolicy) {
+  const allowed = new Set(allowedNativeTools(mode, policy));
+  for (const entry of mcpTools) {
+    if (!serverEnabled(entry.server, brain, policy) || mcpDenied(entry, mode, policy)) continue;
+    if (!isBrainTool(entry.tool.name) || brainToolEnabled(entry.tool.name, brain)) allowed.add(entry.name);
   }
   return allowed;
+}
+
+// --tools only controls native tools. An allowed server can still expose excluded MCP tools.
+export function disallowedTools(mode: Mode, brain?: BrainMcpOptions, policy?: CapabilityPolicy) {
+  const denied = tools.filter(name => capabilityDenial(policy, { name }));
+  for (const entry of mcpTools) {
+    if (serverEnabled(entry.server, brain, policy) && mcpDenied(entry, mode, policy)) denied.push(entry.name);
+  }
+  return denied;
 }
 const nonempty = z.string().refine(v => !!v.trim() && !v.includes("\0") && v.isWellFormed());
 const path = nonempty.refine(v => v.length <= 4096 && v === v.trim() && !/[\p{Cc}\p{Cf}]/u.test(v));
@@ -49,14 +76,15 @@ const builtin = new Map<string, z.ZodType>(Object.entries({
 }));
 export type Input = Record<string, unknown>;
 type Verdict = "allow" | "deny" | { title: string; rawInput: Input };
-export function classify(name: string, input: Input, mode: Mode, cwd: string, brain?: BrainMcpOptions, configDir?: string): Verdict {
-  const checked = (builtin.get(name) ?? schemas.get(name))?.safeParse(input);
-  if (!availableTools(mode, brain).has(name) || !checked?.success) return "deny";
+export function classify(name: string, input: Input, mode: Mode, cwd: string, brain?: BrainMcpOptions, configDir?: string,
+  policy?: CapabilityPolicy): Verdict {
+  const checked = (builtin.get(name) ?? mcp.get(name)?.schema)?.safeParse(input);
+  if (!checked?.success || !availableTools(mode, brain, policy).has(name)) return "deny";
   // Use only fields validated for this tool. An extra file_path must not shadow Grep.path.
   input = checked.data as Input;
   if (mode === "auto") return "allow";
   const title = `Claude: ${name}`;
-  if (schemas.has(name) || name === "WebSearch" || name === "WebFetch") return "allow";
+  if (mcp.has(name) || name === "WebSearch" || name === "WebFetch") return "allow";
   const states = brain ? protectedStatePaths(brain.stateFile) : [];
   if (configDir) states.push(configDir);
   if (name === "Bash") {

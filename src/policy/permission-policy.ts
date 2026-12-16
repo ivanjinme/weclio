@@ -272,6 +272,13 @@ function acpTargets(call: Record<string, unknown>) {
 const toolIdentifier = (value: unknown): value is string => typeof value === "string" && /^[\w.:-]{1,128}$/.test(value);
 const dynamicTools = new Set(DISCOVERY_TOOL_NAMES);
 
+export function mcpCapabilityTool(server: string, tool: string): CapabilityTool | undefined {
+  if (!toolIdentifier(server) || !toolIdentifier(tool) || server.includes("__") || tool.includes("__") ||
+      server.toLowerCase() === "wanda-brain" && (server !== "wanda-brain" || !isBrainTool(tool))) return;
+  return { name: `mcp__${server}__${tool}`, mcpServer: server, shell: shellTools.has(tool.toLowerCase()),
+    dynamicDiscovery: dynamicTools.has(tool.toLowerCase()), untrustedExtension: server !== "wanda-brain" };
+}
+
 // A constrained callback needs a real identity, not a display title. Never
 // authorize a generic MCP wrapper on behalf of every tool behind it.
 export function acpCapabilityTool(call: Record<string, unknown>): CapabilityTool | undefined {
@@ -280,14 +287,9 @@ export function acpCapabilityTool(call: Record<string, unknown>): CapabilityTool
   const name = call.name.toLowerCase(), title = lower(call.title), kind = lower(call.kind);
   if (name === "call_mcp_tool" || title.startsWith("mcp tool ") || mcpShaped(call.rawInput) || mcpShaped(call.args)) {
     const mcp = mcpIdentity(call);
-    if (typeof mcp === "string" || !toolIdentifier(mcp.server) || !toolIdentifier(mcp.tool) ||
-        mcp.server.includes("__") || mcp.tool.includes("__") ||
-        mcp.server.toLowerCase() === "wanda-brain" && (mcp.server !== "wanda-brain" || !isBrainTool(mcp.tool))) return;
-    if (kind === "execute" || [call.rawInput, call.args].some(input => isRecord(input) &&
+    if (typeof mcp === "string" || kind === "execute" || [call.rawInput, call.args].some(input => isRecord(input) &&
         Object.keys(input).some(k => !["ServerName", "ToolName", "Arguments"].includes(k)))) return;
-    const tool = mcp.tool.toLowerCase();
-    return { name: `mcp__${mcp.server}__${mcp.tool}`, mcpServer: mcp.server, shell: shellTools.has(tool),
-      dynamicDiscovery: dynamicTools.has(tool), untrustedExtension: mcp.server !== "wanda-brain" };
+    return mcpCapabilityTool(mcp.server, mcp.tool);
   }
   if (name.startsWith("mcp__")) return;
   const targets = acpTargets(call);

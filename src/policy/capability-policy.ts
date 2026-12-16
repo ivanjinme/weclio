@@ -145,6 +145,10 @@ export interface CapabilityTool {
   untrustedExtension?: boolean;
   mcpServer?: string;
 }
+export function mcpServerAllowed(policy: CapabilityPolicy | undefined, server: string): boolean {
+  return !policy?.allowedMcpServers || policy.allowedMcpServers.includes(server);
+}
+
 /** Called after protocol validation, before any mode or human approval decision. */
 export function capabilityDenial(policy: CapabilityPolicy | undefined, tool: CapabilityTool) {
   const p = normalizeCapabilityPolicy(policy);
@@ -156,7 +160,7 @@ export function capabilityDenial(policy: CapabilityPolicy | undefined, tool: Cap
       !(tool.mcpServer && p.allowedMcpServers?.includes(tool.mcpServer))) return "untrusted_extension";
   if (p.filesystem && (tool.nativeFile || nativeFiles.has(name))) return "native_file_disabled";
   if (p.allowedMcpServers && (tool.mcpServer !== undefined || name.startsWith("mcp__"))) {
-    if (!tool.mcpServer || !p.allowedMcpServers.includes(tool.mcpServer)) return "mcp_server_not_allowed";
+    if (!tool.mcpServer || !mcpServerAllowed(p, tool.mcpServer)) return "mcp_server_not_allowed";
     if (!p.allowedTools?.some(entry => entry.toLowerCase().startsWith("mcp__"))) return;
   }
   if (p.allowedTools && !p.allowedTools.includes(tool.name)) return "tool_not_allowed";

@@ -5,7 +5,7 @@ import { isAbsolute } from "node:path";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { redact } from "../../logger.js";
 import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
-import type { CapabilityPolicy } from "../../policy/capability-policy.js";
+import { mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CODEX_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
@@ -102,7 +102,8 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
   private async open(cwd: string, options: SessionOpenOptions, id?: string) {
     if (!isAbsolute(cwd) || id !== undefined && (!validId(id) || this.sessions.has(id))) throw invalid();
     await this.ensureConnected();
-    const server = this.server!, brain = this.brain, config = threadConfig(brain);
+    const server = this.server!, brain = this.brain;
+    const config = mcpServerAllowed(this.capabilityPolicy, "wanda-brain") ? threadConfig(brain) : undefined;
     const unattended = !!options.ephemeral && !options.interactive;
     const mode = unattended ? options.approvedFull ? "auto" : "plan" : migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? "default")?.mode;
     if (!mode) throw invalid();
@@ -305,13 +306,14 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     const rpcId = ++this.sequence;
     const pending: Callback = { server, session: s, turn, method, id, form, itemId: validId(p.itemId) ? p.itemId : undefined };
     if (form) {
-      if (s.unattended || !validMcpServer(p.serverName) || typeof p.mode !== "string" || !["form", "openai/form", "openaiForm"].includes(p.mode) || typeof p.message !== "string" ||
+      if (s.unattended || !validMcpServer(p.serverName) || !mcpServerAllowed(this.capabilityPolicy, p.serverName) ||
+          typeof p.mode !== "string" || !["form", "openai/form", "openaiForm"].includes(p.mode) || typeof p.message !== "string" ||
           !object(p.requestedSchema) || !this.questions.size || s.mode === "plan") return reply(false);
       this.callbacks.set(rpcId, pending);
       for (const fn of this.questions) fn({ sessionId: s.id, rpcId, message: redact(p.message), mode: "form", requestedSchema: p.requestedSchema });
       return;
     }
-    const verdict = classify(method, p, turn.patches, s.cwd, s.mode, s.brain);
+    const verdict = classify(method, p, turn.patches, s.cwd, s.mode, s.brain, this.capabilityPolicy);
     if (verdict === "allow") return reply(true);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return reply(false);
     this.callbacks.set(rpcId, pending);

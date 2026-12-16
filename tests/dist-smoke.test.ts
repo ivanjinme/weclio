@@ -71,6 +71,22 @@ assert.ok(import.meta.resolve("wanda/core").endsWith("/dist/core-runtime.js"));
 const config = core.loadCoreRuntimeConfig(process.env, process.env.HOME);
 assert.equal(config.defaultCwd, process.env.DEFAULT_CWD);
 assert.equal(config.stateFile, process.env.STATE_FILE);
+const filesystem = { enforceRoots: true, allowedRoots: [config.defaultCwd] };
+const policy = core.validateCapabilityPolicy("claude", { disableShell: true, filesystem });
+assert.equal(core.capabilityDenial(core.deserializeCapabilityPolicy(core.serializeCapabilityPolicy(policy)), { name: "Bash" }), "shell_disabled");
+assert.equal(core.BACKEND_CAPABILITY_MATRIX.claude.filesystemIsolation, "enforced");
+assert.throws(() => core.validateCapabilityPolicy("codex", policy), core.CapabilityPolicyError);
+const mount = core.buildSandboxedFsMcp(filesystem, config);
+assert.equal(mount.name, core.SANDBOXED_FS_MCP_SERVER_NAME);
+assert.equal(mount.args.length, 1);
+assert.ok(mount.args[0].endsWith("/dist/mcp/sandboxed-fs-entry.js"));
+assert.deepEqual(core.SANDBOXED_FS_TOOL_SCHEMAS, [core.FS_READ_TOOL, core.FS_WRITE_TOOL, core.FS_EDIT_TOOL, core.FS_LIST_TOOL, core.FS_SEARCH_TOOL]);
+assert.ok(core.SANDBOXED_FS_TOOL_SCHEMAS.every(({ name }) => core.isSandboxedFsTool(name) && core.SANDBOXED_FS_TOOLS[name]));
+new core.SandboxedFsMcpSession(filesystem);
+assert.equal(typeof core.runSandboxedFsMcp, "function");
+assert.ok(core.securityBaselineInstructions().includes("[Security baseline]"));
+core.registerSecret("consumer-test-value");
+assert.equal(core.redactStreamingSecrets("consumer-test-val"), core.redactSecrets("consumer-test-value"));
 assert.ok(!("token" in config) && !("allowedIds" in config));
 const store = new core.StateStore(config.stateFile);
 const resumed = process.argv[1] === "resume", chat = "1:7", sessionId = "headless-session";
@@ -150,11 +166,31 @@ assert.ok(!process.getActiveResourcesInfo().includes("Timeout"));`;
   loadCoreRuntimeConfig, loadLongTermMemory, normalizeLaunchEnv,
   resolveRuntimeBotRouting, runGuardedRuntime, RestartGuard, queryHistory,
   type CoreRuntimeConfig, type UploadDirName,
+  BACKEND_CAPABILITY_MATRIX, normalizeCapabilityPolicy, requiredSecurityCapabilities, capabilityDenial,
+  type CapabilityPolicy, type CapabilityFilesystemPolicy, type NormalizedCapabilityPolicy, type CapabilityTool,
+  type BackendCapabilityMatrix, type BackendSecurityCapabilities, type CapabilityBackendKind, type CapabilityEnforcement,
+  type SandboxedFsPolicy, type SandboxedFsToolName, FS_READ_TOOL, sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList,
+  sandboxedSearch, SandboxedFsError, SandboxedFsMcpSession, runSandboxedFsMcp, buildSandboxedFsMcp,
   type AccountRateLimits, type RateLimitWindow, type SessionInfo, type PermissionRequest,
   type BridgeEvent, type AvailableCommand, type BackgroundTaskInfo, type IsolatedTaskOptions, type IsolatedTaskResult,
   type HistoryOrigin, type RetryOffer, type QuestionForm, type QuestionOption,
   type NoticeCode, type CardStatus, type AttachmentErrorCode,
 } from "wanda/core";
+
+function checkSecurity(root: string, backend: CapabilityBackendKind, tool: CapabilityTool) {
+  const filesystem: CapabilityFilesystemPolicy = { enforceRoots: true, allowedRoots: [root] };
+  const policy: CapabilityPolicy = { disableShell: true, filesystem };
+  const normalized: NormalizedCapabilityPolicy = normalizeCapabilityPolicy(policy)!;
+  const matrix: BackendCapabilityMatrix = BACKEND_CAPABILITY_MATRIX;
+  const security: BackendSecurityCapabilities = matrix[backend];
+  for (const key of requiredSecurityCapabilities(normalized)) security[key] satisfies CapabilityEnforcement;
+  capabilityDenial(normalized, tool);
+  const fs: SandboxedFsPolicy = filesystem;
+  FS_READ_TOOL.name satisfies SandboxedFsToolName;
+  new SandboxedFsMcpSession(fs);
+  buildSandboxedFsMcp(filesystem, { defaultCwd: root })?.args satisfies string[] | undefined;
+  sandboxedRead("note", fs).content satisfies string;
+}
 
 async function checkContracts(manager: SessionManager, chatKey: string, options: IsolatedTaskOptions, err: AttachmentErrorCode) {
   manager.onEvent((event: BridgeEvent) => {

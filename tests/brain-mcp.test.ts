@@ -83,6 +83,15 @@ test("both config paths default MCP on, reject invalid switch, accept explicit o
   const full = { ...h.env, TELEGRAM_BOT_TOKEN: "synthetic", TELEGRAM_ALLOWED_USER_IDS: "1" };
   assert.equal(loadConfig(full).mcpEnabled, true); assert.equal(loadConfig({ ...full, WANDA_MCP_ENABLED: "false" }).mcpEnabled, false);
 });
+test("agy omits an explicitly disallowed Brain mount on both new and resume", async t => {
+  const h = managerSetup(t);
+  h.client.configureCapabilityPolicy({ allowedMcpServers: [], failClosed: false });
+  await h.client.newSession(h.cwd);
+  await h.client.resumeSession("historic", h.cwd);
+  const frames = h.sent.filter(f => f.method === "session/new" || f.method === "session/resume");
+  assert.deepEqual(frames.map(f => (f.params as { mcpServers: unknown[] }).mcpServers), [[], []]);
+});
+
 for (const knowledgeWorkspace of [false, true]) test(`Telegram mounts identical minimal new/load/resume descriptors (knowledge=${knowledgeWorkspace})`, async t => {
   const h = managerSetup(t, { knowledgeWorkspace });
   await h.manager.newSession("1");

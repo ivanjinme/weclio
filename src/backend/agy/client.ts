@@ -1,5 +1,5 @@
 import { isApprovalMode } from "../../policy/permission-policy.js";
-import type { CapabilityPolicy } from "../../policy/capability-policy.js";
+import { mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import type { ProviderSettings } from "../../config.js";
 import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
@@ -28,7 +28,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   private transport?: OwnedTransport;
   private brainMcp?: StdioMcpServer;
   configureBrain(options: BrainMcpOptions): void { this.brainMcp = buildBrainMcp(options); }
-  private mcpServers(): StdioMcpServer[] { return this.brainMcp ? [this.brainMcp] : []; }
+  private mcpServers(): StdioMcpServer[] {
+    return this.brainMcp && mcpServerAllowed(this.capabilityPolicy, this.brainMcp.name) ? [this.brainMcp] : [];
+  }
   private connecting?: Promise<void>;
   private resetting: Promise<void> = Promise.resolve();
   private disposed = false;

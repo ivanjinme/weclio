@@ -10,7 +10,8 @@ import { claudeAuthEnvironment } from "../src/backend/claude/environment.js";
 import { Output, parseStats } from "../src/backend/claude/protocol.js";
 import { redactSecrets, redactStreamingSecrets } from "../src/logger.js";
 import { ClaudeDecoder } from "../src/backend/claude/transport.js";
-import { APPROVAL_MODES as modes } from "../src/policy/permission-policy.js";
+import type { CapabilityPolicy } from "../src/policy/capability-policy.js";
+import { APPROVAL_MODES as modes, type ApprovalMode } from "../src/policy/permission-policy.js";
 import { classify } from "../src/backend/claude/approvals.js";
 import { backendCli } from "../src/backend/registry.js";
 const { parse: parseSupportedClaudeVersion, checkVersion: checkClaudeVersion } = backendCli.claude;
@@ -25,7 +26,7 @@ import { temp, until } from "./fixture-helpers.js";
 import { mockTelegram } from "./telegram-helpers.js";
 
 const fixture = fileURLToPath(new URL("./fixture-claude.mjs", import.meta.url));
-function setup(t: TestContext, scenario = "normal", options: ConstructorParameters<typeof ClaudeCodeClient>[0] = {}) {
+function setup(t: TestContext, scenario = "normal", options: ConstructorParameters<typeof ClaudeCodeClient>[0] = {}, withBrain = true) {
   const root = temp(t), trace = resolve(root, "trace"), cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json");
   mkdirSync(cwd);
   const launches: string[][] = [], brain = { defaultCwd: cwd, allowedCwdRoots: [root], stateFile };
@@ -37,7 +38,7 @@ function setup(t: TestContext, scenario = "normal", options: ConstructorParamete
       // Node may inject NODE_V8_COVERAGE in place; keep the client's reusable env pristine.
       return spawn(process.execPath, [fixture, trace, scenario, ...args], { ...opts, env: { ...opts!.env } });
     }) as typeof spawn });
-  t.after(() => client.dispose()); client.configureBrain(brain);
+  t.after(() => client.dispose()); if (withBrain) client.configureBrain(brain);
   const rows = () => existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
   const replies = () => rows().filter(f => f.type === "control_response").map(f => f.response.response);
   const file = (id: string) => resolve(root, ".claude/projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), id + ".jsonl");
@@ -199,6 +200,154 @@ for (const mode of modes) test(`Claude permissions ${mode}`, async t => {
     ["mcp__wanda-brain__memory_write", {}], ["Write", { file_path: "file" }]] as const)
     assert.equal(classify(name, input, mode, h.cwd, h.brain), "deny");
 });
+const fsRead = "mcp__wanda-fs__fs_read", brainRead = "mcp__wanda-brain__memory_read";
+const filesystem = { enforceRoots: true, allowedRoots: ["/work"] };
+const restricted = { disableShell: true, disableUntrustedExtensions: true, disableDynamicToolDiscovery: true,
+  allowedTools: ["WebSearch"], allowedMcpServers: ["wanda-fs"], filesystem };
+const deniedNative = ["Read", "Glob", "Grep", "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "AskUserQuestion"];
+const mounted = (args: string[]) => JSON.parse(readFileSync(arg(args, "--mcp-config"), "utf8")).mcpServers;
+
+test("Claude checks schemas, server and tool lists before auto and never restores a disabled native tool", t => {
+  const { cwd, brain } = setup(t);
+  const check = (name: string, input: Record<string, unknown>, policy?: CapabilityPolicy, mode: ApprovalMode = "auto") =>
+    classify(name, input, mode, cwd, brain, undefined, policy);
+  for (const [name, input] of [
+    ["Bash", { command: "pwd" }], ["Read", { file_path: "x" }], ["Write", { file_path: "x", content: "" }],
+    ["WebFetch", { url: "https://example.org", prompt: "x" }], ["Unknown", {}], [brainRead, {}],
+    ["mcp__wanda_fs__fs_read", { path: "x" }], ["mcp__external__fs_read", { path: "x" }],
+    [fsRead, { path: "x", command: "pwd" }], [fsRead, { path: "x", offset: -1 }], [fsRead, {}],
+    ["mcp__wanda-fs__fs_edit", { path: "x", oldText: "", newText: "y" }],
+  ] as const) assert.equal(check(name, input, restricted), "deny", name);
+  assert.equal(check("Bash", { command: "pwd" }, { disableShell: true, allowedTools: ["Bash"] }), "deny");
+  assert.equal(check("Read", { file_path: "x" }, { filesystem, allowedTools: ["Read"] }), "deny");
+  assert.equal(check("WebSearch", { query: "docs" }, restricted), "allow");
+  assert.equal(check(fsRead, { path: "x" }), "deny");
+  for (const [policy, fs, memory] of [
+    [{ allowedTools: ["WebSearch"] }, "deny", "deny"],
+    [{ allowedTools: [fsRead] }, "allow", "deny"],
+    [{ allowedTools: [fsRead], allowedMcpServers: [] }, "deny", "deny"],
+    [{ allowedTools: ["WebSearch"], allowedMcpServers: ["wanda-fs", "wanda-brain"] }, "allow", "allow"],
+    [{ allowedTools: ["WebSearch", brainRead], allowedMcpServers: ["wanda-fs", "wanda-brain"] }, "deny", "allow"],
+    [{ allowedTools: [fsRead, brainRead], allowedMcpServers: ["wanda-fs"] }, "allow", "deny"],
+  ] as const) {
+    assert.equal(check(fsRead, { path: "x" }, { filesystem, ...policy }), fs);
+    assert.equal(check(brainRead, {}, { filesystem, ...policy }), memory);
+  }
+  for (const mode of modes) {
+    for (const [name, args, write] of [
+      ["fs_read", {}, false], ["fs_list", { depth: 2 }, false], ["fs_search", { query: "ok" }, false],
+      ["fs_write", { content: "" }, true], ["fs_edit", { oldText: "a", newText: "b" }, true],
+    ] as const) assert.equal(check("mcp__wanda-fs__" + name, { path: "x", ...args }, restricted, mode),
+      mode === "plan" && write ? "deny" : "allow");
+  }
+});
+
+test("Claude preserves the same restricted surface through compact, resume and both plan restarts", async t => {
+  const policy = structuredClone(restricted);
+  const h = setup(t, "normal", { capabilityPolicy: policy, approvalMode: "auto" });
+  policy.allowedTools.push("WebFetch"); policy.filesystem.allowedRoots.push("/"); policy.disableShell = false;
+  const { sessionId: id } = await h.client.newSession(h.cwd);
+  h.client.onPermissionRequest(() => assert.fail("hard denials must not prompt"));
+  async function verify(plan = false) {
+    const args = h.launches.at(-1)!;
+    assert.ok(args.includes("--strict-mcp-config"));
+    assert.equal(arg(args, "--setting-sources"), "");
+    assert.equal(arg(args, "--permission-mode"), plan ? "plan" : "default");
+    assert.equal(arg(args, "--tools"), plan ? "" : "WebSearch");
+    assert.deepEqual(arg(args, "--disallowedTools").split(","), [...deniedNative, ...(plan ? ["mcp__wanda-fs__fs_write", "mcp__wanda-fs__fs_edit"] : [])]);
+    const servers = mounted(args);
+    assert.deepEqual(Object.keys(servers), ["wanda-fs"]);
+    const fs = servers["wanda-fs"];
+    assert.equal(fs.type, "stdio"); assert.match(fs.args.at(-1), /sandboxed-fs-entry\.[tj]s$/);
+    assert.deepEqual(fs.env, { DEFAULT_CWD: h.cwd, STATE_FILE: h.brain.stateFile, WANDA_FS_POLICY: JSON.stringify(filesystem) });
+    await h.client.prompt(id, "guardrails").promise;
+    assert.deepEqual(h.replies().slice(-14).map(r => r.behavior), Array.from({ length: 14 }, (_, i) =>
+      i === 5 || i === 6 && !plan ? "allow" : "deny"));
+  }
+  await verify();
+  await h.client.setConfigOption(id, "mode", "default");
+  assert.equal(h.launches.length, 1);
+  await verify();
+  assert.deepEqual(await h.client.compact(id), { tokensBefore: 90, estimatedTokensAfter: 40 });
+  await verify();
+  await h.client.closeSession(id);
+  await h.client.resumeSession(id, h.cwd, { approvalMode: "auto", requireExisting: true });
+  await verify();
+  await h.client.setConfigOption(id, "mode", "plan"); await verify(true);
+  await h.client.setConfigOption(id, "mode", "auto"); await verify();
+  assert.equal(h.launches.length, 4);
+  for (const args of h.launches.slice(1)) assert.equal(arg(args, "--resume"), id);
+  await h.client.closeSession(id);
+  for (const args of h.launches) assert.ok(!existsSync(arg(args, "--mcp-config")));
+});
+
+test("Claude filters individual tools on both mounted servers and denies writes in plan", async t => {
+  const h = setup(t, "normal", { capabilityPolicy: { filesystem, allowedTools: [brainRead, fsRead], disableShell: true } });
+  const { sessionId: id } = await h.client.newSession(h.cwd, { ephemeral: true });
+  const args = h.launches[0]!;
+  assert.equal(arg(args, "--tools"), "");
+  assert.deepEqual(Object.keys(mounted(args)), ["wanda-brain", "wanda-fs"]);
+  const denied = arg(args, "--disallowedTools").split(",");
+  for (const name of ["Bash", "WebSearch", "mcp__wanda-brain__memory_write", "mcp__wanda-fs__fs_write",
+    "mcp__wanda-fs__fs_edit", "mcp__wanda-fs__fs_search", "mcp__wanda-fs__fs_list"]) assert.ok(denied.includes(name));
+  await h.client.prompt(id, "guardrails").promise;
+  assert.deepEqual(h.replies().map(r => r.behavior), Array.from({ length: 14 }, (_, i) => i === 4 || i === 5 ? "allow" : "deny"));
+});
+
+test("Claude supports filesystem-only state protection, disabled MCP and a shell-only policy", async t => {
+  const stateFile = resolve(temp(t), "state.json");
+  const fs = setup(t, "normal", { stateFile, capabilityPolicy: { filesystem } }, false);
+  const { sessionId } = await fs.client.newSession(fs.cwd);
+  const args = fs.launches[0]!;
+  assert.deepEqual(Object.keys(mounted(args)), ["wanda-fs"]);
+  assert.equal(mounted(args)["wanda-fs"].env.STATE_FILE, stateFile);
+  assert.equal(arg(args, "--tools"), "Bash,WebFetch,WebSearch,AskUserQuestion");
+  assert.equal(arg(args, "--disallowedTools"), "Read,Glob,Grep,Edit,Write,NotebookEdit");
+  await fs.client.prompt(sessionId, "ok").promise;
+  const none = setup(t, "normal", { capabilityPolicy: { filesystem, allowedMcpServers: [], allowedTools: ["Read"] } });
+  const opened = await none.client.newSession(none.cwd);
+  assert.equal(arg(none.launches[0]!, "--tools"), "");
+  assert.ok(!none.launches[0]!.includes("--mcp-config") && none.launches[0]!.includes("--strict-mcp-config"));
+  await none.client.prompt(opened.sessionId, "ok").promise;
+  const shell = setup(t, "normal", { capabilityPolicy: { disableShell: true } });
+  await shell.client.newSession(shell.cwd);
+  assert.equal(arg(shell.launches[0]!, "--disallowedTools"), "Bash");
+  assert.equal(arg(shell.launches[0]!, "--tools"), "Read,Glob,Grep,Edit,Write,NotebookEdit,WebFetch,WebSearch,AskUserQuestion");
+  assert.deepEqual(Object.keys(mounted(shell.launches[0]!)), ["wanda-brain"]);
+});
+
+test("Claude refuses a required unavailable filesystem before spawning, and never falls back to native files", async t => {
+  const policy = { filesystem: { enforceRoots: false, allowedRoots: [], deniedPaths: ["/private"] } };
+  const strict = setup(t, "normal", { capabilityPolicy: policy });
+  await assert.rejects(strict.client.newSession(strict.cwd), /claude_filesystem_unavailable/);
+  assert.equal(strict.launches.length, 0);
+  for (const scenario of ["normal", "phantom-tool"]) {
+    const h = setup(t, scenario, { capabilityPolicy: { ...policy, failClosed: false } });
+    const { sessionId } = await h.client.newSession(h.cwd);
+    assert.deepEqual(Object.keys(mounted(h.launches[0]!)), ["wanda-brain"]);
+    assert.ok(!arg(h.launches[0]!, "--tools").includes("Read"));
+    const result = h.client.prompt(sessionId, "test").promise;
+    if (scenario === "normal") await result; else await assert.rejects(result);
+  }
+});
+
+for (const scenario of ["extra-tool", "extra-server", "duplicate-server", "failed-server", "missing-server", "missing-tool", "compact-drift"])
+  test(`Claude disconnects on a mismatched capability handshake: ${scenario}`, async t => {
+    const h = setup(t, scenario, { capabilityPolicy: { disableShell: true, filesystem } });
+    const { sessionId: id } = await h.client.newSession(h.cwd);
+    const disconnected: (string | undefined)[] = [];
+    h.client.onDisconnect((_, id) => disconnected.push(id));
+    if (scenario === "compact-drift") {
+      await h.client.prompt(id, "first").promise;
+      await assert.rejects(h.client.compact(id));
+    } else await assert.rejects(h.client.prompt(id, "guardrails").promise);
+    assert.throws(() => h.client.prompt(id, "again"), /unavailable/);
+    await h.client.closeSession(id);
+    assert.deepEqual(disconnected, [id]);
+    assert.deepEqual(h.replies(), []);
+    assert.ok(!existsSync(arg(h.launches[0]!, "--mcp-config")));
+  });
+
 test("Claude Grep accepts file-plus-glob without weakening path checks", t => {
   const h = setup(t), src = resolve(h.cwd, "src"); mkdirSync(src);
   writeFileSync(resolve(src, "index.ts"), "foo");

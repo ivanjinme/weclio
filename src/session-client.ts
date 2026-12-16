@@ -26,7 +26,7 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
     }), startupTimeoutMs, createApi, { ...recovery, geminiFallbackModel, geminiFallbackEffort });
   },
   claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
-    capabilityPolicy: config.capabilityPolicy, runtimeRouting, env,
+    capabilityPolicy: config.capabilityPolicy, stateFile: config.stateFile, runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
     approvalMode: config.claudeApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),

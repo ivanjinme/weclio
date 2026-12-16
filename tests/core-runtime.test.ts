@@ -471,6 +471,12 @@ test("core-runtime exports expected headless runtime surface", () => {
   for (const name of [
     "loadCoreRuntimeConfig", "normalizeLaunchEnv", "resolveRuntimeBotRouting",
     "expandPath", "canonicalPath", "within", "isSensitivePath",
+    "BACKEND_CAPABILITY_MATRIX", "CapabilityPolicyError", "normalizeCapabilityPolicy", "validateCapabilityPolicy",
+    "requiredSecurityCapabilities", "serializeCapabilityPolicy", "deserializeCapabilityPolicy", "capabilityDenial", "mcpServerAllowed",
+    "sandboxedRead", "sandboxedWrite", "sandboxedEdit", "sandboxedList", "sandboxedSearch", "SandboxedFsError",
+    "SANDBOXED_FS_MCP_SERVER_NAME", "SANDBOXED_FS_TOOLS", "isSandboxedFsTool", "SANDBOXED_FS_TOOL_SCHEMAS",
+    "FS_READ_TOOL", "FS_WRITE_TOOL", "FS_EDIT_TOOL", "FS_LIST_TOOL", "FS_SEARCH_TOOL",
+    "SandboxedFsMcpSession", "runSandboxedFsMcp", "buildSandboxedFsMcp", "securityBaselineInstructions", "redactStreamingSecrets",
     "runGuardedRuntime", "RestartGuard", "RESTART_WINDOW_MS",
     "acquireInstanceLock", "instanceLockPath", "InstanceLockError",
     "log", "registerSecret", "redact", "redactSecrets", "readWandaVersion",

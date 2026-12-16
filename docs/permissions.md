@@ -14,6 +14,41 @@ Use `/mode` to switch and `/status` to check the effective mode, even before a s
 
 The table applies to tools the backend exposes. Protocol and identity checks still apply in `auto`. Use `default` for everyday work; you do not need full access to edit code. Switching modes expires outstanding approvals. Approval cards offer only one-time decisions, not persistent grants.
 
+## Capability limits come before approval
+
+`CapabilityPolicy` sets the outer limit on what a session can do. `ApprovalMode` decides which calls inside that limit need confirmation. For example, with `WANDA_DISABLE_SHELL=true`, switching to `auto` cannot restore Bash. Without a policy, the normal local defaults are unchanged. Hosts can pass a structured `capabilityPolicy` to `createSessionClient` or `SessionManager` from `wanda/core`.
+
+For each call Wanda can intercept:
+
+1. Validate the protocol, tool name, MCP identity and input schema. Reject malformed calls.
+2. Check mandatory capabilities. Reject excluded tools and servers without an approval card. The controlled file server also checks the actual target on every operation.
+3. Apply `auto`, `plan` or `default` within those limits.
+4. In `default`, classify risk and ask once when necessary. Policy denials do not count as human refusals.
+5. Redact credentials from outbound results, errors, logs and archived text.
+
+### What each backend can guarantee
+
+| Capability | Pi | Claude | Codex | agy |
+| --- | --- | --- | --- | --- |
+| Shared path and command risk checks | enforced | bestEffort | bestEffort | bestEffort |
+| Outbound credential redaction in Wanda | enforced | enforced | enforced | enforced |
+| Shared security instructions in the prompt | enforced | enforced | enforced | enforced |
+| Disable native shell | enforced | enforced | unsupported | unsupported |
+| Tool/server allowlists and discovery restrictions | enforced | enforced | unsupported | unsupported |
+| Restrict file tools to approved roots via `wanda-fs` | enforced | enforced | unsupported | unsupported |
+
+`enforced` applies at the stated boundary. For example, Wanda inserts the security instructions even with a custom channel introduction; it cannot guarantee model compliance. `bestEffort` covers only reported operations. `unsupported` means the adapter cannot impose that restriction.
+
+With `failClosed: true` (the default), startup and session creation or resume require `enforced` for every requested constraint. Invalid policies always fail (`invalid_policy`); insufficient capabilities fail with `unsupported_capability`. Explicit `failClosed: false` permits unsupported backends, not equivalent isolation. Codex and agy can still deny callbacks they receive, but cannot block calls they never see. Neither mounts Wanda's Brain server when it is explicitly excluded.
+
+The same policy applies after idle reconnects, to background and scheduled tasks, and across `/compact` and `/mode`. Saved mode preferences cannot relax it. On Pi and Claude, an unavailable required file server blocks launch by default. A mismatched tool or server handshake terminates the affected process.
+
+### Combining allowlists
+
+- Omitted or empty `allowedTools` adds no tool filter. Otherwise names must match exactly. Explicit bans such as `disableShell` take precedence.
+- Omitted `allowedMcpServers` adds no server filter; `[]` disables all MCP. Without a server list, a nonempty tool list also filters MCP tools.
+- With a server list, check the server first. A native-only tool list leaves approved servers' tools available. Including any `mcp__` entry also requires an exact MCP tool match. For example, server `wanda-fs` exposes `mcp__wanda_fs__fs_read` on Pi and `mcp__wanda-fs__fs_read` on Claude. Allowlisting a tool does not install it.
+
 ## Upgrading from earlier versions
 
 - Remove `PERMISSION_POLICY=strict` from `.env`. It no longer prompts for ordinary edits, commands or MCP calls in `default`. High-risk actions still require confirmation. Choose `/mode plan` for read-only work.
@@ -22,7 +57,7 @@ The table applies to tools the backend exposes. Protocol and identity checks sti
 
 ## Filesystem and backend boundaries
 
-Claude and Codex check canonical write targets against the working directory, `KNOWLEDGE_ROOT` and `ALLOWED_CWD_ROOTS`. Existing targets must be regular files. Normal parent navigation and in-scope links work; dangling links, ambiguous link/parent traversal and escapes do not qualify for silent approval. Reads may reach outside those roots, but sensitive and protected state targets are checked. These checks cannot inspect every indirect access inside a command.
+For native file tools, Claude and Codex check canonical write targets against the working directory, `KNOWLEDGE_ROOT` and `ALLOWED_CWD_ROOTS`. Existing targets must be regular files. Normal parent navigation and in-scope links work; dangling links, ambiguous link/parent traversal and escapes do not qualify for silent approval. Reads may reach outside those roots, but sensitive and protected state targets are checked. These checks cannot inspect every indirect access inside a command.
 
 - agy checks the paths and commands forwarded over ACP, not the resolved filesystem. In `plan`, it blocks web fetches and web searches. Only a unique one-time allow option can be selected automatically in interactive use. An unsupported native mode is reset to `default` and verified; a failed reset blocks further prompts.
 - Pi checks each tool call, including nested calls, through a dependency-free extension. Without an explicit policy, neither Pi nor agy restricts file access to Wanda roots.
@@ -31,11 +66,15 @@ Claude and Codex check canonical write targets against the working directory, `K
 
 Disabling only the shell (`WANDA_DISABLE_SHELL=true`) preserves the normal Pi profile and resource discovery. Tool or MCP allowlists, filesystem restrictions and `disableUntrustedExtensions` use a temporary private profile. Only bounded, regular, single-link `auth.json` and `models.json` files are copied; changes are not written back. Set `PI_CODING_AGENT_DIR` to an empty string to skip copying.
 
-`disableUntrustedExtensions` disables extension, skill, template and context discovery and ignores project settings. Hosts can still provide audited absolute `piExtensions` paths to `createSessionClient`; their tools remain subject to policy. Persistent sessions can load explicitly supplied skill directories. Wanda verifies the extension, policy and exposed tools before accepting the session; changing modes, including to `auto`, cannot grant excluded tools.
+`disableUntrustedExtensions` disables extension, skill, template and context discovery and ignores project settings. Hosts can still provide audited absolute `piExtensions` paths to `createSessionClient`; their tools remain subject to policy. Persistent sessions can load explicitly supplied skill directories. Pi removes prohibited shell and file tools from its native set; `disableDynamicToolDiscovery` also removes `codemode` and `tool_search`. Wanda verifies the extension, policy digest, mode and exposed tools before accepting the session and rechecks after mode changes and compaction.
 
-With `filesystem.enforceRoots: true`, specify nonempty absolute `allowedRoots`. Pi's native file tools are disabled. Allow `wanda-fs` for bounded UTF-8 reads, atomic writes, exact edits, directory listings and literal searches. Relative paths start at the session working directory. Links, sensitive files and protected state are blocked; `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. Plan sessions and unattended tasks without approved `auto` access cannot write via `wanda-fs`.
+### Controlled file tools on Pi and Claude
 
-These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. An empty `allowedMcpServers` disables MCP. With an explicit server list, `allowedTools` only narrows MCP access if it includes an `mcp__` entry. Allowlisting a tool does not install it.
+With `filesystem.enforceRoots: true`, specify at least one absolute path in `allowedRoots`. A filesystem policy disables native file tools. Allow the separate `wanda-fs` server for bounded UTF-8 reads (`fs_read`), listings (`fs_list`) and literal searches (`fs_search`). Atomic writes (`fs_write`) and exact replacements (`fs_edit`) are unavailable in `plan` and in unattended tasks without approved `auto` access. Disabling the server does not restore native file tools.
+
+Relative paths start at the session working directory. Each operation checks containment and blocks symlinks, multiply linked files, non-regular files, sensitive files and protected state. `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. These checks also apply in `auto`.
+
+These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. `wanda-brain` retains its own access scope.
 
 ## Pi extension tools
 
@@ -45,7 +84,11 @@ Sensitive commands or paths, ambiguous or oversized inputs, delete tools, file-t
 
 ## Claude Code approval boundaries
 
-Claude uses native `default` outside `plan` and routes known tool requests to Wanda over stdio. Invalid calls, unmounted tools, external MCP, subagents and background execution tools stay unavailable. In `plan`, only `Read`, `Glob`, `Grep` and mounted read-only Brain tools are exposed. Crossing the plan boundary requires an idle restart and resume.
+Claude uses native `default` outside `plan` and routes known tool requests to Wanda over stdio. Invalid calls, unmounted tools, external MCP, subagents and background execution tools stay unavailable. Native file approval callbacks are best effort and cannot guarantee read confinement.
+
+Wanda selects native tools with `--tools` and uses `--disallowedTools` for policy exclusions and MCP writes in `plan`. `disableShell` removes `Bash`; an allowlist can exclude `WebFetch` and `WebSearch`. A filesystem policy removes `Read`, `Glob`, `Grep`, `Edit`, `Write` and `NotebookEdit`. `--strict-mcp-config` is always on; only permitted `wanda-brain` and `wanda-fs` servers are mounted.
+
+On every `system/init`, Wanda checks that all advertised tools are allowed, that the connected servers exactly match the mounts and that every permitted `wanda-fs` tool is present. No tool call is accepted before verification. In `plan`, only permitted `Read`, `Glob`, `Grep` and read-only MCP tools are exposed. Crossing the plan boundary requires an idle restart and resume.
 
 ## Codex approval boundaries
 
@@ -62,6 +105,9 @@ Codex checks patch sources, move destinations and shell working directories. Del
 ### 2. Credential & Secret Reads or Writes
 
 - Flagged for both file tools and shell commands: `.env` and `.env.*` (exempting `.env.example`, `.env.sample`, `.env.template`), `.ssh/`, `.aws/`, `.gnupg/`, `.kube/`, `auth.json`, `mcp-auth.json`, `.netrc`, `.npmrc`, `.pypirc`, `id_rsa`, `id_ed25519`, `id_ecdsa`, `credentials`, `*.pem`, `*.key`, `*.p12`, `*.pfx`
+- Process environments: `/proc/*/env*`, including `/proc/self/environ`, `/proc/thread-self/environ` and numeric PID paths.
+- Environment dumps: bare `env`, `env -0`, `env FOO=1` without a command, `printenv`, `export -p`, `declare -x`, `typeset -x` and argument-free `set`. A wrapper such as `env NODE_ENV=test pnpm test` is still assessed by the command it runs.
+- High-confidence credential expansions such as `$DEEPSEEK_API_KEY`, `${OPENAI_API_KEY}`, `$TELEGRAM_BOT_TOKEN` and variables ending in `_SECRET_KEY` or `_PRIVATE_KEY`.
 - macOS Keychain lookups: `security find-generic-password`, `security find-internet-password`
 
 ### 3. Direct Writes to Bot Core Files, State, and System Config
@@ -79,6 +125,10 @@ Codex checks patch sources, move destinations and shell working directories. Del
 ### 5. Ambiguous requests
 
 Conflicting MCP identities, missing file targets or commands, complex shell syntax and over-budget parsing are not silently approved. Wanda also checks nested shell scripts passed with `-c` or `-lc`. Malformed requests may be rejected outright. Ordinary Git, build and test commands, normal pipes and globs do not require confirmation by themselves.
+
+## Credential redaction
+
+In every mode Wanda masks registered secrets and their JSON-escaped forms at outbound and archive boundaries. It also recognizes common API keys, GitHub tokens, AWS access key IDs, `Authorization: Bearer` credentials and PEM private-key blocks. Streaming output temporarily masks possible credential prefixes across chunks and reassesses the complete text on normal completion. Pattern matching cannot recognize every secret and does not replace access controls.
 
 ## Three consecutive denials
 

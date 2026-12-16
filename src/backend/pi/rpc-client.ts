@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
-import { serializeCapabilityPolicy, type CapabilityPolicy } from "../../policy/capability-policy.js";
+import { mcpServerAllowed, serializeCapabilityPolicy, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { assistantResult, commandUpdate, commandsSchema, compactSchema, configOptions, eventUpdate, levelsSchema, modelsSchema,
   policyReportSchema, promptContent, record, stateSchema, statsSchema, type PiModel, type PiState, type PiToolCall } from "./protocol.js";
@@ -118,9 +118,8 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     delete env.WANDA_PI_CAPABILITY_POLICY; delete env.WANDA_PI_SANDBOXED_FS_MCP; delete env.WANDA_FS_POLICY;
     const policy = this.capabilityPolicy;
     if (policy && this.options.noTools) throw new Error("pi_capability_policy_mismatch");
-    const permitted = (server: string) => !policy?.allowedMcpServers || policy.allowedMcpServers.includes(server);
-    const brain = !this.options.noTools && this.brain && permitted("wanda-brain") && buildBrainMcp(this.brain);
-    const wantsFs = !this.options.noTools && policy?.filesystem && permitted(SANDBOXED_FS_MCP_SERVER_NAME);
+    const brain = !this.options.noTools && this.brain && mcpServerAllowed(policy, "wanda-brain") && buildBrainMcp(this.brain);
+    const wantsFs = !this.options.noTools && policy?.filesystem && mcpServerAllowed(policy, SANDBOXED_FS_MCP_SERVER_NAME);
     const fs = wantsFs && buildSandboxedFsMcp(policy.filesystem!, { stateFile: this.options.stateFile, defaultCwd: cwd });
     if (wantsFs && !fs && policy.failClosed) throw new Error("pi_filesystem_unavailable");
     const servers: string[] = [];
