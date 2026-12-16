@@ -152,8 +152,10 @@ for (const maxBufferChars of [1024, 16]) test("async Bearer repeats survive time
   send("Authorization: Bearer " + token + (maxBufferChars === 16 ? "\nConnected" : ""));
   send(repeat);
   send("Other output");
+  send(repeat + ".");
+  assert.equal(h.outputs.at(-1)?.text, "Repeated: [credential hidden].");
   send(repeat + " done");
-  assert.equal(h.outputs.length, 4);
+  assert.equal(h.outputs.length, 5);
   for (const output of h.outputs) assert.ok(!output.text.includes(token));
   assert.equal(h.outputs.at(-1)?.text, "Repeated: [credential hidden] done");
   h.b.resetSession("1");
@@ -172,6 +174,10 @@ test("async Bearer memory is bounded, protects split repeats and expires on sess
   h.observe(message("Repeated: " + token.slice(0, 12))); h.tick(60);
   h.observe(message(token.slice(12) + " done")); h.tick(60);
   assert.doesNotMatch(h.outputs.map(o => o.text).join(""), /async-|0123456789/);
+  h.observe(message("prefix" + token.slice(0, 12))); h.tick(60);
+  assert.equal(h.outputs.at(-1)?.text, "prefix[credential hidden]");
+  h.observe(message(token.slice(12) + ".")); h.tick(60);
+  assert.equal(h.outputs.at(-1)?.text, "[credential hidden].");
   h.observe(message(token), "new"); h.tick(60);
   assert.equal(h.outputs.at(-1)?.text, token);
 });

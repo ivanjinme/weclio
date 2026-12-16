@@ -29,8 +29,7 @@ const tokens = [
 const boundary = (prefix: string) => prefix === "sk-" ? String.raw`(?<![A-Za-z0-9_-])` : String.raw`\b`;
 const bearer = String.raw`(?i:Authorization:\s*Bearer\s+)`;
 const bearerChars = "[A-Za-z0-9._~+/=-]";
-const bearerValue = new RegExp(bearerChars + "{16,}", "g");
-const bearerTail = new RegExp("(?<!" + bearerChars + ")" + bearerChars + "+$");
+const bareCandidate = new RegExp(bearerChars + "{16,}", "g");
 // In separator-free text a greedy token must not consume the next header.
 const pemHeader = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.source;
 const tokenBody = (chars: string, min: number) => `(?:(?!${pemHeader}|${bearer})${chars}){${min},}`;
@@ -61,7 +60,6 @@ const maxBearers = 64;
 interface Matches {
   ranges: Array<{ start: number; end: number }>;
   bearers?: Set<string>;
-  joinedBearers?: string[];
 }
 export interface SecretStreamState {
   carryTail: string;
@@ -121,20 +119,21 @@ function headerStartsWith(headers: readonly string[], value: string) {
 }
 
 // Discover headers before looking for bare repeats, including ones preceding the header.
-function repeats(text: string, streaming: boolean, { bearers, ranges, joinedBearers }: Matches, offset = 0) {
+function repeats(text: string, streaming: boolean, { bearers, ranges }: Matches) {
   if (!bearers) return text.length;
-  for (const match of text.matchAll(bearerValue)) {
-    if (bearers.has(match[0]) || joinedBearers && headerStartsWith(joinedBearers, match[0]))
-      ranges.push({ start: offset + match.index, end: offset + match.index + match[0].length });
-  }
-  const suffix = streaming && bearerTail.exec(text);
-  if (suffix) for (const value of bearers) {
-    if (suffix[0].length < value.length && value.startsWith(suffix[0])) {
-      ranges.push({ start: offset + suffix.index, end: offset + text.length });
-      return suffix.index;
+  let tail = text.length;
+  // Punctuation and adjacent paragraphs can contain valid token characters.
+  for (const value of [...bearers].sort((a, b) => b.length - a.length)) {
+    if (!value) continue;
+    for (let i = text.indexOf(value); i !== -1; i = text.indexOf(value, i + 1))
+      ranges.push({ start: i, end: i + value.length });
+    if (!streaming) continue;
+    for (let length = Math.min(value.length - 1, text.length); length > text.length - tail; length--) {
+      if (text.endsWith(value.slice(0, length))) { tail = text.length - length; break; }
     }
   }
-  return text.length;
+  if (tail < text.length) ranges.push({ start: tail, end: text.length });
+  return tail;
 }
 
 function redact(text: string, streaming: boolean, preserveLines = false, state?: SecretStreamState) {
@@ -149,7 +148,6 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
     // A previous suffix can also be unrelated to a new message. Do not let
     // it remove a word boundary needed to recognize a fresh vendor key.
     const fresh = scan(text, streaming, matches, prefix.length, true);
-    fresh.tail = Math.min(fresh.tail, repeats(text, streaming, matches, prefix.length));
     if (fresh.tail + prefix.length < found.tail) {
       found.tail = fresh.tail + prefix.length;
       found.registeredPrefix = fresh.registeredPrefix;
@@ -190,7 +188,7 @@ export function redactTurnSegments(parts: readonly string[], streaming: boolean)
   if (parts.length < 2) return parts.map(part => redact(part, streaming).text);
   const joined = parts.join(""), matches: Matches = { ranges: [] };
   scan(joined, streaming, matches);
-  if (matches.bearers) matches.joinedBearers = [...matches.bearers].sort();
+  const joinedBearers = matches.bearers && [...matches.bearers].sort();
   let offset = 0, vendorEnd = 0;
   const offsets = parts.map((part, i) => {
     const start = offset;
@@ -208,10 +206,13 @@ export function redactTurnSegments(parts: readonly string[], streaming: boolean)
     }
     return start;
   });
-  if (matches.bearers) {
-    repeats(joined, streaming, matches);
-    parts.forEach((part, i) => repeats(part, streaming && i === parts.length - 1, matches, offsets[i]!));
+  if (joinedBearers) {
+    // Recover shorter values from split headers before matching the known literals.
+    for (const text of [joined, ...parts]) for (const match of text.matchAll(bareCandidate)) {
+      if (headerStartsWith(joinedBearers, match[0])) matches.bearers!.add(match[0]);
+    }
   }
+  repeats(joined, streaming, matches);
   const { ranges } = matches;
   if (!ranges.length) return [...parts];
   ranges.sort((a, b) => a.start - b.start);

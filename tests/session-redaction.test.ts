@@ -95,6 +95,9 @@ for (const [name, parts] of [
   ["intervening paragraphs", [header, "Other output", "Another paragraph", repeated]],
   ["earlier repeat", [repeated, "Before header", header]],
   ["split repeat", [header + "\n", repeated.slice(0, -8), repeated.slice(-8)]],
+  ["split repeat before text", [header + "\n", repeated.slice(0, -8), repeated.slice(-8), "Finished"]],
+  ["trailing period", [header + "\n", repeated + "."]],
+  ["attached prefix", [header + "\n", "prefix" + bearerToken.slice(0, -8), bearerToken.slice(-8) + "."]],
   ["split header", [header.slice(0, 16), header.slice(16), repeated]],
 ] as const) test("foreground Bearer repeats stay local to a turn: " + name, async t => {
   const h = busySetup(t, "pi");
@@ -118,6 +121,9 @@ for (const [name, parts] of [
   const archived = scanHistory(h.manager.memoryOptions()).rows.find(row => row.role === "assistant")!;
   for (const text of [rawTurnText(end.turn), turnText(end.turn), archived.text]) {
     assert.equal(text.split(hidden).length, 3);
+    if (name === "split repeat before text") assert.ok(text.endsWith("Repeated: " + hidden + "\n\nFinished"));
+    if (name === "trailing period") assert.ok(text.endsWith("Repeated: " + hidden + "."));
+    if (name === "attached prefix") assert.ok(text.endsWith("prefix" + hidden + "."));
     views.push(text);
   }
   for (const view of views) assert.doesNotMatch(view, /test\.value|23456789/);
