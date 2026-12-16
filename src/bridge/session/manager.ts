@@ -17,7 +17,7 @@ import { Watch } from "./watch.js";
 import { log } from "../../logger.js";
 import { sessionBackend, StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
 import { FailedInputs, type FailedInput } from "./failed-inputs.js";
-import type { CancelSource } from "./turn-tracker.js";
+import { eventTurn, type CancelSource } from "./turn-tracker.js";
 import { UiError, UiErrorCode, type Locale } from "../../i18n.js";
 import { parseAgentOutput } from "../agent-output.js";
 import { prepareOutboundFile, type OutboundFile } from "../outbound-files.js";
@@ -265,6 +265,7 @@ export class SessionManager {
     return () => this.listeners.delete(handler);
   }
   private emit(event: BridgeEvent): void {
+    if ("turn" in event) event.turn = eventTurn(event.turn, event.kind === "turn-end" ? event.outcome : undefined);
     for (const [handler, report] of this.listeners) {
       const failed = () => { try { report(); } catch { /* Do not strand subsequent listeners. */ } };
       try {

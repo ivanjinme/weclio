@@ -36,7 +36,7 @@ export function isSensitiveWritePath(value?: string): boolean {
 }
 
 const dangerous = new Set([
-  FAIL_CLOSED_CMD, "rmdir", "shred", "unlink", "truncate", "dd", "sudo", "doas", "su",
+  FAIL_CLOSED_CMD, "env", "printenv", "rmdir", "shred", "unlink", "truncate", "dd", "sudo", "doas", "su",
   "launchctl", "systemctl", "service", "shutdown", "reboot", "halt", "poweroff",
 ]);
 const dangerousArgs = new Map([
@@ -133,6 +133,7 @@ function shellRisk(command: string, depth: number, parent?: { cwd: string; guard
 }
 
 function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>, sensitive: WriteCheck, directory: { cwd: string; guarded: boolean }, depth: number): boolean {
+  if (part.expansions?.some(name => /(?:^|_)(?:API_KEY|BOT_TOKEN|SECRET_KEY|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|SIGNING_KEY)$/i.test(name))) return true;
   for (const word of [...part.words, ...part.inputRedirects, ...part.outputRedirects]) {
     const path = word.replace(/[,;:]+$/, "");
     const eq = path.indexOf("=");
@@ -140,6 +141,15 @@ function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>,
   }
   if (!exec) return false;
   const { cmd, args } = exec;
+  if (cmd === "set" && !args.length) return true;
+  if (cmd === "export" || cmd === "declare" || cmd === "typeset") {
+    const listing = cmd === "export" ? /p/ : /[px]/;
+    for (const arg of args) {
+      if (!/^-[a-zA-Z]+$/.test(arg)) break;
+      if (listing.test(arg)) return true;
+    }
+    if (!args.length || args.length === 1 && args[0] === "--") return true;
+  }
   if (outputRisk(cmd, args, sensitive)) return true;
   // An external ACP adapter is arbitrary execution. Do not interpret its argv.
   const runtime = /^(?:node(?:js)?|tsx|bun|deno)$/.test(cmd);

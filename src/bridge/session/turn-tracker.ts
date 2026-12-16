@@ -3,7 +3,7 @@ import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
-import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
+import { getSecretRegistryRevision, redactSecrets, redactStreamingSecrets } from "../../core/secrets.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
 import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
@@ -57,6 +57,41 @@ export function viewTurnText(turn: Parameters<typeof joinOutputSegments>[0] & { 
   return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
+// A turn is live across callbacks. Keep the tracker's raw accumulator private
+// and redact lazily, only when a channel actually reads the cumulative text.
+const eventTurns = new WeakMap<ActiveTurn, { view: ActiveTurn; streaming: boolean }>();
+export function eventTurn(turn: ActiveTurn, outcome?: TurnOutcome): ActiveTurn {
+  const { currentSegmentText, completedSegments, ...metadata } = turn;
+  const entry = eventTurns.get(turn);
+  if (entry) {
+    entry.streaming = outcome !== "completed";
+    return Object.assign(entry.view, metadata);
+  }
+
+  let cache: { revision: number; streaming: boolean; count: number; current: string;
+    currentSegmentText: string; completedSegments: string[] } | undefined;
+  function segments() {
+    const revision = getSecretRegistryRevision(), streaming = state.streaming || !!turn.textTruncated;
+    const count = turn.completedSegments.length, current = turn.currentSegmentText;
+    if (!cache || cache.revision !== revision || cache.streaming !== streaming || cache.count !== count || cache.current !== current) {
+      const raw = joinOutputSegments(turn);
+      const safe = streaming ? redactStreamingSecrets(raw) : redactSecrets(raw);
+      // A PEM block can span paragraphs. Never hand out the mutable raw array.
+      cache = { revision, streaming, count, current,
+        completedSegments: safe === raw ? [...turn.completedSegments] : current ? [] : [safe],
+        currentSegmentText: safe === raw ? current : current ? safe : "" };
+    }
+    return cache;
+  }
+  const view: ActiveTurn = { ...metadata,
+    get currentSegmentText() { return segments().currentSegmentText; },
+    get completedSegments() { return segments().completedSegments; },
+  };
+  const state = { view, streaming: outcome !== "completed" };
+  eventTurns.set(turn, state);
+  return view;
+}
+
 export class TurnTracker {
   activeTurn?: ActiveTurn;
   private resolveDone?: () => void;
@@ -181,9 +216,9 @@ export class TurnTracker {
       const status = update.status ?? old?.status ?? "pending";
       const mcp = unwrapMcpTool(update);
       this.observeWrite(t, update, update.toolCallId, status, mcp);
-      const title = concreteToolTitle(update.title) || concreteToolTitle(old?.title) || mcp?.qualifiedName.trim()
+      const title = redactSecrets(concreteToolTitle(update.title) || concreteToolTitle(old?.title) || mcp?.qualifiedName.trim()
         || concreteToolTitle(update.name) || (typeof update.kind === "string" && update.kind.trim())
-        || old?.title.trim() || update.title?.trim() || "";
+        || old?.title.trim() || update.title?.trim() || "");
       if (isAgentTool(update) && !this.agentToolIds.has(update.toolCallId)) {
         remember(this.agentToolIds, update.toolCallId); t.launchedAgents++;
       }
@@ -204,7 +239,7 @@ export class TurnTracker {
             for (const id of t.activeTools.keys()) t.latestActiveToolId = id;
           }
         } else if (old || t.activeTools.size < MAX_TOOL_IDS) {
-          t.activeTools.set(update.toolCallId, { title, status, category });
+          t.activeTools.set(update.toolCallId, { title, status: redactSecrets(status), category });
           if (!old) t.latestActiveToolId = update.toolCallId;
         } else t.activeToolsOverflow = true; // Fail closed: untracked tools must not admit automatic recovery.
       }

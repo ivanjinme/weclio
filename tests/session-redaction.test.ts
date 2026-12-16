@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { busySetup } from "./busy-helpers.js";
+import { until } from "./fixture-helpers.js";
+import { registerSecret } from "../src/core/secrets.js";
+import { rawTurnText, turnText } from "../src/bridge/session/turn-tracker.js";
+
+const key = "sk-ant-" + "fixture_".repeat(4);
+const hidden = "[credential hidden]";
+const message = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+
+for (const kind of ["agy", "pi", "claude", "codex"] as const) {
+  test(kind + ": channel events hide cumulative output, tool summaries and async results", async t => {
+    const h = busySetup(t, kind);
+    await h.manager.prompt("1", "task");
+    const start = h.events.find(e => e.kind === "turn-start")!;
+    const id = start.turn.sessionId;
+    const earlier = start.turn.completedSegments;
+    for (const c of key) {
+      h.update(id, message(c));
+      const event = h.events.at(-1)!;
+      assert.ok(event.kind === "turn-update");
+      assert.equal(event.turn, start.turn);
+      assert.equal(event.turn.currentSegmentText, hidden);
+      assert.equal(structuredClone(event.turn).currentSegmentText, hidden);
+      assert.equal(turnText(event.turn, true), hidden);
+    }
+    h.update(id, { sessionUpdate: "usage_update" });
+    assert.deepEqual(earlier, []);
+    assert.deepEqual(start.turn.completedSegments, [hidden]);
+    h.update(id, { sessionUpdate: "tool_call", toolCallId: "1", title: "read " + key });
+    assert.equal(start.turn.activeTools.get("1")?.title, "read " + hidden);
+    h.update(id, { sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed" });
+    assert.equal(start.turn.lastFinishedTool, "read " + hidden);
+    h.update(id, message("-----BEGIN PRIVATE KEY-----\nbody"));
+    h.update(id, { sessionUpdate: "usage_update" });
+    h.update(id, message("more\n-----END PRIVATE KEY-----\nDone"));
+    h.prompts[0]!.resolve({ stopReason: "end_turn" });
+    await until(() => h.events.some(e => e.kind === "turn-end"));
+    const end = h.events.find(e => e.kind === "turn-end")!;
+    assert.equal(rawTurnText(end.turn), hidden + "\n\n" + hidden + "\nDone");
+    assert.equal(turnText(end.turn), rawTurnText(end.turn));
+    h.update(id, message("async " + key.slice(0, 8)));
+    h.update(id, message(key.slice(8)));
+    h.manager["asyncOutput"].flush("1");
+    assert.equal(h.events.find(e => e.kind === "async-output")?.text, "async " + hidden);
+  });
+}
+
+test("turn views follow registry changes and withhold interrupted credentials without exposing errors", async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const turn = h.events.find(e => e.kind === "turn-start")!.turn;
+  const exact = "offline_custom_credential";
+  h.update(turn.sessionId, message(exact));
+  assert.equal(turn.currentSegmentText, exact);
+  registerSecret(exact);
+  assert.equal(turn.currentSegmentText, hidden);
+  h.update(turn.sessionId, message(" sk-ant-partial"));
+  h.prompts[0]!.reject(new Error(key));
+  await until(() => h.events.some(e => e.kind === "turn-end"));
+  const end = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(turnText(end.turn), hidden + " " + hidden);
+  assert.ok(!JSON.stringify(end).includes(key));
+});
+
+test("cards and queue events redact presentation data without changing backend selections or prompts", async t => {
+  const h = busySetup(t, "pi");
+  await h.manager.prompt("1", "task");
+  const sessionId = h.prompts[0]!.id;
+  h.permission({ sessionId, rpcId: "approval", summary: "summary: " + key,
+    toolCall: { name: "bash", title: "Run " + key, rawInput: { command: "printenv", nested: [key] } },
+    options: [{ optionId: key, kind: "allow_once", name: "Approve " + key }] });
+  const card = h.events.find(e => e.kind === "approval")!.approval;
+  assert.ok(!JSON.stringify(card).includes(key));
+  assert.ok(card.text.includes("summary: " + hidden));
+  assert.ok(await h.manager.approve("1", card.token, 0));
+  assert.deepEqual(h.permissions, [{ id: "approval", outcome: { outcome: "selected", optionId: key } }]);
+  const reply = t.mock.method(h.client, "respondElicitation");
+  h.manager["interactions"].handleQuestion({ sessionId, rpcId: "question", mode: "form", message: "Choose " + key,
+    requestedSchema: { type: "object", properties: { choice: { type: "string", enum: [key] } } } });
+  const question = h.events.find(e => e.kind === "question")!.question;
+  assert.ok(!JSON.stringify(question).includes(key));
+  await h.manager.answerQuestion("1", question.token, "0");
+  assert.deepEqual(reply.mock.calls[0]!.arguments, ["question", { action: "accept", content: { choice: key } }]);
+  await h.manager.enqueueTask("1", "next " + key);
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+  await until(() => h.prompts.length === 2);
+  assert.equal(h.prompts[1]!.text, "next " + key);
+  assert.equal(h.events.find(e => e.kind === "queue-dispatched")!.item.text, "next " + hidden);
+  assert.ok(!JSON.stringify(h.events).includes(key));
+});

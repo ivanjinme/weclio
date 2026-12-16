@@ -7,9 +7,9 @@ import { isPlainObject as isRecord } from "../../core/values.js";
 import { brainToolEnabled } from "../../policy/brain-tools.js";
 import { classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
-import { redact } from "../../logger.js";
+import { redact, redactSecrets } from "../../logger.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
-import { parseQuestionForm, questionTextTarget, type PendingQuestion } from "./questions.js";
+import { parseQuestionForm, questionTextTarget, type PendingQuestion, type QuestionForm } from "./questions.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
 import type { PendingApproval } from "./types.js";
 import type { Watch } from "./watch.js";
@@ -31,6 +31,23 @@ export function cardOptions(options: readonly PermissionRequest["options"][numbe
   return choices.some(({ option }) => option.kind === "allow_once") ? choices : [];
 }
 
+// Card payloads are JSON data. Copy only when a field changes; the original
+// request and choice values stay private for policy checks and RPC responses.
+function cardData<T>(value: T, depth = 0): T {
+  if (typeof value === "string") return redactSecrets(value) as T;
+  if (!value || typeof value !== "object") return value;
+  if (depth >= 64) return null as T;
+  let changed = false;
+  const entries = Object.entries(value).map(([key, item]) => {
+    const identity = !depth && (key === "rpcId" || key === "sessionId");
+    const safe = identity ? item : cardData(item, depth + 1);
+    if (safe !== item) changed = true;
+    return [key, safe] as const;
+  });
+  if (!changed) return value;
+  return (Array.isArray(value) ? entries.map(([, item]) => item) : Object.fromEntries(entries)) as T;
+}
+
 interface InteractionHost {
   runtimes: Pick<SessionRuntimes, "get" | "findSession" | "busy" | "resetIdle">;
   isolatedRun(client: AgentBackend, sessionId: string): IsolatedRun | undefined;
@@ -39,7 +56,8 @@ interface InteractionHost {
 
 export class InteractionCoordinator {
   // Never put a client (and its credentials) onto a Telegram event/card.
-  private approvalOwners = new WeakMap<PendingApproval, AgentBackend>();
+  private approvalOwners = new WeakMap<PendingApproval, { client: AgentBackend; request: PermissionRequest }>();
+  private questionForms = new WeakMap<PendingQuestion, QuestionForm>();
   readonly approvals = new Map<string, PendingApproval>();
   readonly questions = new Map<string, PendingQuestion>();
 
@@ -52,7 +70,7 @@ export class InteractionCoordinator {
 
   /** A native cancellation retires just this card, without replying to the withdrawn request. */
   withdraw(id: string, rpcId: PermissionRequest["rpcId"], client: AgentBackend): void {
-    for (const [token, approval] of this.approvals) if (this.approvalOwners.get(approval) === client && approval.sessionId === id && approval.request.rpcId === rpcId) {
+    for (const [token, approval] of this.approvals) if (this.approvalOwners.get(approval)?.client === client && approval.sessionId === id && approval.request.rpcId === rpcId) {
       this.approvals.delete(token); approval.status = { code: "cancelled" };
       if (!approval.bgTaskId) this.host.runtimes.get(approval.chatId)?.tracker.activeTurn?.pendingApprovals.delete(token);
       this.env.emit({ kind: "approval-end", chatKey: approval.chatId, approval });
@@ -77,8 +95,9 @@ export class InteractionCoordinator {
     const [chatKey, r] = match;
     let token: string;
     do { token = randomBytes(4).toString("hex"); } while (this.questions.has(token));
-    const question: PendingQuestion = { token, chatId: chatKey, sessionId: req.sessionId, request: req, form,
+    const question: PendingQuestion = { token, chatId: chatKey, sessionId: req.sessionId, request: cardData(req), form: cardData(form),
       text: redact(req.message).slice(0, 2400), selected: new Set(), seenCallbacks: new Set() };
+    this.questionForms.set(question, form);
     this.questions.set(token, question); r.tracker.activeTurn!.pendingQuestions.add(token);
     this.host.watch.setBusy(req.sessionId, true);
     this.env.emit({ kind: "question", chatKey, question });
@@ -92,7 +111,7 @@ export class InteractionCoordinator {
     if (action === "cancel") {
       await this.completeQuestion(q, { action: "cancel" }, { code: "questionCancelled" }); return "submitted";
     }
-    const form = q.form;
+    const form = this.questionForms.get(q)!;
     if (form.kind === "multiple") {
       const toggle = /^t:(\d{1,2})$/.exec(action);
       if (toggle) {
@@ -129,7 +148,7 @@ export class InteractionCoordinator {
     const q = [...this.questions.values()].find(q => q.chatId === chatKey && questionTextTarget(q.form));
     if (!q) return false;
     this.host.runtimes.resetIdle(chatKey);
-    const target = questionTextTarget(q.form)!;
+    const target = questionTextTarget(this.questionForms.get(q)!)!;
     const length = [...text].length;
     if (length < target.minLength || length > target.maxLength) {
       this.env.emit({ kind: "notice", chatKey, code: "answerLength" }); return true;
@@ -207,11 +226,11 @@ export class InteractionCoordinator {
     let token: string;
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
     const approval: PendingApproval = {
-      token, request: req, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
+      token, request: cardData(req), sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
       ...(r ? { sessionEpoch: r.sessionEpoch, modeRevision: r.modeRevision, turnId: r.tracker.activeTurn?.turnId } : {}),
       text: formatApprovalText(req),
     };
-    this.approvalOwners.set(approval, client);
+    this.approvalOwners.set(approval, { client, request: req });
     this.approvals.set(token, approval);
     if (r) { r.tracker.activeTurn!.pendingApprovals.add(token); this.host.watch.setBusy(req.sessionId, true); }
     this.env.emit({ kind: "approval", chatKey, approval });
@@ -219,25 +238,27 @@ export class InteractionCoordinator {
 
   async approve(chatKey: string, token: string, index: number): Promise<boolean> {
     const approval = this.approvals.get(token);
-    const option = approval?.request.options[index];
-    if (!approval || approval.chatId !== chatKey || !Number.isInteger(index) || !option) return false;
-    if (!singleCardOptions(approval.request).some(o => o.index === index)) return false;
+    if (!approval || approval.chatId !== chatKey || !Number.isInteger(index)) return false;
+    const owner = this.approvalOwners.get(approval);
+    const request = owner?.request ?? approval.request;
+    const option = request.options[index];
+    if (!option || !singleCardOptions(request).some(o => o.index === index)) return false;
     const r = !approval.bgTaskId ? this.host.runtimes.get(chatKey) : undefined;
     if (!approval.bgTaskId && !r) return false;
     if (r && (approval.sessionEpoch !== r.sessionEpoch || approval.modeRevision !== r.modeRevision ||
         approval.turnId !== r.tracker.activeTurn?.turnId)) return false;
     // A valid foreground click is activity even if its client has retired.
     if (r) this.host.runtimes.resetIdle(chatKey);
-    const client = this.approvalOwners.get(approval);
+    const client = owner?.client;
     if (!client || (!approval.bgTaskId && client !== this.env.client())) return false;
     const isolated = approval.bgTaskId ? this.host.isolatedRun(client, approval.sessionId) : undefined;
     if (approval.bgTaskId && (!isolated?.active || isolated.bgTaskId !== approval.bgTaskId)) return false;
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
     if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
     approval.status = { code: "selected", value: redact(option.name).slice(0, 100) };
-    if (r && option.kind === "allow_once") r.tracker.approvedTool(approval.request.toolCall);
+    if (r && option.kind === "allow_once") r.tracker.approvedTool(request.toolCall);
     this.env.emit({ kind: "approval-end", chatKey, approval });
-    const sent = client.respondPermission(approval.request.rpcId, { outcome: "selected", optionId: option.optionId });
+    const sent = client.respondPermission(request.rpcId, { outcome: "selected", optionId: option.optionId });
     if (r) this.host.watch.activity(approval.sessionId, this.host.runtimes.busy(r));
     await sent;
     return true;
@@ -249,7 +270,7 @@ export class InteractionCoordinator {
       this.approvals.delete(token);
       if (!bgTaskId) this.host.runtimes.get(chatKey)?.tracker.activeTurn?.pendingApprovals.delete(token);
       approval.status = status;
-      if (respond) void this.approvalOwners.get(approval)?.respondPermission(approval.request.rpcId, { outcome: "cancelled" }).catch(() => {});
+      if (respond) void this.approvalOwners.get(approval)?.client.respondPermission(approval.request.rpcId, { outcome: "cancelled" }).catch(() => {});
       this.env.emit({ kind: "approval-end", chatKey, approval });
     }
   }
@@ -259,7 +280,7 @@ function formatApprovalText({ toolCall, summary: prepared }: PermissionRequest):
   // Only show selected, useful fields. Unknown/nested values may contain credentials.
   const input = toolCall.rawInput;
   const allowedSummaryKeys = ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "query"];
-  let summary = prepared ?? (input && typeof input === "object" ? Object.entries(input)
+  let summary = prepared !== undefined ? redact(prepared) : (input && typeof input === "object" ? Object.entries(input)
     .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
     .map(([key, value]) => key + ": " + redact(String(value))).join("\n") : "");
   if (!summary && isRecord(input) && input.ServerName === BRAIN_MCP_SERVER_NAME && input.ToolName === "knowledge_capture" && isRecord(input.Arguments)) {

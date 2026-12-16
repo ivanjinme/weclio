@@ -18,6 +18,16 @@ const sensitive = [".claude.json", ".claude.json.backup", ".claude/settings.json
   "id_rsa", "id_rsa_backup", "id_ed25519", "id_ecdsa", "id_dsa.key", ".config/gh/hosts.yml", ".config/gcloud/key",
   ".config/wanda/config", ".config/agy-telegram-bot/config", ".git/config", ".gemini/config/key", ".gemini/oauth.json",
   ".gemini/auth/cache", ".wanda/state/data.json", ".wanda/profiles/other/state/data.txt"];
+test("proc environment files are sensitive across processes, threads and path spellings", () => {
+  for (const path of ["/proc/self/environ", "/proc/123/environ", "/proc/thread-self/environ", "/proc/*/env*",
+    "/PROC//self///ENVIRON", "\\proc\\123\\task\\456\\environ", "/proc/42/task/43/env"]) {
+    assert.equal(isSensitiveReadPath(path), true, path);
+    assert.equal(isSensitiveWritePath(path), true, path);
+  }
+  for (const path of ["/proc/self/status", "/proc/1/task/2/stat", "/project/environment.ts"])
+    assert.equal(isSensitiveReadPath(path), false, path);
+});
+
 test("one pure policy covers merged credential rules and named-profile state", () => {
   assert.equal(compatibleExport, isSensitivePath);
   for (const name of sensitive) for (const path of [name, "/home/user/" + name, "C:\\Users\\user\\" + name.replaceAll("/", "\\")]) {

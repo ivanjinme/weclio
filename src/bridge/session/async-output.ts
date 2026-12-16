@@ -1,3 +1,4 @@
+import { redactStreamingBatch, redactStreamingSecrets } from "../../core/secrets.js";
 import { joinOutputSegments } from "../agent-output.js";
 import type { SessionUpdate } from "../../backend/types.js";
 
@@ -17,8 +18,11 @@ interface PendingOutput {
   currentSegmentText: string;
   completedSegments: string[];
   chars: number;
+  holdingTail?: boolean;
+  truncated?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
+const MAX_SECRET_LOOKAHEAD = 8192;
 export const MAX_ASYNC_ACTIVE_TOOLS = 512;
 interface SessionMemory {
   sessionId: string;
@@ -106,8 +110,22 @@ export class AsyncOutputBuffer {
       if (!text) return;
       if (update.sessionUpdate === "agent_message_chunk") {
         pending = this.buffer(chatKey, sessionId);
-        pending.currentSegmentText += text; pending.chars += text.length;
-        if (pending.chars > this.options.maxBufferChars) { this.flush(chatKey); return; }
+        if (!pending.truncated) {
+          pending.currentSegmentText += text; pending.chars += text.length;
+        }
+        if (!pending.holdingTail && pending.chars > this.options.maxBufferChars) {
+          // A size-based flush is not an end-of-message boundary. If it
+          // would split a key, keep bounded lookahead until settlement.
+          const batch = redactStreamingBatch(joinOutputSegments(pending));
+          if (batch !== undefined) { this.deliver(chatKey, pending, batch); return; }
+          pending.holdingTail = true;
+        }
+        const excess = pending.chars - this.options.maxBufferChars - MAX_SECRET_LOOKAHEAD;
+        if (excess > 0) {
+          pending.currentSegmentText = pending.currentSegmentText.slice(0, -excess);
+          pending.chars -= excess;
+          pending.truncated = true;
+        }
         if (!this.hasActiveTools(chatKey, sessionId)) this.settle(chatKey, pending, this.options.textSettleMs);
       } else if (pending && !this.hasActiveTools(chatKey, sessionId)) this.settle(chatKey, pending, this.options.thoughtSettleMs);
       this.typing(chatKey, memory);
@@ -147,10 +165,12 @@ export class AsyncOutputBuffer {
   flush(chatKey: string): void {
     const pending = this.pending.get(chatKey);
     if (!pending) return;
+    this.deliver(chatKey, pending, redactStreamingSecrets(joinOutputSegments(pending)));
+  }
+  private deliver(chatKey: string, pending: PendingOutput, text: string): void {
     if (pending.timer) clearTimeout(pending.timer);
     this.pending.delete(chatKey); // Clear first: callbacks may synchronously observe/reset/dispose.
-    const text = joinOutputSegments(pending);
-    if (text) this.callbacks.onOutput(chatKey, pending.sessionId, text);
+    if (text) this.callbacks.onOutput(chatKey, pending.sessionId, text + (pending.truncated ? "\n\n[output truncated]" : ""));
   }
   resetSession(chatKey: string): void {
     const pending = this.pending.get(chatKey);

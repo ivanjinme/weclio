@@ -4,6 +4,7 @@ export interface LexedSegment {
   outputRedirects: string[];
   inputRedirects: string[];
   pipedIn: boolean;
+  expansions?: string[];
 }
 export const FAIL_CLOSED_CMD = "__wanda_fail_closed__";
 export const MAX_SHELL_PARSE_DEPTH = 3; // approval-safety's explicit sh -c wrappers
@@ -57,6 +58,11 @@ export function unwrapCommand(words: string[], wrapperPath?: (kind: "chdir" | "o
       else if (cmd === "nice" && /^(?:-n|--adjustment)$/.test(flag)) i++;
       else if (!/^(?:-[pvV]+|-(?:n)?-?\d+|--adjustment=-?\d+)$/.test(flag)) return ambiguous;
     }
+    if (cmd === "env") {
+      // After --, assignments still modify the environment, not the command name.
+      while (i < words.length && assignment.test(words[i]!)) i++;
+      if (i >= words.length) return { cmd, args: [] };
+    }
     if (cmd === "timeout" || cmd === "gtimeout") {
       if (!duration.test(words[i++] ?? "") || !words[i] || words[i]!.startsWith("-")) return ambiguous;
     }
@@ -73,6 +79,7 @@ export function parseShellSegments(command: string, depth = 0, budget: ParseBudg
   if (budget.overflow || depth > MAX_SHELL_PARSE_DEPTH || command.length > MAX_SHELL_COMMAND_CHARS ||
       /[\x00\x60]|[$<>]\(/.test(command)) return fail();
 
+  const expansion = /\$\{?([A-Za-z_]\w*)/y;
   const result: LexedSegment[] = [];
   let part = segment(false), redirect: string[] | undefined;
   let quote = "", word = "", started = false;
@@ -89,6 +96,12 @@ export function parseShellSegments(command: string, depth = 0, budget: ParseBudg
       if (next === "\r" && command[i + 2] === "\n") { i += 2; continue; }
       if (quote && !/["\\$\x60]/.test(next)) word += "\\";
       word += next; started = true; i++; continue;
+    }
+    // Record only expandable names, before unquoting erases literal dollars.
+    if (c === "$" && quote !== "'") {
+      expansion.lastIndex = i;
+      const match = expansion.exec(command);
+      if (match) (part.expansions ??= []).push(match[1]!);
     }
     if (quote) {
       if (c === quote) quote = "";

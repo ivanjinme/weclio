@@ -1,6 +1,8 @@
 // Pure shared path policy: safe to load directly from Pi without Node or package dependencies.
 export function isSensitivePath(path: string): boolean {
-  const parts = path.replace(/\\/g, "/").toLowerCase().split("/"), name = parts.at(-1)!;
+  const parts = path.replace(/[\\/]+/g, "/").toLowerCase().split("/"), name = parts.at(-1)!;
+  const proc = parts.indexOf("proc");
+  if (proc >= 0 && parts.slice(proc + 2).some(part => part.startsWith("env"))) return true;
   if (parts.some(p => [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".claude"].includes(p))) return true;
   if (parts.some((p, i) => (p === ".config" && ["gh", "gcloud", "wanda", "agy-telegram-bot"].includes(parts[i + 1] ?? "")) ||
     (p === ".wanda" && (parts[i + 1] === "state" ||

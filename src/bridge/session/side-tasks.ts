@@ -55,7 +55,7 @@ export class SideTasks {
     const mode = kind === "btw" || backend !== this.subscription.capabilities.kind
       ? "plan" : migrateApprovalMode(inherited)?.mode ?? "plan";
     const sideSessionId = this.runtimes.ownsSession(r) ? state.activeSessionId : undefined;
-    const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn) : undefined;
+    const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn, true) : undefined;
     const sideContext = kind === "btw" && (sideSessionId || activeAssistantText)
       ? buildSideContext({ ...this.runtimes.memoryOptions(), historyArchiveEnabled: cfg.historyArchiveEnabled }, {
         chatKey, sessionId: sideSessionId, activeAssistantText,

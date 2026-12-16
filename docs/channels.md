@@ -57,6 +57,8 @@ What the third-party channel owns:
 - Channel-specific identity when constructing `SessionManager`: pass explicit `channel`, `channelInstructions`, and `CORE_UPLOAD_DIR_NAME` so session prompts never mention Telegram-only features.
 - Interactive approval/question rendering and any channel-specific scheduling or delivery retries.
 
+For channel output, use `turnText(turn, true)` during streaming or after an interrupted turn and `turnText(turn)` on completion. Do not forward raw backend data or serialize whole events. As a final safeguard, call `redactSecrets` on the assembled message before splitting, encoding, or sending it, including any channel-added text.
+
 Contributing back: keep platform-specific adapters in separate repositories. If extending to another channel (such as Discord, Feishu, or WeChat) uncovers a genuine general-purpose gap in `wanda/core`, open an Issue or PR focused on the headless surface in [`src/core-runtime.ts`](../src/core-runtime.ts).
 
 ## 2. Agent Mode: Desktop Workbenches, IDEs & ACP Clients

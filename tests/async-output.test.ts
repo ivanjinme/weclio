@@ -105,6 +105,27 @@ test("session change flushes old text; reset/dispose drop timers and reject furt
   h.observe(message("stopped")); h.b.recordTurnUpdate("1", "s", message("x", "id")); h.b.flush("1");
   assert.equal(h.outputs.length, 1); assert.equal(h.b["pending"].size, 0); assert.equal(h.b["sessions"].size, 0);
 });
+test("a forced batch boundary never exposes either half of a credential", t => {
+  const h = buffer(t, { ...fast, maxBufferChars: 8 });
+  const key = "github_pat_" + "fixture".repeat(5);
+  for (let cut = 1; cut <= key.length; cut++) {
+    h.observe(message("a result: " + key.slice(0, cut)));
+    h.observe(message(key.slice(cut) + " done"));
+    h.tick(100);
+    assert.equal(h.outputs.at(-1)?.text, "a result: [credential hidden] done");
+    assert.equal(h.outputs.length, cut);
+  }
+});
+
+test("overlong credential lookahead remains bounded and truncates safely", t => {
+  const h = buffer(t, { ...fast, maxBufferChars: 8 });
+  h.observe(message("result: sk-"));
+  h.observe(message("X".repeat(64 * 1024)));
+  assert.ok(h.b["pending"].get("1")!.chars <= 8 + 8192);
+  h.tick(100);
+  assert.equal(h.outputs[0]?.text, "result: [credential hidden]\n\n[output truncated]");
+});
+
 test("maxBufferChars counts all segments and forces bounded batches, even with running tools", t => {
   const h = buffer(t, { ...fast, maxBufferChars: 10 });
   h.observe(tool("running", "running")); h.observe(message("123456")); h.observe(usage);

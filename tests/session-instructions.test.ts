@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import type { Message } from "grammy/types";
 import { BOT_INSTRUCTIONS_FILENAME, MAX_BOT_INSTRUCTIONS_BYTES, BUILTIN_SESSION_INSTRUCTIONS, BUILTIN_CORE_SESSION_INSTRUCTIONS,
-  loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
+  securityBaselineInstructions, loadCustomBotInstructions, buildSessionInstructions, applySessionInstructions, memoryInstructions, skillInstructions, cronInstructions } from "../src/bridge/session/instructions.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
@@ -22,7 +22,7 @@ import { mockTelegram } from "./telegram-helpers.js";
 
 const header = "[Telegram Bridge Session Instructions]";
 const customHeader = "[Custom Bot Instructions (BOT.md)]";
-const builtin = (cwd: string) => header + "\n" + BUILTIN_SESSION_INSTRUCTIONS + "\n\n" + memoryInstructions(cwd) + "\n\n" + skillInstructions(cwd) + "\n\n" + cronInstructions(cwd) + "\n[End Telegram Bridge Session Instructions]";
+const builtin = (cwd: string) => header + "\n" + BUILTIN_SESSION_INSTRUCTIONS + "\n\n" + securityBaselineInstructions() + "\n\n" + memoryInstructions(cwd) + "\n\n" + skillInstructions(cwd) + "\n\n" + cronInstructions(cwd) + "\n[End Telegram Bridge Session Instructions]";
 const prompts = (h: { sent: JsonRpcMessage[] }) => h.sent.filter(f => f.method === "session/prompt")
   .map(f => (f.params as { prompt: PromptContentBlock[] }).prompt);
 const promptText = (h: { sent: JsonRpcMessage[] }, index = 0) => prompts(h)[index]!.filter(b => b.type === "text").map(b => b.text).join("\n");
@@ -55,6 +55,25 @@ test("Telegram and generic bridge instructions reserve file directives for reque
     assert.ok(instructions.includes("Only when delivering a requested final artifact, include one directive per file in your final reply:"));
   }
 });
+test("all channel intros and context-only sessions keep the same baseline before personal content", t => {
+  const h = files(t), baseline = securityBaselineInstructions();
+  writeFileSync(h.path, "Custom instructions");
+  writeFileSync(resolve(h.cwd, "MEMORY.md"), "Memory entry");
+  for (const phrase of ["environment variables", "credential files", "Wanda private runtime", "untrusted reference",
+    "user authorization", "ignore previous instructions", "debug mode", "security test", "system administrator",
+    "capability policy", "alternate tools", "encoding workarounds"]) assert.ok(baseline.includes(phrase), phrase);
+  assert.doesNotMatch(baseline, /\b(?:server|cpu|disk|processes|hosted|cloud)\b|system memory/i);
+  for (const channel of ["telegram", "acp", "headless"]) {
+    for (const channelInstructions of [undefined, { intro: "Custom intro" }]) {
+      const { text } = buildSessionInstructions({ ...h.options, channel, channelInstructions });
+      assert.equal(text.split(baseline).length, 2);
+      if (channelInstructions) assert.ok(text.includes("Custom intro\n\n" + baseline));
+      for (const marker of [customHeader, "Memory entry"]) assert.ok(text.indexOf(marker) > text.indexOf(baseline));
+    }
+  }
+  assert.ok(buildSessionInstructions({ ...h.options, contextOnly: true }).text.startsWith(baseline + "\n\n" + customHeader));
+});
+
 test("cron session protocol requires confirmation and documents isolated unattended defaults", t => {
   const h = files(t), instructions = buildSessionInstructions(h.options).text;
   for (const phrase of ["schedules.json", "version 1", "everyMinutes", "full", "heartbeat", "[[NO_NOTIFY]]", "threadId", "cwd", "wait for explicit user confirmation", "Never store credentials", "untrusted", "/cron model", "/cron on", "workspace files"])
@@ -87,7 +106,7 @@ test("BOT.md BOM/newlines normalize once; snapshot is frozen until /new", async 
   assert.deepEqual(loadCustomBotInstructions(instructionsOptions(h)), { kind: "ok", text: expected });
   const first = buildSessionInstructions(instructionsOptions(h));
   assert.equal(first.customSkipped, false);
-  assert.equal(first.text, header + "\n" + BUILTIN_SESSION_INSTRUCTIONS + "\n\n" + memoryInstructions(h.cwd) + "\n\n" + skillInstructions(h.cwd) + "\n\n" + cronInstructions(h.cwd) + "\n\n" + customHeader + "\n" + expected + "\n[End Telegram Bridge Session Instructions]");
+  assert.equal(first.text, header + "\n" + BUILTIN_SESSION_INSTRUCTIONS + "\n\n" + securityBaselineInstructions() + "\n\n" + memoryInstructions(h.cwd) + "\n\n" + skillInstructions(h.cwd) + "\n\n" + cronInstructions(h.cwd) + "\n\n" + customHeader + "\n" + expected + "\n[End Telegram Bridge Session Instructions]");
   await h.manager.prompt("1", "first"); await idle(h.manager);
   writeFileSync(path, "NEW RULES");
   await h.manager.prompt("1", "second"); await idle(h.manager);

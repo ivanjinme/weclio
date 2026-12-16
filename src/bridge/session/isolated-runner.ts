@@ -245,7 +245,8 @@ export class IsolatedRunner {
         }
         await bounded(release);
       }
-      const text = run.textTruncated ? redactStreamingSecrets(run.text) + "\n\n[output truncated]" : redactSecrets(run.text);
+      const text = (run.textTruncated || status !== "ok" ? redactStreamingSecrets(run.text) : redactSecrets(run.text)) +
+        (run.textTruncated ? "\n\n[output truncated]" : "");
       const extracted = extractOutboundFiles(text);
       if (!probing && !run.textTruncated && options.heartbeat && status === "ok" && !extracted.requests.length && !extracted.truncated && /^\[\[NO_NOTIFY\]\]$/i.test(extracted.text.trim())) status = "silent";
       return { status, text, sessionId, cwd, durationMs: Date.now() - started, errorKind, errorCode };
