@@ -22,11 +22,11 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test
+      - run: pnpm test:coverage
       - run: pnpm build
       - name: Check Paseo plugin
         working-directory: plugins/paseo-wanda-brain
         run: |
           pnpm install --frozen-lockfile
           pnpm run typecheck
-          pnpm test
+          pnpm run test:coverage

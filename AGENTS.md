@@ -48,7 +48,7 @@ Always keep:
 - Write code, comments, commit messages, and primary docs in English; keep bilingual docs (`*.md` and `*.zh-CN.md`) and localized message catalogs in sync when changing user-facing behavior.
 - Keep bilingual changelog entries (`site/changelog/`, `site/zh-CN/changelog/`) concise and user-facing (2–4 bullets; put internal details in `docs/DONE.md`), consolidate patch releases within the current minor-series entry, and leave older archived entries unchanged unless requested.
 - Development and tests must never touch live user data (`~/.wanda`) or running services. Local deployment is a separate, explicitly authorized step: after cutting a release tag and confirming the GitHub Release workflow succeeds, upgrade and verify via `wanda update && wanda doctor --all`.
-- Before finishing implementation changes, run `pnpm typecheck`, `pnpm test`, and `pnpm build` (use targeted `node --import tsx --test <file>` while iterating, `pnpm test:coverage` for coverage checks, and `pnpm --dir plugins/paseo-wanda-brain test` when touching the Paseo plugin or CLI JSON contracts).
+- Before finishing implementation changes, run `pnpm typecheck`, `pnpm test:coverage` (enforced in CI/Release; use targeted `node --import tsx --test <file>` or `pnpm test` while iterating), and `pnpm build` (also run `pnpm --dir plugins/paseo-wanda-brain run typecheck && pnpm --dir plugins/paseo-wanda-brain run test:coverage` when touching the Paseo plugin or CLI JSON contracts).
 
 ## 6. Further Reading
 

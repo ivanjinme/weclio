@@ -28,11 +28,11 @@ jobs:
       - name: Typecheck, test and build
         run: |
           pnpm typecheck
-          pnpm test
+          pnpm test:coverage
           pnpm build
           pnpm --dir plugins/paseo-wanda-brain install --frozen-lockfile
           pnpm --dir plugins/paseo-wanda-brain run typecheck
-          pnpm --dir plugins/paseo-wanda-brain test
+          pnpm --dir plugins/paseo-wanda-brain run test:coverage
 
       - name: Package release archive
         env:

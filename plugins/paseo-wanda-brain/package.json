@@ -6,7 +6,8 @@
   "description": "Thin Paseo hook plugin that attaches a Wanda bot's shared brain and wanda-brain MCP server to configured Paseo providers (e.g. Pi).",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-include='index.server.ts' --test-coverage-include='server/**/*.ts' --test-coverage-lines=90 --test-coverage-branches=70 --test-coverage-functions=85 tests/*.test.ts"
   },
   "devDependencies": {
     "@getpaseo/plugin": "^0.21.1",
