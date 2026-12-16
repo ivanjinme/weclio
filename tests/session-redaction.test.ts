@@ -85,6 +85,68 @@ for (const [name, parts, leaked] of [
   for (const view of views) assert.doesNotMatch(view, leaked);
 });
 
+const bearerToken = "test.value_0123456789";
+const header = "Authorization: Bearer " + bearerToken;
+const repeated = "Repeated: " + bearerToken;
+for (const [name, parts] of [
+  ["header at end", [header, repeated]],
+  ["newline", [header + "\n", repeated]],
+  ["other logs", ["Connecting\n" + header + "\nConnected", repeated]],
+  ["intervening paragraphs", [header, "Other output", "Another paragraph", repeated]],
+  ["earlier repeat", [repeated, "Before header", header]],
+  ["split repeat", [header + "\n", repeated.slice(0, -8), repeated.slice(-8)]],
+  ["split header", [header.slice(0, 16), header.slice(16), repeated]],
+] as const) test("foreground Bearer repeats stay local to a turn: " + name, async t => {
+  const h = busySetup(t, "pi");
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  const views: string[] = [];
+  let wire = "";
+  for (const part of parts) {
+    wire += part;
+    for (const update of [message(part), { sessionUpdate: "usage_update" }]) {
+      h.update(id, update);
+      const event = h.events.at(-1)!;
+      assert.ok(event.kind === "turn-update");
+      if (wire.includes(header)) for (const turn of [event.turn, h.manager.snapshot("1").turn!])
+        views.push(rawTurnText(structuredClone(turn)), turnText(turn, true));
+    }
+  }
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+  await until(() => h.events.some(e => e.kind === "turn-end"));
+  const end = h.events.find(e => e.kind === "turn-end")!;
+  const archived = scanHistory(h.manager.memoryOptions()).rows.find(row => row.role === "assistant")!;
+  for (const text of [rawTurnText(end.turn), turnText(end.turn), archived.text]) {
+    assert.equal(text.split(hidden).length, 3);
+    views.push(text);
+  }
+  for (const view of views) assert.doesNotMatch(view, /test\.value|23456789/);
+  assert.equal(viewTurnText({ completedSegments: [], currentSegmentText: repeated }), repeated);
+});
+
+for (const [parts, expected] of [
+  [["Use git", "Ask AI", "from github"], "Use git\n\nAsk AI\n\nfrom github"],
+  [["hello", key], "hello\n\n" + hidden],
+  [["hello", key.slice(0, 10), key.slice(10) + " done"], "hello\n\n" + hidden + " done"],
+] as const) test("foreground segment boundaries preserve ordinary text: " + expected.replaceAll("\n\n", " / "), async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  for (const part of parts) {
+    h.update(id, message(part));
+    h.update(id, { sessionUpdate: "usage_update" });
+  }
+  const preview = turnText(h.manager.snapshot("1").turn!, true);
+  if (parts[0] === "hello") assert.equal(preview, expected);
+  else assert.ok(preview.startsWith("Use git\n\nAsk AI\n\n"));
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+  await until(() => h.events.some(e => e.kind === "turn-end"));
+  const end = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(rawTurnText(end.turn), expected);
+  assert.equal(turnText(end.turn), expected);
+  assert.equal(scanHistory(h.manager.memoryOptions()).rows.find(row => row.role === "assistant")!.text, expected);
+});
+
 test("truncated foreground text still hides a credential prefix across usage boundaries", () => {
   assert.equal(viewTurnText({ completedSegments: ["sk-ant-FIRST"], currentSegmentText: "LAST", textTruncated: true })
     .replaceAll(hidden, "").trim(), "[output truncated]");

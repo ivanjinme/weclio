@@ -145,6 +145,37 @@ test("timer settlements keep ordinary suffixes, but never expose a continuation 
   assert.doesNotMatch(h.outputs[1]?.text ?? "", /Iza|qqq/);
 });
 
+for (const maxBufferChars of [1024, 16]) test("async Bearer repeats survive timer and batch settlement: " + maxBufferChars, t => {
+  const h = buffer(t, { ...fast, maxBufferChars });
+  const token = "async.value_0123456789", repeat = "Repeated: " + token;
+  const send = (value: string) => { h.observe(message(value)); h.tick(60); };
+  send("Authorization: Bearer " + token + (maxBufferChars === 16 ? "\nConnected" : ""));
+  send(repeat);
+  send("Other output");
+  send(repeat + " done");
+  assert.equal(h.outputs.length, 4);
+  for (const output of h.outputs) assert.ok(!output.text.includes(token));
+  assert.equal(h.outputs.at(-1)?.text, "Repeated: [credential hidden] done");
+  h.b.resetSession("1");
+  send(repeat);
+  assert.equal(h.outputs.at(-1)?.text, repeat);
+});
+
+test("async Bearer memory is bounded, protects split repeats and expires on session change", t => {
+  const h = buffer(t, fast);
+  const token = "async-latest-0123456789";
+  for (let i = 0; i < 65; i++) {
+    h.observe(message("Authorization: Bearer async-past-0123456789-" + i + "\n")); h.tick(60);
+  }
+  h.observe(message("Authorization: Bearer " + token + "\n")); h.tick(60);
+  assert.equal(h.b["sessions"].get("1")!.bearers?.size, 64);
+  h.observe(message("Repeated: " + token.slice(0, 12))); h.tick(60);
+  h.observe(message(token.slice(12) + " done")); h.tick(60);
+  assert.doesNotMatch(h.outputs.map(o => o.text).join(""), /async-|0123456789/);
+  h.observe(message(token), "new"); h.tick(60);
+  assert.equal(h.outputs.at(-1)?.text, token);
+});
+
 test("timer-by-timer credentials retain whitespace and stay bounded across usage and size boundaries", t => {
   const h = buffer(t, { textSettleMs: 1, usageSettleMs: 1, maxBufferChars: 16 });
   const send = (value: string) => { h.observe(message(value)); h.tick(2); };
@@ -177,13 +208,15 @@ test("async PEM survives idle timers, tool-only batches, split closing lines and
 test("async history never archives a continuation flushed after the settlement delay", async t => {
   const h = setup(t, { asyncOutput: { textSettleMs: 2 }, historyArchiveEnabled: true });
   await h.manager.ensureSession("1");
-  for (const value of ["token: sk-fixture", "SENSITIVE".repeat(4) + " done", "-----BEGIN PRIVATE KEY-----", "PEM-body",
+  const bearer = "offline-bearer-value-0123456789";
+  for (const value of ["Authorization: Bearer " + bearer, "Repeated: " + bearer,
+    "token: sk-fixture", "SENSITIVE".repeat(4) + " done", "-----BEGIN PRIVATE KEY-----", "PEM-body",
     "-----END PRIVATE KEY----- finished"]) {
     await emitUpdate(h, message(value));
     await until(() => !h.manager["asyncOutput"].hasPending("1"));
   }
   for (const output of [asyncEvents(h).map(e => e.text), scanHistory(h.manager.memoryOptions()).rows.reverse().map(r => r.text)]) {
-    assert.doesNotMatch(output.join(""), /sk-fixture|SENSITIVE|PEM-body|PRIVATE KEY/);
+    assert.doesNotMatch(output.join(""), /offline-bearer|sk-fixture|SENSITIVE|PEM-body|PRIVATE KEY/);
     assert.match(output.join(""), /finished/);
   }
 });

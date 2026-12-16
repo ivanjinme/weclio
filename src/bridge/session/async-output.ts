@@ -118,9 +118,8 @@ export class AsyncOutputBuffer {
           // would split a key, keep bounded lookahead until settlement.
           const batch = redactStreamingBatch(joinOutputSegments(pending));
           if (batch !== undefined) {
-            if (memory.carryTail || memory.inPemBlock || memory.registeredPrefix || pending.completedSegments.length)
-              this.drain(chatKey, false);
-            else this.deliver(chatKey, pending, batch);
+            // Forced batches must also learn and apply session-local Bearer values.
+            this.drain(chatKey, false);
             return;
           }
           pending.holdingTail = true;

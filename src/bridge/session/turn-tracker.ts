@@ -3,7 +3,7 @@ import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
-import { getSecretRegistryRevision, redactSecrets, redactSettledSecrets, type SecretStreamState } from "../../core/secrets.js";
+import { getSecretRegistryRevision, redactSecrets, redactTurnSegments } from "../../core/secrets.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
 import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
@@ -54,22 +54,11 @@ export function turnText(turn: ActiveTurn, streaming = false): string {
 }
 type TurnSegments = Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean };
 function safeTurnSegments(turn: TurnSegments, streaming: boolean) {
-  // Usage boundaries are for display only. Scan the wire text before inserting separators.
-  const state: SecretStreamState = { carryTail: "", inPemBlock: false };
   const parts = [...turn.completedSegments];
   if (turn.currentSegmentText) parts.push(turn.currentSegmentText);
-  const completedSegments: string[] = [];
-  let currentSegmentText = "";
-  for (const [i, part] of parts.entries()) {
-    const last = i === parts.length - 1, continuingPem = state.inPemBlock;
-    const safe = redactSettledSecrets(part, state, last && !streaming, !last);
-    if (!safe.trim()) continue;
-    // A separator inside a hidden PEM block must disappear with the block.
-    if (continuingPem && completedSegments.length) completedSegments[completedSegments.length - 1] += safe;
-    else if (last && turn.currentSegmentText) currentSegmentText = safe;
-    else completedSegments.push(safe);
-  }
-  return { completedSegments, currentSegmentText };
+  const safe = redactTurnSegments(parts, streaming);
+  const currentSegmentText = turn.currentSegmentText ? safe.pop()! : "";
+  return { completedSegments: safe.filter(part => part.trim()), currentSegmentText };
 }
 export function viewTurnText(turn: TurnSegments, streaming = false): string {
   return joinOutputSegments(safeTurnSegments(turn, streaming || !!turn.textTruncated)) +

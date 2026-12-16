@@ -28,11 +28,18 @@ const tokens = [
 ] as const;
 const boundary = (prefix: string) => prefix === "sk-" ? String.raw`(?<![A-Za-z0-9_-])` : String.raw`\b`;
 const bearer = String.raw`(?i:Authorization:\s*Bearer\s+)`;
-const bearerValue = /[A-Za-z0-9._~+/=-]{16,}/g;
+const bearerChars = "[A-Za-z0-9._~+/=-]";
+const bearerValue = new RegExp(bearerChars + "{16,}", "g");
+const bearerTail = new RegExp("(?<!" + bearerChars + ")" + bearerChars + "+$");
+// In separator-free text a greedy token must not consume the next header.
+const pemHeader = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.source;
+const tokenBody = (chars: string, min: number) => `(?:(?!${pemHeader}|${bearer})${chars}){${min},}`;
+const vendors = tokens.map(([prefix, chars, min, fixed]) =>
+  boundary(prefix) + prefix + (fixed ? chars + `{${min}}` : tokenBody(chars, min)));
 const generic = new RegExp([
-  ...tokens.map(([prefix, chars, min, fixed]) => boundary(prefix) + prefix + chars + `{${min}${fixed ? "" : ","}}`),
-  bearer + "(" + bearerValue.source + ")",
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:(-----END [A-Z0-9 ]*PRIVATE KEY-----)|$)/.source,
+  ...vendors,
+  bearer + "(" + tokenBody(bearerChars, 16) + ")",
+  pemHeader + /[\s\S]*?(?:(-----END [A-Z0-9 ]*PRIVATE KEY-----)|$)/.source,
 ].join("|"), "g");
 
 // Proper prefixes of a fixed, regex-safe literal. Never match the empty string.
@@ -42,39 +49,43 @@ function prefixes(value: string): string {
 const partial = new RegExp("(?:" + [
   ...tokens.map(([prefix, chars, min]) => boundary(prefix) + "(?:" + prefixes(prefix) + "|" + prefix + chars + "{0," + (min - 1) + "})"),
   String.raw`\b(?i:${prefixes("Authorization:")}|Authorization:\s*(?:${prefixes("Bearer")}|Bearer)?)`,
-  bearer + "[A-Za-z0-9._~+/=-]{0,15}",
+  bearer + bearerChars + "{0,15}",
   prefixes("-----BEGIN "),
   /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY-{1,4})?/.source,
 ].join("|") + ")$");
 
+const vendorStart = new RegExp("^(?:" + vendors.join("|") + ")");
+const partialStart = new RegExp("^" + partial.source);
 const maxCarry = 8192;
+const maxBearers = 64;
+interface Matches {
+  ranges: Array<{ start: number; end: number }>;
+  bearers?: Set<string>;
+  joinedBearers?: string[];
+}
 export interface SecretStreamState {
   carryTail: string;
   inPemBlock: boolean;
+  bearers?: Set<string>;
   // An exceptionally long registered prefix already has storage in the registry.
   registeredPrefix?: { secret: string; length: number };
 }
 
-function scan(text: string, streaming: boolean, idle = false) {
+function scan(text: string, streaming: boolean, matches: Matches, offset = 0, idle = false) {
   let tail = text.length, inPemBlock = false, registeredPrefix: SecretStreamState["registeredPrefix"];
-  const ranges: Array<{ start: number; end: number }> = [];
-  let bearers: Set<string> | undefined;
   for (const match of text.matchAll(generic)) {
-    ranges.push({ start: match.index, end: match.index + match[0].length });
+    matches.ranges.push({ start: offset + match.index, end: offset + match.index + match[0].length });
     if (match.index + match[0].length === text.length && !match[2]) {
       tail = match.index;
       inPemBlock = match[0].startsWith("-----BEGIN ");
     }
-    if (match[1]) (bearers ??= new Set()).add(match[1]);
-  }
-  // Once the header is gone, the archive can no longer learn its bare repeats.
-  if (bearers) for (const match of text.matchAll(bearerValue)) {
-    if (bearers.has(match[0])) ranges.push({ start: match.index, end: match.index + match[0].length });
+    if (match[1]) (matches.bearers ??= new Set()).add(match[1]);
   }
   if (registeredSecrets.size) {
     cachedPattern ??= new RegExp("(?=(" + [...registeredSecrets].sort((a, b) => b.length - a.length)
       .map(secret => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + "))", "g");
-    for (const match of text.matchAll(cachedPattern)) ranges.push({ start: match.index, end: match.index + match[1]!.length });
+    for (const match of text.matchAll(cachedPattern))
+      matches.ranges.push({ start: offset + match.index, end: offset + match.index + match[1]!.length });
   }
   if (streaming) {
     let start = partial.exec(text)?.index ?? text.length;
@@ -92,30 +103,63 @@ function scan(text: string, streaming: boolean, idle = false) {
       }
     }
     tail = Math.min(tail, start);
-    if (start < text.length) ranges.push({ start, end: text.length });
+    if (start < text.length) matches.ranges.push({ start: offset + start, end: offset + text.length });
   }
-  return { ranges, tail, inPemBlock, registeredPrefix };
+  return { tail, inPemBlock, registeredPrefix };
 }
 
-function redact(text: string, streaming: boolean, preserveLines = false, state?: SecretStreamState, idle = false) {
+// A split header in separator-free text can capture the next paragraph's
+// first word too. Look up a complete bare token without a scan per header.
+function headerStartsWith(headers: readonly string[], value: string) {
+  let lo = 0, hi = headers.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (headers[mid]! < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return headers[lo]?.startsWith(value);
+}
+
+// Discover headers before looking for bare repeats, including ones preceding the header.
+function repeats(text: string, streaming: boolean, { bearers, ranges, joinedBearers }: Matches, offset = 0) {
+  if (!bearers) return text.length;
+  for (const match of text.matchAll(bearerValue)) {
+    if (bearers.has(match[0]) || joinedBearers && headerStartsWith(joinedBearers, match[0]))
+      ranges.push({ start: offset + match.index, end: offset + match.index + match[0].length });
+  }
+  const suffix = streaming && bearerTail.exec(text);
+  if (suffix) for (const value of bearers) {
+    if (suffix[0].length < value.length && value.startsWith(suffix[0])) {
+      ranges.push({ start: offset + suffix.index, end: offset + text.length });
+      return suffix.index;
+    }
+  }
+  return text.length;
+}
+
+function redact(text: string, streaming: boolean, preserveLines = false, state?: SecretStreamState) {
   const saved = state?.registeredPrefix, continuingPem = state?.inPemBlock;
   const prefix = saved ? saved.secret.slice(0, saved.length) :
     (state?.inPemBlock ? "-----BEGIN PRIVATE KEY-----\n" : "") + (state?.carryTail ?? "");
   const input = prefix + text;
-  const found = scan(input, streaming, idle);
-  const { ranges } = found;
-  if (prefix && !state?.inPemBlock) {
+  const matches: Matches = { ranges: [], bearers: state?.bearers };
+  const { ranges } = matches;
+  const found = scan(input, streaming, matches, 0, !!state);
+  if (prefix && !continuingPem) {
     // A previous suffix can also be unrelated to a new message. Do not let
     // it remove a word boundary needed to recognize a fresh vendor key.
-    const fresh = scan(text, streaming, idle);
-    for (const range of fresh.ranges) ranges.push({ start: prefix.length + range.start, end: prefix.length + range.end });
+    const fresh = scan(text, streaming, matches, prefix.length, true);
+    fresh.tail = Math.min(fresh.tail, repeats(text, streaming, matches, prefix.length));
     if (fresh.tail + prefix.length < found.tail) {
       found.tail = fresh.tail + prefix.length;
       found.registeredPrefix = fresh.registeredPrefix;
     }
     found.inPemBlock ||= fresh.inPemBlock;
   }
+  found.tail = Math.min(found.tail, repeats(input, streaming, matches));
   if (state) {
+    state.bearers = matches.bearers;
+    while (state.bearers && state.bearers.size > maxBearers) state.bearers.delete(state.bearers.values().next().value!);
     state.inPemBlock = found.inPemBlock;
     state.registeredPrefix = found.inPemBlock ? undefined : found.registeredPrefix;
     const tail = input.slice(found.tail);
@@ -141,6 +185,56 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
   return { text: result + input.slice(cursor), trailing: cursor === input.length };
 }
 
+/** Usage boundaries are display hints, not credential or streaming boundaries. */
+export function redactTurnSegments(parts: readonly string[], streaming: boolean): string[] {
+  if (parts.length < 2) return parts.map(part => redact(part, streaming).text);
+  const joined = parts.join(""), matches: Matches = { ranges: [] };
+  scan(joined, streaming, matches);
+  if (matches.bearers) matches.joinedBearers = [...matches.bearers].sort();
+  let offset = 0, vendorEnd = 0;
+  const offsets = parts.map((part, i) => {
+    const start = offset;
+    offset += part.length;
+    scan(part, streaming && i === parts.length - 1, matches, start);
+    // A word before a segment can also hide the start of a key spanning
+    // multiple later segments. Check only the anchored prefix, not the whole suffix.
+    if (start && start >= vendorEnd && /[\w-]/.test(joined[start - 1]!)) {
+      const suffix = joined.slice(start);
+      const match = vendorStart.exec(suffix) ?? (streaming && partialStart.exec(suffix));
+      if (match) {
+        vendorEnd = start + match[0].length;
+        matches.ranges.push({ start, end: vendorEnd });
+      }
+    }
+    return start;
+  });
+  if (matches.bearers) {
+    repeats(joined, streaming, matches);
+    parts.forEach((part, i) => repeats(part, streaming && i === parts.length - 1, matches, offsets[i]!));
+  }
+  const { ranges } = matches;
+  if (!ranges.length) return [...parts];
+  ranges.sort((a, b) => a.start - b.start);
+  // Project in one pass. When a mask crosses a boundary, keep its suffix
+  // in the original output slot so no display separator falls inside it.
+  const result = parts.map(() => "");
+  let cursor = 0, next = 0, slot = 0;
+  for (const [i, start] of offsets.entries()) {
+    const end = start + parts[i]!.length;
+    if (cursor <= start) slot = i;
+    while (next < ranges.length && ranges[next]!.start < end) {
+      const range = ranges[next++]!;
+      if (range.start >= cursor) result[slot] += joined.slice(cursor, range.start) + hidden;
+      cursor = Math.max(cursor, range.end);
+    }
+    if (cursor < end) {
+      result[slot] += joined.slice(cursor, end);
+      cursor = end;
+    }
+  }
+  return result;
+}
+
 /** Preserve ordinary URLs/content; suitable for history and handoff text. */
 export function redactSecrets(text: string): string {
   return redact(text, false).text;
@@ -158,9 +252,9 @@ export function redactStreamingSecrets(text: string): string {
   return redact(text, true).text;
 }
 
-/** Return only the new, safe portion. Live previews also withhold single-character prefixes. */
-export function redactSettledSecrets(text: string, state: SecretStreamState, final: boolean, idle = true): string {
-  return redact(text, !final, false, state, idle).text;
+/** Idle settlement is not a message boundary. Return only the new, safe portion. */
+export function redactSettledSecrets(text: string, state: SecretStreamState, final: boolean): string {
+  return redact(text, !final, false, state).text;
 }
 
 /** A size-limited buffer must not flush in the middle of a growing match. */
