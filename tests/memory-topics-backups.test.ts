@@ -1,6 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { registerSecret } from "../src/core/secrets.js";
@@ -118,6 +119,37 @@ test("warm topic summaries recheck permissions, inode, hardlinks and symlink bou
   fs.renameSync(dir, dir + "-old"); fs.symlinkSync(dir + "-old", dir);
   assert.deepEqual(list(), []);
 });
+
+for (const phase of ["after-list", "warm-after-list", "at-open"]) {
+  test("topic ancestor swap reads zero bytes outside allowed roots: " + phase, t => {
+    const h = fixture(t), dir = resolve(h.cwd, "memory"), moved = resolve(temp(t), "outside");
+    fs.mkdirSync(dir); fs.writeFileSync(resolve(dir, "a.md"), "# Private heading\nPrivate body");
+    if (phase === "warm-after-list") assert.equal(listTopicMemories(h.options).topics.length, 1);
+    let swapped = false;
+    const swap = () => {
+      // Keep the file's dev/ino and entire stat unchanged: identity alone cannot catch this.
+      fs.renameSync(dir, moved); fs.symlinkSync(moved, dir); swapped = true;
+    };
+    const list = fs.readdirSync, open = fs.openSync;
+    t.mock.method(fs, "readdirSync", ((path: fs.PathLike) => {
+      const names = list(path);
+      if (path === dir && phase !== "at-open") swap();
+      return names;
+    }) as typeof fs.readdirSync);
+    const opens = t.mock.method(fs, "openSync", (...args: Parameters<typeof fs.openSync>) => {
+      if (phase === "at-open" && !swapped) swap();
+      return open(...args);
+    });
+    const reads = t.mock.method(fs, "readSync");
+    syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    const result = buildTopicMemoryContext({ ...h.options, firstUserText: phase === "warm-after-list" ? "" : "memory/a.md" });
+    assert.equal(swapped, true);
+    assert.equal(result.skipped, true);
+    assert.equal(result.index, undefined); assert.deepEqual(result.loaded, []);
+    assert.equal(reads.mock.callCount(), 0);
+    assert.equal(opens.mock.callCount(), phase === "at-open" ? 1 : 0);
+  });
+}
 
 test("warm index preserves explicit order across the 256-file cap, even with a blocked priority mention", t => {
   const h = fixture(t), dir = resolve(h.cwd, "memory");
