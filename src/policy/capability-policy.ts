@@ -11,7 +11,7 @@ export interface CapabilityPolicy {
   disableShell?: boolean;
   disableDynamicToolDiscovery?: boolean;
   disableUntrustedExtensions?: boolean;
-  /** Empty or absent means no tool allowlist. */
+  /** Empty or absent disables this list. With a server list, only explicit mcp__ entries narrow MCP access. */
   allowedTools?: readonly string[];
   /** Absent means unrestricted; an empty list denies every MCP server. */
   allowedMcpServers?: readonly string[];
@@ -155,7 +155,9 @@ export function capabilityDenial(policy: CapabilityPolicy | undefined, tool: Cap
   if (p.disableUntrustedExtensions && tool.untrustedExtension && !p.allowedTools?.includes(tool.name) &&
       !(tool.mcpServer && p.allowedMcpServers?.includes(tool.mcpServer))) return "untrusted_extension";
   if (p.filesystem && (tool.nativeFile || nativeFiles.has(name))) return "native_file_disabled";
+  if (p.allowedMcpServers && (tool.mcpServer !== undefined || name.startsWith("mcp__"))) {
+    if (!tool.mcpServer || !p.allowedMcpServers.includes(tool.mcpServer)) return "mcp_server_not_allowed";
+    if (!p.allowedTools?.some(entry => entry.toLowerCase().startsWith("mcp__"))) return;
+  }
   if (p.allowedTools && !p.allowedTools.includes(tool.name)) return "tool_not_allowed";
-  if (p.allowedMcpServers && (tool.mcpServer !== undefined || name.startsWith("mcp__")) &&
-      (!tool.mcpServer || !p.allowedMcpServers.includes(tool.mcpServer))) return "mcp_server_not_allowed";
 }

@@ -97,6 +97,52 @@ test("capability checks are independent of risk, mode and tool allowlist members
   assert.equal(capabilityDenial({ allowedTools: [mcp.name], allowedMcpServers: [] }, mcp), "mcp_server_not_allowed");
 });
 
+const piRead = { name: "mcp__wanda_brain__memory_read", mcpServer: "wanda-brain" };
+const claudeRead = { name: "mcp__wanda-brain__memory_read", mcpServer: "wanda-brain" };
+const webTools = ["web_search", "fetch_content"];
+
+test("native-only tool entries and an MCP server list authorize separate tool sets", () => {
+  const policy = { allowedTools: webTools, allowedMcpServers: ["wanda-brain", "wanda-fs"] };
+  for (const tool of [piRead, claudeRead, { name: "read_file", mcpServer: "wanda-fs" }, { name: "web_search" }])
+    assert.equal(capabilityDenial(policy, tool), undefined);
+  assert.equal(capabilityDenial(policy, { name: "read_file" }), "tool_not_allowed");
+  assert.equal(capabilityDenial(policy, { name: piRead.name }), "mcp_server_not_allowed");
+  assert.equal(capabilityDenial(policy, { name: "web_search", mcpServer: "other" }), "mcp_server_not_allowed");
+});
+
+test("without a server list, the tool allowlist also applies to MCP", () => {
+  assert.equal(capabilityDenial({ allowedTools: webTools }, piRead), "tool_not_allowed");
+  assert.equal(capabilityDenial({ allowedTools: [piRead.name] }, piRead), undefined);
+});
+
+test("an explicit MCP tool entry requires both server and exact tool matches", () => {
+  const policy = { allowedTools: [...webTools, piRead.name], allowedMcpServers: ["wanda-brain"] };
+  assert.equal(capabilityDenial(policy, piRead), undefined);
+  assert.equal(capabilityDenial(policy, claudeRead), "tool_not_allowed");
+  assert.equal(capabilityDenial(policy, { ...piRead, name: "mcp__wanda_brain__memory_write" }), "tool_not_allowed");
+  assert.equal(capabilityDenial(policy, { name: "mcp__other__search", mcpServer: "other" }), "mcp_server_not_allowed");
+});
+
+test("a server list alone leaves non-MCP tools unrestricted", () => {
+  const policy = { allowedMcpServers: ["wanda-brain"] };
+  assert.equal(capabilityDenial(policy, claudeRead), undefined);
+  assert.equal(capabilityDenial(policy, { name: "fetch_content" }), undefined);
+  assert.equal(capabilityDenial(policy, { name: "mcp__other__search", mcpServer: "other" }), "mcp_server_not_allowed");
+});
+
+test("an empty server list rejects every MCP call, even explicitly listed tools", () => {
+  for (const allowedTools of [undefined, webTools, [piRead.name]])
+    assert.equal(capabilityDenial({ allowedTools, allowedMcpServers: [] }, piRead), "mcp_server_not_allowed");
+});
+
+test("hard capability bans take precedence over both allowlists", () => {
+  const policy = { ...shell, disableDynamicToolDiscovery: true, filesystem, allowedTools: [...webTools, "Read"],
+    allowedMcpServers: ["wanda-brain"] };
+  assert.equal(capabilityDenial(policy, { ...piRead, shell: true }), "shell_disabled");
+  assert.equal(capabilityDenial(policy, { ...piRead, dynamicDiscovery: true }), "discovery_disabled");
+  assert.equal(capabilityDenial(policy, { name: "Read" }), "native_file_disabled");
+});
+
 test("config switch is opt-in; explicit client options take priority and validate before startup", async t => {
   const { env, root } = knowledgeFixture(t), routing = { kind: "unresolved" } as const;
   const load = (value?: string) => loadCoreRuntimeConfig({ ...env, WANDA_DISABLE_SHELL: value }, root, { readOnly: true });
