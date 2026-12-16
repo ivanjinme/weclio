@@ -282,7 +282,7 @@ wanda mcp
 | [docs/usage-guide.zh-CN.md](./docs/usage-guide.zh-CN.md) | 裸用 Agent CLI 与 Wanda 的使用边界及日常资产沉淀节奏 |
 | [docs/permissions.zh-CN.md](./docs/permissions.zh-CN.md) | `/mode` 三档权限、高危红线与熔断说明 |
 | [docs/reference.zh-CN.md](./docs/reference.zh-CN.md) | 全部功能规格、环境变量表、ACP 代理与后台运维细则 |
-| [docs/TODO.zh-CN.md](./docs/TODO.zh-CN.md) | 演进路线（性能优化、核心模块提升、交互体验、多 Bot 协作）、远期观察与设计边界 |
+| [docs/TODO.zh-CN.md](./docs/TODO.zh-CN.md) | 核心引擎待办、远期规划与设计边界 |
 | [docs/DONE.zh-CN.md](./docs/DONE.zh-CN.md) | 已完成交付的历史里程碑归档 |
 | [AGENTS.zh-CN.md](./AGENTS.zh-CN.md) | 仓库自身开发与贡献的工程宪章（架构分层、安全边界与测试规范） |
 

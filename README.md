@@ -282,7 +282,7 @@ Full environment variables, service options, and migration steps from `agy-teleg
 | [docs/usage-guide.md](./docs/usage-guide.md) | When to use raw agent CLIs vs. Wanda, plus daily asset-compounding habits |
 | [docs/permissions.md](./docs/permissions.md) | The three `/mode` settings, high-risk redlines, and circuit breakers |
 | [docs/reference.md](./docs/reference.md) | Complete feature specs, environment variables, ACP proxy, and service ops |
-| [docs/TODO.md](./docs/TODO.md) | Roadmap (performance, core modules, UX, multi-bot collaboration), backlog, and non-goals |
+| [docs/TODO.md](./docs/TODO.md) | Core engine roadmap, long-term backlog, and design boundaries (non-goals) |
 | [docs/DONE.md](./docs/DONE.md) | Archive of delivered milestones |
 | [AGENTS.md](./AGENTS.md) | Repository engineering charter for developing and contributing to Wanda |
 
