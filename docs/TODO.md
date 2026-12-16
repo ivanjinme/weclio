@@ -8,26 +8,16 @@ Design principle: keep open-source Wanda a clean, blazing-fast, controllable per
 
 Items below are organized by current focus and module rather than fixed P0/P1/P2 priority tiers.
 
-## 1. End-to-End Performance & Benchmark Guardrails
+## 1. Remaining Performance & Benchmark Follow-Ups
 
-Profile and optimize key hot paths for both low latency and minimal Mac/VPS idle power draw:
+Core hot-path optimizations (Cron deadline wakeups, on-demand idle/UI timers, lock-free History WAL reads & materialized FTS5 scoring, large-vault Knowledge redaction/safe-read convergence, 21%–22% built-in prompt trimming, Skill scan reuse, and Topic summary caching) shipped in `v2.6.0` (see [docs/DONE.md](./DONE.md)). Optional follow-ups when real workloads justify them:
 
-- [ ] History archive & SQLite FTS5 hot-path optimization
-  - Reduce per-operation overhead in `src/bridge/memory/history-db.ts` (reopening connections, repeating schema checks, full directory stats) via lightweight connection reuse and shorter lock hold times.
-  - Switch normal incremental appends to byte-offset tail syncing instead of dropping and replaying an entire monthly JSONL file on growth.
-- [ ] Cron scheduler idle wakeups & disk IO
-  - Avoid synchronous `schedules.json` / `cron-state.json` reads and preflight path validation every 15 seconds in `src/bridge/cron/scheduler.ts`; add mtime-based caching and schedule wakeups to the next due slot so idle/empty schedules approach zero polling.
-- [ ] First-turn context assembly & prompt budget trimming
-  - Add lightweight mtime caching for `BOT.md`, `shared/USER.md`, `MEMORY.md`, topic index, skill index, and active bots roster to reduce synchronous disk reads on new sessions.
-  - Trim verbose or repetitive built-in instructions in `src/bridge/session/instructions.ts` while preserving clear boundaries, reducing first-turn token overhead and improving prompt cache stability.
-- [ ] Knowledge vault scan & search speedups
-  - Optimize `src/bridge/knowledge/search.ts`, `health.ts`, and `fs.ts` on vaults with thousands of notes by eliminating redundant path checks and duplicate full-file redaction passes to lower latency and peak memory.
-- [ ] Streaming responsiveness & Telegram interaction latency
-  - Refine first-token feedback (ACK-to-preview handoff), cut redundant or overly frequent `editMessageText` RPCs, and reduce output queue jitter across concurrent topics.
+- [ ] Streaming & Telegram interaction fine-tuning
+  - Fine-tune preview edit cadence and concurrent-topic output queue jitter on top of the `v2.5.5`–`v2.5.6` immediate ACK and speculative `warmupSession` improvements.
 - [ ] Startup speed, backend cold starts & long-running memory hygiene
-  - Optimize lazy loading during `wanda` CLI and bot startup, and track subprocess start, idle hibernation, and on-demand wake latency across all four backends to keep long-running multi-bot memory steady.
-- [ ] Hot-path performance baselines & first-turn budget guardrails
-  - Maintain lightweight, reproducible local benchmarks (idle wakeups, history search, large-vault scans, first-turn assembly) alongside first-turn prompt byte-budget tests to prevent regressions.
+  - Profile `wanda` CLI and bot cold startup, plus subprocess start, idle hibernation, and on-demand wake latency and steady-state RSS across all four backends (`agy`, `pi`, `codex`, `claude`).
+- [ ] Reproducible local benchmark suite
+  - Maintain a lightweight optional local benchmark script (idle wakeups, history search, large-vault scans, first-turn assembly) alongside the existing `tests/prompt-surface.test.ts` budget guardrails.
 
 ## 2. Core Module Improvements
 

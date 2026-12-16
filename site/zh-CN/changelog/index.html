@@ -95,6 +95,7 @@
             <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
           </div>
           <div class="cl-jump" aria-label="快速跳转版本">
+            <a href="#v2.6.0">v2.6.0</a>
             <a href="#v2.5.0">v2.5.x</a>
             <a href="#v2.4.0">v2.4.0</a>
             <a href="#v2.3.0">v2.3.0</a>
@@ -116,11 +117,31 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v2.6.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.6.0"><span class="cl-hash">#</span>v2.6.0</a>
+                <span class="cl-badge cl-badge-latest">最新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-16">2026 年 12 月 16 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.6.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>全链路核心热路径提速与空载低功耗</h2>
+              <p class="cl-summary">全面收敛 Cron、会话与 Telegram UI 空载定时器，历史检索实现无变更 WAL 免写锁读取与 FTS5 评分加速，大幅提速大知识库扫描与技能／主题拼装，并将首轮内置指令精简超过 21%。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">按需定时唤醒与空载低功耗：</span>Cron 从固定每 15 秒轮询改为按最近到期时刻唤醒，延迟到实际到期才校验 preflight 并按具体触发实例持久化消费取消操作；会话休眠与 Telegram UI 清理定时器在空闲时自动停止（空表唤醒降幅 97%）。</li>
+                <li><span class="cl-item-title">历史归档免写锁读取与相关性提速：</span>无变更历史查询直接走 WAL 只读快照，持写锁并发耗时从约 2.2 秒降至约 6.5 毫秒；FTS5 评分子查询改为一次性物化，相关性检索提速 79% 以上，长消息写入的分词移出写锁。</li>
+                <li><span class="cl-item-title">大知识库检索与健康体检提速：</span><code>knowledge_health</code> 仅在发现坏链时惰性全文脱敏并加固链接片段边界，<code>knowledge_search</code> 消除多层嵌套脱敏与冗余分配，全量与前缀读取统一收敛到安全读取链以减少重复路径系统调用。</li>
+                <li><span class="cl-item-title">首轮指令瘦身与技能／主题索引提速：</span>内置首轮提示词精简 21%–22% 并收紧预算护栏与稳定缓存前缀；复用私有技能扫描并消除重复路径守卫（50 技能提速超 71%），主题索引新增感知密钥变更的有界安全摘要缓存（热扫描提速 91%）。</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v2.5.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.7</a>
-                <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-15">2026 年 12 月 15 日</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.7" target="_blank" rel="noopener">GitHub Release ↗</a>
