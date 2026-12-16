@@ -24,7 +24,7 @@ for (const kind of ["agy", "pi"] as const) for (const fault of ["⚠ agent execu
     const h = busySetup(t, kind);
     await h.manager.prompt("1", "task");
     await h.manager.enqueueTask("1", "next task");
-    const turn = h.manager.snapshot("1").turn!;
+    const turn = h.manager["runtimes"].get("1")!.tracker.activeTurn!;
     h.update(turn.sessionId, text(fault));
     turn.completedTools = 12; turn.failedTools = 1;
     turn.textTruncated = true; // Classification must precede presentation's appended marker.

@@ -9,6 +9,7 @@ import { SKILL_NAME_PATTERN } from "./bridge/skills/paths.js";
 import { validateBookmarkCwd, validateCwd, validateCwdStateIsolation, validateInboxPrefixChain, validateKnowledgeRoot } from "./workspace-paths.js";
 import { log, registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
+import type { CapabilityPolicy } from "./policy/capability-policy.js";
 import { APPROVAL_MODES, migrateApprovalMode } from "./policy/permission-policy.js";
 import { AGENT_BACKENDS, DEFAULT_BACKEND } from "./backend/kind.js";
 
@@ -90,6 +91,7 @@ const coreRuntimeEnvSchema = z.object({
   STATE_FILE: z.string().default("~/.wanda/state/state.json"),
   ALLOWED_CWD_ROOTS: z.string().default(""),
   AGENT_BACKEND: z.enum(AGENT_BACKENDS).default(DEFAULT_BACKEND),
+  WANDA_DISABLE_SHELL: z.enum(["true", "false"]).default("false"),
   CLAUDE_BINARY: z.string().trim().min(1).default("claude"),
   CLAUDE_MODEL: z.string().trim().max(200).default(""),
   CLAUDE_EFFORT: z.string().trim().max(64).default(""),
@@ -225,6 +227,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(
 }
 function coreBotConfig(e: CoreRuntimeEnv, { allowedCwdRoots, stateFile }: Shared, home: string) {
   return {
+    ...(e.WANDA_DISABLE_SHELL === "true" ? { capabilityPolicy: { disableShell: true } as CapabilityPolicy } : {}),
     ...(e.CWD_BOOKMARKS ? { cwdBookmarks: configuredBookmarks(e.CWD_BOOKMARKS, allowedCwdRoots, stateFile, home) } : {}),
     cronEnabled: e.CRON_ENABLED === "true", cronMaxConcurrency: e.CRON_MAX_CONCURRENCY,
     cronModel: e.CRON_MODEL, cronEffort: e.CRON_EFFORT, contextWarnPercent: e.CONTEXT_WARN_PERCENT,

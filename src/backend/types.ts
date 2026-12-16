@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BrainWriteReceiptDraft } from "./brain-receipt.js";
+import { BACKEND_CAPABILITY_MATRIX, type BackendSecurityCapabilities, type CapabilityPolicy, type NormalizedCapabilityPolicy } from "../policy/capability-policy.js";
 import type { AgentBackendKind } from "./kind.js";
 import type { NoticeCode } from "../notice-code.js";
 export { AGENT_BACKENDS, DEFAULT_BACKEND, isAgentBackendKind, type AgentBackendKind } from "./kind.js";
@@ -85,6 +86,7 @@ export function unwrapMcpTool(update: Readonly<Record<string, unknown>>): {
 }
 
 export interface BackendCapabilities {
+  security: Readonly<BackendSecurityCapabilities>;
   kind: AgentBackendKind;
   steer: boolean;
   indexLocalSkills?: boolean;
@@ -96,24 +98,24 @@ export interface BackendCapabilities {
   approval: "explicit" | "guarded";
 }
 export const AGY_CAPABILITIES = Object.freeze({
-  kind: "agy", steer: true, usageQuery: "quota",
+  kind: "agy", security: BACKEND_CAPABILITY_MATRIX.agy, steer: true, usageQuery: "quota",
   cancelResetScope: "transport", listSessionsScope: "cwd",
   approval: "explicit",
 } satisfies BackendCapabilities);
 export const PI_CAPABILITIES = Object.freeze({
-  kind: "pi", steer: true, usageQuery: "session_stats",
+  kind: "pi", security: BACKEND_CAPABILITY_MATRIX.pi, steer: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "all",
   approval: "explicit",
 } satisfies BackendCapabilities);
 
 export const CODEX_CAPABILITIES = Object.freeze({
-  kind: "codex", steer: true, usageQuery: "rate_limits",
+  kind: "codex", security: BACKEND_CAPABILITY_MATRIX.codex, steer: true, usageQuery: "rate_limits",
   cancelResetScope: "transport", listSessionsScope: "all",
   approval: "guarded",
 } satisfies BackendCapabilities);
 
 export const CLAUDE_CAPABILITIES = Object.freeze({
-  kind: "claude", steer: false, indexLocalSkills: true, usageQuery: "session_stats",
+  kind: "claude", security: BACKEND_CAPABILITY_MATRIX.claude, steer: false, indexLocalSkills: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "cwd",
   approval: "guarded",
 } satisfies BackendCapabilities);
@@ -229,6 +231,8 @@ export function providerDefaultsFor(client: AgentBackend, fallback: { model: str
 }
 
 export interface AgentBackend {
+  readonly capabilityPolicy?: NormalizedCapabilityPolicy;
+  configureCapabilityPolicy?(policy: CapabilityPolicy): void;
   hasBackgroundWork?(sessionId: string, persistentOnly?: boolean): boolean;
   onNotice?(handler: BackendNotice): () => void;
   /** ACP delegates classification to the bridge; native adapters only emit human requests. */

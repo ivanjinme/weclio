@@ -498,7 +498,7 @@ test("submitBatch uploads and registers within the same control transaction as e
 });
 test("submitBatch canceling guard runs before saving documents", async t => {
   const h = setup(t); await h.manager.prompt("1", "hold");
-  h.manager.snapshot("1").turn!.canceling = true;
+  h.manager["runtimes"].get("1")!.tracker.activeTurn!.canceling = true;
   await assert.rejects(h.manager.submitBatch("1", { images: [], documents: [{ name: "no.txt", mimeType: "text/plain", data: Buffer.from("no") }] }), { code: UiErrorCode.Canceling });
   assert.ok(!readdirSync(h.cwd).includes(".telegram-uploads")); assert.equal(prompts(h).length, 1);
 });

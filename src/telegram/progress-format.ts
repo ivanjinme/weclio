@@ -15,7 +15,8 @@ function hidePartialControlDirectives(text: string): string {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (fenced(line) || i !== lines.length - 1) continue;
-    const value = line.trim().toLowerCase(), prefix = "[[skill-proposal:";
+    // A provisional credential marker may replace the last letter of a directive prefix.
+    const value = line.trim().toLowerCase().replace(/\[credential hidden\]$/, ""), prefix = "[[skill-proposal:";
     if (value.length >= 2 && (prefix.startsWith(value) || "[[send-file:".startsWith(value) ||
       (value.startsWith("[[send-file:") && !value.endsWith("]]")) || /^\[\[skill-proposal:\s*[a-f0-9]{0,8}\s*\]?$/.test(value)))
       lines[i] = "";
@@ -51,7 +52,7 @@ export function transitionKey(turn: ActiveTurn): string {
   const latest = latestActiveTool(turn);
   return [turn.canceling, !!turn.pendingQuestions.size, !!turn.pendingApprovals.size, turn.activeTools.size,
     turn.completedTools + turn.failedTools + turn.cancelledTools + turn.launchedAgents, turn.steerCount,
-    !!turn.thoughtChars, !!(turn.completedSegments.length || turn.currentSegmentText.length),
+    !!turn.thoughtChars, !!(turn.textChars || turn.completedSegments.length || turn.currentSegmentText.length),
     !!(turn.recentTools?.length || turn.lastFinishedTool), latest?.category ?? "", latest?.title.slice(0, 64) ?? ""].join(":");
 }
 

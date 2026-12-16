@@ -79,7 +79,7 @@ export class SessionTaskQueue {
         await this.host.ensure(r, chatKey, gen); this.env.controls.checkGeneration(chatKey, gen);
         if (r.queueDrain !== token || !ready()) return;
         const item = r.taskQueue[0]!, revision = r.inputRevision;
-        this.env.emit({ kind: "queue-dispatched", chatKey, item: { ...item }, remaining: r.taskQueue.length - 1 });
+        this.env.emit({ kind: "queue-dispatched", chatKey, item: { ...item, text: redactSecrets(item.text) }, remaining: r.taskQueue.length - 1 });
         if (r.queueDrain !== token || !ready() || r.taskQueue[0] !== item || r.inputRevision !== revision) return;
         r.taskQueue.shift();
         try { this.host.userInput(chatKey); this.host.startPrompt(chatKey, r, item.text, { origin: "interactive", interactiveAt: item.createdAt }); }

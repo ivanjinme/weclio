@@ -1,5 +1,5 @@
 import { dirname, resolve } from "node:path";
-import { canonicalPath } from "../core/paths.js";
+import { canonicalPath, pathRuleKey } from "../core/paths.js";
 
 // One shared set for runtime/coordination files, including reserved future state names.
 // Reserving names does not implement proposals, review or a cache.
@@ -10,8 +10,9 @@ export function protectedStatePaths(stateFile: string): string[] {
 }
 export function isProtectedStatePath(path: string, states: string[]): boolean {
   // Cover descendants and .tmp/.lock as well as -wal/-shm/-journal/rebuild aliases.
-  for (let part = resolve(path);; part = dirname(part)) {
-    if (states.some(s => part === s || part.startsWith(s + ".") || part.startsWith(s + "-"))) return true;
-    if (dirname(part) === part) return false;
-  }
+  const target = pathRuleKey(resolve(path));
+  return states.some(state => {
+    const key = pathRuleKey(state);
+    return target === key || target.startsWith(key + "/") || target.startsWith(key + ".") || target.startsWith(key + "-");
+  });
 }

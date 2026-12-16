@@ -3,7 +3,8 @@ import { BRAIN_TOOLS, brainToolEnabled, isBrainTool } from "../../policy/brain-t
 import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
-import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { capabilityDenial, type CapabilityPolicy } from "../../policy/capability-policy.js";
+import { mcpCapabilityTool, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { safePath, sensitiveShell } from "../approval-safety.js";
 import { isPlainObject as object } from "../../core/values.js";
 import { validId, type Fields } from "./transport.js";
@@ -103,7 +104,9 @@ function commandAccess(actions: unknown, cwd: string, states: string[]): "read" 
   return pure ? "read" : "ordinary";
 }
 
-export function classify(method: string, p: Fields, patches: PatchIndex, cwd: string, mode: Mode, brain?: BrainMcpOptions): Verdict {
+// With failClosed: false we can still narrow delivered callbacks, never unreported execution.
+export function classify(method: string, p: Fields, patches: PatchIndex, cwd: string, mode: Mode, brain?: BrainMcpOptions,
+  constraints?: CapabilityPolicy): Verdict {
   if (p.grantRoot != null || p.additionalPermissions != null || p.networkApprovalContext != null ||
       p.availableDecisions != null && (!Array.isArray(p.availableDecisions) || !p.availableDecisions.includes("accept"))) return "deny";
   if (method === mcpMethod) {
@@ -111,6 +114,10 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
     if (p.mode !== "form" && p.mode !== "openai/form" && p.mode !== "openaiForm" || !object(meta) || meta.codex_approval_kind !== "mcp_tool_call" || !validMcpServer(p.serverName) ||
         !validId(meta.tool_name) || meta.tool_params !== undefined && !object(meta.tool_params)) return "deny";
     const tool = meta.tool_name, name = p.serverName;
+    if (constraints) {
+      const identity = mcpCapabilityTool(name, tool);
+      if (!identity || capabilityDenial(constraints, identity)) return "deny";
+    }
     if (mode === "auto" || name !== "wanda-brain" && mode === "default") return "allow";
     if (name === "wanda-brain" && brain && isBrainTool(tool) && brainToolEnabled(tool, brain) &&
         (BRAIN_TOOLS[tool].readOnly || mode === "default")) return "allow";
@@ -123,6 +130,7 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
     if (typeof p.command !== "string" || !p.command.trim() || p.command.length > 32768 || p.command.includes("\0") ||
         p.kind != null && p.kind !== "command") return "deny";
     if (p.cwd != null && (!pathSchema(p.cwd) || !isAbsolute(p.cwd))) return "deny";
+    if (capabilityDenial(constraints, { name: "commandExecution", shell: true })) return "deny";
     if (mode === "auto") return "allow";
     const directory = p.cwd ?? cwd;
     if (safePath(directory, cwd, "cwd", states, brain) && !sensitiveShell(p.command, { cwd: directory, states })) {
@@ -132,7 +140,7 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
     if (mode === "plan") return "deny";
     return { title: "Codex: shell", rawInput: { command: redact(p.command), cwd: typeof p.cwd === "string" ? redact(p.cwd) : cwd } };
   }
-  if (mode === "plan" || method !== patchMethod) return "deny";
+  if (method !== patchMethod || capabilityDenial(constraints, { name: "fileChange", nativeFile: true }) || mode === "plan") return "deny";
   if (mode === "auto") return "allow";
   const taken = patches.take(p.itemId);
   if (taken.kind === "invalid") return "deny";

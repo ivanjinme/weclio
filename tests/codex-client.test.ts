@@ -214,6 +214,38 @@ test("default does not treat malformed or unmounted brain calls as external MCP"
     assert.equal(call("external", malformed), "deny");
 });
 
+test("Codex keeps native never but narrows delivered callbacks when unsupported constraints are explicitly tolerated", async t => {
+  const h = setup(t, "normal", { approvalMode: "auto", capabilityPolicy: { failClosed: false, disableShell: true,
+    filesystem: { enforceRoots: true, allowedRoots: ["/work"] }, allowedMcpServers: ["wanda-brain"],
+    allowedTools: ["commandExecution", "fileChange", "mcp__wanda-brain__memory_read"] } });
+  const { sessionId } = await h.client.newSession(h.cwd);
+  h.client.onPermissionRequest(() => assert.fail("unexpected approval"));
+  h.client.onElicitationRequest(() => assert.fail("unexpected form"));
+  await h.client.prompt(sessionId, "approval").promise;
+  await h.client.prompt(sessionId, "patch-safe").promise;
+  assert.equal(h.calls("thread/start")[0].approvalPolicy, "never");
+  assert.ok(h.calls("turn/start").every(p => p.approvalPolicy === "never"));
+  const replies = h.replies();
+  assert.deepEqual(replies.slice(0, 4), Array(4).fill({ decision: "decline" }));
+  assert.deepEqual(replies.slice(4, 8).map(r => r.action), ["accept", "decline", "decline", "decline"]);
+  assert.deepEqual(replies.at(-1), { decision: "decline" });
+
+  const none = setup(t, "normal", { capabilityPolicy: { allowedMcpServers: [], failClosed: false } });
+  await none.client.newSession(none.cwd);
+  await none.client.resumeSession("stored", none.cwd);
+  for (const method of ["thread/start", "thread/resume"]) assert.equal(none.calls(method)[0].config, undefined);
+});
+
+test("Codex classifies reported credential reads with the shared risk rules", t => {
+  const { cwd, brain } = setup(t), patches = new PatchIndex();
+  for (const command of ["env", "printenv", "cat /proc/self/environ", "echo $DEEPSEEK_API_KEY"]) {
+    const p = { itemId: "id", command, cwd };
+    assert.equal(typeof classify(commandMethod, p, patches, cwd, "default", brain), "object", command);
+    assert.equal(classify(commandMethod, p, patches, cwd, "plan", brain), "deny", command);
+  }
+  assert.equal(classify(commandMethod, { itemId: "id", command: "env NODE_ENV=test pnpm test" }, patches, cwd, "default", brain), "allow");
+});
+
 test("Codex auto validates unexpected approval RPCs, including unattended never-policy sessions", async t => {
   const h = setup(t);
   const index = new PatchIndex();

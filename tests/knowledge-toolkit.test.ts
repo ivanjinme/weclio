@@ -182,11 +182,13 @@ test("health only redacts notes with broken links and checks each source line on
   for (let i = 0; i < 100; i++) writeNote(h.knowledgeRoot, "valid-" + i + ".md", valid);
   const line = "[[MissingA]] [[MissingB]] [[MissingC]]", mixed = valid + line;
   writeNote(h.knowledgeRoot, "mixed.md", mixed);
-  // redactSecrets starts every history pass with this exact-marker replacement.
+  // redactHistory always runs its private-key pass once per redacted input.
   const replace = t.mock.method(String.prototype, "replace");
   const result = knowledgeHealth(options, { checks: ["broken_links"], limitPerCheck: 1 });
   replace.mock.restore();
-  const passes = (value: string) => replace.mock.calls.filter(c => c.this === value && Object.is(c.arguments[1], "[credential hidden]")).length;
+  const passes = (value: string) => replace.mock.calls.filter(c =>
+    c.this === value && c.arguments[0] instanceof RegExp && c.arguments[0].source.startsWith("-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+  ).length;
   assert.equal(passes(valid), 0);
   assert.equal(passes(mixed), 1);
   assert.equal(passes(line), 1);

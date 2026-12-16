@@ -4,6 +4,8 @@ import fs, { existsSync, mkdirSync, writeFileSync, symlinkSync, truncateSync, re
 import { syncBuiltinESMExports } from "node:module";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
+import { ClaudeCodeClient } from "../src/backend/claude/client.js";
+import { SessionManager, StateStore } from "../src/core-runtime.js";
 import { Api, InputFile } from "grammy";
 import { extractOutboundFiles, parseOutboundRequest, prepareOutboundFile, OutboundFileError, safeOutboundFilename,
   MAX_OUTBOUND_FILE_BYTES, MAX_OUTBOUND_PHOTO_BYTES, MAX_OUTBOUND_FILES_PER_TURN, MAX_CAPTION_LENGTH,
@@ -30,6 +32,25 @@ function files(t: TestContext) {
   const options = { baseCwd: cwd, allowedRoots: [cwd], stateFile, home: cwd };
   return { root, cwd, stateFile, put, options, prepare: (path: string) => prepareOutboundFile(path, options) };
 }
+test("file delivery intersects both root sets and blocks denied names, targets and directory aliases", async t => {
+  const h = files(t), root = resolve(h.cwd, "public"), denied = resolve(root, "Café");
+  const safe = h.put("public/Café-other/ok"), secret = h.put("public/Café/private"), outside = h.put("other/report");
+  const alias = resolve(root, "alias");
+  symlinkSync(secret, alias);
+  const filesystem = { enforceRoots: true, allowedRoots: [root], deniedPaths: [denied] };
+  const manager = new SessionManager(new ClaudeCodeClient({ env: { HOME: h.root } }), new StateStore(h.stateFile), {
+    defaultCwd: h.cwd, allowedCwdRoots: [h.cwd], stateFile: h.stateFile, quietNoticeMs: 0, cancelTimeoutMs: 5000, capabilityPolicy: { filesystem } });
+  t.after(() => manager.dispose());
+  for (const prepare of [(name: string) => prepareOutboundFile(name, { ...h.options, filesystem }),
+    (name: string) => manager.prepareOutboundFile("1", name, undefined, h.cwd)]) {
+    assert.equal(prepare(safe).data.toString(), "file bytes");
+    for (const name of [secret, alias, outside, "other/report"]) assert.throws(() => prepare(name), OutboundFileError, name);
+    if (process.platform === "darwin") assert.throws(() => prepare(resolve(root, "CAFE\u0301/private")), OutboundFileError);
+  }
+  assert.throws(() => prepareOutboundFile(safe, { ...h.options, allowedRoots: [denied], filesystem }), OutboundFileError);
+  assert.throws(() => prepareOutboundFile(safe, { ...h.options, filesystem: { ...filesystem, allowedRoots: [] } }), OutboundFileError);
+});
+
 function rejectsFile(operation: () => unknown, code: OutboundFileErrorCode) {
   assert.throws(operation, (error: unknown) => {
     assert.ok(error instanceof OutboundFileError); assert.equal(error.code, code);

@@ -74,6 +74,100 @@ function payload(h: ReturnType<typeof harness>) {
   return JSON.parse(prompt.title.slice(APPROVAL_PREFIX.length)) as { toolName: string; summary: Record<string, string> };
 }
 
+const restricted = {
+  disableShell: true, disableDynamicToolDiscovery: true, disableUntrustedExtensions: true,
+  filesystem: { enforceRoots: true, allowedRoots: ["/work"] },
+  allowedTools: ["web_search", "fetch_content"], allowedMcpServers: ["wanda-brain", "wanda-fs"],
+};
+const guardedEnv = { WANDA_PI_CAPABILITY_POLICY: JSON.stringify(restricted),
+  WANDA_PI_SANDBOXED_FS_MCP: JSON.stringify({ command: "node", args: ["fs.js"], env: { WANDA_FS_POLICY: JSON.stringify(restricted.filesystem) } }) };
+
+test("Pi applies mandatory constraints before auto or user approval, including reserved MCP identities", async () => {
+  const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: "auto" });
+  assert.deepEqual(h.servers.map(s => s.name).sort(), ["wanda-brain", "wanda-fs"]);
+  assert.ok(h.servers.every(s => s.config.exposure === "direct"));
+  for (const name of ["web_search", "fetch_content", "mcp__wanda_brain__memory_read", "mcp__wanda_fs__fs_write"])
+    assert.equal(await h.call(name), undefined);
+  for (const mode of ["auto", "default", "plan"]) {
+    await h.mode(mode);
+    for (const name of ["bash", "powershell", "codemode", "tool_search", "read", "edit", "write", "grep", "find", "ls",
+      "read_file", "apply_patch", "unknown", "mcp__other__search", "mcp__fake", "mcp__wanda_fs__unknown",
+      "mcp__wanda_brain__unknown", "mcp__wanda-brain__memory_read", "mcp__wanda_fs__fs_read__fake", "call_mcp_tool"])
+      assert.deepEqual(await h.call(name), { block: true, reason: "Blocked by capability policy." }, name);
+    assert.deepEqual(await h.call("not valid"), { block: true, reason: "Invalid tool name." });
+  }
+  assert.equal(h.prompts.length, 0);
+});
+
+test("Pi rejects untrusted extensions, native file aliases and dynamic calls even without a tool list", async () => {
+  const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: "auto",
+    WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ ...restricted, allowedTools: undefined }) });
+  for (const name of ["web_search", "bash", "tool_search", "codemode", "read", "ls", "read_file", "mcp__untrusted__list"])
+    assert.equal((await h.call(name))?.block, true, name);
+  const files = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: "auto",
+    WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ filesystem: restricted.filesystem }) });
+  for (const name of ["write_file", "apply_patch", "list_dir", "Read", "Glob"]) assert.equal((await files.call(name))?.block, true);
+  assert.equal(h.prompts.length + files.prompts.length, 0);
+});
+
+test("registered filesystem tools honor auto approval in isolated sessions without relaxing capability checks", async () => {
+  for (const mode of ["default", "plan", "auto"]) for (const isolated of [true, false]) {
+    const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_ISOLATED: isolated ? "1" : "0" });
+    for (const name of ["fs_read", "fs_list", "fs_search"]) assert.equal(await h.call("mcp__wanda_fs__" + name), undefined);
+    for (const name of ["fs_write", "fs_edit"]) assert.deepEqual(await h.call("mcp__wanda_fs__" + name, { path: "notes" }),
+      mode === "auto" ? undefined : isolated ? isolatedDenied : mode === "plan" ? planDenied : undefined);
+    assert.equal((await h.call("bash"))?.block, true);
+    assert.equal(h.prompts.length, 0);
+  }
+});
+
+test("Pi and Claude require one-time approval for sensitive controlled writes in default only", async () => {
+  const h = harness(guardedEnv);
+  for (const tool of ["fs_write", "fs_edit"]) {
+    const pi = "mcp__wanda_fs__" + tool, name = "mcp__wanda-fs__" + tool;
+    for (const path of ["BOT.md", "MEMORY.md", "schedules.json", ".agents/skills/example/SKILL.md", "./BOT.md/."]) {
+      const input = tool === "fs_write" ? { path, content: "data" } : { path, oldText: "x", newText: "y" };
+      await h.mode("default"); h.choose("deny");
+      assert.deepEqual(await h.call(pi, input), denied);
+      assert.equal(payload(h).summary.path, path);
+      h.choose("allow_once"); assert.equal(await h.call(pi, input), undefined);
+      const check = (mode: ApprovalMode) => claude(name, input, mode, "/work", undefined, undefined, restricted);
+      assert.deepEqual(check("default"), { title: "Claude: " + name, rawInput: { path } });
+      assert.equal(check("auto"), "allow"); assert.equal(check("plan"), "deny");
+      const prompts = h.prompts.length;
+      await h.mode("plan"); assert.deepEqual(await h.call(pi, input), planDenied);
+      await h.mode("auto"); assert.equal(await h.call(pi, input), undefined);
+      assert.equal(h.prompts.length, prompts);
+    }
+    await h.mode("default"); h.choose("deny");
+    for (const input of [{}, { path: " " }, { file_path: "notes" }]) assert.deepEqual(await h.call(pi, input), denied);
+  }
+});
+
+test("isolated auto cannot use a filesystem tool excluded by a per-tool allowlist", async () => {
+  const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: "auto", WANDA_PI_ISOLATED: "1",
+    WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ ...restricted, allowedTools: ["mcp__wanda_fs__fs_read"] }) });
+  assert.equal(await h.call("mcp__wanda_fs__fs_read"), undefined);
+  for (const name of ["fs_write", "fs_edit"]) assert.deepEqual(await h.call("mcp__wanda_fs__" + name),
+    { block: true, reason: "Blocked by capability policy." });
+  assert.equal(h.prompts.length, 0);
+});
+
+test("malformed policy or missing/malformed required stdio mount locks down Pi even in auto", async () => {
+  for (const env of [
+    ...["", "{", "{}", "null", '{"disableShell":1}'].map(WANDA_PI_CAPABILITY_POLICY => ({ WANDA_PI_CAPABILITY_POLICY })),
+    ...[undefined, "{}", '{"command":"node","url":"https://invalid"}', '{"command":"node","args":[0]}']
+      .map(WANDA_PI_SANDBOXED_FS_MCP => ({ ...guardedEnv, WANDA_PI_SANDBOXED_FS_MCP })),
+  ]) {
+    const h = harness({ ...env, WANDA_PI_APPROVAL_MODE: "auto" });
+    assert.deepEqual(await h.call("web_search"), { block: true, reason: "Invalid capability policy." });
+    assert.equal(h.servers.length + h.prompts.length, 0);
+  }
+  const h = harness({ ...guardedEnv, WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ allowedMcpServers: [] }) });
+  assert.equal(h.servers.length, 0);
+  assert.equal((await h.call("mcp__wanda_brain__memory_read"))?.block, true);
+});
+
 test("client exports are stable", () => {
   const mode: ApprovalMode = "default";
   assert.equal(mode, "default");
@@ -248,7 +342,7 @@ test("reserved Pi identities prompt even with ordinary input; malformed names ne
   assert.equal(h.prompts.length, names.length + 2);
   h.choose("allow_once");
   for (const name of ["", "bad name", "bad\nname", "x".repeat(129), "mcp__host__" + "a".repeat(128), null as unknown as string]) {
-    assert.deepEqual(await h.call(name), denied);
+    assert.deepEqual(await h.call(name), { block: true, reason: "Invalid tool name." });
   }
   assert.equal(await h.call("a".repeat(128)), undefined);
   assert.equal(h.prompts.length, names.length + 2);

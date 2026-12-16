@@ -14,13 +14,14 @@ const fixture = fileURLToPath(new URL("./fixture-pi.mjs", import.meta.url));
 export function piSetup(t: TestContext, options: Partial<PiRpcClientOptions> = {}, root = temp(t)) {
   const cwd = resolve(root, "work"), stateFile = resolve(root, "state/state.json"), trace = resolve(root, "trace.jsonl");
   mkdirSync(cwd, { recursive: true });
-  const launches: Array<{ pid?: number; args: string[]; detached: boolean; cwd?: string }> = [];
+  const launches: Array<{ pid?: number; args: string[]; detached: boolean; cwd?: string; env: NodeJS.ProcessEnv }> = [];
   const captures: Array<{ pid?: number; startTime?: string }> = [], stops: Array<{ pid?: number; options: GroupStopOptions }> = [];
   const client = new PiRpcClient({ stateFile, startupTimeoutMs: 2000, ...options,
-    env: { ...process.env, PI_FIXTURE_TRACE: trace, ...options.env },
+    env: { ...process.env, PI_CODING_AGENT_DIR: "", PI_FIXTURE_TRACE: trace, ...options.env },
     spawn: ((_binary: string, args: string[], opts: Parameters<typeof spawn>[2]) => {
       const child = spawn(process.execPath, [fixture, ...args], opts);
-      launches.push({ pid: child.pid, args, detached: opts?.detached === true, cwd: String(opts?.cwd) }); return child;
+      launches.push({ pid: child.pid, args, env: Object.fromEntries(Object.entries(opts!.env!).filter(([key]) =>
+        key.startsWith("WANDA_PI_") || key === "WANDA_FS_POLICY" || key === "PI_CODING_AGENT_DIR")), detached: opts?.detached === true, cwd: String(opts?.cwd) }); return child;
     }) as typeof spawn,
     captureFingerprint: pid => { const fp = captureProcessFingerprint(pid); captures.push({ pid, startTime: fp?.startTime }); return fp; },
     stopGroup: (pid, opts) => { stops.push({ pid, options: opts }); return stopProcessGroup(pid, { ...opts, graceMs: 30 }); },

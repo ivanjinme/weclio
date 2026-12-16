@@ -196,7 +196,7 @@ export class PromptDelivery {
     let started: ActiveTurn | undefined;
     try {
       r.input = new AbortController();
-      request = this.env.client().prompt(sessionId, prepared, { superseded: r.input.signal, onPermissionAbort: () => {
+      request = this.env.checkedClient().prompt(sessionId, prepared, { superseded: r.input.signal, onPermissionAbort: () => {
         // Multiple ACP prompts may share a turn and settle in any order.
         if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
       }, onSent: () => {
@@ -269,6 +269,7 @@ export class PromptDelivery {
     const gen = this.env.controls.generation(chatKey), epoch = r.sessionEpoch;
     const sessionId = r.state.activeSessionId!;
     let started: ActiveTurn | undefined;
+    this.env.checkedClient(client);
     const result = await client.steer(sessionId, content, { onPermissionAbort: () => {
       if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
     } });
@@ -298,7 +299,7 @@ export class PromptDelivery {
       await this.host.lifecycle.ensure(r, chatKey, gen); this.env.controls.checkGeneration(chatKey, gen);
       if (r.tracker.activeTurn || r.compactFlushPending) throw new UiError(UiErrorCode.CompactBusy);
       const compact = async () => {
-        const client = this.env.client();
+        const client = this.env.checkedClient();
         if (client.compact) {
           try { const result = await client.compact(r.state.activeSessionId!, instructions); this.host.queue.schedule(chatKey, r); return result; }
           catch (error) { this.host.queue.pause(chatKey, r); throw error; }

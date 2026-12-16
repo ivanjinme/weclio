@@ -27,6 +27,31 @@ test("external ACP execution needs approval, unlike legacy probes and literal ar
     "other --exec adapter"]) assert.equal(isSensitiveCommand(command), false, command);
 });
 
+test("environment dumps and direct credential expansions require approval", () => {
+  for (const command of [
+    "env", "/usr/bin/env -0", "env -i", "env FOO=1", "env -u FOO", "env -- FOO=1",
+    "env -C subdir", "command env -v X=1 Y=2 | sort", "env rm -rf /", "env env", "env printenv PATH",
+    "printenv", "printenv DEEPSEEK_API_KEY", "export", "export -p", "declare", "typeset", "set", "set > vars",
+    ...["typeset", "declare"].flatMap(cmd => ["-x", "-p", "-xp", "-px", "-rxp"].map(flag => cmd + " " + flag)),
+    "cat /proc/self/environ", "cat < /proc/123/task/456/environ", "cat /proc/$$/environ",
+    'echo "$DEEPSEEK_API_KEY"', "echo ${OPENAI_API_KEY}", "echo ${ANTHROPIC_API_KEY:-default}",
+    "echo ${#DEEPSEEK_API_KEY}", 'echo "${!DEEPSEEK_API_KEY}"',
+    "echo $GEMINI_API_KEY", "echo $TELEGRAM_BOT_TOKEN", "X=$MY_SECRET_KEY", "env X=$MY_PRIVATE_KEY ls",
+    "curl -H \"Bearer $MY_ACCESS_TOKEN\" example.org", "sh -c 'echo $MY_AUTH_TOKEN'",
+    "echo hello > ${MY_CLIENT_SECRET}", "true && echo prefix:${MY_SIGNING_KEY:-fallback}",
+  ]) {
+    assert.equal(isSensitiveCommand(command), true, command);
+    assert.equal(classifyAcpPermissionToolCall({ name: "bash", rawInput: { command } }).reason, "sensitive_command", command);
+  }
+  for (const command of [
+    "env NODE_ENV=test pnpm test", "env -u FOO npm test", "env -C subdir ls", "env -- FOO=1 ls",
+    "set -e", "set -euo pipefail", "set +x", "set -- a b", "export NODE_ENV=test", "declare -a files",
+    "typeset -i count", "echo DEEPSEEK_API_KEY", "echo '$OPENAI_API_KEY'", "echo \\$GEMINI_API_KEY",
+    "echo ${#PATH} ${!name}", "echo '${#DEEPSEEK_API_KEY}'", "echo \\${!DEEPSEEK_API_KEY}",
+    "echo $PATH $HOME ${NODE_ENV:-test} $MY_API_KEY_NAME", "echo ok # echo $MY_ACCESS_TOKEN",
+  ]) assert.equal(isSensitiveCommand(command), false, command);
+});
+
 const STD_OPTIONS = [
   { optionId: "always", name: "Always Allow", kind: "allow_always" },
   { optionId: "allow", name: "Allow Once", kind: "allow_once" },

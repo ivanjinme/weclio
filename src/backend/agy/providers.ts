@@ -1,3 +1,4 @@
+import { CapabilityPolicyError } from "../../policy/capability-policy.js";
 import { providerFallback, type ProviderSettings } from "../../config.js";
 import type { AgentBackend, BackendProvider, ProviderControl, ProviderLease } from "../types.js";
 
@@ -33,8 +34,9 @@ export class AgyProviders implements ProviderControl {
     try {
       await this.target(provider).ensureConnected();
       closing = commit(); // Persist before retiring the previous foreground.
-    } catch {
+    } catch (error) {
       if (provider === "gemini_api") await this.dispose().catch(() => {});
+      if (error instanceof CapabilityPolicyError) throw error;
       throw new Error("provider_unavailable");
     }
     await Promise.allSettled(closing);

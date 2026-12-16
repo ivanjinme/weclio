@@ -70,7 +70,11 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
   for (const kind of core.AGENT_BACKENDS) {
     assert.equal(typeof core.backendCli[kind].binary(rw), "string");
   }
-  const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {});
+  const piProfileFiles: core.PiProfileFiles = { "settings.json": resolve(home, "managed.json") };
+  const options: core.CreateSessionClientOptions = { piProfileFiles, piExtensions: [], capabilityPolicy: { disableUntrustedExtensions: true } };
+  assert.throws(() => core.createSessionClient("pi", rw, { kind: "unresolved" }, {},
+    { ...options, piProfileFiles: { "mcp.json": resolve(home, "managed.json") } }), /invalid_pi_profile_file/);
+  const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {}, options);
   assert.equal(client.capabilities.kind, "pi");
 });
 
@@ -471,6 +475,12 @@ test("core-runtime exports expected headless runtime surface", () => {
   for (const name of [
     "loadCoreRuntimeConfig", "normalizeLaunchEnv", "resolveRuntimeBotRouting",
     "expandPath", "canonicalPath", "within", "isSensitivePath",
+    "BACKEND_CAPABILITY_MATRIX", "CapabilityPolicyError", "normalizeCapabilityPolicy", "validateCapabilityPolicy",
+    "requiredSecurityCapabilities", "serializeCapabilityPolicy", "deserializeCapabilityPolicy", "capabilityDenial", "mcpServerAllowed",
+    "sandboxedRead", "sandboxedWrite", "sandboxedEdit", "sandboxedList", "sandboxedSearch", "SandboxedFsError",
+    "SANDBOXED_FS_MCP_SERVER_NAME", "SANDBOXED_FS_TOOLS", "isSandboxedFsTool", "SANDBOXED_FS_TOOL_SCHEMAS",
+    "FS_READ_TOOL", "FS_WRITE_TOOL", "FS_EDIT_TOOL", "FS_LIST_TOOL", "FS_SEARCH_TOOL",
+    "SandboxedFsMcpSession", "runSandboxedFsMcp", "buildSandboxedFsMcp", "securityBaselineInstructions", "redactStreamingSecrets",
     "runGuardedRuntime", "RestartGuard", "RESTART_WINDOW_MS",
     "acquireInstanceLock", "instanceLockPath", "InstanceLockError",
     "log", "registerSecret", "redact", "redactSecrets", "readWandaVersion",

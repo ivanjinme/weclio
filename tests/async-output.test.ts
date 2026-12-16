@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "../src/bridge/session/async-output.js";
+import { registerSecret } from "../src/core/secrets.js";
+import { scanHistory } from "../src/bridge/memory/history.js";
 import type { SessionUpdate } from "../src/backend/types.js";
 import { splitText, toSafeHtml, renderTables } from "../src/telegram/formatter.js";
 import { t as text } from "../src/i18n.js";
@@ -105,6 +107,155 @@ test("session change flushes old text; reset/dispose drop timers and reject furt
   h.observe(message("stopped")); h.b.recordTurnUpdate("1", "s", message("x", "id")); h.b.flush("1");
   assert.equal(h.outputs.length, 1); assert.equal(h.b["pending"].size, 0); assert.equal(h.b["sessions"].size, 0);
 });
+test("settled async output and history preserve ordinary suffixes but redact complete keys", async t => {
+  const h = setup(t, { asyncOutput: { textSettleMs: 60_000 }, historyArchiveEnabled: true });
+  await h.manager.ensureSession("1");
+  const ordinary = ["Plan A", "option a", "done -", "unit s", "unit g"];
+  for (const value of [...ordinary, "result: sk-" + "x".repeat(24)]) {
+    await emitUpdate(h, message(value));
+    h.manager["asyncOutput"].flush("1");
+  }
+  const expected = [...ordinary, "result: [credential hidden]"];
+  assert.deepEqual(asyncEvents(h).map(e => e.text), expected);
+  assert.deepEqual(scanHistory(h.manager.memoryOptions()).rows.reverse().map(row => row.text), expected);
+});
+
+test("timer settlements keep ordinary suffixes, but never expose a continuation across tools", t => {
+  const h = buffer(t, { textSettleMs: 2, usageSettleMs: 2 });
+  const send = (value: string) => { h.observe(message(value)); h.tick(3); };
+  for (const value of ["Plan A", "option a", "done -"]) {
+    send(value); assert.equal(h.outputs.at(-1)?.text, value);
+    h.observe(message(value)); h.b.flush("1"); assert.equal(h.outputs.at(-1)?.text, value);
+  }
+  const secret = "custom-fixture:0123456789";
+  registerSecret(secret);
+  for (const token of ["sk-", "AIza", "github_pat_", "Authorization: Bearer "].map(p => p + "x".repeat(32)).concat(secret)) {
+    for (let i = 1; i < token.length; i++) {
+      h.b.resetSession("1"); h.outputs.length = 0;
+      send("result: " + token.slice(0, i));
+      h.observe(tool("between", "running")); h.observe(tool("between", "completed"));
+      send(token.slice(i) + " done");
+      const visible = h.outputs.map(o => o.text).join("").replaceAll("[credential hidden]", "");
+      assert.equal(visible, "result: " + (i === 1 && token !== secret ? token[0] : "") + " done", token.slice(0, 3) + ":" + i);
+    }
+  }
+  h.outputs.length = 0;
+  send("Plan A"); send("Iza" + "q".repeat(32) + " end");
+  assert.equal(h.outputs[0]?.text, "Plan A");
+  assert.doesNotMatch(h.outputs[1]?.text ?? "", /Iza|qqq/);
+});
+
+for (const maxBufferChars of [1024, 16]) test("async Bearer repeats survive timer and batch settlement: " + maxBufferChars, t => {
+  const h = buffer(t, { ...fast, maxBufferChars });
+  const token = "async.value_0123456789", repeat = "Repeated: " + token;
+  const send = (value: string) => { h.observe(message(value)); h.tick(60); };
+  send("Authorization: Bearer " + token + (maxBufferChars === 16 ? "\nConnected" : ""));
+  send(repeat);
+  send("Other output");
+  send(repeat + ".");
+  assert.equal(h.outputs.at(-1)?.text, "Repeated: [credential hidden].");
+  send(repeat + " done");
+  assert.equal(h.outputs.length, 5);
+  for (const output of h.outputs) assert.ok(!output.text.includes(token));
+  assert.equal(h.outputs.at(-1)?.text, "Repeated: [credential hidden] done");
+  h.b.resetSession("1");
+  send(repeat);
+  assert.equal(h.outputs.at(-1)?.text, repeat);
+});
+
+test("async Bearer memory is bounded, protects split repeats and expires on session change", t => {
+  const h = buffer(t, fast);
+  const token = "async-latest-0123456789";
+  for (let i = 0; i < 65; i++) {
+    h.observe(message("Authorization: Bearer async-past-0123456789-" + i + "\n")); h.tick(60);
+  }
+  h.observe(message("Authorization: Bearer " + token + "\n")); h.tick(60);
+  assert.equal(h.b["sessions"].get("1")!.bearers?.size, 64);
+  h.observe(message("Repeated: " + token.slice(0, 12))); h.tick(60);
+  h.observe(message(token.slice(12) + " done")); h.tick(60);
+  assert.doesNotMatch(h.outputs.map(o => o.text).join(""), /async-|0123456789/);
+  h.observe(message("prefix" + token.slice(0, 12))); h.tick(60);
+  assert.equal(h.outputs.at(-1)?.text, "prefix[credential hidden]");
+  h.observe(message(token.slice(12) + ".")); h.tick(60);
+  assert.equal(h.outputs.at(-1)?.text, "[credential hidden].");
+  h.observe(message(token), "new"); h.tick(60);
+  assert.equal(h.outputs.at(-1)?.text, token);
+});
+
+test("timer-by-timer credentials retain whitespace and stay bounded across usage and size boundaries", t => {
+  const h = buffer(t, { textSettleMs: 1, usageSettleMs: 1, maxBufferChars: 16 });
+  const send = (value: string) => { h.observe(message(value)); h.tick(2); };
+  for (const c of "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----") send(c);
+  send(" after");
+  assert.doesNotMatch(h.outputs.map(o => o.text).join(""), /private-data|P|BEGIN/);
+  assert.equal(h.outputs.at(-1)?.text, " after");
+  h.observe(message("github_pat_abc")); h.observe(usage);
+  send("x".repeat(32) + " end");
+  assert.doesNotMatch(h.outputs.at(-1)!.text, /xxx|abc/);
+  send("sk-" + "z".repeat(9000));
+  assert.ok(h.b["sessions"].get("1")!.carryTail.length <= 8192);
+  send("zzz end");
+  assert.doesNotMatch(h.outputs.at(-1)!.text, /zzz/);
+});
+
+test("async PEM survives idle timers, tool-only batches, split closing lines and long bodies until reset", t => {
+  const h = buffer(t, { textSettleMs: 1, maxBufferChars: 16 });
+  const send = (value: string) => { h.observe(message(value)); h.tick(2); };
+  send("before -----BEG"); send("IN RSA PRIVATE KEY-----\nfirst-private");
+  h.observe(tool("a", "running")); h.observe(tool("a", "completed"));
+  send("private-line".repeat(2000)); send("last-private\n-----EN"); send("D RSA PRIVATE KEY-----\nafter");
+  const visible = h.outputs.map(o => o.text).join("");
+  assert.match(visible, /^before \[credential hidden\]/);
+  assert.doesNotMatch(visible, /PRIVATE|private|-----/); assert.match(visible, /after$/);
+  send("-----BEGIN PRIVATE KEY-----"); h.b.resetSession("1"); send("new session");
+  assert.equal(h.outputs.at(-1)?.text, "new session");
+});
+
+test("async history never archives a continuation flushed after the settlement delay", async t => {
+  const h = setup(t, { asyncOutput: { textSettleMs: 2 }, historyArchiveEnabled: true });
+  await h.manager.ensureSession("1");
+  const bearer = "offline-bearer-value-0123456789";
+  for (const value of ["Authorization: Bearer " + bearer, "Repeated: " + bearer,
+    "token: sk-fixture", "SENSITIVE".repeat(4) + " done", "-----BEGIN PRIVATE KEY-----", "PEM-body",
+    "-----END PRIVATE KEY----- finished"]) {
+    await emitUpdate(h, message(value));
+    await until(() => !h.manager["asyncOutput"].hasPending("1"));
+  }
+  for (const output of [asyncEvents(h).map(e => e.text), scanHistory(h.manager.memoryOptions()).rows.reverse().map(r => r.text)]) {
+    assert.doesNotMatch(output.join(""), /offline-bearer|sk-fixture|SENSITIVE|PEM-body|PRIVATE KEY/);
+    assert.match(output.join(""), /finished/);
+  }
+});
+
+test("truncated async output withholds a key cut below the full detection threshold", t => {
+  const h = buffer(t, { ...fast, maxBufferChars: 8 });
+  const prefix = "x".repeat(8192) + " ";
+  h.observe(message(prefix + "sk-" + "y".repeat(24)));
+  h.tick(100);
+  assert.equal(h.outputs[0]?.text, prefix + "[credential hidden]\n\n[output truncated]");
+});
+
+test("a forced batch boundary never exposes either half of a credential", t => {
+  const h = buffer(t, { ...fast, maxBufferChars: 8 });
+  const key = "github_pat_" + "fixture".repeat(5);
+  for (let cut = 1; cut <= key.length; cut++) {
+    h.observe(message("a result: " + key.slice(0, cut)));
+    h.observe(message(key.slice(cut) + " done"));
+    h.tick(100);
+    assert.equal(h.outputs.at(-1)?.text, "a result: [credential hidden] done");
+    assert.equal(h.outputs.length, cut);
+  }
+});
+
+test("overlong credential lookahead remains bounded and truncates safely", t => {
+  const h = buffer(t, { ...fast, maxBufferChars: 8 });
+  h.observe(message("result: sk-"));
+  h.observe(message("X".repeat(64 * 1024)));
+  assert.ok(h.b["pending"].get("1")!.chars <= 8 + 8192);
+  h.tick(100);
+  assert.equal(h.outputs[0]?.text, "result: [credential hidden]\n\n[output truncated]");
+});
+
 test("maxBufferChars counts all segments and forces bounded batches, even with running tools", t => {
   const h = buffer(t, { ...fast, maxBufferChars: 10 });
   h.observe(tool("running", "running")); h.observe(message("123456")); h.observe(usage);

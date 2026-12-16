@@ -14,6 +14,41 @@
 
 上表仅适用于后端提供的工具。`auto` 仍保留协议和身份校验。日常改代码用 `default` 就够了，不必开全权限。切换模式会让待处理审批失效，卡片只提供本次决定。
 
+## 能力限制先于审批
+
+`CapabilityPolicy` 限定会话能使用的能力，`ApprovalMode` 决定范围内的调用是否需要确认。例如，设置 `WANDA_DISABLE_SHELL=true` 后，即使切换到 `auto` 也不能恢复 Bash。未配置策略时，本地默认行为不变。宿主可通过 `wanda/core` 的 `createSessionClient` 或 `SessionManager` 传入结构化的 `capabilityPolicy`。
+
+对能拦截的调用，Wanda 依次执行：
+
+1. 校验协议、工具名、MCP 身份和输入结构，拒绝畸形请求。
+2. 检查强制能力限制。越界工具和服务器直接拒绝，不弹审批卡。受控文件服务还会在每次操作时核验实际目标。
+3. 在允许范围内应用 `auto`、`plan` 或 `default` 模式。
+4. 在 `default` 下判断风险，必要时请求单次确认。策略拒绝不计入人工拒绝次数。
+5. 对出站结果、错误、日志和归档文本中的凭据脱敏。
+
+### 各后端能保证什么
+
+| 能力 | Pi | Claude | Codex | agy |
+| --- | --- | --- | --- | --- |
+| 共享路径和命令风险检查 | enforced | bestEffort | bestEffort | bestEffort |
+| Wanda 出站凭据脱敏 | enforced | enforced | enforced | enforced |
+| 在提示词中注入共享安全指令 | enforced | enforced | enforced | enforced |
+| 禁用原生 Shell | enforced | enforced | unsupported | unsupported |
+| 工具及服务器白名单、自动发现限制 | enforced | enforced | unsupported | unsupported |
+| 通过 `wanda-fs` 将文件工具限制在指定根目录 | enforced | enforced | unsupported | unsupported |
+
+`enforced` 表示在表中注明的范围内强制执行。例如，即使使用自定义渠道介绍，Wanda 也会注入共享安全指令，但不能保证模型遵从。`bestEffort` 仅能检查后端上报的操作；`unsupported` 表示适配器无法强制实施该限制。
+
+默认 `failClosed: true`，启动、新建或恢复会话时，所要求的每项能力都必须达到 `enforced`。非法策略始终报 `invalid_policy`，能力不足时报 `unsupported_capability`。显式设置 `failClosed: false` 可使用能力不足的后端，但无法获得同等隔离。Codex 和 agy 仍可拒绝收到的审批请求，无法拦截未上报的操作。明确排除 Brain 服务时，两者都不会主动挂载该服务。
+
+休眠重连、后台任务、定时任务、`/compact` 和 `/mode` 均沿用同一策略，历史模式偏好不能放宽限制。Pi 和 Claude 默认在必需的文件服务不可用时拒绝启动。工具或服务器握手不符时，终止对应进程。
+
+### 如何组合白名单
+
+- 省略 `allowedTools` 或设为空数组时，不增加工具过滤；否则按完整名称精确匹配。`disableShell` 等显式禁令优先。
+- 省略 `allowedMcpServers` 不增加服务器限制，`[]` 则禁用所有 MCP。未配置服务器列表时，非空工具列表也会过滤 MCP 工具。
+- 指定服务器列表后先核对服务器。若工具列表仅含原生工具，则不限制获准服务器上的工具。一旦加入任何 `mcp__` 条目，MCP 工具也必须精确匹配。例如，`wanda-fs` 的读取工具在 Pi 中叫 `mcp__wanda_fs__fs_read`，在 Claude 中叫 `mcp__wanda-fs__fs_read`。加入白名单不会安装工具。
+
 ## 从旧版升级
 
 - 请从 `.env` 删除 `PERMISSION_POLICY=strict`。该设置已失效，`default` 下普通编辑、命令和 MCP 调用会自动放行，高危操作仍需确认。如需只读，请切换到 `/mode plan`。
@@ -22,20 +57,42 @@
 
 ## 文件系统与后端边界
 
-Claude 和 Codex 按规范路径检查写入目标，允许范围为当前工作目录、`KNOWLEDGE_ROOT` 和 `ALLOWED_CWD_ROOTS`。已有目标必须是普通文件。普通目录的上级路径和指向范围内的软链可以使用；悬空软链、经软链再回退上级的路径和越界写入不会静默放行。读取可超出上述目录，但仍检查敏感目标和受保护状态路径。命令内部的所有间接访问无法逐一检查。
+对原生文件工具，Claude 和 Codex 按规范路径检查写入目标，允许范围为当前工作目录、`KNOWLEDGE_ROOT` 和 `ALLOWED_CWD_ROOTS`。已有目标必须是普通文件。普通目录的上级路径和指向范围内的软链可以使用；悬空软链、经软链再回退上级的路径和越界写入不会静默放行。读取可超出上述目录，但仍检查敏感目标和受保护状态路径。命令内部的所有间接访问无法逐一检查。
 
 - agy 检查 ACP 转发的路径和命令字符串，不解析实际文件系统。`plan` 下禁止抓取网页和联网搜索。交互时只会自动选择唯一的单次允许选项。遇到不支持的原生模式时，先切回 `default` 并核实；修复失败则阻止继续提交。
-- Pi 用零依赖扩展逐次检查工具调用，包括嵌套调用。Pi 和 agy 都没有 Wanda 提供的文件系统沙箱。
+- Pi 用零依赖扩展逐次检查工具调用，包括嵌套调用。未显式配置策略时，Pi 和 agy 均不把文件访问限定在 Wanda 的根目录内。
+
+### 受限 Pi 会话
+
+仅禁用 Shell（`WANDA_DISABLE_SHELL=true`）时保留原有 Pi 配置与资源发现。配置工具或 MCP 白名单、文件访问限制或 `disableUntrustedExtensions` 后，会话使用独立的临时配置目录。以上任一限制生效时，Wanda 都会传入 `--no-approve`，并拒绝投影设置中的 `defaultProjectTrust`，防止工作区在握手前自动获得信任并覆盖 MCP 注册。临时目录默认只复制大小受限、无软链且仅有一个硬链接的普通文件 `auth.json` 和 `models.json`，不回写更改。将 `PI_CODING_AGENT_DIR` 显式设为空串可跳过这两个文件。
+
+宿主可向 `createSessionClient` 传入 `piProfileFiles`，将最多 32 个 JSON 文件名（忽略大小写后不得重复）映射到可信源文件的绝对路径，例如 `{ "settings.json": "/opt/agent/settings.json" }`。非空映射始终启用独立临时目录。每次启动都重新校验并以 `0600` 权限复制合法的 UTF-8 JSON 文件（每个不超过 1 MiB）。禁止软链、具有多个硬链接的文件、敏感路径、受保护的状态路径、目标子目录及保留文件名 `mcp.json`、`mcp-auth.json`、`auth.json`、`oauth.json`、`models.json`、`models-store.json`、`trust.json`。任何文件投影失败都会阻止启动。
+
+投影的 `settings.json` 必须是对象。即使没有配置策略，Wanda 也一律拒绝 `apiKeys`，因为 Pi 会将该字段迁移到凭据存储。启用 `disableUntrustedExtensions` 时，禁止出现 `packages`、`extensions`、`mcpServers`、`skills`、`prompts`、`themes`，即使值为空也不允许，因为 Pi 即使带有 `--no-extensions` 仍可能安装包。只要配置了 `allowedMcpServers`，也会禁止 `mcpServers`。字段名检查不区分大小写。`compaction` 等合法设置和单独批准的扩展 JSON 文件会原样复制。
+
+`disableUntrustedExtensions` 关闭扩展、技能、模板和上下文文件的自动发现，并忽略项目配置。宿主仍可通过 `createSessionClient` 的 `piExtensions` 传入经审计的扩展绝对路径，扩展工具仍受能力策略约束。持久会话可加载显式指定的技能目录。Pi 会从原生工具集中移除禁用的 Shell 和文件工具；`disableDynamicToolDiscovery` 还会移除 `codemode` 和 `tool_search`。Wanda 在接纳会话前核验扩展、策略摘要、模式和实际工具清单，切换模式和压缩后再次核验。
+
+### Pi 和 Claude 的受控文件工具
+
+启用 `filesystem.enforceRoots: true` 时，须在 `allowedRoots` 中指定至少一个绝对路径。文件策略关闭原生文件工具。允许独立的 `wanda-fs` 服务后，可通过 `fs_read`、`fs_list`、`fs_search` 限量读取 UTF-8 文本、列目录和按字面量搜索。`fs_write` 原子写入，`fs_edit` 精确替换；`plan` 和未获 `auto` 批准的无人值守任务不能写入。在 `default` 下，写入 `BOT.md`、`MEMORY.md`、`schedules.json`、`.agents/skills/*/SKILL.md` 等敏感目标须单次确认。禁用该服务不会恢复原生文件工具。
+
+相对路径从会话工作目录起算。每次操作都检查根目录，拒绝软链、多硬链接文件、非普通文件、敏感文件和受保护状态。`deniedPaths` 隐藏整个子树，`readOnlyPaths` 禁止写入。`auto` 也不能绕过这些检查。
+
+这些限制作用于工具，不提供操作系统沙箱。隔离文件访问时还须禁用 Shell 和动态发现，并限制扩展及 MCP 服务器。`[[send-file: ...]]` 也须同时满足原有发送范围、文件策略根目录和禁止路径限制。`wanda-brain` 仍有独立的访问范围。
 
 ## Pi 扩展工具
 
-在 `default` 下，`web_search`、`fetch_content`、`get_search_content` 等普通 Pi 扩展工具无需确认。Wanda 检查顶层命令和路径参数，包括列表中的每一项。路径按潜在写入目标检查，搜索词、网址和正文不会被当作 Shell 命令。
+未配置能力策略时，在 `default` 下，`web_search`、`fetch_content`、`get_search_content` 等普通 Pi 扩展工具无需确认。Wanda 检查顶层命令和路径参数，包括列表中的每一项。路径按潜在写入目标检查，搜索词、网址和正文不会被当作 Shell 命令。
 
-敏感命令或路径、无法明确判断或超出检查上限的输入、删除工具、文件工具别名、仿冒原生工具的名称、未带前缀的 Brain 工具名和无法核实的 MCP 身份都需要单次确认。工具名格式无效时直接拒绝，不弹卡。`plan` 和无人值守的隔离任务仅放行安全读取，其余调用直接拒绝；隔离任务使用 `auto` 时仍全部放行。
+敏感命令或路径、无法明确判断或超出检查上限的输入、删除工具、文件工具别名、仿冒原生工具的名称、未带前缀的 Brain 工具名和无法核实的 MCP 身份都需要单次确认。工具名格式无效时直接拒绝，不弹卡。`plan` 和无人值守的隔离任务仅放行安全读取，其余调用直接拒绝；隔离任务使用 `auto` 时也只能调用策略允许的工具。
 
 ## Claude Code 的审批边界
 
-除 `plan` 外，Claude 使用原生 `default`，通过标准输入输出将已知工具请求交给 Wanda。无效调用、未挂载工具、外部 MCP、子 Agent 和后台执行工具不可用。`plan` 只开放 `Read`、`Glob`、`Grep` 和已挂载的只读 Brain 工具。进入或离开只读模式需要在空闲时重启并恢复会话。
+除 `plan` 外，Claude 使用原生 `default`，通过标准输入输出将已知工具请求交给 Wanda。无效调用、未挂载工具、外部 MCP、子 Agent 和后台执行工具不可用。原生文件访问的审批回调只能尽力检查，不能保证读取范围。
+
+Wanda 用 `--tools` 指定允许的原生工具，用 `--disallowedTools` 排除策略禁用的工具和 `plan` 下的 MCP 写工具。`disableShell` 移除 `Bash`，白名单可排除 `WebFetch` 和 `WebSearch`。文件策略移除 `Read`、`Glob`、`Grep`、`Edit`、`Write`、`NotebookEdit`。`--strict-mcp-config` 始终开启，只按策略挂载 `wanda-brain` 和 `wanda-fs`。
+
+每次收到 `system/init`，Wanda 都会核对工具是否在允许范围内、服务器是否与实际挂载清单完全一致且全部已连接、获准的 `wanda-fs` 工具是否齐全。核验通过前不接受工具调用。`plan` 只开放获准的 `Read`、`Glob`、`Grep` 和只读 MCP 工具。进入或离开 `plan` 时须在空闲状态重启并恢复会话。
 
 ## Codex 的审批边界
 
@@ -52,6 +109,9 @@ Codex 检查补丁源路径、移动目标和命令工作目录。`default` 下�
 ### 2. 凭据与密钥的读取或写入
 
 - 无论文件工具读／写还是 shell 命令访问均拦截：`.env` 与 `.env.*`（放行 `.env.example`、`.env.sample`、`.env.template`）、`.ssh/`、`.aws/`、`.gnupg/`、`.kube/`、`auth.json`、`mcp-auth.json`、`.netrc`、`.npmrc`、`.pypirc`、`id_rsa`、`id_ed25519`、`id_ecdsa`、`credentials`、`*.pem`、`*.key`、`*.p12`、`*.pfx`
+- 进程环境：`/proc/*/env*`，包括 `/proc/self/environ`、`/proc/thread-self/environ` 和数字 PID 对应的路径。
+- 环境变量倾倒：裸 `env`、`env -0`、无后续命令的 `env FOO=1`、`printenv`、`export -p`、`declare -x`、`typeset -x` 和无参 `set`。`env NODE_ENV=test pnpm test` 仍按实际命令判断。
+- 高置信度的密钥变量展开，如 `$DEEPSEEK_API_KEY`、`${OPENAI_API_KEY}`、`$TELEGRAM_BOT_TOKEN`，以及名称以 `_SECRET_KEY` 或 `_PRIVATE_KEY` 结尾的变量。
 - macOS 钥匙串读取：`security find-generic-password`、`security find-internet-password`
 
 ### 3. Bot 核心文件、状态目录与系统配置直写
@@ -69,6 +129,10 @@ Codex 检查补丁源路径、移动目标和命令工作目录。`default` 下�
 ### 5. 无法确定安全性的请求
 
 MCP 身份冲突、缺少文件目标或命令、复杂 shell 语法、超出解析预算的请求都不会静默放行。Wanda 也会检查 `-c` 或 `-lc` 传入的嵌套 shell 脚本。畸形请求可能被直接拒绝。普通 Git、构建、测试命令及常规管道和通配符本身不要求确认。
+
+## 凭据脱敏
+
+所有模式下，Wanda 都会在出站和归档时遮蔽已注册的密钥及其 JSON 转义形式，并识别常见的 API 密钥、GitHub 令牌、AWS 访问密钥 ID、`Authorization: Bearer` 凭据和 PEM 私钥块。流式输出会暂时遮蔽可能跨片段的凭据前缀，正常结束后再按完整文本判断。模式匹配无法识别所有密钥，不能替代访问限制。
 
 ## 连续三次拒绝
 

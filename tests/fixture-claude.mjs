@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -66,9 +66,23 @@ for await (const raw of createInterface({ input: process.stdin })) {
     }
     const tools = arg("--tools").split(",").filter(Boolean);
     if (scenario === "review-tools") tools.push("Read");
-    if (args.includes("--mcp-config")) tools.push("mcp__wanda-brain__memory_read");
-    event({ type: "system", subtype: "init", cwd, permissionMode: mode, tools,
-      mcp_servers: args.includes("--mcp-config") ? [{ name: scenario === "wrong" ? "wanda_brain" : "wanda-brain", status: "connected" }] : [] });
+    const servers = args.includes("--mcp-config") ? Object.keys(JSON.parse(readFileSync(arg("--mcp-config"), "utf8")).mcpServers) : [];
+    const denied = args.includes("--disallowedTools") ? arg("--disallowedTools").split(",") : [];
+    const mcp_servers = servers.map(name => ({ name: scenario === "wrong" ? "wanda_brain" : name, status: "connected" }));
+    for (const server of servers) {
+      const names = server === "wanda-fs" ? ["fs_read", "fs_list", "fs_search", "fs_write", "fs_edit"] : ["memory_read"];
+      for (const name of names) {
+        const id = "mcp__" + server + "__" + name;
+        if (!denied.includes(id) && !(scenario === "missing-tool" && name === "fs_search")) tools.push(id);
+      }
+    }
+    if (scenario === "extra-tool" || scenario === "compact-drift" && current.startsWith("/compact")) tools.push("Bash");
+    if (scenario === "extra-server") mcp_servers.push({ name: "external", status: "connected" });
+    if (scenario === "duplicate-server") mcp_servers[1] = mcp_servers[0];
+    if (scenario === "missing-server") mcp_servers.pop();
+    if (scenario === "failed-server") mcp_servers.at(-1).status = "failed";
+    if (scenario === "phantom-tool") tools.push("mcp__wanda-fs__fs_read");
+    event({ type: "system", subtype: "init", cwd, permissionMode: mode, tools, mcp_servers });
     if (scenario === "review") { message(JSON.stringify({ args, cwd, mode })); continue; }
     if (scenario === "runtime") {
       if (current.startsWith("foreign:")) { message("[[skill-proposal: " + current.slice(8) + "]]"); continue; }
@@ -118,6 +132,23 @@ for await (const raw of createInterface({ input: process.stdin })) {
     if (current === "web") {
       ask("WebSearch", { query: "docs token=private-query" });
       ask("WebFetch", { url: "https://example.org/private-path?token=private-url", prompt: "private-prompt" });
+      continue;
+    }
+    if (current === "guardrails") {
+      const fs = { mcp_server: { name: "wanda-fs", source: "dynamic" } };
+      const brain = { mcp_server: { name: "wanda-brain", source: "dynamic" } };
+      ask("Bash", { command: "pwd" }); ask("Read", { file_path: "notes" }); ask("Write", { file_path: "notes", content: "" });
+      ask("WebFetch", { url: "https://example.org", prompt: "query" });
+      ask("mcp__wanda-brain__memory_read", {}, brain);
+      ask("mcp__wanda-fs__fs_read", { path: "notes" }, fs);
+      ask("mcp__wanda-fs__fs_write", { path: "notes", content: "ok" }, fs);
+      ask("mcp__wanda-fs__fs_read", { path: "notes" }, brain);
+      ask("mcp__wanda-fs__fs_read", { path: "notes" }, { mcp_server: { name: "wanda-fs", source: "project" } });
+      ask("mcp__wanda-fs__fs_read", { path: "notes" });
+      ask("mcp__wanda-fs__fs_read", { path: "notes", command: "pwd" }, fs);
+      ask("mcp__wanda-brain__memory_read", {}, fs);
+      ask("WebSearch", { query: "test" }, fs);
+      ask("mcp__external__fs_read", { path: "notes" }, { mcp_server: { name: "external", source: "dynamic" } });
       continue;
     }
     if (current === "permissions") {

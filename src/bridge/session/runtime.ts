@@ -3,6 +3,7 @@ import { brainMcpOptions } from "../../backend/brain-mcp.js";
 import type { CoreRuntimeConfig, ProviderSettings } from "../../config.js";
 import { resolveLocale, UiError, UiErrorCode, type Locale } from "../../i18n.js";
 import { log } from "../../logger.js";
+import { normalizeCapabilityPolicy } from "../../policy/capability-policy.js";
 import { migrateApprovalMode } from "../../policy/permission-policy.js";
 import { validateBookmarkCwd, validateCwd } from "../../workspace-paths.js";
 import { parentChatKey } from "../chat-key.js";
@@ -13,7 +14,7 @@ import type { AsyncOutputOptions } from "./async-output.js";
 import type { ChatControl } from "./chat-control.js";
 import type { ChannelInstructions } from "./instructions.js";
 import { ToolLoopGuard } from "./tool-loop-guard.js";
-import { TurnTracker, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
+import { eventTurn, TurnTracker, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
 import type { BridgeEvent, Runtime } from "./types.js";
 import type { Watch } from "./watch.js";
 
@@ -21,7 +22,7 @@ export type SessionManagerOptions = ProviderSettings & Pick<CoreRuntimeConfig,
   "knowledgeRoot" | "knowledgeSkills" | "knowledgeInbox" | "defaultCwd" | "allowedCwdRoots" | "stateFile" | "cancelTimeoutMs" | "quietNoticeMs">
   & Partial<Pick<CoreRuntimeConfig,
     "wandaHome" | "sharedContextEnabled" | "rosterEnabled" | "locale" | "replyFooterEnabled" | "historyArchiveEnabled" |
-    "contextWarnPercent" | "mcpEnabled" |
+    "capabilityPolicy" | "contextWarnPercent" | "mcpEnabled" |
     "toolLoopGuardEnabled" | "bgTimeoutSeconds" | "claudeApprovalMode" | "codexApprovalMode" | "piApprovalMode" |
     "sessionIdleTimeoutMs" | "sessionAutoResetIdleMs" | "sessionRolloverHandoff">>
   & { asyncOutput?: AsyncOutputOptions; sessionInstructions?: boolean; idleTickMs?: number; now?: () => number;
@@ -31,7 +32,8 @@ export function sessionManagerOptions(config: SessionManagerOptions): SessionMan
   const { cancelTimeoutMs, quietNoticeMs, locale, replyFooterEnabled, contextWarnPercent, toolLoopGuardEnabled,
     bgTimeoutSeconds, claudeApprovalMode, codexApprovalMode, piApprovalMode, sessionIdleTimeoutMs, sessionAutoResetIdleMs,
     sessionRolloverHandoff, asyncOutput, sessionInstructions, idleTickMs, now, channel, channelInstructions, uploadDirName } = config;
-  return { ...brainMcpOptions(config), cancelTimeoutMs, quietNoticeMs, locale, replyFooterEnabled, contextWarnPercent,
+  return { ...brainMcpOptions(config), capabilityPolicy: normalizeCapabilityPolicy(config.capabilityPolicy),
+    cancelTimeoutMs, quietNoticeMs, locale, replyFooterEnabled, contextWarnPercent,
     toolLoopGuardEnabled, bgTimeoutSeconds, claudeApprovalMode, codexApprovalMode, piApprovalMode, sessionIdleTimeoutMs,
     sessionAutoResetIdleMs, sessionRolloverHandoff, asyncOutput, sessionInstructions, idleTickMs, now, channel, channelInstructions, uploadDirName };
 }
@@ -42,6 +44,7 @@ export interface SessionEnvironment {
   readonly controls: ChatControl;
   now(): number;
   client(): AgentBackend;
+  checkedClient(client?: AgentBackend): AgentBackend;
   emit(event: BridgeEvent): void;
   isStopping(): boolean;
   isSwitching(): boolean;
@@ -180,7 +183,7 @@ export class SessionRuntimes {
     const r = this.acquire(chatKey);
     const sessionStatus: "running" | "hibernated" | "none" = r.session ? "running" :
       r.state.activeSessionId && this.ownsSession(r) ? "hibernated" : "none";
-    return { state: { ...r.state }, options: r.session?.options ?? [], version: r.version, turn: r.tracker.activeTurn, loaded: !!r.session, sessionStatus,
+    return { state: { ...r.state }, options: r.session?.options ?? [], version: r.version, turn: r.tracker.activeTurn && eventTurn(r.tracker.activeTurn), loaded: !!r.session, sessionStatus,
       contextUsage: r.session?.contextUsage ? { ...r.session?.contextUsage } : undefined, lastTurnUsage: r.session?.lastTurnUsage,
       availableCommands: new Set([...r.session?.availableCommands.values() ?? []].map(command => command.name)),
       availableCommandList: [...r.session?.availableCommands.values() ?? []].map(command => ({ ...command })) };

@@ -4,11 +4,13 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
+import type { CapabilityPolicy } from "../../policy/capability-policy.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
   type PromptContentBlock, type PromptResult, type RpcId, type SessionOpenOptions } from "../types.js";
-import { availableTools, classify, nativeMode, Questions, type Input } from "./approvals.js";
+import { availableTools, classify, mcpServer, nativeMode, Questions, type Input } from "./approvals.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { boundarySchema, configOptions, identifier, initialize, initSchema, invalid, Output, parseStats, userMessage,
   type Frame, type Settings } from "./protocol.js";
@@ -16,6 +18,8 @@ import { ClaudeSessions } from "./sessions.js";
 import { ClaudeProcess } from "./transport.js";
 
 interface Options {
+  capabilityPolicy?: CapabilityPolicy;
+  stateFile?: string;
   noTools?: boolean;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
   model?: string; effort?: string; approvalMode?: Mode;
@@ -32,7 +36,8 @@ interface Turn {
 interface Callback { session: Session; proc: ClaudeProcess; turn: Turn; id: string; input: Input; questions?: Questions }
 const request = z.object({ subtype: z.literal("can_use_tool"), tool_name: identifier,
   input: z.custom<Input>(v => !!v && typeof v === "object" && !Array.isArray(v) && !Object.hasOwn(v, "__proto__")),
-  tool_use_id: identifier, agent_id: z.null().optional(), mcp_server: z.object({ name: z.literal("wanda-brain"), source: z.literal("dynamic") }).optional() });
+  tool_use_id: identifier, agent_id: z.null().optional(),
+  mcp_server: z.object({ name: z.enum(["wanda-brain", SANDBOXED_FS_MCP_SERVER_NAME]), source: z.literal("dynamic") }).optional() });
 const unavailable = () => new Error("claude_session_unavailable");
 
 export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
@@ -44,7 +49,8 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
   private callbacks = new Map<RpcId, Callback>();
   private sequence = 0;
   private disposed = false;
-  constructor(private options: Options = {}) { super();
+  constructor(private options: Options = {}) {
+    super("claude", options.capabilityPolicy);
     this.env = buildBackendChildEnv(options.env, options.runtimeRouting, "claude");
     this.store = new ClaudeSessions(this.env);
     if (!Number.isSafeInteger(options.maxSessions ?? 8) || (options.maxSessions ?? 8) < 1) throw invalid();
@@ -54,11 +60,12 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (this.sessions.size) throw new Error("claude_busy");
     this.brain = brainMcpOptions(brain); this.store = new ClaudeSessions(this.env, this.brain);
   }
-  async ensureConnected() { if (this.disposed) throw unavailable(); }
+  async ensureConnected() { this.checkCapabilityPolicy(); if (this.disposed) throw unavailable(); }
   async listSessions(cwd?: string) { return this.store.list(cwd); }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
   resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode" | "requireExisting"> = {}) { return this.open(cwd, options, id); }
   private async open(cwd: string, options: SessionOpenOptions, resume?: string) {
+    this.checkCapabilityPolicy();
     if (resume) await this.sessions.get(resume)?.closing;
     options.signal?.throwIfAborted();
     const id = resume ?? randomUUID(), ephemeral = !!options.ephemeral, unattended = ephemeral && !options.interactive;
@@ -84,6 +91,7 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (options.requireExisting && flag !== "--resume") throw unavailable();
     s.advertised = undefined; s.requests.clear(); s.state = "starting";
     const proc: ClaudeProcess = new ClaudeProcess({ binary: this.options.binary ?? "claude", spawn: this.options.spawn, env: this.env,
+      capabilityPolicy: this.capabilityPolicy, stateFile: this.options.stateFile,
       id: s.id, mode: s.mode, noTools: this.options.noTools, cwd: s.cwd, brain: s.brain, ephemeral: s.ephemeral, model: s.model || undefined, flag,
       frame: f => { if (s.proc === proc && !s.closing) this.frame(s, proc, f); },
       disconnect: () => { if (s.proc === proc) this.detach(s); },
@@ -225,11 +233,18 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (f.type === "control_request") return this.request(s, proc, f);
     if ("session_id" in f && f.session_id !== undefined && f.session_id !== s.id) throw invalid();
     if (f.type === "system" && f.subtype === "init") {
-      const init = initSchema.parse(f), allowed = availableTools(s.mode, s.brain);
-      const brain = s.brain && s.brain.mcpEnabled !== false;
-      if (!t || init.cwd !== s.cwd || init.permissionMode !== nativeMode(s.mode) || init.tools.some(name => this.options.noTools || !allowed.has(name)) ||
-          init.mcp_servers.length !== (brain ? 1 : 0) || init.mcp_servers.some(m => m.name !== "wanda-brain" || m.status !== "connected")) throw invalid();
-      s.advertised = new Set(init.tools); return;
+      const init = initSchema.parse(f), allowed = availableTools(s.mode, s.brain, this.capabilityPolicy);
+      const advertised = new Set(init.tools), missing = new Set(proc.mountedServers);
+      if (!t || init.cwd !== s.cwd || init.permissionMode !== nativeMode(s.mode) || advertised.size !== init.tools.length ||
+          init.mcp_servers.some(m => m.status !== "connected" || !missing.delete(m.name)) || missing.size) throw invalid();
+      for (const name of advertised) {
+        const server = mcpServer(name);
+        if (this.options.noTools || !allowed.has(name) || server && !proc.mountedServers.has(server)) throw invalid();
+      }
+      if (proc.mountedServers.has(SANDBOXED_FS_MCP_SERVER_NAME)) {
+        for (const name of allowed) if (mcpServer(name) === SANDBOXED_FS_MCP_SERVER_NAME && !advertised.has(name)) throw invalid();
+      }
+      s.advertised = advertised; return;
     }
     if (!t || "parent_tool_use_id" in f && f.parent_tool_use_id != null) return;
     if (f.type === "result") {
@@ -259,13 +274,13 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     const parsed = request.safeParse(f.request);
     if (!parsed.success) return deny();
     const { tool_name: name, input, mcp_server } = parsed.data;
-    if (!s.advertised?.has(name) || !!mcp_server !== name.startsWith("mcp__wanda-brain__")) return deny();
+    if (!s.advertised?.has(name) || mcp_server?.name !== mcpServer(name)) return deny();
     const cb: Callback = { id, session: s, turn, proc, input };
     if (name === "AskUserQuestion") {
       if (s.unattended || s.mode === "plan" || !this.questions.size || !(cb.questions = Questions.parse(input))) return deny();
       return this.ask(cb);
     }
-    const verdict = classify(name, input, s.mode, s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR);
+    const verdict = classify(name, input, s.mode, s.cwd, s.brain, this.env.CLAUDE_CONFIG_DIR, this.capabilityPolicy);
     if (verdict === "allow") return this.reply(proc, id, input);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return deny();
     const rpcId = ++this.sequence; this.callbacks.set(rpcId, cb);

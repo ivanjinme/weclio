@@ -5,13 +5,21 @@ export { configuredApprovalMode, loadCoreRuntimeConfig, type CoreRuntimeConfig }
 export { normalizeLaunchEnv } from "./env-file.js";
 export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 export { expandPath, canonicalPath, within } from "./core/paths.js";
+export { SandboxedFsError, sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch,
+  type SandboxedFsPolicy } from "./policy/sandboxed-fs.js";
+export { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, isSandboxedFsTool,
+  type SandboxedFsToolName } from "./policy/sandboxed-fs-tools.js";
+export { FS_READ_TOOL, FS_WRITE_TOOL, FS_EDIT_TOOL, FS_LIST_TOOL, FS_SEARCH_TOOL,
+  SANDBOXED_FS_TOOL_SCHEMAS } from "./sandboxed-fs-tool-schemas.js";
+export { SandboxedFsMcpSession, runSandboxedFsMcp } from "./mcp/sandboxed-fs-server.js";
+export { buildSandboxedFsMcp } from "./backend/sandboxed-fs-mcp.js";
 export { isSensitivePath } from "./policy/sensitive-paths.js";
 
 // Process lifecycle and diagnostics.
 export { runGuardedRuntime, type RuntimeHooks, type GuardedRuntimeOptions } from "./runtime/guarded-runtime.js";
 export { RestartGuard, RESTART_WINDOW_MS } from "./runtime/restart-guard.js";
 export { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./runtime/instance-lock.js";
-export { log, registerSecret, redact, redactSecrets } from "./logger.js";
+export { log, registerSecret, redact, redactSecrets, redactStreamingSecrets } from "./logger.js";
 export { readWandaVersion } from "./version.js";
 
 // Interactive backends and approval policy.
@@ -22,9 +30,15 @@ export {
   type PromptContentBlock, type SessionInfo, type SessionUsageStats, type AcpConfigOption, type PermissionRequest,
   type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits, type RateLimitWindow,
 } from "./backend/types.js";
+export {
+  BACKEND_CAPABILITY_MATRIX, CapabilityPolicyError, normalizeCapabilityPolicy, validateCapabilityPolicy,
+  requiredSecurityCapabilities, serializeCapabilityPolicy, deserializeCapabilityPolicy, capabilityDenial, mcpServerAllowed,
+  type BackendCapabilityMatrix, type BackendSecurityCapabilities, type CapabilityBackendKind, type CapabilityEnforcement, type CapabilityFilesystemPolicy,
+  type CapabilityPolicy, type NormalizedCapabilityPolicy, type CapabilityTool,
+} from "./policy/capability-policy.js";
 export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./policy/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
-export { createSessionClient } from "./session-client.js";
+export { createSessionClient, type CreateSessionClientOptions, type PiProfileFiles } from "./session-client.js";
 
 // Isolated review runner and proposals.
 export { reviewPrompt, type ReviewPromptOptions } from "./backend/review.js";
@@ -33,6 +47,7 @@ export {
 } from "./bridge/review/review.js";
 
 // Sessions, interactions and events.
+export { securityBaselineInstructions } from "./bridge/session/instructions.js";
 export { singleCardOptions } from "./bridge/session/interactions.js";
 export { StateStore, type ChatState, type FrontendProvider } from "./bridge/state-store.js";
 export {

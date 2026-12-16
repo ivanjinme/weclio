@@ -3,7 +3,7 @@ import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
-import { redactSecrets, redactStreamingSecrets } from "../../logger.js";
+import { getSecretRegistryRevision, redactSecrets, redactTurnSegments } from "../../core/secrets.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
 import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
@@ -52,11 +52,48 @@ export function rawTurnText(turn: ActiveTurn): string {
 export function turnText(turn: ActiveTurn, streaming = false): string {
   return viewTurnText(turn, streaming);
 }
-export function viewTurnText(turn: Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean }, streaming = false): string {
-  const text = joinOutputSegments(turn);
-  return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
+type TurnSegments = Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean };
+function safeTurnSegments(turn: TurnSegments, streaming: boolean) {
+  const parts = [...turn.completedSegments];
+  if (turn.currentSegmentText) parts.push(turn.currentSegmentText);
+  const safe = redactTurnSegments(parts, streaming);
+  const currentSegmentText = turn.currentSegmentText ? safe.pop()! : "";
+  return { completedSegments: safe.filter(part => part.trim()), currentSegmentText };
+}
+export function viewTurnText(turn: TurnSegments, streaming = false): string {
+  return joinOutputSegments(safeTurnSegments(turn, streaming || !!turn.textTruncated)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
+// A turn is live across callbacks. Keep the tracker's raw accumulator private
+// and redact lazily, only when a channel actually reads the cumulative text.
+const eventTurns = new WeakMap<ActiveTurn, { view: ActiveTurn; streaming: boolean }>();
+export function eventTurn(turn: ActiveTurn, outcome?: TurnOutcome): ActiveTurn {
+  const { currentSegmentText, completedSegments, ...metadata } = turn;
+  const entry = eventTurns.get(turn);
+  if (entry) {
+    entry.streaming = outcome !== "completed";
+    return Object.assign(entry.view, metadata);
+  }
+
+  let cache: { revision: number; streaming: boolean; count: number; current: string;
+    currentSegmentText: string; completedSegments: string[] } | undefined;
+  function segments() {
+    const revision = getSecretRegistryRevision(), streaming = state.streaming || !!turn.textTruncated;
+    const count = turn.completedSegments.length, current = turn.currentSegmentText;
+    if (!cache || cache.revision !== revision || cache.streaming !== streaming || cache.count !== count || cache.current !== current) {
+      cache = { revision, streaming, count, current, ...safeTurnSegments(turn, streaming) };
+    }
+    return cache;
+  }
+  const view: ActiveTurn = { ...metadata,
+    get currentSegmentText() { return segments().currentSegmentText; },
+    get completedSegments() { return segments().completedSegments; },
+  };
+  const state = { view, streaming: outcome !== "completed" };
+  eventTurns.set(turn, state);
+  return view;
+}
+
 export class TurnTracker {
   activeTurn?: ActiveTurn;
   private resolveDone?: () => void;
@@ -181,9 +218,9 @@ export class TurnTracker {
       const status = update.status ?? old?.status ?? "pending";
       const mcp = unwrapMcpTool(update);
       this.observeWrite(t, update, update.toolCallId, status, mcp);
-      const title = concreteToolTitle(update.title) || concreteToolTitle(old?.title) || mcp?.qualifiedName.trim()
+      const title = redactSecrets(concreteToolTitle(update.title) || concreteToolTitle(old?.title) || mcp?.qualifiedName.trim()
         || concreteToolTitle(update.name) || (typeof update.kind === "string" && update.kind.trim())
-        || old?.title.trim() || update.title?.trim() || "";
+        || old?.title.trim() || update.title?.trim() || "");
       if (isAgentTool(update) && !this.agentToolIds.has(update.toolCallId)) {
         remember(this.agentToolIds, update.toolCallId); t.launchedAgents++;
       }
@@ -204,7 +241,7 @@ export class TurnTracker {
             for (const id of t.activeTools.keys()) t.latestActiveToolId = id;
           }
         } else if (old || t.activeTools.size < MAX_TOOL_IDS) {
-          t.activeTools.set(update.toolCallId, { title, status, category });
+          t.activeTools.set(update.toolCallId, { title, status: redactSecrets(status), category });
           if (!old) t.latestActiveToolId = update.toolCallId;
         } else t.activeToolsOverflow = true; // Fail closed: untracked tools must not admit automatic recovery.
       }

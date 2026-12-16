@@ -1,3 +1,4 @@
+import { CapabilityPolicyError, normalizeCapabilityPolicy, requiredSecurityCapabilities, serializeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
 import { BackendEvents } from "./backend-events.js";
 import { SessionRuntimes, sessionManagerOptions, type SessionEnvironment, type SessionManagerOptions } from "./runtime.js";
 export { sessionManagerOptions, type SessionManagerOptions } from "./runtime.js";
@@ -17,7 +18,7 @@ import { Watch } from "./watch.js";
 import { log } from "../../logger.js";
 import { sessionBackend, StateStore, type ChatState, type FrontendProvider } from "../state-store.js";
 import { FailedInputs, type FailedInput } from "./failed-inputs.js";
-import type { CancelSource } from "./turn-tracker.js";
+import { eventTurn, type CancelSource } from "./turn-tracker.js";
 import { UiError, UiErrorCode, type Locale } from "../../i18n.js";
 import { parseAgentOutput } from "../agent-output.js";
 import { prepareOutboundFile, type OutboundFile } from "../outbound-files.js";
@@ -79,6 +80,28 @@ export class SessionManager {
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore, options: SessionManagerOptions) {
     // Headless callers may pass a structurally wider object than the production launcher.
     const config = this.config = sessionManagerOptions(options);
+    config.capabilityPolicy ??= normalizeCapabilityPolicy(subscriptionClient.capabilityPolicy);
+    const policy = config.capabilityPolicy, expected = serializeCapabilityPolicy(policy);
+    const checkedClient = (client = this.client) => {
+      if (policy) validateCapabilityPolicy(client.capabilities, policy);
+      if (policy && policy.failClosed !== false) {
+        let bound: string | undefined;
+        try {
+          const actual = client.capabilityPolicy;
+          bound = actual === policy ? expected : serializeCapabilityPolicy(actual);
+        } catch { /* An unreadable policy is not proof of enforcement. */ }
+        if (bound !== expected) throw new CapabilityPolicyError("unsupported_capability", client.capabilities.kind,
+          requiredSecurityCapabilities(policy).map(capability => ({ capability, level: "unsupported" })));
+      }
+      return client;
+    };
+    const bindPolicy = (client: AgentBackend) => {
+      if (!policy) return;
+      validateCapabilityPolicy(client.capabilities, policy);
+      client.configureCapabilityPolicy?.(policy);
+      checkedClient(client);
+    };
+    bindPolicy(subscriptionClient);
     this.now = config.now ?? Date.now;
     this.asyncOutput = new AsyncOutputBuffer({
       onOutput: (chatKey, sessionId, text) => {
@@ -94,7 +117,7 @@ export class SessionManager {
         code: "quietNotice" }); },
     });
     const env: SessionEnvironment = {
-      config, store, controls: this.controls, now: () => this.now(), client: () => this.client,
+      config, store, controls: this.controls, now: () => this.now(), client: () => this.client, checkedClient,
       isStopping: () => this.stopping, isSwitching: () => !!this.switching, emit: event => this.emit(event),
     };
     const userInput = (key: string) => this.userInput(key);
@@ -132,7 +155,12 @@ export class SessionManager {
       runtimes, lifecycle: this.lifecycle, interactions, queue, watch: this.watch, asyncOutput: this.asyncOutput,
       failedInputs: this.failedInputs, userInput, archive: (...args) => this.completion.archive(...args),
     });
-    subscriptionClient.providerControl?.bind(store.activeProvider(), client => events.attachClient(client));
+    subscriptionClient.providerControl?.bind(store.activeProvider(), client => {
+      bindPolicy(client);
+      return events.attachClient(client);
+    });
+    // Reading current also materializes a saved fallback through the binding above.
+    if (config.capabilityPolicy) checkedClient();
     if (store.activeProvider() !== this.provider) {
       store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
     }
@@ -173,7 +201,10 @@ export class SessionManager {
       log("provider_switched");
       this.emit({ kind: "provider-switched", provider });
       return true;
-    }, () => { throw new UiError(UiErrorCode.ProviderUnavailable); });
+    }, error => {
+      if (error instanceof CapabilityPolicyError) throw error;
+      throw new UiError(UiErrorCode.ProviderUnavailable);
+    });
     this.switching = job;
     void job.finally(() => { if (this.switching === job) this.switching = undefined; }).catch(() => {});
     return job;
@@ -264,6 +295,7 @@ export class SessionManager {
     return () => this.listeners.delete(handler);
   }
   private emit(event: BridgeEvent): void {
+    if ("turn" in event) event.turn = eventTurn(event.turn, event.kind === "turn-end" ? event.outcome : undefined);
     for (const [handler, report] of this.listeners) {
       const failed = () => { try { report(); } catch { /* Do not strand subsequent listeners. */ } };
       try {
@@ -425,7 +457,7 @@ export class SessionManager {
   outboundBaseCwd(chatKey: string): string { return this.runtimes.outboundBaseCwd(chatKey); }
   prepareOutboundFile(chatKey: string, rawPath: string, caption?: string, baseCwd = this.outboundBaseCwd(chatKey)): OutboundFile {
     // Read-only: no session acquisition, control queue.
-    return prepareOutboundFile(rawPath, { baseCwd,
+    return prepareOutboundFile(rawPath, { baseCwd, filesystem: this.config.capabilityPolicy?.filesystem,
       allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile, caption });
   }
   document(chatKey: string, data: Buffer, name: string, mimeType: string, caption?: string): Promise<void> {

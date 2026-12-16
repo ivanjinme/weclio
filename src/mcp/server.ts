@@ -1,4 +1,5 @@
-import { readWandaVersion } from "../version.js";
+import { ToolSession, runToolSession } from "./protocol.js";
+export { MCP_VERSIONS, MAX_MCP_FRAME_BYTES } from "./protocol.js";
 import { isPlainObject as object } from "../core/values.js";
 import { brainToolEnabled, isBrainTool } from "../policy/brain-tools.js";
 import { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
@@ -6,7 +7,6 @@ import { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEA
 export { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
   KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../brain-tool-schemas.js";
 import type { Readable, Writable } from "node:stream";
-import { ndjsonFrames, writeSerial } from "../core/ndjson.js";
 import { queryHistory } from "../bridge/memory/history-query.js";
 import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
 import type { HistoryOptions } from "../bridge/memory/history.js";
@@ -16,112 +16,53 @@ import { knowledgeLinks } from "../bridge/knowledge/links.js";
 import { knowledgeHealth } from "../bridge/knowledge/health.js";
 import { knowledgeCapture } from "../bridge/knowledge/capture.js";
 
-export const MAX_MCP_FRAME_BYTES = 1024 * 1024;
-// Bound the serialized ID (including JSON escaping) before any tool can mutate state.
-const MAX_MCP_ID_BYTES = 4096;
-export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 export type McpOptions = HistoryOptions & KnowledgeSearchOptions & { mcpEnabled?: boolean };
 const tools = [SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL,
   KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL];
-const validId = (v: unknown): v is string | number => typeof v === "string"
-  ? Buffer.byteLength(JSON.stringify(v)) <= MAX_MCP_ID_BYTES
-  : typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER;
-export class McpSession {
-  private initialized = false;
-  private ready = false;
+export class McpSession extends ToolSession {
+  protected readonly serverName = "wanda-brain";
   private writeFailures = 0;
   private captureFailures = 0;
-  constructor(private options?: McpOptions) {}
-  handle(raw: string) {
-    let request: unknown;
-    const error = (id: string | number | null, code: number, message: string) => ({ jsonrpc: "2.0", id, error: { code, message } });
-    try { request = JSON.parse(raw); } catch { return error(null, -32700, "Parse error"); }
-    if (!object(request) || request.jsonrpc !== "2.0" || typeof request.method !== "string" ||
-      "result" in request || "error" in request ||
-      (request.id !== undefined && !validId(request.id)) || (request.params !== undefined && !object(request.params)))
-      return error(object(request) && validId(request.id) ? request.id : null, -32600, "Invalid Request");
-    const { id, method } = request, params = object(request.params) ? request.params : {};
-    if (id === undefined) {
-      if (method === "notifications/initialized" && this.initialized) this.ready = true;
-      return; // Notifications (including cancellation of completed synchronous calls) never get replies.
-    }
-    const result = (value: unknown) => ({ jsonrpc: "2.0", id, result: value });
-    if (method === "ping") return result({});
-    if (method === "initialize") {
-      if (this.initialized) return error(id as string | number, -32600, "Already initialized");
-      if (typeof params.protocolVersion !== "string" || !object(params.capabilities) || !object(params.clientInfo) ||
-        typeof params.clientInfo.name !== "string" || typeof params.clientInfo.version !== "string")
-        return error(id as string | number, -32602, "Invalid initialize parameters");
-      this.initialized = true;
-      return result({ protocolVersion: MCP_VERSIONS.find(v => v === params.protocolVersion) ?? MCP_VERSIONS[0],
-        capabilities: { tools: {} }, serverInfo: { name: "wanda-brain", version: readWandaVersion() } });
-    }
-    if (!this.ready) return error(id as string | number, -32000, "Initialization required");
-    if (method === "tools/list") {
-      if (params.cursor !== undefined) return error(id as string | number, -32602, "Invalid cursor");
-      return result({ tools: tools.filter(tool => brainToolEnabled(tool.name, this.options)) });
-    }
-    if (method === "tools/call") {
-      if (!isBrainTool(params.name)) return error(id as string | number, -32602, "Unknown tool");
-      const args = params.arguments === undefined ? {} : params.arguments;
-      const unavailable: MemoryFailure = { kind: "error", error: "unavailable", message: "Tool unavailable or disabled." };
-      const stopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive memory_write failures. Stop retrying, do not bypass via other editors, and reply directly to the user." };
-      const captureStopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive knowledge_capture failures. Stop retrying and reply directly to the user." };
-      let response;
-      try {
-        if (params.name === "memory_write" && this.writeFailures >= 3) response = stopped;
-        else if (params.name === "knowledge_capture" && this.captureFailures >= 3) response = captureStopped;
-        else if (!this.options || this.options.mcpEnabled === false) response = unavailable;
-        // Direct history calls retain the query layer's distinct "disabled" response.
-        else if (params.name === "session_search") response = queryHistory(this.options, args);
-        else if (!brainToolEnabled(params.name, this.options)) response = unavailable;
-        else if (params.name === "knowledge_search") response = knowledgeSearch(this.options, args);
-        else if (params.name === "knowledge_overview") response = knowledgeOverview(this.options, args);
-        else if (params.name === "knowledge_links") response = knowledgeLinks(this.options, args);
-        else if (params.name === "knowledge_health") response = knowledgeHealth(this.options, args);
-        else if (params.name === "knowledge_capture") response = knowledgeCapture(this.options, args);
-        else if (params.name === "memory_read") {
-          if (!object(args) || Object.keys(args).some(k => k !== "topic") || (args.topic !== undefined && typeof args.topic !== "string")) {
-            response = { kind: "error", error: "invalid_input", message: "memory_read accepts only an optional lowercase topic slug." };
-          } else {
-            response = memoryRead(this.options, args.topic);
-          }
+  constructor(private options?: McpOptions) { super(); }
+  protected listTools() { return tools.filter(tool => brainToolEnabled(tool.name, this.options)); }
+  protected callTool(name: unknown, args: unknown) {
+    if (!isBrainTool(name)) return;
+    const unavailable: MemoryFailure = { kind: "error", error: "unavailable", message: "Tool unavailable or disabled." };
+    const stopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive memory_write failures. Stop retrying, do not bypass via other editors, and reply directly to the user." };
+    const captureStopped: MemoryFailure = { kind: "error", error: "circuit_open", stopRetry: true, message: "Three consecutive knowledge_capture failures. Stop retrying and reply directly to the user." };
+    let response;
+    try {
+      if (name === "memory_write" && this.writeFailures >= 3) response = stopped;
+      else if (name === "knowledge_capture" && this.captureFailures >= 3) response = captureStopped;
+      else if (!this.options || this.options.mcpEnabled === false) response = unavailable;
+      // Direct history calls retain the query layer's distinct "disabled" response.
+      else if (name === "session_search") response = queryHistory(this.options, args);
+      else if (!brainToolEnabled(name, this.options)) response = unavailable;
+      else if (name === "knowledge_search") response = knowledgeSearch(this.options, args);
+      else if (name === "knowledge_overview") response = knowledgeOverview(this.options, args);
+      else if (name === "knowledge_links") response = knowledgeLinks(this.options, args);
+      else if (name === "knowledge_health") response = knowledgeHealth(this.options, args);
+      else if (name === "knowledge_capture") response = knowledgeCapture(this.options, args);
+      else if (name === "memory_read") {
+        if (!object(args) || Object.keys(args).some(k => k !== "topic") || (args.topic !== undefined && typeof args.topic !== "string")) {
+          response = { kind: "error", error: "invalid_input", message: "memory_read accepts only an optional lowercase topic slug." };
+        } else {
+          response = memoryRead(this.options, args.topic);
         }
-        else if (params.name === "memory_write") response = memoryWrite(this.options, args);
-        else response = unavailable;
-      } catch { response = unavailable; }
-      if (params.name === "memory_write") {
-        if (response.kind !== "error") this.writeFailures = 0;
-        else if (++this.writeFailures >= 3) response = { ...response, stopRetry: true, message: stopped.message };
-      } else if (params.name === "knowledge_capture") {
-        if (response.kind !== "error") this.captureFailures = 0;
-        else if (++this.captureFailures >= 3) response = { ...response, stopRetry: true, message: captureStopped.message };
       }
-      return result({ content: [{ type: "text", text: JSON.stringify(response) }], ...(response.kind === "error" ? { isError: true } : {}) });
+      else if (name === "memory_write") response = memoryWrite(this.options, args);
+      else response = unavailable;
+    } catch { response = unavailable; }
+    if (name === "memory_write") {
+      if (response.kind !== "error") this.writeFailures = 0;
+      else if (++this.writeFailures >= 3) response = { ...response, stopRetry: true, message: stopped.message };
+    } else if (name === "knowledge_capture") {
+      if (response.kind !== "error") this.captureFailures = 0;
+      else if (++this.captureFailures >= 3) response = { ...response, stopRetry: true, message: captureStopped.message };
     }
-    return error(id as string | number, -32601, "Method not found");
+    return { content: [{ type: "text", text: JSON.stringify(response) }], ...(response.kind === "error" ? { isError: true } : {}) };
   }
 }
-/** Serial consumption means bounded queued output and backpressure. stdout is protocol-only.
- * Missing/broken brain configuration keeps MCP alive, returning unavailable instead of breaking ACP startup. */
-export async function runMcp(input: Readable, output: Writable, options?: McpOptions): Promise<void> {
-  const session = new McpSession(options);
-  const onError = () => { input.destroy(); };
-  output.on("error", onError);
-  try {
-    for await (const frame of ndjsonFrames(input, MAX_MCP_FRAME_BYTES)) {
-      if (!frame.trim()) continue;
-      const response = session.handle(frame);
-      if (response) {
-        let data = JSON.stringify(response) + "\n";
-        if (Buffer.byteLength(data) > MAX_MCP_FRAME_BYTES) {
-          data = JSON.stringify({ jsonrpc: "2.0", id: response.id, error: {
-            code: -32001, message: "Response exceeds 1 MiB. The operation may have completed; verify state before retrying.",
-            data: { retryable: false },
-          } }) + "\n";
-        }
-        await writeSerial(output, data);
-      }
-    }
-  } finally { output.off("error", onError); }
+export function runMcp(input: Readable, output: Writable, options?: McpOptions): Promise<void> {
+  return runToolSession(input, output, new McpSession(options));
 }

@@ -14,6 +14,11 @@ export function canonicalPath(path: string): string {
   return resolve(canonicalPath(parent), basename(absolute));
 }
 
+// Fold aliases for deny rules and cooperative lock identities, never to broaden an allowed root.
+export function pathRuleKey(path: string): string {
+  return process.platform === "darwin" ? path.normalize("NFC").toLowerCase() : path;
+}
+
 export function within(path: string, root: string): boolean {
   const rel = relative(root, path);
   return rel === "" || (!rel.startsWith(".." + "/") && rel !== ".." && !isAbsolute(rel));

@@ -41,6 +41,7 @@ export class SideTasks {
     const runs = [...this.sideRuns.values()].filter(run => run.kind === kind);
     if (runs.length >= (kind === "btw" ? 4 : 6) || runs.filter(run => run.info.chatKey === chatKey).length >= (kind === "btw" ? 2 : 3))
       throw new UiError(UiErrorCode.SideTaskLimitReached);
+    const backend = this.env.checkedClient().capabilities.kind;
     const r = this.runtimes.acquire(chatKey), state = r.state, cwd = this.runtimes.cwd(this.runtimes.outboundBaseCwd(chatKey));
     const gen = this.env.controls.generation(chatKey);
     const cfg = this.env.config;
@@ -50,12 +51,11 @@ export class SideTasks {
     // Reserve capacity before the first await (including session/new).
     this.sideRuns.set(id, run);
     const liveMode = r.session?.options.find(o => o.id === "mode")?.currentValue;
-    const backend = this.env.client().capabilities.kind;
     const inherited = liveMode ?? state.preferredMode ?? configuredApprovalMode(cfg, backend);
     const mode = kind === "btw" || backend !== this.subscription.capabilities.kind
       ? "plan" : migrateApprovalMode(inherited)?.mode ?? "plan";
     const sideSessionId = this.runtimes.ownsSession(r) ? state.activeSessionId : undefined;
-    const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn) : undefined;
+    const activeAssistantText = r.tracker.activeTurn ? turnText(r.tracker.activeTurn, true) : undefined;
     const sideContext = kind === "btw" && (sideSessionId || activeAssistantText)
       ? buildSideContext({ ...this.runtimes.memoryOptions(), historyArchiveEnabled: cfg.historyArchiveEnabled }, {
         chatKey, sessionId: sideSessionId, activeAssistantText,

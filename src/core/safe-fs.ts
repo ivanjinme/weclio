@@ -84,6 +84,7 @@ export class FilePolicyError extends Error {
 
 interface ReadOptions {
   allowedRoots?: readonly string[];
+  additionalAllowedRoots?: readonly string[];
   isSensitivePath?: (path: string) => boolean;
   isProtectedStatePath?: (path: string) => boolean;
   rejectBinary?: boolean;
@@ -104,8 +105,9 @@ export function readBoundedFile(path: string, maxBytes: number, options: ReadOpt
   if (options.noFollow && before.isSymbolicLink()) throw new FilePolicyError("notAllowed");
   const canonical = io.realpathSync(raw);
   if (options.noFollow === "all" && canonical !== raw) throw new FilePolicyError("notAllowed");
-  if (options.allowedRoots && !options.allowedRoots.some(root => within(canonical, canonicalPath(root))))
-    throw new FilePolicyError("notAllowed");
+  for (const roots of [options.allowedRoots, options.additionalAllowedRoots]) {
+    if (roots && !roots.some(root => within(canonical, canonicalPath(root)))) throw new FilePolicyError("notAllowed");
+  }
   for (const name of [raw, canonical]) {
     if (options.isSensitivePath?.(name) || options.isProtectedStatePath?.(name)) throw new FilePolicyError("blocked");
   }
@@ -125,7 +127,9 @@ export function readBoundedFile(path: string, maxBytes: number, options: ReadOpt
 }
 
 interface WriteOptions {
-  io?: FileIO;
+  io?: FileIO & Partial<Pick<typeof fs, "linkSync">>;
+  /** Publish an absent target without the check/rename race between two creators. */
+  createOnly?: boolean;
   maxBytes?: number;
   /** null requires an absent destination. Omission allows replacement. */
   expectedStat?: Pick<Stats, "mtimeMs" | "size" | "ino"> | null;
@@ -156,7 +160,11 @@ export function writeFileAtomic(path: string, data: string | Buffer, options: Wr
     if (expected === null && current) throw new Error("file_exists");
     if (expected && (!current || expected.ino !== current.ino || expected.size !== current.size ||
         expected.mtimeMs !== current.mtimeMs)) throw new Error("file_changed");
-    io.renameSync(temp, path);
+    if (options.createOnly) {
+      if (!io.linkSync) throw new FilePolicyError("notAllowed");
+      io.linkSync(temp, path);
+      io.unlinkSync(temp);
+    } else io.renameSync(temp, path);
     published = true;
     // A durability warning cannot undo publication. Never invite the caller to roll back.
     let uncertain = false;

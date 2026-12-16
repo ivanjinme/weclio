@@ -9,9 +9,10 @@ import { McpSession } from "../src/mcp/server.js";
 import { skillDraftPrompt } from "../src/bridge/session/prompts.js";
 
 // Growth-budget ceilings guard Wanda's lightweight positioning across both channels and MCP.
-const MAX_TELEGRAM_BUILTIN_BYTES = 4800;
-const MAX_ACP_BUILTIN_BYTES = 3200;
-const MAX_BRIDGE_BUILTIN_BYTES = 3584;
+// Includes the shared [Security baseline] (~659 B) introduced in v2.7.0.
+const MAX_TELEGRAM_BUILTIN_BYTES = 5500;
+const MAX_ACP_BUILTIN_BYTES = 3900;
+const MAX_BRIDGE_BUILTIN_BYTES = 4300;
 const MAX_MCP_TOOLS_BYTES = 3072;
 const MAX_BUILTIN_SKILL_MANAGER_BYTES = 4096;
 

@@ -1,3 +1,4 @@
+import { validateCapabilityPolicy, type CapabilityPolicy } from "./policy/capability-policy.js";
 import type { CoreRuntimeConfig } from "./config.js";
 import type { RuntimeBotRouting } from "./runtime-routing.js";
 import type { AgentBackend, AgentBackendKind } from "./backend/types.js";
@@ -7,14 +8,23 @@ import { AgyBackend } from "./backend/agy/client.js";
 import { ClaudeCodeClient } from "./backend/claude/client.js";
 import { CodexAppServerClient } from "./backend/codex/client.js";
 import { PiRpcClient } from "./backend/pi/rpc-client.js";
+import type { PiProfileFiles } from "./backend/pi/resources.js";
 import { knowledgeSkillDirectories, privateAndSharedSkillPaths } from "./bridge/skills/native.js";
 
+export type { PiProfileFiles };
+export interface CreateSessionClientOptions {
+  capabilityPolicy?: CapabilityPolicy;
+  piExtensions?: readonly string[];
+  piProfileFiles?: PiProfileFiles;
+}
+
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
-const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting, env: NodeJS.ProcessEnv) => AgentBackend> = {
+const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting,
+  env: NodeJS.ProcessEnv, options?: CreateSessionClientOptions) => AgentBackend> = {
   agy: (config, runtimeRouting, env) => {
     const { agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, startupTimeoutMs, geminiFallbackApiKey,
       geminiFallbackModel, geminiFallbackEffort, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries } = config;
-    const recovery = { cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries };
+    const recovery = { capabilityPolicy: config.capabilityPolicy, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries };
     const createApi = geminiFallbackApiKey ? () => new AgyBackend(() => createGeminiApiTransport({
       agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, geminiFallbackApiKey,
     }, runtimeRouting, env), startupTimeoutMs, undefined, recovery) : undefined;
@@ -24,23 +34,26 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
     }), startupTimeoutMs, createApi, { ...recovery, geminiFallbackModel, geminiFallbackEffort });
   },
   claude: (config, runtimeRouting, env) => new ClaudeCodeClient({
-    runtimeRouting, env,
+    capabilityPolicy: config.capabilityPolicy, stateFile: config.stateFile, runtimeRouting, env,
     binary: config.claudeBinary, model: config.claudeModel, effort: config.claudeEffort,
     approvalMode: config.claudeApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
   codex: (config, runtimeRouting, env) => new CodexAppServerClient({
-    runtimeRouting, env, resolveSkillRoots: knowledgeSkillDirectories,
+    capabilityPolicy: config.capabilityPolicy, runtimeRouting, env, resolveSkillRoots: knowledgeSkillDirectories,
     binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
     approvalMode: config.codexApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
-  pi: (config, runtimeRouting, env) => new PiRpcClient({
-    runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
+  pi: (config, runtimeRouting, env, options) => new PiRpcClient({
+    piExtensions: options?.piExtensions, piProfileFiles: options?.piProfileFiles,
+    capabilityPolicy: config.capabilityPolicy, runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
     approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
 };
 
 export function createSessionClient(kind: AgentBackendKind, config: CoreRuntimeConfig, routing: RuntimeBotRouting,
-  env: NodeJS.ProcessEnv): AgentBackend {
-  return createClient[kind](config, routing, env);
+  env: NodeJS.ProcessEnv, options?: CreateSessionClientOptions): AgentBackend {
+  const capabilityPolicy = validateCapabilityPolicy(kind,
+    options?.capabilityPolicy === undefined ? config.capabilityPolicy : options.capabilityPolicy);
+  return createClient[kind]({ ...config, capabilityPolicy }, routing, env, options);
 }

@@ -488,6 +488,7 @@ paseo reload
 | `KNOWLEDGE_SKILLS` | 空 | 仅过滤知识库技能：留空保持原行为与首轮提示词字节；单独 `NONE` 隐藏全部知识库技能，或最多 50 项逗号分隔的 `SKILL_NAME_PATTERN` 名称（去重保序）。非空时必须配置 `KNOWLEDGE_ROOT`；空项、非法名称、混写 `NONE` 均拒绝。缺失技能仅由 doctor 告警，不阻断启动。Bot 私有技能始终保留。 |
 | `ALLOWED_CWD_ROOTS` | 空 | 允许切换的工作目录根路径（逗号分隔）；留空默认限制在当前用户家目录内 |
 | `STATE_FILE` | `~/.wanda/state/state.json` | 桥接状态文件（会话 ID、偏好配置、语言记忆），与工作目录强制隔离 |
+| `WANDA_DISABLE_SHELL` | `false` | 要求会话强制禁用 Shell，不受审批模式影响。不支持该能力的后端（agy 和 Codex）会拒绝启动。 |
 | `AGENT_BACKEND` | `agy` | 按 profile 选择 `agy`（>=1.5.15）、`pi`（>=1.8.0）、`claude`（>=2.1.346）或 `codex`（>=0.177.3），不跨后端迁移会话 |
 | `CLAUDE_BINARY` | `claude` | Claude Code 可执行文件，服务建议使用持久绝对路径 |
 | `CLAUDE_MODEL` / `CLAUDE_EFFORT` | 空 | 模型与推理档位，默认跟随 CLI |

@@ -55,6 +55,7 @@ export class BackendEvents {
     }
     if (!this.env.client().capabilities.steer) return;
     const client = this.env.client(), epoch = r.sessionEpoch;
+    this.env.checkedClient(client);
     try {
       if (client.steer) {
         void client.steer(turn.sessionId, toolLoopHint(action)).then(result => {

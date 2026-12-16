@@ -5,18 +5,39 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { JsonlDecoder, MAX_FRAME_BYTES } from "../jsonl.js";
-import { buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
+import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
+import { buildSandboxedFsMcp } from "../sandboxed-fs-mcp.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
+import type { NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
 import { BackendRpcError, type AcpCallOptions } from "../types.js";
-import { deniedInPlan, nativeMode, readTools, tools } from "./approvals.js";
+import { allowedNativeTools, disallowedTools, nativeMode, serverEnabled, tools } from "./approvals.js";
 import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { decodeFrame, invalid, type Frame } from "./protocol.js";
 
 interface Options {
   noTools?: boolean;
+  capabilityPolicy?: NormalizedCapabilityPolicy;
+  stateFile?: string;
   binary: string; env: NodeJS.ProcessEnv; cwd: string; spawn?: typeof spawn; brain?: BrainMcpOptions;
   mode: Mode; id: string; flag: "--session-id" | "--resume"; ephemeral: boolean; model?: string;
   frame(f: Frame): void; disconnect(): void;
 }
+function mounts({ noTools, brain, capabilityPolicy: policy, stateFile, cwd }: Options): StdioMcpServer[] {
+  if (noTools) return [];
+  const servers: StdioMcpServer[] = [];
+  if (brain && serverEnabled("wanda-brain", brain, policy)) {
+    const server = buildBrainMcp(brain);
+    if (!server) throw invalid();
+    servers.push(server);
+  }
+  if (policy?.filesystem && serverEnabled(SANDBOXED_FS_MCP_SERVER_NAME, brain, policy)) {
+    const server = buildSandboxedFsMcp(policy.filesystem, { stateFile: brain?.stateFile ?? stateFile, defaultCwd: cwd });
+    if (server) servers.push(server);
+    else if (policy.failClosed) throw new Error("claude_filesystem_unavailable");
+  }
+  return servers;
+}
+
 export class ClaudeDecoder extends JsonlDecoder {
   constructor(emit: (frame: Frame) => void, limit = MAX_FRAME_BYTES) {
     super(raw => {
@@ -28,6 +49,7 @@ export class ClaudeDecoder extends JsonlDecoder {
 const disconnected = () => new Error("claude_disconnected");
 
 export class ClaudeProcess {
+  readonly mountedServers: ReadonlySet<string>;
   private proc: JsonlProcess<Frame>;
   private root?: string;
   private rpc = new RpcChannel(() => this.fail(), 64);
@@ -35,23 +57,26 @@ export class ClaudeProcess {
   get pid() { return this.proc.pid; }
   get alive() { return !this.closing && this.proc.child.exitCode === null && !this.proc.child.signalCode; }
   constructor(private options: Options) {
-    const plan = options.mode === "plan";
+    const { mode, capabilityPolicy: policy } = options;
+    const servers = mounts(options);
+    this.mountedServers = new Set(servers.map(server => server.name));
+    const denied = disallowedTools(mode, options.brain, policy);
     const args = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages",
-      "--permission-prompt-tool", "stdio", "--permission-mode", nativeMode(options.mode), "--setting-sources", "user", "--strict-mcp-config",
+      "--permission-prompt-tool", "stdio", "--permission-mode", nativeMode(mode),
+      "--setting-sources", policy?.disableUntrustedExtensions ? "" : "user", "--strict-mcp-config",
       "--settings", JSON.stringify({ permissions: { ask: [...tools, "mcp__*"] }, useAutoModeDuringPlan: false }),
-      "--tools", options.noTools ? "" : (plan ? readTools : tools).join(","), options.flag, options.id];
+      "--tools", options.noTools ? "" : allowedNativeTools(mode, policy).join(","), options.flag, options.id];
     if (options.noTools) args.push("--safe-mode");
-    if (plan) args.push("--disallowedTools", deniedInPlan.join(","));
+    if (denied.length) args.push("--disallowedTools", denied.join(","));
     if (options.ephemeral) args.push("--no-session-persistence");
     if (options.model) args.push("--model", options.model);
     try {
-      if (options.brain && options.brain.mcpEnabled !== false) {
-        const server = buildBrainMcp(options.brain); if (!server) throw invalid();
+      if (servers.length) {
         this.root = realpathSync(mkdtempSync(resolve(tmpdir(), "wanda-claude-")));
-        const file = resolve(this.root, "brain.json");
-        const env = Object.fromEntries(server.env.map(e => [e.name, e.value]));
-        writeFileSync(file, JSON.stringify({ mcpServers: { [server.name]: { type: "stdio", command: server.command, args: server.args, env } } }),
-          { flag: "wx", mode: 0o600 });
+        const file = resolve(this.root, "mcp.json");
+        const mcpServers = Object.fromEntries(servers.map(({ name, command, args, env }) =>
+          [name, { type: "stdio", command, args, env: Object.fromEntries(env.map(e => [e.name, e.value])) }]));
+        writeFileSync(file, JSON.stringify({ mcpServers }), { flag: "wx", mode: 0o600 });
         args.push("--mcp-config", file);
       }
       this.proc = new JsonlProcess({ ...options, args, gracefulExitMs: 250, waitForClose: true,
