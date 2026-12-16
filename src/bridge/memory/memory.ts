@@ -47,16 +47,32 @@ export function truncateMemory(text: string): string {
 }
 
 export const TOPIC_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+function memoryDirectory(options: MemoryOptions, topics: boolean) {
+  const raw = resolve(options.defaultCwd), cwd = realpathSync(raw);
+  const dir = topics ? resolve(cwd, "memory") : cwd;
+  const states = protectedStatePaths(options.stateFile);
+  const blocked = (path: string) => isSensitivePath(path) || isProtectedStatePath(path, states);
+  if (!lstatSync(raw).isDirectory() || !options.allowedRoots.some(root => within(cwd, canonicalPath(root))) ||
+      (topics && (canonicalPath(dir) !== dir || optionalStat(dir)?.isDirectory() === false)) ||
+      [raw, cwd, dir].some(blocked)) throw new Error("memory_unavailable");
+  return (filename: string) => {
+    const path = resolve(dir, filename);
+    if (blocked(path)) throw new Error("memory_unavailable");
+    return path;
+  };
+}
+
+/** Resolve policy once per synchronous topic traversal, never across reads or writes. */
+export function topicLocations(options: MemoryOptions) {
+  const locate = memoryDirectory(options, true);
+  return (topic: string) => {
+    if (!TOPIC_NAME_RE.test(topic)) throw new Error("invalid_topic");
+    return locate(topic + ".md");
+  };
+}
 export function memoryLocation(options: MemoryOptions, topic?: string) {
   if (topic !== undefined && !TOPIC_NAME_RE.test(topic)) throw new Error("invalid_topic");
-  const raw = resolve(options.defaultCwd), cwd = realpathSync(raw);
-  const dir = topic ? resolve(cwd, "memory") : cwd;
-  const path = resolve(dir, topic ? topic + ".md" : MEMORY_FILENAME);
-  const states = protectedStatePaths(options.stateFile);
-  if (!lstatSync(raw).isDirectory() || !options.allowedRoots.some(root => within(cwd, canonicalPath(root))) ||
-      (topic && (canonicalPath(dir) !== dir || optionalStat(dir)?.isDirectory() === false)) ||
-      [raw, cwd, dir, path].some(p => isSensitivePath(p) || isProtectedStatePath(p, states))) throw new Error("memory_unavailable");
-  return path;
+  return memoryDirectory(options, topic !== undefined)(topic ? topic + ".md" : MEMORY_FILENAME);
 }
 export interface RawMemory { data: Buffer; text: string; version: string; exists: boolean; stat?: Stats }
 export function readMemoryFile(path: string, singleLink = false): RawMemory {

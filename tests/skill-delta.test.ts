@@ -4,6 +4,7 @@ import fs, { mkdirSync, writeFileSync, existsSync, renameSync, symlinkSync, unli
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, resolve } from "node:path";
 import { snapshotBotSkills, formatSkillDeltaNotice, MAX_SKILLS_LIST, MAX_SKILL_FILE_BYTES, type SkillSnapshotEntry } from "../src/bridge/skills/skills.js";
+import { buildSessionInstructions } from "../src/bridge/session/instructions.js";
 import { temp } from "./fixture-helpers.js";
 
 function fixture(t: TestContext) {
@@ -30,6 +31,64 @@ test("skill snapshots are read-only; additions, edits, removals and unchanged by
   rmSync(h.skills, { recursive: true }); assert.deepEqual([...h.snapshot()!], []);
   assert.equal(existsSync(h.options.stateFile), false);
 });
+test("snapshots hash nested supporting bytes, paths and executable bits on every turn", t => {
+  const h = fixture(t), dir = dirname(h.put()), initial = h.snapshot()!;
+  const script = resolve(dir, "scripts/bin/demo.sh"), guide = resolve(dir, "references/api/guide.md");
+  let previous = initial;
+  const changed = () => {
+    const next = h.snapshot()!;
+    assert.match(formatSkillDeltaNotice(previous, next)!, /modified: demo/);
+    previous = next;
+  };
+  for (const path of [script, guide]) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "first", { mode: 0o600 }); changed();
+    const stat = statSync(path);
+    writeFileSync(path, "other"); utimesSync(path, stat.atime, stat.mtime); changed();
+  }
+  fs.chmodSync(script, 0o700); changed();
+  fs.chmodSync(script, 0o600); changed();
+  unlinkSync(guide); changed();
+  unlinkSync(script); changed();
+  assert.deepEqual(previous, initial);
+});
+
+for (const kind of ["file-link", "dir-link", "hardlink", "permissions", "state", "overflow"]) {
+  test("nested supporting inventory fails closed: " + kind, t => {
+    const h = fixture(t), dir = resolve(dirname(h.put()), "scripts/bin"), path = resolve(dir, "tool");
+    mkdirSync(dir, { recursive: true }); writeFileSync(path, "original");
+    assert.ok(h.snapshot());
+    if (kind === "file-link" || kind === "dir-link") {
+      const target = kind === "file-link" ? path : dir;
+      renameSync(target, resolve(h.root, "saved")); symlinkSync(resolve(h.root, "saved"), target);
+    }
+    if (kind === "hardlink") fs.linkSync(path, resolve(h.root, "alias"));
+    if (kind === "permissions") fs.chmodSync(path, 0);
+    if (kind === "state") h.options.stateFile = path;
+    if (kind === "overflow") for (let i = 0; i < 32; i++) writeFileSync(resolve(dir, "s" + i), "data");
+    assert.equal(h.snapshot(), undefined);
+  });
+}
+
+test("first-turn cross-cwd and local indexes read private skills once; unsafe snapshots still allow safe discovery", t => {
+  const h = fixture(t), path = h.put("demo", "---\nname: demo\ndescription: Workflow\n---\nPrivate body");
+  const options = { ...h.options, captureSkillSnapshot: true };
+  const first = t.mock.method(fs, "openSync");
+  for (const indexLocalSkills of [false, true]) {
+    first.mock.resetCalls();
+    const result = buildSessionInstructions({ ...options, indexLocalSkills, sessionCwd: indexLocalSkills ? h.cwd : h.root });
+    assert.match(result.text, /demo: Workflow/);
+    assert.doesNotMatch(result.text, /Private body/);
+    assert.deepEqual([...result.skillSnapshot!.keys()], ["demo"]);
+    assert.equal(first.mock.calls.filter(c => c.arguments[0] === path).length, 1);
+  }
+  h.put("bad", "\0");
+  const partial = buildSessionInstructions({ ...options, sessionCwd: h.root });
+  assert.equal(partial.skillSnapshot, undefined);
+  assert.match(partial.text, /demo: Workflow/);
+  assert.doesNotMatch(partial.text, /- bad:/);
+});
+
 test("SHA-256 detects equal-size rewrites with identical mtime and raw changes beyond display cap", t => {
   const h = fixture(t), path = h.put("demo", "a".repeat(40 * 1024) + "x"), before = h.snapshot()!, stat = statSync(path);
   writeFileSync(path, "a".repeat(40 * 1024) + "y"); utimesSync(path, stat.atime, stat.mtime);
@@ -52,6 +111,16 @@ for (const kind of ["binary", "oversized", "unreadable", "outside", "state", "co
   if (kind === "state") h.options.stateFile = file;
   if (kind === "controls") { const next = h.cwd + "\u202e\nunsafe"; renameSync(h.cwd, next); h.options.defaultCwd = next; }
   if (kind === "excess") for (let i = 0; i < MAX_SKILLS_LIST; i++) h.put("s-" + i);
+  assert.equal(h.snapshot(), undefined);
+});
+test("a replaced root cannot masquerade as an empty snapshot between verification and listing", t => {
+  const h = fixture(t); h.put();
+  const read = fs.readdirSync;
+  t.mock.method(fs, "readdirSync", ((path: fs.PathLike, options: { withFileTypes: true }) => {
+    if (path === h.skills) { renameSync(h.skills, h.skills + "-old"); mkdirSync(h.skills); }
+    return read(path, options);
+  }) as typeof read);
+  syncBuiltinESMExports(); t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   assert.equal(h.snapshot(), undefined);
 });
 test("snapshot catches parent swap using the existing safe open chain", t => {

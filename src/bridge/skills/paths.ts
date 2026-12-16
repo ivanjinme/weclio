@@ -1,7 +1,7 @@
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { hash } from "../../core/canonical-hash.js";
-import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
+import { optionalStat, readBoundedFile, sameNode } from "../../core/safe-fs.js";
 import { canonicalPath, within } from "../../core/paths.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
@@ -48,23 +48,30 @@ function unsafe(): never { throw new Error("unsafe_skill"); }
 function guard(options: SkillOptions) {
   const roots = options.allowedRoots.map(canonicalPath), states = protectedStatePaths(options.stateFile);
   const lexical = [...roots, ...options.allowedRoots.map(p => resolve(p))];
+  const blocked = (path: string) => isSensitivePath(path) || isProtectedStatePath(path, states);
   return (path: string, ancestor = false) => {
     const real = canonicalPath(path), stat = optionalStat(path);
-    if (stat?.isSymbolicLink() || [path, real].some(p => isSensitivePath(p) || isProtectedStatePath(p, states))) unsafe();
+    if (stat?.isSymbolicLink() || blocked(path) || real !== path && blocked(real)) unsafe();
     if (!ancestor && (!lexical.some(r => within(path, r)) || !roots.some(r => within(real, r)) ||
         states.some(s => within(s, real)))) unsafe();
-    return stat;
+    return { stat, real };
   };
 }
 
-export function verifySkillRoot(options: SkillOptions, layout = agentsSkillsLayout(options.defaultCwd), native = false) {
-  const check = guard(options);
-  for (const path of layout.ancestors ?? []) if (!check(path, true)?.isDirectory()) unsafe();
+function checkRoot(layout: SkillsRootLayout, check: ReturnType<typeof guard>) {
+  for (const path of layout.ancestors ?? []) if (!check(path, true).stat?.isDirectory()) unsafe();
   for (const path of layout.parents) {
-    const stat = check(path);
+    if (path === layout.root) continue;
+    const { stat } = check(path);
     if (stat && !stat.isDirectory()) unsafe();
   }
-  if (!optionalStat(layout.root)) return;
+  const root = check(layout.root);
+  if (root.stat && !root.stat.isDirectory()) unsafe();
+  return root;
+}
+
+export function verifySkillRoot(options: SkillOptions, layout = agentsSkillsLayout(options.defaultCwd), native = false) {
+  if (!checkRoot(layout, guard(options)).stat) return;
   // Native loaders discover arbitrary descendants. Inspect each entry once before handing over a directory.
   if (native) {
     let count = 0;
@@ -88,17 +95,42 @@ export function verifiedSkillRoot(o: { defaultCwd: string; allowedCwdRoots: stri
   try { return verifySkillRoot({ ...o, allowedRoots: o.allowedCwdRoots }, undefined, true); } catch { return; }
 }
 export function resolveSafeSkillPath(o: SkillOptions, name: string, file = SKILL_FILENAME, base = agentsSkillsLayout(o.defaultCwd)) {
-  if (!SKILL_NAME_PATTERN.test(name) || file !== SKILL_FILENAME && !isValidSkillSupportingPath(file)) unsafe();
-  verifySkillRoot(o, base);
-  const check = guard(o), path = resolve(base.root, name, file);
-  for (let p = dirname(path); p !== base.root; p = dirname(p)) {
-    const stat = check(p);
-    if (stat && !stat.isDirectory()) unsafe();
-  }
-  const stat = check(path);
-  if (stat && (!stat.isFile() || stat.nlink !== 1 || !within(realpathSync(path), realpathSync(base.root)))) unsafe();
-  return path;
+  return skillScan(o, base).locate(name, file).path;
 }
+
+/** One synchronous traversal only. Pin the canonical root, never the files or their parents. */
+export function skillScan(options: SkillOptions, layout = agentsSkillsLayout(options.defaultCwd)) {
+  const check = guard(options), root = checkRoot(layout, check);
+  function locate(name: string, file: string) {
+    if (!SKILL_NAME_PATTERN.test(name) || file !== SKILL_FILENAME && !isValidSkillSupportingPath(file)) unsafe();
+    const path = resolve(layout.root, name, file);
+    for (let p = dirname(path); p !== layout.root; p = dirname(p)) {
+      const { stat } = check(p);
+      if (stat && !stat.isDirectory()) unsafe();
+    }
+    const { stat, real } = check(path);
+    if (real !== resolve(root.real, name, file) || stat && (!stat.isFile() || stat.nlink !== 1)) unsafe();
+    return { path, stat, real };
+  }
+  function read(name: string, file: string) {
+    const target = locate(name, file);
+    if (!target.stat) return;
+    const { data, stat } = readBoundedFile(target.path, MAX_SKILL_FILE_BYTES, {
+      noFollow: true, singleLink: true, rejectBinary: true,
+      checkOpened(canonical) { if (canonical !== target.real) unsafe(); },
+    });
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+    return { path: file, text, hash: hash(data), executable: !!(stat.mode & 0o111), stat };
+  }
+  // A replaced or disappearing root can otherwise look like a successful empty listing.
+  function checkComplete() {
+    const current = checkRoot(layout, check);
+    if (!root.stat || !current.stat || current.real !== root.real || !sameNode(root.stat, current.stat) ||
+        current.stat.ctimeMs !== root.stat.ctimeMs) unsafe();
+  }
+  return { root: layout.root, exists: !!root.stat, locate, read, checkComplete };
+}
+export type SkillScan = ReturnType<typeof skillScan>;
 
 export type SharedSkillsStatus =
   | { kind: "disabled" | "missing" | "outside_allowed_roots" | "unsafe" }
@@ -124,14 +156,13 @@ export function sharedSkillsLayout(options: SkillOptions): SkillsRootLayout | un
 }
 
 export function readSupportingFile(options: SkillOptions, name: string, file: string, base?: SkillsRootLayout) {
-  const path = resolveSafeSkillPath(options, name, file, base);
-  if (!optionalStat(path)) return;
-  const { data, stat } = readBoundedFile(path, MAX_SKILL_FILE_BYTES, { noFollow: true, singleLink: true, rejectBinary: true });
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
-  return { path: file, text, hash: hash(data), executable: !!(stat.mode & 0o111), stat };
+  return skillScan(options, base).read(name, file);
 }
 export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, strict = false, base?: SkillsRootLayout, recovery = false) {
-  const dir = dirname(resolveSafeSkillPath(o, name, SKILL_FILENAME, base));
+  return scanSupportingFiles(skillScan(o, base), name, strict, recovery);
+}
+export function scanSupportingFiles(scan: SkillScan, name: string, strict = false, recovery = false) {
+  const dir = dirname(scan.locate(name, SKILL_FILENAME).path);
   const files: NonNullable<ReturnType<typeof readSupportingFile>>[] = [];
   let remaining = 4 * 1024 * 1024; // bounded recovery inventory for legacy over-budget trees
   const walk = (sub: string) => {
@@ -143,7 +174,7 @@ export function enumerateSkillSupportingFiles(o: SkillOptions, name: string, str
       if (!isValidSkillSupportingPath(child)) unsafe();
       if (entry.isDirectory()) walk(child);
       else {
-        const value = readSupportingFile(o, name, child, base);
+        const value = scan.read(name, child);
         if (!value || files.length >= (recovery ? 512 : MAX_SKILL_SUPPORTING_FILES) || (remaining -= value.stat.size) < 0) unsafe();
         files.push(value);
       }

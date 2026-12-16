@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, renameSync, symlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { setup, until } from "./helpers.js";
 import type { PromptContentBlock } from "../src/backend/types.js";
@@ -64,6 +64,23 @@ test("Telegram unsafe reads retain old snapshot and safe recovery reports the re
   writeFileSync(path, "fixed"); await h.manager.prompt("1", "safe"); await idle(h);
   assert.match(prompts(h)[2]!, /modified: demo/);
 });
+test("a nested symlink or incomplete inventory cannot announce removals or advance the baseline", async t => {
+  const h = setup(t, { sessionInstructions: true }), path = put(h), other = put(h, "other");
+  const dir = resolve(dirname(path), "references/api"), guide = resolve(dir, "guide.md");
+  mkdirSync(dir, { recursive: true }); writeFileSync(guide, "before");
+  await h.manager.prompt("1", "first"); await idle(h);
+  const session = h.manager["runtimes"].get("1")!.session!, baseline = session.skillSnapshot;
+  unlinkSync(other);
+  renameSync(dir, dir + "-old"); symlinkSync(dir + "-old", dir);
+  await h.manager.prompt("1", "unsafe"); await idle(h);
+  assert.equal(prompts(h)[1], "unsafe"); assert.equal(session.skillSnapshot, baseline);
+  unlinkSync(dir); renameSync(dir + "-old", dir); writeFileSync(guide, "after");
+  await h.manager.prompt("1", "recovered"); await idle(h);
+  assert.match(prompts(h)[2]!, /modified: demo/); assert.match(prompts(h)[2]!, /removed: other/);
+  await h.manager.prompt("1", "unchanged"); await idle(h);
+  assert.equal(prompts(h)[3], "unchanged");
+});
+
 for (const failure of ["sync", "async"]) test("Telegram failed dispatch cannot consume skill changes: " + failure, async t => {
   const h = setup(t, { sessionInstructions: true }), path = put(h);
   await h.manager.prompt("1", "first"); await idle(h); writeFileSync(path, "edited");

@@ -1,9 +1,9 @@
 import { readdirSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { hash } from "../../core/canonical-hash.js";
-import { loadSkill } from "./discovery.js";
-import { agentsSkillsLayout, enumerateSkillSupportingFiles, MAX_SKILLS_LIST, SKILL_FILENAME, SKILL_NAME_PATTERN,
-  verifySkillRoot, type SkillOptions, type SkillsRootLayout } from "./paths.js";
+import { indexScannedSkills, describeSkill, loadScannedSkill, type BotSkill } from "./discovery.js";
+import { agentsSkillsLayout, scanSupportingFiles, MAX_SKILLS_LIST, SKILL_FILENAME, SKILL_NAME_PATTERN,
+  skillScan, type SkillOptions, type SkillsRootLayout } from "./paths.js";
 
 export interface SkillSnapshotEntry { name: string; filePath: string; digest: string }
 export type SkillSnapshot = ReadonlyMap<string, SkillSnapshotEntry>;
@@ -11,9 +11,22 @@ const singleLine = (value: string) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
 /** Missing directories are an empty baseline, not a reason to create them. Unsafe or
  * incomplete scans fail closed: never interpret a read failure as a removed skill. */
 export function snapshotBotSkills(options: SkillOptions, selectedNames?: readonly string[], layout?: SkillsRootLayout): SkillSnapshot | undefined {
+  return takeSnapshot(options, selectedNames, layout);
+}
+
+/** Share only a complete private scan with this first-turn index. A failed snapshot
+ * must not suppress independent best-effort discovery of safe skills. */
+export function snapshotAndIndex(options: SkillOptions, sessionCwd?: string, includeLocal = false) {
+  const bot: BotSkill[] = [];
+  const snapshot = takeSnapshot(options, undefined, undefined, includeLocal || sessionCwd !== options.defaultCwd ? bot : undefined);
+  const index = indexScannedSkills(options, sessionCwd, includeLocal, snapshot ? bot : undefined);
+  return { snapshot, index };
+}
+function takeSnapshot(options: SkillOptions, selectedNames?: readonly string[], layout?: SkillsRootLayout, bot?: BotSkill[]): SkillSnapshot | undefined {
   try {
     const resolved = layout ?? agentsSkillsLayout(options.defaultCwd);
-    if (!verifySkillRoot(options, resolved)) return new Map();
+    const scan = skillScan(options, resolved);
+    if (!scan.exists) return new Map();
     const entries = readdirSync(resolved.root, { withFileTypes: true });
     const names: string[] = [];
     for (const entry of entries) {
@@ -27,13 +40,15 @@ export function snapshotBotSkills(options: SkillOptions, selectedNames?: readonl
     for (const name of names.sort()) {
       const filePath = resolve(resolved.root, name, SKILL_FILENAME);
       if (!singleLine(filePath)) return;
-      const result = loadSkill(options, name, resolved);
+      const result = loadScannedSkill(scan, name);
       if (result.kind === "skipped") return;
       if (result.kind !== "ok") continue;
-      const files = enumerateSkillSupportingFiles(options, name, false, layout).map(f => ({ path: f.path, executable: f.executable, hash: f.hash }));
+      bot?.push(describeSkill("bot", name, filePath, result));
+      const files = scanSupportingFiles(scan, name).map(f => ({ path: f.path, executable: f.executable, hash: f.hash }));
       const digest = files.length ? hash(JSON.stringify({ skillHash: result.digest, files })) : result.digest;
       snapshot.set(name, { name, filePath, digest });
     }
+    scan.checkComplete();
     return snapshot;
   } catch { return; }
 }

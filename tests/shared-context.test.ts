@@ -233,6 +233,20 @@ test("shared skills support bot > shared > knowledge precedence, cross-cwd index
   assert.equal(byName.get("shared-only")?.source, "shared");
   assert.equal(byName.get("vault-only")?.source, "knowledge");
 
+  // A combined first turn must match standalone discovery without importing shared/vault digests.
+  for (const sessionCwd of [h.eng.workspace, knowledge, h.home]) {
+    for (const knowledgeSkills of [undefined, [], ["shared-only"], ["vault-only"]]) {
+      const options = { ...opts, sessionCwd, knowledgeSkills };
+      const first = buildSessionInstructions({ ...options, captureSkillSnapshot: true });
+      assert.equal(first.text, buildSessionInstructions(options).text);
+      assert.deepEqual([...first.skillSnapshot!.keys()], ["override-me"]);
+      assert.doesNotMatch(first.text, /shadowed version/);
+      assert.match(first.text, /shared-only \[shared\]/);
+      assert.equal(first.text.includes("Bot private version"), sessionCwd !== h.eng.workspace);
+      assert.equal(first.text.includes("Vault workflow"), sessionCwd !== knowledge && (!knowledgeSkills || knowledgeSkills.includes("vault-only")));
+    }
+  }
+
   const readShared = readBotSkill(opts, "shared-only");
   assert.equal(readShared.kind, "ok");
   if (readShared.kind === "ok") {

@@ -4,8 +4,8 @@ import { optionalStat } from "../../core/safe-fs.js";
 import { canonicalPath } from "../../core/paths.js";
 import { truncateUtf8Lines } from "../../core/utf8.js";
 import { cleanMemoryText } from "../memory/memory.js";
-import { agentsSkillsLayout, MAX_SKILLS_LIST, readSupportingFile,
-  sharedSkillsLayout, SKILL_FILENAME, SKILL_NAME_PATTERN, verifySkillRoot, type SkillOptions, type SkillsRootLayout } from "./paths.js";
+import { agentsSkillsLayout, MAX_SKILLS_LIST, skillScan, type SkillScan,
+  sharedSkillsLayout, SKILL_FILENAME, SKILL_NAME_PATTERN, type SkillOptions, type SkillsRootLayout } from "./paths.js";
 import { parseSkillDependencies, parseSkillFrontmatter } from "./metadata.js";
 
 export const MAX_SKILL_BYTES = 32 * 1024;
@@ -25,11 +25,15 @@ export interface BotSkill {
 }
 type SkillRead = { kind: "missing" | "skipped" } | { kind: "ok"; text: string; bytes: number; subdirs: string[]; digest: string };
 export function loadSkill(options: SkillOptions, name: string, layout?: SkillsRootLayout): SkillRead {
+  try { return loadScannedSkill(skillScan(options, layout), name); }
+  catch { return { kind: "skipped" }; }
+}
+export function loadScannedSkill(scan: SkillScan, name: string): SkillRead {
   try {
-    const value = readSupportingFile(options, name, SKILL_FILENAME, layout);
+    const value = scan.read(name, SKILL_FILENAME);
     if (!value) return { kind: "missing" };
     const subdirs = ["scripts", "references", "examples", "resources"].filter(dir =>
-      optionalStat(resolve(layout?.root ?? rootPath(options), name, dir))?.isDirectory());
+      optionalStat(resolve(scan.root, name, dir))?.isDirectory());
     return { kind: "ok", text: cleanMemoryText(value.text), bytes: value.stat.size, subdirs, digest: value.hash };
   } catch { return { kind: "skipped" }; }
 }
@@ -40,24 +44,27 @@ export function readBotSkillSource(options: SkillOptions, name: string, layout?:
 function knowledgeSkillVisible(options: SkillOptions, name: string): boolean {
   return options.knowledgeSkills === undefined || options.knowledgeSkills.includes(name);
 }
+export function describeSkill(source: SkillSource, name: string, filePath: string, result: SkillRead): BotSkill {
+  const text = result.kind === "ok" ? result.text : "";
+  const fm = parseSkillFrontmatter(text), deps = result.kind === "ok" ? parseSkillDependencies(text) : { bins: [], invalidBins: [], truncated: false };
+  return { source, name, filePath, description: fm.description,
+    bytes: result.kind === "ok" ? result.bytes : 0, subdirs: result.kind === "ok" ? result.subdirs : [],
+    invalidFrontmatter: result.kind === "ok" && !fm.valid, nameMismatch: !!fm.name && fm.name !== name, skipped: result.kind !== "ok",
+    ...(deps.bins.length ? { requires: deps.bins } : {}),
+    ...(deps.invalidBins.length ? { invalidRequires: deps.invalidBins } : {}),
+    ...(deps.truncated ? { requiresTruncated: true } : {}) };
+}
 function listSkillRoot(options: SkillOptions, source: SkillSource, layout?: SkillsRootLayout): { skills: BotSkill[]; truncatedList: boolean } {
   if (source === "knowledge" && options.knowledgeSkills?.length === 0) return { skills: [], truncatedList: false };
   try {
     const resolved = layout ?? agentsSkillsLayout(options.defaultCwd);
-    verifySkillRoot(options, resolved);
+    const scan = skillScan(options, resolved);
     const names = readdirSync(resolved.root, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && SKILL_NAME_PATTERN.test(entry.name))
       .map(entry => entry.name).filter(name => source !== "knowledge" || knowledgeSkillVisible(options, name)).sort();
-    const skills = names.slice(0, MAX_SKILLS_LIST).map(name => {
-      const result = loadSkill(options, name, resolved), text = result.kind === "ok" ? result.text : "";
-      const fm = parseSkillFrontmatter(text), deps = result.kind === "ok" ? parseSkillDependencies(text) : { bins: [], invalidBins: [], truncated: false };
-      return { source, name, filePath: resolve(resolved.root, name, SKILL_FILENAME), description: fm.description,
-        bytes: result.kind === "ok" ? result.bytes : 0, subdirs: result.kind === "ok" ? result.subdirs : [],
-        invalidFrontmatter: result.kind === "ok" && !fm.valid, nameMismatch: !!fm.name && fm.name !== name, skipped: result.kind !== "ok",
-        ...(deps.bins.length ? { requires: deps.bins } : {}),
-        ...(deps.invalidBins.length ? { invalidRequires: deps.invalidBins } : {}),
-        ...(deps.truncated ? { requiresTruncated: true } : {}) };
-    });
+    const skills = names.slice(0, MAX_SKILLS_LIST).map(name =>
+      describeSkill(source, name, resolve(resolved.root, name, SKILL_FILENAME), loadScannedSkill(scan, name)));
+    scan.checkComplete();
     return { skills, truncatedList: names.length > MAX_SKILLS_LIST };
   } catch { return { skills: [], truncatedList: false }; }
 }
@@ -67,11 +74,12 @@ function entryAbsent(dir: string, name: string): boolean {
 }
 /** Discovery only: write paths and snapshots remain bound to the Bot brain. Precedence: bot > shared > knowledge. */
 export function discoverSkills(options: SkillOptions): { skills: BotSkill[]; truncatedList: boolean } {
-  const bot = listSkillRoot(options, "bot");
+  return mergeSkills(options, listSkillRoot(options, "bot"), sharedSkillsLayout(options));
+}
+function mergeSkills(options: SkillOptions, bot: { skills: BotSkill[]; truncatedList: boolean }, sharedLayout: SkillsRootLayout | undefined) {
   const skills = [...bot.skills];
   let truncatedList = bot.truncatedList;
   const botRoot = rootPath(options);
-  const sharedLayout = sharedSkillsLayout(options);
   if (sharedLayout && canonicalPath(sharedLayout.root) !== canonicalPath(botRoot)) {
     const shared = listSkillRoot(options, "shared", sharedLayout);
     truncatedList = truncatedList || shared.truncatedList;
@@ -168,15 +176,20 @@ export function skillDescription(text: string): string {
 }
 
 export function buildCrossCwdSkillIndex(options: SkillOptions, sessionCwd?: string, includeLocal = false): string {
+  return indexScannedSkills(options, sessionCwd, includeLocal);
+}
+export function indexScannedSkills(options: SkillOptions, sessionCwd: string | undefined, includeLocal: boolean, botSkills?: BotSkill[]): string {
   try {
     if (!sessionCwd) return "";
     const cwd = canonicalPath(sessionCwd);
-    const hasShared = !!sharedSkillsLayout(options);
-    if (!includeLocal && !options.knowledgeRoot && !hasShared && cwd === canonicalPath(options.defaultCwd)) return "";
-    const { skills, truncatedList } = discoverSkills(options);
+    const shared = sharedSkillsLayout(options), brain = canonicalPath(options.defaultCwd);
+    if (!includeLocal && !options.knowledgeRoot && !shared && cwd === brain) return "";
+    const bot = botSkills ? { skills: botSkills, truncatedList: false } : listSkillRoot(options, "bot");
+    const { skills, truncatedList } = mergeSkills(options, bot, shared);
+    const knowledge = options.knowledgeRoot && canonicalPath(options.knowledgeRoot);
     const usable = skills.filter(skill => !skill.skipped && (includeLocal ? !skill.invalidFrontmatter && !skill.nameMismatch :
       skill.source === "shared" ||
-      cwd !== canonicalPath(skill.source === "knowledge" ? options.knowledgeRoot! : options.defaultCwd)
+      cwd !== (skill.source === "knowledge" ? knowledge : brain)
     ));
     if (!usable.length) return "";
     const showSource = Boolean(options.knowledgeRoot) || usable.some(skill => skill.source === "shared");

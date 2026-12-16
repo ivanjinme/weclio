@@ -124,10 +124,12 @@ export class AcpProxy {
     const rawUserText = typeof content === "string" ? content : content.map(b =>
       b.type === "text" ? b.text : b.type === "image" ? "[image]" : "[attachment]").join("\n");
     let forwarded = frame;
-    const currentSkills = snapshotBotSkills(this.brain), previousSkills = session.skillSnapshot;
+    const previousSkills = session.skillSnapshot;
+    let currentSkills: SkillSnapshot | undefined;
     let instructionText: string | undefined;
     if (session.instructionsPending) {
-      const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, firstUserText: text, channel: "acp", indexLocalSkills: this.generic });
+      const instructions = buildSessionInstructions({ ...this.brain, sessionCwd: session.cwd, firstUserText: text, channel: "acp", indexLocalSkills: this.generic, captureSkillSnapshot: true });
+      currentSkills = instructions.skillSnapshot;
       if (instructions.customSkipped) log("bot_instructions_skipped");
       if (instructions.sharedUserSkipped) log("shared_user_skipped");
       if (instructions.sharedUserTruncated) log("shared_user_truncated");
@@ -135,7 +137,10 @@ export class AcpProxy {
       if (instructions.memoryTruncated) log("memory_truncated");
       if (instructions.topicMemorySkipped) log("topic_memory_skipped");
       instructionText = instructions.text;
-    } else if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
+    } else {
+      currentSkills = snapshotBotSkills(this.brain);
+      if (previousSkills && currentSkills) instructionText = formatSkillDeltaNotice(previousSkills, currentSkills);
+    }
     if (instructionText) {
       const firstText = Array.isArray(content) && content.find(block => block.type === "text");
       const prompt = firstText && ("annotations" in firstText || "_meta" in firstText)

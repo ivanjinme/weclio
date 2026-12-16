@@ -140,12 +140,10 @@ export class PromptDelivery {
     const previousSkills = liveSession.skillSnapshotPending ?? liveSession.skillSnapshot, epoch = r.sessionEpoch;
     const checkSkills = this.instructionsEnabled && options?.injectInstructions !== false &&
       !command;
-    const currentSkills = inject || checkSkills ? snapshotBotSkills(this.host.runtimes.memoryOptions()) : undefined;
-    const delta = !inject && currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
-    const nextSkills = inject || !previousSkills || delta ? currentSkills : undefined;
+    let nextSkills;
     if (inject) {
-      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped } = buildSessionInstructions({
-        ...this.host.runtimes.memoryOptions(),
+      const { text, customSkipped, sharedUserSkipped, sharedUserTruncated, memorySkipped, memoryTruncated, topicMemorySkipped, skillSnapshot } = buildSessionInstructions({
+        ...this.host.runtimes.memoryOptions(), captureSkillSnapshot: true,
         indexLocalSkills: indexesLocalSkills(this.env.client().capabilities),
         sessionCwd: r.state.activeSessionCwd ?? r.state.defaultCwd,
         firstUserText: originalText,
@@ -158,8 +156,14 @@ export class PromptDelivery {
       if (memorySkipped) log("memory_skipped");
       if (memoryTruncated) log("memory_truncated");
       if (topicMemorySkipped) log("topic_memory_skipped");
+      nextSkills = skillSnapshot;
       content = applySessionInstructions(content, text);
-    } else if (delta) content = applySessionInstructions(content, delta);
+    } else if (checkSkills) {
+      const currentSkills = snapshotBotSkills(this.host.runtimes.memoryOptions());
+      const delta = currentSkills && previousSkills ? formatSkillDeltaNotice(previousSkills, currentSkills) : undefined;
+      if (!previousSkills || delta) nextSkills = currentSkills;
+      if (delta) content = applySessionInstructions(content, delta);
+    }
     return { prepared: content, epoch, inject, handoff, nextSkills, previousSkills };
   }
 

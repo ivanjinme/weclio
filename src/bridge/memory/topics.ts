@@ -1,8 +1,9 @@
-import { readdirSync } from "node:fs";
+import { accessSync, constants, readdirSync, realpathSync, type Stats } from "node:fs";
 import { dirname } from "node:path";
+import { getSecretRegistryRevision } from "../../core/secrets.js";
 import { optionalStat } from "../../core/safe-fs.js";
 import { truncateUtf8Lines } from "../../core/utf8.js";
-import { TOPIC_NAME_RE, cleanMemoryText, MAX_MEMORY_BYTES, memoryLocation, readMemoryFile, scanMemory,
+import { TOPIC_NAME_RE, cleanMemoryText, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, scanMemory, topicLocations,
   type MemoryOptions, type MemoryWarning } from "./memory.js";
 
 export const MAX_TOPIC_INDEX_BYTES = 2048, MAX_AUTO_LOADED_TOPIC_BYTES = 8192;
@@ -14,35 +15,64 @@ interface LoadedTopic { topic: string; bytes: number; limit: number; text: strin
 
 type VisitTopic = (topic: string, text: string, bytes: number, warnings: MemoryWarning[]) => void;
 
+// One bounded inventory across profiles. Never retain bodies, raw headings with warnings,
+// or objects returned to callers. A body visitor always gets a fresh read and warning scan.
+const MAX_TOPIC_FILES = 256;
+const summaries = new Map<string, Readonly<{ scope: string; identity: string; summary: string }>>();
+function identity(stat: Stats) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.mode, stat.nlink].join(":");
+}
+function cachedSummary(path: string, scope: string) {
+  const cached = summaries.get(path);
+  if (cached?.scope !== scope) return;
+  const stat = optionalStat(path);
+  // Match readMemoryFile's read-only hardlink policy. Never follow a replaced leaf or ancestor.
+  if (!stat?.isFile() || !(stat.mode & 0o444) || stat.size > MAX_MEMORY_FILE_BYTES ||
+      realpathSync(path) !== path || identity(stat) !== cached.identity) return;
+  accessSync(path, constants.R_OK);
+  return { summary: cached.summary, bytes: stat.size };
+}
+
 function readTopic(options: MemoryOptions, topic: string, visit: VisitTopic) {
   const raw = readMemoryFile(memoryLocation(options, topic));
   if (raw.exists) visit(topic, raw.text, raw.data.length, scanMemory(raw.text));
 }
 
-// Visit bodies in place. Only compact, safe first-line summaries survive the scan.
-export function scanTopics(options: MemoryOptions, visit?: VisitTopic) {
+export function scanTopics(options: MemoryOptions, visit?: VisitTopic, needsBody?: (topic: string) => boolean) {
   const topics: TopicMemorySummary[] = [];
-  let files: string[];
+  let files: string[], locate: ReturnType<typeof topicLocations>;
   try {
-    const dir = dirname(memoryLocation(options, "index"));
+    locate = topicLocations(options);
+    const dir = dirname(locate("index"));
     files = optionalStat(dir) ? readdirSync(dir).filter(name => name.endsWith(".md")).sort() : [];
   } catch {
     return { topics, skipped: true, truncated: false, unavailable: true, unreadable: 0 };
   }
   let unreadable = 0, skipped = false;
-  for (const name of files.slice(0, 256)) {
+  const scope = JSON.stringify([options.allowedRoots, options.stateFile, getSecretRegistryRevision()]);
+  for (const name of files.slice(0, MAX_TOPIC_FILES)) {
     const topic = name.slice(0, -3);
     if (!validTopicSlug(topic)) { unreadable++; skipped = true; continue; }
     try {
-      readTopic(options, topic, (slug, text, bytes, warnings) => {
-        const first = cleanMemoryText(text.split(/\r?\n/, 1)[0]!).replace(/^#+\s+/, "");
-        const summary = warnings.length ? "[unsafe reference omitted]" : Array.from(first).slice(0, 120).join("");
-        topics.push({ topic: slug, bytes, summary });
-        visit?.(slug, text, bytes, warnings);
-      });
+      const path = locate(topic);
+      const visitor = needsBody && !needsBody(topic) ? undefined : visit;
+      const hit = !visitor && cachedSummary(path, scope);
+      if (hit) { topics.push({ topic, ...hit }); continue; }
+      const raw = readMemoryFile(path);
+      if (!raw.exists || !raw.stat) continue;
+      const warnings = scanMemory(raw.text);
+      const first = cleanMemoryText(raw.text.split(/\r?\n/, 1)[0]!).replace(/^#+\s+/, "");
+      const summary = warnings.length ? "[unsafe reference omitted]" : Array.from(first).slice(0, 120).join("");
+      const bytes = raw.data.length;
+      if (bytes === raw.stat.size) {
+        summaries.set(path, Object.freeze({ scope, identity: identity(raw.stat), summary }));
+        if (summaries.size > MAX_TOPIC_FILES) summaries.delete(summaries.keys().next().value!);
+      }
+      topics.push({ topic, bytes, summary });
+      visitor?.(topic, raw.text, bytes, warnings);
     } catch { unreadable++; skipped = true; }
   }
-  return { topics, skipped, truncated: files.length > 256, unavailable: false, unreadable, lastCandidate: files[255] };
+  return { topics, skipped, truncated: files.length > MAX_TOPIC_FILES, unavailable: false, unreadable, lastCandidate: files[MAX_TOPIC_FILES - 1] };
 }
 
 export function listTopicMemories(options: MemoryOptions) {
@@ -82,7 +112,7 @@ export function buildTopicMemoryContext(options: MemoryOptions & { firstUserText
     loaded.sort((a, b) => order.get(a.topic)! - order.get(b.topic)!);
     if (loaded.length > 2) loaded.pop();
   };
-  const listed = scanTopics(options, load);
+  const listed = scanTopics(options, load, topic => (order.get(topic) ?? Infinity) <= cutoff());
   // Explicit references outside the directory scan cap are still addressable.
   if (listed.truncated) {
     for (const [topic, rank] of order) {
