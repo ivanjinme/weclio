@@ -68,7 +68,7 @@ function harness(t: TestContext, kind: "agy" | "pi" = "agy", overrides: Partial<
   const runtime = () => manager["runtimes"].get("1")!;
   const finish = async () => { requests.at(-1)!.resolve({ stopReason: "end_turn" }); await drain(); };
   return { manager, client, store, prompts, cwd, stateFile, closed, resumed, configs, events, requests, tick, advance, runtime, finish,
-    created: () => created, update: (update: SessionUpdate) => updates.forEach(fn => fn(runtime().state.activeSessionId!, update)) };
+    elapse: (ms: number) => { now += ms; }, created: () => created, update: (update: SessionUpdate) => updates.forEach(fn => fn(runtime().state.activeSessionId!, update)) };
 }
 
 test("idle timeout config defaults to 120 minutes, accepts 0/5/10080 and rejects malformed/out-of-range values", t => {
@@ -83,6 +83,27 @@ for (const timeout of [undefined, 0, -1]) test(`standalone manager idle timeout 
   const h = harness(t, "agy", { sessionIdleTimeoutMs: timeout }); await h.manager.ensureSession("1");
   assert.equal(h.manager["lifecycle"]["idleTimer"], undefined); await h.advance(20); assert.equal(h.closed.length, 0);
 });
+test("only adopted live handles own the idle timer, including warmup, disconnect and deletion", async t => {
+  const h = harness(t), timer = () => h.manager["lifecycle"]["idleTimer"];
+  h.manager.snapshot("1"); assert.equal(timer(), undefined);
+  await h.manager.ensureSession("1"); const first = timer(); assert.ok(first);
+  await h.manager.ensureSession("2"); assert.equal(timer(), first);
+  await h.manager.deleteChat("2"); assert.equal(timer(), first);
+  await h.advance(); assert.equal(timer(), undefined);
+  assert.equal(h.runtime().state.activeSessionId, "s-1");
+
+  h.elapse(4000); // Must not count even a short dormant period toward a new idle baseline.
+  h.manager.warmupSession("1"); await h.manager["warmupJobs"].get("1");
+  assert.ok(timer()); assert.notEqual(timer(), first);
+  h.tick(); await drain(); assert.equal(h.runtime().idleMs, 1000);
+  h.manager["events"].backendDisconnected(h.client, "reset");
+  assert.equal(timer(), undefined);
+  await h.manager.ensureSession("1"); assert.ok(timer());
+  await h.manager.deleteChat("1"); assert.equal(timer(), undefined);
+  await h.manager.ensureSession("2"); assert.ok(timer());
+  await h.manager.dispose(); assert.equal(timer(), undefined);
+});
+
 test("tick timer is unref'ed and disposed; awake intervals accumulate but clock jumps do not", async t => {
   const h = harness(t); await h.manager.ensureSession("1");
   assert.equal(h.manager["lifecycle"]["idleTimer"]!.hasRef(), false);

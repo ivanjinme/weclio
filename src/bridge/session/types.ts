@@ -87,6 +87,7 @@ export interface Runtime {
   archiveOrigin: HistoryOrigin; // Original turn source; retained for automatic continuation, never persisted.
 }
 export interface LiveSession {
+  onDetach?: () => void;
   options: AcpConfigOption[];
   skillSnapshot?: SkillSnapshot; // Session-local, never part of state schema v1.
   skillSnapshotPending?: SkillSnapshot;
@@ -98,6 +99,7 @@ export interface LiveSession {
 export function detachSession(r: Runtime) {
   const old = r.session;
   r.session = undefined; r.sessionEpoch++; r.idleMs = 0; r.compactFlushPending = undefined;
+  old?.onDetach?.();
   old?.commandsWaiters.forEach(done => done());
 }
 

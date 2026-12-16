@@ -45,13 +45,17 @@ export class SessionLifecycle {
   private sessionBackends = new WeakMap<SessionInfo, AgentBackendKind>();
 
   private idleTimer?: ReturnType<typeof setInterval>;
-  private lastIdleTick: number;
-  constructor(private readonly env: SessionEnvironment, private readonly host: SessionLifecycleHost) {
-    this.lastIdleTick = env.now();
-  }
-  startIdleTimer() {
+  private lastIdleTick = 0;
+  private liveCount = 0;
+  constructor(private readonly env: SessionEnvironment, private readonly host: SessionLifecycleHost) {}
+
+  private trackIdle(live: LiveSession) {
     const { sessionIdleTimeoutMs, idleTickMs } = this.env.config;
-    if ((sessionIdleTimeoutMs ?? 0) <= 0) return;
+    if ((sessionIdleTimeoutMs ?? 0) <= 0 || this.env.isStopping()) return;
+    // All detach paths, including backend resets, release the handle exactly once.
+    live.onDetach = () => { if (--this.liveCount === 0) this.stopIdleTimer(); };
+    if (++this.liveCount > 1) return;
+    this.lastIdleTick = this.env.now();
     this.idleTimer = setInterval(() => this.idleTick(), idleTickMs ?? 30_000);
     this.idleTimer.unref();
   }
@@ -196,6 +200,7 @@ export class SessionLifecycle {
         if (!options.warmup) this.host.runtimes.save(chatKey, { state });
         this.env.controls.checkGeneration(chatKey, gen);
         r.state = state; r.session = live; r.version++; r.sessionEpoch++; r.idleMs = 0;
+        this.trackIdle(live);
         if (rolloverFrom) r.handoffPending = this.env.config.sessionRolloverHandoff === false ? undefined :
           { reason: "session_rollover", previousSessionId: rolloverFrom };
       } catch (error) {

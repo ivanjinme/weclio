@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { localFileReason } from "../../core/diagnostics.js";
-import { PrivateJsonStore } from "../../core/safe-fs.js";
+import { optionalStat, PrivateJsonStore } from "../../core/safe-fs.js";
 import { canonicalPath } from "../../core/paths.js";
 import { idSchema, timestamp } from "./definition.js";
 
@@ -41,10 +41,12 @@ function stateIO<T>(action: () => T): T {
 
 export class CronState {
   constructor(private stateFile: string) {}
+  private get path() { return resolve(dirname(this.stateFile), "cron-state.json"); }
+  stat() { return stateIO(() => optionalStat(this.path)); }
   read() { return this.access(); }
   update(change: (state: State) => void) { this.access(change); }
   private access(change?: (state: State) => void) {
-    const path = resolve(dirname(this.stateFile), "cron-state.json");
+    const path = this.path;
     if (canonicalPath(path) === canonicalPath(this.stateFile)) throw new CronStateError("state file collision");
     const store = new PrivateJsonStore(path, schema, 512 * 1024);
     const state: State = stateIO(() => store.read()) ?? { version: 1, jobs: {}, recentBroadcasts: [] };

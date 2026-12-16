@@ -83,7 +83,7 @@ function jobDetails(job: Job, tr: Translate): CardBlock[] {
 
 
 export function createCronUi(host: TelegramUiHost, getScheduler: () => CronScheduler | undefined) {
-  const cards = new CardActionStore<BoundCardAction & Action>(512, MENU_TTL);
+  const cards = new CardActionStore<BoundCardAction & Action>(512, MENU_TTL, 8, undefined, host.ensureUiPrune);
   const flights = new Map<AbortController, string>();
   const clearChat = (key?: string) => {
     if (key) cards.deleteChat(key); else cards.clear();

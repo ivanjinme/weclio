@@ -17,7 +17,7 @@ const errors: Record<string, MessageKey> = { busy: "reviewBusy", conflict: "revi
   pending_full: "reviewPendingFull", state_invalid: "reviewReadOnly", approval_uncertain: "reviewUncertain" };
 
 export function createReviewUi(host: TelegramUiHost, review: ReviewService) {
-  const actions = new CardActionStore<Action>(256, MENU_TTL);
+  const actions = new CardActionStore<Action>(256, MENU_TTL, 8, undefined, host.ensureUiPrune);
   const flights = new Set<{ key: string }>();
   let job: Promise<ReviewResult> | undefined;
   const localeFor = (key: string, ctx?: Context) => resolveLocale(ctx?.from?.language_code, host.config.locale ?? "auto", host.manager.locale(key));

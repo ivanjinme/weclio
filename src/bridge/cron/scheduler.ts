@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Config } from "../../config.js";
 import { redactDiagnostics, reportLocalDiagnostic } from "../../core/diagnostics.js";
@@ -6,8 +7,8 @@ import { encodeChatKey } from "../chat-key.js";
 import { appendHistory, redactHistory } from "../memory/history.js";
 import { extractOutboundFiles } from "../agent-output.js";
 import type { IsolatedTaskOptions, IsolatedTaskResult } from "../session/isolated-runner.js";
-import { jobHash, ScheduleError, schedules, toCronExecutionMode, type CronJob } from "./definition.js";
-import { matchesCron, nextCronRun, parseCronExpression, slotKeyAt } from "./expr.js";
+import { jobHash, ScheduleError, schedules, schedulesStat, toCronExecutionMode, type CronJob } from "./definition.js";
+import { cronSlots } from "./expr.js";
 import { runCronPreflight, validatePreflightCommand } from "./preflight.js";
 import { CronState, CronStateError, modelSchema, type CronJobState, type CronModel, type CronRunStatus } from "./state.js";
 
@@ -17,22 +18,34 @@ type Run = { job: CronJob; expected: string; source: "manual" | "scheduled"; sou
 export type CronDelivery = (job: CronJob, result: IsolatedTaskResult, context: Pick<Run, "source" | "sourceChatKey"> & {
   signal: AbortSignal; messageIds?: number[];
 }) => Promise<CronRunStatus>;
-const minute = 60_000, grace = 5 * minute;
+const minute = 60_000, grace = 5 * minute, idleCheck = 5 * minute;
+
+function stamp(stat?: Stats) {
+  return stat && [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.mode].join(":");
+}
+type WakePlan = {
+  schedules?: string; state?: string; checked: number; next: number; idle: boolean; due?: boolean;
+};
 
 export class CronScheduler {
   private state: CronState;
   private started: number;
   private timer?: NodeJS.Timeout;
+  private automatic = false;
+  // Timing hints only: a due wake always reads fresh definitions and approval state.
+  private plan?: WakePlan;
+  private slots = new Map<string, ReturnType<typeof cronSlots>>();
+  private cancelledUntil = new Map<string, number>();
   private stopped = false;
   private queue: Run[] = [];
-  private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private active = new Map<string, { controller: AbortController; done: Promise<void>; source: Run["source"] }>();
   private backoff = 0;
   private strikes = 0;
   private lastProblem?: string;
   constructor(private config: Settings, private manager: {
     runIsolatedTask(options: IsolatedTaskOptions): Promise<IsolatedTaskResult>;
     backendCapabilities?(): { kind: NonNullable<Settings["agentBackend"]> };
-  }, private deliver: CronDelivery, private options: { now?: () => Date; tickIntervalMs?: number; delay?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+  }, private deliver: CronDelivery, private options: { now?: () => Date; delay?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
     this.state = new CronState(config.stateFile); this.started = +this.now();
   }
   private now() { return this.options.now?.() ?? new Date(); }
@@ -40,6 +53,7 @@ export class CronScheduler {
     const agentBackend = this.manager.backendCapabilities?.().kind ?? this.config.agentBackend ?? "agy";
     const defs = schedules({ ...this.config, allowedRoots: this.config.allowedCwdRoots, agentBackend });
     const state = this.state.read(), ids = new Set(defs.jobs.map(j => j.id));
+    for (const id of this.slots.keys()) if (!ids.has(id)) this.slots.delete(id);
     const removed = Object.keys(state.jobs).filter(id => !ids.has(id));
     if (removed.length) this.state.update(s => { for (const id of removed) delete s.jobs[id]; });
     const identity = (job: CronJob) => {
@@ -52,6 +66,8 @@ export class CronScheduler {
   // Only locally classified failures have a diagnostic; never format a task exception.
   private reportProblem(error: unknown, fallback: "cron_config_invalid" | "cron_state_invalid" = "cron_state_invalid") {
     if (this.stopped) return;
+    this.plan = undefined;
+    this.slots.clear();
     const event = error instanceof CronStateError ? "cron_state_invalid" : error instanceof ScheduleError ? "cron_config_invalid" : fallback;
     const reason = error instanceof CronStateError || error instanceof ScheduleError ? error.reason : undefined;
     const problem = event + ":" + (reason ?? "");
@@ -77,11 +93,23 @@ export class CronScheduler {
     catch (error) { this.reportProblem(error); }
   }
   start() {
-    if (this.timer || this.stopped) return;
-    this.tick(); this.timer = setInterval(() => this.tick(), this.options.tickIntervalMs ?? 15000).unref();
+    if (this.automatic || this.stopped || !this.config.cronEnabled) return;
+    this.automatic = true;
+    this.tick();
+  }
+  private arm() {
+    if (!this.automatic || this.stopped) return;
+    clearTimeout(this.timer);
+    const cap = this.plan?.idle ? idleCheck : minute;
+    const delay = Math.min(cap, (this.plan?.next ?? Infinity) - +this.now());
+    this.timer = setTimeout(() => this.tick(), Math.max(1, delay)).unref();
+  }
+  private reschedule() {
+    if (this.automatic && !this.stopped) this.poll(true);
+    else this.plan = undefined;
   }
   async stop(timeout = 5000) {
-    clearInterval(this.timer); this.stopped = true; this.queue = [];
+    clearTimeout(this.timer); this.timer = undefined; this.stopped = true; this.queue = [];
     const tasks = [...this.active.values()].map(run => { run.controller.abort(); return run.done; });
     if (tasks.length) {
       let timer: NodeJS.Timeout | undefined;
@@ -91,6 +119,14 @@ export class CronScheduler {
   }
   private interval(job: CronJob, state: CronJobState) {
     return (state.lastRunAt ? Date.parse(state.lastRunAt) : this.started) + job.everyMinutes! * minute;
+  }
+  private rule(job: CronJob) {
+    let rule = this.slots.get(job.id);
+    if (!rule || rule.cron !== job.cron || rule.timezone !== job.timezone) {
+      rule = cronSlots(job.cron!, job.timezone);
+      this.slots.set(job.id, rule);
+    }
+    return rule;
   }
   preflightTarget(job: CronJob) {
     if (!job.preflight) return;
@@ -104,7 +140,7 @@ export class CronScheduler {
       const approvalKey = valid ? key : undefined, approved = valid && last.approvedHash === key;
       const completed = !!job.at && last.atCompletedValue === job.at, expired = !!job.at && !completed && +now - Date.parse(job.at) > grace;
       const next = job.enabled && approved && this.config.cronEnabled && !completed && !expired ? job.cron
-        ? nextCronRun(parseCronExpression(job.cron), now, job.timezone) : new Date(Math.max(+now, job.at ? Date.parse(job.at) : this.interval(job, last))) : undefined;
+        ? this.rule(job).after(now) : new Date(Math.max(+now, job.at ? Date.parse(job.at) : this.interval(job, last))) : undefined;
       return { ...last, ...job, definition: job, preflightTarget: target, approvalKey, approved, completed, expired, nextRunAt: next?.toISOString(),
         running: this.active.has(job.id), queued: this.queue.some(r => r.job.id === job.id) };
     }) };
@@ -114,8 +150,11 @@ export class CronScheduler {
     if (!job) return false;
     const { target, valid, key } = defs.identity(job);
     if (enabled && !valid || expected !== undefined && expected !== key) return false;
-    defs.enable(job, enabled);
-    this.state.patch(id, { approvedHash: enabled ? jobHash(job, defs.agentBackend, target) : undefined });
+    try {
+      defs.enable(job, enabled);
+      this.cancelledUntil.delete(id);
+      this.state.patch(id, { approvedHash: enabled ? jobHash(job, defs.agentBackend, target) : undefined });
+    } finally { this.reschedule(); }
     return true;
   }
   private busy(id: string) { return this.active.has(id) || this.queue.some(r => r.job.id === id); }
@@ -126,39 +165,83 @@ export class CronScheduler {
     if (this.busy(id)) return "busy";
     const { key, valid } = identity(job);
     if (expected !== undefined && (!valid || key !== expected || !job.enabled || state.jobs[id]?.approvedHash !== key)) return "stale";
-    this.queue.push({ job, expected: key, source: "manual", sourceChatKey }); this.pump(); return "started";
+    this.queue.push({ job, expected: key, source: "manual", sourceChatKey }); this.pump(); this.reschedule(); return "started";
   }
   cancelJob(id: string) {
     if (!this.busy(id)) return false;
-    this.queue = this.queue.filter(r => r.job.id !== id); this.active.get(id)?.controller.abort(); return true;
+    // A queued run has not persisted its slot yet. Replanning must not immediately recreate it.
+    if (this.automatic && (this.active.get(id)?.source ?? this.queue.find(r => r.job.id === id)?.source) === "scheduled")
+      this.cancelledUntil.set(id, Math.floor(+this.now() / minute) * minute + minute);
+    this.queue = this.queue.filter(r => r.job.id !== id); this.active.get(id)?.controller.abort();
+    this.reschedule(); return true;
   }
-  tick() {
+  tick() { this.poll(false); }
+
+  private poll(force: boolean) {
     if (!this.config.cronEnabled || this.stopped) return;
     try {
-      const { jobs, state, identity } = this.definitions(), now = this.now();
-      for (const job of jobs) {
-        const last = state.jobs[job.id];
-        if (!job.enabled || !last?.approvedHash || this.busy(job.id) || !job.preflight?.noAgent && +now < this.backoff) continue;
-        const { key, valid } = identity(job);
-        if (!valid || last.approvedHash !== key) continue;
-        const slot = job.cron ? slotKeyAt(now, job.timezone) : undefined;
-        // Local wall time is monotone per rule, including the repeated DST hour.
-        const due = job.cron ? (!last.lastTriggeredSlot || slot! > last.lastTriggeredSlot) && matchesCron(parseCronExpression(job.cron), now, job.timezone)
-          : job.at ? last.atCompletedValue !== job.at && +now >= Date.parse(job.at) && +now - Date.parse(job.at) <= grace
-          : +now >= this.interval(job, last);
-        if (due) this.queue.push({ job, expected: key, source: "scheduled", slot });
+      const now = this.now(), previous = this.plan;
+      const schedules = stamp(schedulesStat(this.config.defaultCwd)), state = stamp(this.state.stat());
+      const jump = previous && (+now < previous.checked || +now - previous.checked > minute + 5000);
+      if (!previous || previous.schedules !== schedules || jump) this.slots.clear();
+      if (!force && previous && !previous.due && previous.schedules === schedules && previous.state === state &&
+          (previous.idle || !jump && +now < previous.next)) {
+        previous.checked = +now;
+        return;
       }
-      this.pump();
+      const plan: WakePlan = { schedules, state, checked: +now, next: Infinity, idle: true };
+      this.scan(now, plan);
+      this.plan = plan;
       this.lastProblem = undefined;
     } catch (error) { this.reportProblem(error, "cron_config_invalid"); }
+    finally { this.arm(); }
+  }
+
+  private scan(now: Date, plan: WakePlan) {
+    const { jobs, state, identity } = this.definitions();
+    for (const [id, until] of this.cancelledUntil) if (until <= +now || !state.jobs[id]) this.cancelledUntil.delete(id);
+    for (const job of jobs) {
+      const last = state.jobs[job.id];
+      if (!job.enabled || !last?.approvedHash) continue;
+      plan.idle = false;
+      if (this.busy(job.id)) continue;
+      const blockedUntil = Math.max(this.cancelledUntil.get(job.id) ?? 0, job.preflight?.noAgent ? 0 : this.backoff);
+      if (+now < blockedUntil) {
+        plan.next = Math.min(plan.next, blockedUntil);
+        continue;
+      }
+      let slot: string | undefined;
+      if (job.cron) {
+        // Always match the current wall minute, never replay a cached occurrence.
+        const rule = this.rule(job);
+        slot = rule.current(now);
+        if (!slot || last.lastTriggeredSlot && slot <= last.lastTriggeredSlot) {
+          plan.next = Math.min(plan.next, rule.after(now)?.getTime() ?? Infinity);
+          continue;
+        }
+      } else {
+        const due = job.at ? Date.parse(job.at) : this.interval(job, last);
+        if (job.at && (last.atCompletedValue === job.at || +now - due > grace)) continue;
+        if (due > +now) { plan.next = Math.min(plan.next, due); continue; }
+      }
+      // Even a rejected command must be checked afresh if another wake sees it due.
+      plan.due = true;
+      const { key, valid } = identity(job);
+      if (valid && last.approvedHash === key) this.queue.push({ job, expected: key, source: "scheduled", slot });
+    }
+    this.pump();
   }
   private pump() {
     while (!this.stopped && this.queue.length && this.active.size < this.config.cronMaxConcurrency) {
       const run = this.queue.shift()!, id = run.job.id, controller = new AbortController();
       const done = Promise.resolve().then(() => this.execute(run, controller.signal)).catch(error => {
         if (!controller.signal.aborted) this.reportProblem(error);
-      }).finally(() => { this.active.delete(id); this.pump(); });
-      this.active.set(id, { controller, done });
+      }).finally(() => {
+        this.active.delete(id); this.slots.delete(id); this.pump();
+        // A failed state write may leave the same slot due. Retry on the bounded error timer.
+        if (this.plan) this.reschedule(); else this.arm();
+      });
+      this.active.set(id, { controller, done, source: run.source });
     }
   }
   private async execute({ job, expected, source, sourceChatKey, slot }: Run, signal: AbortSignal) {
@@ -185,9 +268,11 @@ export class CronScheduler {
         const { model, effort } = this.model();
         result = await this.manager.runIsolatedTask({ ...job, mode: toCronExecutionMode(job.mode), chatKey, approvedFull, cronModel: model, cronEffort: effort,
           source, now, signal, preflightContext: pre?.context });
+        const previousBackoff = this.backoff;
         if (result.errorKind === "rate_limited" || result.errorKind === "overloaded") {
           this.backoff = +this.now() + [5, 15, 30, 60][Math.min(3, this.strikes++)]! * minute;
         } else if (result.status === "ok" || result.status === "silent") this.strikes = this.backoff = 0;
+        if (previousBackoff !== this.backoff) this.reschedule();
       }
     } catch { result = { ...base, status: "error" }; }
     const visible = extractOutboundFiles(result.text).text.replace(/(?![\n\t\u200d])[\p{Cc}\p{Cf}]/gu, "");

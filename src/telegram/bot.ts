@@ -59,8 +59,16 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   });
   const { enqueue, flushInbound, hasPendingInbound, claimPendingAck } = inbound;
   const sendFiles = createFileSender({ bot, manager, tr, send }, output);
+  let uiPruneTimer: NodeJS.Timeout | undefined;
+  function ensureUiPrune() {
+    if (uiPruneTimer || shutdownSignal.aborted) return;
+    uiPruneTimer = setInterval(() => {
+      const remaining = cwdUi.prune() + cronUi.prune() + reviewUi.prune() + skillsUi.prune() + registry.prune() + retryUi.prune();
+      if (!remaining) { clearInterval(uiPruneTimer); uiPruneTimer = undefined; }
+    }, 60_000).unref();
+  }
   const uiHost: TelegramUiHost = {
-    bot, config, manager, ...delivery, sendFiles, flushInbound, hasPendingInbound,
+    bot, config, manager, ...delivery, ensureUiPrune, sendFiles, flushInbound, hasPendingInbound,
     shutdownSignal, isTopicDeleted, markTopicDeleted: output.markTopicDeleted,
     pendingDeliveries: output.pendingDeliveries, getFinalJob: output.getFinalJob,
     ordered, deliver, withShutdownSignal, assertTopicOpen, deliveryError,
@@ -78,10 +86,6 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
   const cwdUi = createCwdUi(uiHost);
   const busyUi = createBusyUi(uiHost);
   const cronUi = createCronUi(uiHost, getScheduler);
-  const uiPruneTimer = setInterval(() => {
-    cwdUi.prune(); cronUi.prune(); reviewUi.prune(); skillsUi.prune(); registry.prune(); retryUi.prune();
-  }, 60000);
-  uiPruneTimer.unref();
 
   const clearRenderers = (chatKey: string) => {
     for (const [id, entry] of renderers) {

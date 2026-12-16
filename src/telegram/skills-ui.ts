@@ -26,7 +26,7 @@ export interface SkillsUiDependencies {
 
 export function createSkillsUi(host: TelegramUiHost, deps: SkillsUiDependencies) {
   const { skillProposals } = deps;
-  const actions = new CardActionStore<Card>(256, MENU_TTL);
+  const actions = new CardActionStore<Card>(256, MENU_TTL, 8, undefined, host.ensureUiPrune);
   const inFlightSkillSends = new Set<SkillFlight>();
 
   const isFlightLive = (flight: SkillFlight) =>

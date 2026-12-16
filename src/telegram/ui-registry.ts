@@ -15,15 +15,15 @@ export interface BotMemoryAction {
 }
 
 type RegistryHost = Pick<TelegramUiHost, "bot" | "manager" | "tr" | "send" | "deliver" | "removeProviderButtons" |
-  "isTopicDeleted" | "shutdownSignal">;
+  "isTopicDeleted" | "shutdownSignal" | "ensureUiPrune">;
 
 export function createUiRegistry(host: RegistryHost) {
   const { manager, tr, send, deliver, removeProviderButtons, isTopicDeleted, shutdownSignal } = host;
-  const providerActions = new ProviderActions();
+  const providerActions = new ProviderActions(undefined, host.ensureUiPrune);
   let providerEpoch = 0;
-  const menus = new CardActionStore<BotMenu & { chatKey: string }>(256, MENU_TTL);
-  const sessionMenus = new CardActionStore<BotSessionMenu & { chatKey: string }>(256, MENU_TTL);
-  const memoryActions = new CardActionStore<BotMemoryAction>(256, MEMORY_TTL, 4);
+  const menus = new CardActionStore<BotMenu & { chatKey: string }>(256, MENU_TTL, 8, undefined, host.ensureUiPrune);
+  const sessionMenus = new CardActionStore<BotSessionMenu & { chatKey: string }>(256, MENU_TTL, 8, undefined, host.ensureUiPrune);
+  const memoryActions = new CardActionStore<BotMemoryAction>(256, MEMORY_TTL, 4, undefined, host.ensureUiPrune);
   const open = (chatKey: string) => !shutdownSignal.aborted && !isTopicDeleted(chatKey);
 
   const clearProviderCards = (chatKey?: string) => {
@@ -61,7 +61,7 @@ export function createUiRegistry(host: RegistryHost) {
     memoryActions.clear();
   };
   const prune = () => {
-    menus.prune(); sessionMenus.prune(); memoryActions.prune(); providerActions.prune();
+    return menus.prune() + sessionMenus.prune() + memoryActions.prune() + providerActions.prune();
   };
   const newMemoryToken = () => memoryActions.reserveToken();
 

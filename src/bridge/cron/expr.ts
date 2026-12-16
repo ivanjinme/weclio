@@ -45,7 +45,10 @@ function partsAt(date: Date, timezone?: string) {
     dow: new Date(Date.UTC(+p.year!, +p.month! - 1, +p.day!)).getUTCDay() };
 }
 export function slotKeyAt(date: Date, timezone?: string): string {
-  const p = partsAt(date, timezone), pad = (n: number) => String(n).padStart(2, "0");
+  return slotKey(partsAt(date, timezone));
+}
+function slotKey(p: ReturnType<typeof partsAt>) {
+  const pad = (n: number) => String(n).padStart(2, "0");
   return `${String(p.year).padStart(4, "0")}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
 }
 function matchesDay(expr: CronExpression, p: ReturnType<typeof partsAt>): boolean {
@@ -53,9 +56,32 @@ function matchesDay(expr: CronExpression, p: ReturnType<typeof partsAt>): boolea
   return expr.month.has(p.month) && (expr.domWildcard || expr.dowWildcard ? dom && dow : dom || dow);
 }
 export function matchesCron(expr: CronExpression, date: Date, timezone?: string): boolean {
-  const p = partsAt(date, timezone);
+  return matches(expr, partsAt(date, timezone));
+}
+function matches(expr: CronExpression, p: ReturnType<typeof partsAt>) {
   return matchesDay(expr, p) && expr.hour.has(p.hour) && expr.minute.has(p.minute);
 }
+
+// Cache only calendar arithmetic, including a search with no matching date.
+export function cronSlots(cron: string, timezone?: string) {
+  const expr = parseCronExpression(cron);
+  let from = Infinity, next: Date | undefined;
+  return {
+    cron, timezone,
+    current(now: Date) {
+      const parts = partsAt(now, timezone);
+      return matches(expr, parts) ? slotKey(parts) : undefined;
+    },
+    after(now: Date) {
+      if (+now < from || next && now >= next) {
+        next = nextCronRun(expr, now, timezone);
+        from = +now;
+      }
+      return next;
+    },
+  };
+}
+
 export function nextCronRun(expr: CronExpression, afterDate: Date, timezone?: string): Date | undefined {
   if (!Number.isFinite(afterDate.getTime())) return;
   let ms = Math.floor(afterDate.getTime() / 60000) * 60000 + 60000;

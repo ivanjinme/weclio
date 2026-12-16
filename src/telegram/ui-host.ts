@@ -51,6 +51,7 @@ export interface TelegramUiHost {
   readonly config: TelegramBotConfig;
   readonly manager: SessionManager;
   readonly shutdownSignal: AbortSignal;
+  ensureUiPrune?: () => void;
   isTopicDeleted: (chatKey: string) => boolean;
   markTopicDeleted: (chatKey: string) => void;
   pendingDeliveries: () => number;

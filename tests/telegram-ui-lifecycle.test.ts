@@ -32,6 +32,39 @@ test("late final cleanup cannot remove the next final; shutdown closes admission
   assert.equal(queue.getFinalJob("1"), undefined);
 });
 
+test("one on-demand bot timer prunes pending cwd cards and removes expired retry keyboards", async t => {
+  const timers = t.mock.method(globalThis, "setInterval"), clears = t.mock.method(globalThis, "clearInterval");
+  const active = () => timers.mock.calls.filter(c => c.arguments[1] === 60_000 &&
+    !clears.mock.calls.some(clear => clear.arguments[0] === c.result));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const h = mockTelegram(t, {}, "normal", { knowledgeWorkspace: true, api: async method => {
+    if (method === "sendMessage") { entered.resolve(); await release.promise; }
+  } });
+  let now = Date.now(); t.mock.method(Date, "now", () => now);
+  assert.equal(active().length, 0);
+  const sending = h.message("/cwd"); await entered.promise;
+  assert.equal(active().length, 1);
+  const timer = active()[0]!;
+  assert.equal(timer.result!.hasRef(), false);
+  timer.arguments[0](); assert.equal(active().length, 1); // Card exists before tokens are bound.
+  release.resolve(); await sending;
+  await h.message("/cwd", 1, "private", 10);
+  assert.equal(active().length, 1);
+  now += MENU_TTL; timer.arguments[0](); assert.equal(active().length, 0);
+
+  t.mock.method(h.manager, "isRetryCurrent", () => true);
+  h.manager["emit"]({ kind: "rate-limit-detected", chatKey: "1", revision: 1, hadToolCalls: false,
+    retryOffer: { failureId: "retry", reason: "rate_limited", expiresAt: now + 60_000, replayRisk: false, canSwitchModel: true } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(active().length, 1);
+  const id = h.lastId();
+  now += 60_000; active()[0]!.arguments[0](); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(active().length, 0);
+  assert.equal(h.calls.filter(c => c.method === "editMessageReplyMarkup" && c.payload.message_id === id).length, 1);
+  await h.message("/cwd"); assert.equal(active().length, 1);
+  await h.ui.dispose(); assert.equal(active().length, 0);
+});
+
 test("registry prunes on each TTL and fences late registrations after deletion or shutdown", t => {
   const h = mockTelegram(t), output = createOutputQueue();
   let now = 100;

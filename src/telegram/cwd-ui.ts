@@ -44,6 +44,7 @@ export function createCwdUi(host: TelegramUiHost) {
   function prune() {
     actions.prune();
     for (const [chatKey, card] of cards) if (card.expires <= Date.now()) clearChat(chatKey, false);
+    return cards.size + actions.size;
   }
 
   function renderCwdView(ctx: Context) {
@@ -67,6 +68,7 @@ export function createCwdUi(host: TelegramUiHost) {
     clearChat(chatKey);
     const card: CwdCard = { expires: Date.now() + MENU_TTL };
     cards.set(chatKey, card);
+    host.ensureUiPrune?.();
     try {
       await host.flushInbound(chatKey);
       if (!live(chatKey, card)) return;

@@ -1,6 +1,7 @@
 import { redactDiagnostics } from "../../core/diagnostics.js";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { expandPath } from "../../core/paths.js";
 import { validateCwd } from "../../workspace-paths.js";
 import { hash, canonicalReview } from "../../core/canonical-hash.js";
 import { optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
@@ -56,6 +57,11 @@ const removedFields = new Set(["backend", "model", "provider", "effort", "contex
 function jobLabel(raw: unknown, i: number) {
   const id = idSchema.safeParse((raw as { jobs?: { id?: unknown }[] })?.jobs?.[i]?.id);
   return "jobs[" + i + "]" + (id.success ? " (" + redactDiagnostics(id.data) + ")" : "");
+}
+
+// Only a polling hint. Reads and writes still resolve and validate the workspace below.
+export function schedulesStat(defaultCwd: string) {
+  return optionalStat(resolve(expandPath(defaultCwd), SCHEDULES_FILENAME));
 }
 
 export function schedules(options: CronOptions) {

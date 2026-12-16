@@ -21,6 +21,7 @@ export class CardActionStore<T extends BoundCardAction> {
     private readonly defaultTtlMs: number,
     private readonly tokenBytes = 8,
     private readonly now: () => number = () => Date.now(),
+    private readonly onPending?: () => void,
   ) {
     if (!Number.isSafeInteger(maxSize) || maxSize < 1) throw new RangeError("CardActionStore maxSize must be a positive safe integer");
     if (!Number.isSafeInteger(tokenBytes) || tokenBytes < 1) throw new RangeError("CardActionStore tokenBytes must be a positive safe integer");
@@ -77,6 +78,7 @@ export class CardActionStore<T extends BoundCardAction> {
     }
     const entry = { ...action, expires: options?.expiresAt ?? (this.now() + (options?.ttlMs ?? this.defaultTtlMs)) } as unknown as T;
     this.items.set(token, entry);
+    if (this.items.size === 1) this.onPending?.();
     return entry;
   }
 
@@ -137,11 +139,12 @@ export class CardActionStore<T extends BoundCardAction> {
     return this.deleteMatching(action => action.chatKey === chatKey);
   }
 
-  prune(): void {
+  prune(): number {
     const cutoff = this.now();
     for (const [token, action] of this.items) {
       if (action.expires <= cutoff) this.items.delete(token);
     }
+    return this.size;
   }
 
   clear(): void { this.items.clear(); }

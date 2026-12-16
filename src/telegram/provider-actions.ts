@@ -18,8 +18,8 @@ export const MAX_PROVIDER_ACTIONS = 64;
 /** Message-bound one-shot decisions. Consume all siblings before any asynchronous work. */
 export class ProviderActions {
   private readonly store: CardActionStore<ProviderAction>;
-  constructor(now = Date.now) {
-    this.store = new CardActionStore<ProviderAction>(MAX_PROVIDER_ACTIONS, PROVIDER_ACTION_TTL, 8, now);
+  constructor(now = Date.now, onPending?: () => void) {
+    this.store = new CardActionStore<ProviderAction>(MAX_PROVIDER_ACTIONS, PROVIDER_ACTION_TTL, 8, now, onPending);
   }
   draft(chatKey: string) { return this.store.draft(chatKey); }
   add(action: Omit<ProviderAction, "expires">): string {
@@ -40,7 +40,7 @@ export class ProviderActions {
       (chatKey === undefined || action.chatKey === chatKey) &&
       (messageId === undefined || action.messageId === messageId));
   }
-  prune(): void { this.store.prune(); }
+  prune() { return this.store.prune(); }
 }
 
 export function parseProviderArgument(value: string): FrontendProvider | undefined {

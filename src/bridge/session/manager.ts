@@ -137,7 +137,6 @@ export class SessionManager {
       store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
     }
     events.attachClient(subscriptionClient);
-    this.lifecycle.startIdleTimer();
   }
   switchProvider(provider: FrontendProvider): Promise<boolean> {
     const control = this.subscriptionClient.providerControl;

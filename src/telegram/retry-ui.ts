@@ -16,7 +16,7 @@ interface Action extends Card {
 
 export function createRetryUi(host: TelegramUiHost) {
   const { manager, tr, removeProviderButtons } = host;
-  const actions = new CardActionStore<Action>(64 * 9, RETRY_TTL, 12);
+  const actions = new CardActionStore<Action>(64 * 9, RETRY_TTL, 12, undefined, host.ensureUiPrune);
   const live = (card: Omit<Card, "messageId">) => !host.shutdownSignal.aborted && !host.isTopicDeleted(card.chatKey) &&
     card.expires > Date.now() && (card.revision === undefined || manager.isRateLimitCurrent(card.chatKey, card.revision)) &&
     (!card.offer || manager.isRetryCurrent(card.chatKey, card.offer.failureId));
@@ -30,7 +30,10 @@ export function createRetryUi(host: TelegramUiHost) {
     }
   };
   const clear = (chatKey?: string) => remove(actions.deleteMatching(a => chatKey === undefined || a.chatKey === chatKey));
-  const prune = () => remove(actions.deleteMatching(a => !live(a)));
+  const prune = () => {
+    remove(actions.deleteMatching(a => !live(a)));
+    return actions.size;
+  };
   const warning = (key: string, offer?: RetryOffer) => offer?.replayRisk ? "\n" + tr(key, "retryWarning") : "";
   const keyboard = (card: Omit<Card, "messageId">, phase: "first" | "models", api?: "switch" | "retry") => {
     const { chatKey, offer } = card, keys = new InlineKeyboard(), draft = actions.draft(chatKey, card.expires);
