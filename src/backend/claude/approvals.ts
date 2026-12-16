@@ -12,7 +12,7 @@ import { brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
 import { safePath, sensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { within } from "../../core/paths.js";
-import type { ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { isSensitiveFsWritePath, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import type { ElicitationRequest, ElicitationResult } from "../types.js";
 
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
@@ -84,7 +84,12 @@ export function classify(name: string, input: Input, mode: Mode, cwd: string, br
   input = checked.data as Input;
   if (mode === "auto") return "allow";
   const title = `Claude: ${name}`;
-  if (mcp.has(name) || name === "WebSearch" || name === "WebFetch") return "allow";
+  const entry = mcp.get(name);
+  if (entry?.server === SANDBOXED_FS_MCP_SERVER_NAME && !entry.tool.annotations.readOnlyHint) {
+    const target = input.path as string;
+    if (isSensitiveFsWritePath(target, cwd)) return { title, rawInput: { path: redact(target) } };
+  }
+  if (entry || name === "WebSearch" || name === "WebFetch") return "allow";
   const states = brain ? protectedStatePaths(brain.stateFile) : [];
   if (configDir) states.push(configDir);
   if (name === "Bash") {

@@ -3,8 +3,7 @@ import { isAbsolute } from "node:path";
 import { SandboxedFsError, sandboxedEdit, sandboxedList, sandboxedRead, sandboxedSearch, sandboxedWrite,
   type SandboxedFsPolicy } from "../core/sandboxed-fs.js";
 import { redactSecrets } from "../core/secrets.js";
-import { isSensitivePath } from "../policy/sensitive-paths.js";
-import { protectedStatePaths, isProtectedStatePath } from "../policy/state-paths.js";
+import { secureSandboxPolicy } from "../policy/sandboxed-fs.js";
 import { isSandboxedFsTool, SANDBOXED_FS_MCP_SERVER_NAME, type SandboxedFsToolName } from "../policy/sandboxed-fs-tools.js";
 import { fsInputs, SANDBOXED_FS_TOOL_SCHEMAS } from "../sandboxed-fs-tool-schemas.js";
 import { ToolSession, runToolSession } from "./protocol.js";
@@ -14,7 +13,7 @@ function invoke(name: SandboxedFsToolName, args: unknown, policy: SandboxedFsPol
   switch (name) {
     case "fs_read": {
       const a = fsInputs.fs_read.parse(args);
-      return { content: sandboxedRead(a.path, policy, a).content };
+      return { content: sandboxedRead(a.path, policy, { ...a, redactSecrets: true }).content };
     }
     case "fs_write": {
       const a = fsInputs.fs_write.parse(args);
@@ -32,7 +31,7 @@ function invoke(name: SandboxedFsToolName, args: unknown, policy: SandboxedFsPol
     }
     case "fs_search": {
       const a = fsInputs.fs_search.parse(args);
-      return { matches: sandboxedSearch(a.path, a.query, policy, a) };
+      return { matches: sandboxedSearch(a.path, a.query, policy, { ...a, redactSecrets: true }) };
     }
   }
 }
@@ -42,12 +41,10 @@ export class SandboxedFsMcpSession extends ToolSession {
   private readonly policy: SandboxedFsPolicy;
   constructor(options: Options) {
     super();
-    const states = options.stateFile ? protectedStatePaths(options.stateFile) : [];
     const roots = [...options.allowedRoots];
     if (!roots.length || !roots.every(isAbsolute)) throw new SandboxedFsError("invalid_path");
-    this.policy = { ...options, allowedRoots: roots, deniedPaths: options.deniedPaths?.slice(), readOnlyPaths: options.readOnlyPaths?.slice(),
-      isSensitivePath: path => isSensitivePath(path) || !!options.isSensitivePath?.(path),
-      isProtectedStatePath: path => isProtectedStatePath(path, states) || !!options.isProtectedStatePath?.(path) };
+    this.policy = secureSandboxPolicy({ ...options, allowedRoots: roots,
+      deniedPaths: options.deniedPaths?.slice(), readOnlyPaths: options.readOnlyPaths?.slice() });
   }
   protected listTools(): typeof SANDBOXED_FS_TOOL_SCHEMAS { return SANDBOXED_FS_TOOL_SCHEMAS; }
   protected callTool(name: unknown, args: unknown) {

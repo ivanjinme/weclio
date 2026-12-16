@@ -1,6 +1,7 @@
 // Pure shared path policy: safe to load directly from Pi without Node or package dependencies.
 export function isSensitivePath(path: string): boolean {
-  const parts = path.replace(/[\\/]+/g, "/").toLowerCase().split("/"), name = parts.at(-1)!;
+  const parts = path.replace(/[\\/]+/g, "/").toLowerCase().split("/").filter(part => part !== ".");
+  const name = parts.at(-1) ?? "";
   // The first valid procfs target covers all later descendants, including nested mounts.
   const proc = parts.findIndex((part, i) => part === "proc" && /^(?:self|thread-self|\d+)$|[*?[\]]/.test(parts[i + 1] ?? ""));
   if (proc >= 0 && parts.slice(proc + 2).some(part => part.startsWith("env"))) return true;

@@ -8,7 +8,7 @@ export { PI_TOOL_NAME } from "./capabilities.js";
 import { BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
   APPROVAL_MODES, type ApprovalMode, isApprovalMode, migrateApprovalMode,
-  isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath,
+  isSensitiveCommand, isSensitiveFsWritePath, isSensitiveReadPath, isSensitiveWritePath,
 } from "../../policy/permission-policy.js";
 
 export const APPROVAL_PREFIX = "[WANDA_APPROVAL] ";
@@ -280,11 +280,11 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     } catch { /* Uninspectable reads require approval too. */ }
     if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
-    if (fsTools.has(toolName)) return;
-
-    // A gated native call must never be reconsidered as an ordinary extension.
+    // A gated write must never be reconsidered as an ordinary extension or external MCP.
     if (!read) try {
-      if (WRITE_TOOLS.has(toolName)) {
+      if (fsTools.has(toolName)) {
+        if (!isSensitiveFsWritePath(ownString(input, "path"), fs?.env?.DEFAULT_CWD)) return;
+      } else if (WRITE_TOOLS.has(toolName)) {
         if (!isSensitiveWritePath(target())) return;
       } else if (SHELL_TOOLS.has(toolName)) {
         if (!isSensitiveCommand(ownString(input, "command"))) return;

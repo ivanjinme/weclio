@@ -6,7 +6,7 @@ import { SandboxedFsMcpSession } from "../src/mcp/sandboxed-fs-server.js";
 import { sandboxedFsEnvironment } from "../src/mcp/sandboxed-fs-entry.js";
 import { buildSandboxedFsMcp } from "../src/backend/sandboxed-fs-mcp.js";
 import { MCP_VERSIONS } from "../src/mcp/protocol.js";
-import { workspaceFixture } from "./fixture-helpers.js";
+import { workspaceFixture, writeNote } from "./fixture-helpers.js";
 
 const frame = (method: string, params = {}, id?: number) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
 const init = frame("initialize", { protocolVersion: MCP_VERSIONS[0], clientInfo: { name: "test", version: "1" }, capabilities: {} }, 1);
@@ -41,6 +41,35 @@ test("wanda-fs negotiates MCP and exposes five strict tools with enforced state 
   assert.equal(invoke("fs_read", { path, rejectBinary: false }).error, "invalid_input");
   assert.equal(request(call("fs_write", { path, content: 42 })).result.isError, true);
   assert.equal(request(call("memory_write", {})).error.code, -32602);
+});
+
+test("wanda-fs masks full-file credentials before pagination and literal search without shifting lines", t => {
+  const { cwd } = workspaceFixture(t), path = "text";
+  const lines = ["before", "-----BEGIN RSA PRIVATE KEY-----", "hidden-middle", "-----END RSA PRIVATE KEY-----", "after"];
+  writeNote(cwd, path, lines.join("\n"));
+  const session = new SandboxedFsMcpSession({ allowedRoots: [cwd] });
+  session.handle(init); session.handle(ready);
+  const invoke = (name: string, args: unknown) => JSON.parse(JSON.parse(JSON.stringify(session.handle(call(name, args)))).result.content[0].text);
+  const hidden = "[credential hidden]";
+  assert.equal(invoke("fs_read", { path }).content, ["before", hidden, hidden, hidden, "after"].join("\n"));
+  assert.equal(invoke("fs_read", { path, offset: 2, limit: 1 }).content, hidden);
+  assert.deepEqual(invoke("fs_search", { path: ".", query: "middle" }).matches, []);
+  assert.deepEqual(invoke("fs_search", { path: ".", query: "after" }).matches, [{ path, line: 5, text: "after" }]);
+  assert.equal(invoke("fs_read", { path, redactSecrets: false }).error, "invalid_input");
+});
+
+test("wanda-fs protects the configured state file through aliases on disk", t => {
+  const { cwd } = workspaceFixture(t);
+  const stateFile = writeNote(cwd, "AGENTS.md", "private");
+  const session = new SandboxedFsMcpSession({ allowedRoots: [cwd], stateFile });
+  session.handle(init); session.handle(ready);
+  const path = process.platform === "darwin" ? "agents.md" : "AGENTS.md";
+  for (const [name, args] of [["fs_read", { path }], ["fs_write", { path, content: "no" }],
+    ["fs_edit", { path, oldText: "private", newText: "no" }]] as const) {
+    const reply = JSON.parse(JSON.stringify(session.handle(call(name, args)))).result;
+    assert.equal(reply.isError, true);
+    assert.deepEqual(JSON.parse(reply.content[0].text), { error: "denied_path" });
+  }
 });
 
 test("isolated stdio entry has a minimal environment, rejects malformed policy and sends protocol-only output", t => {

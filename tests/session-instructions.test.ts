@@ -270,7 +270,7 @@ test("explicitly disabled session instructions keep fixture prompts unchanged", 
 test("Canceling rejection cannot consume pending; next ordinary message still injects", async t => {
   const h = setup(t, { sessionInstructions: true, mode: "native-collab" });
   await h.manager.nativeCommand("1", "/swarm build");
-  const turn = h.manager.snapshot("1").turn!; turn.canceling = true;
+  const turn = h.manager["runtimes"].get("1")!.tracker.activeTurn!; turn.canceling = true;
   await assert.rejects(h.manager.prompt("1", "rejected"), (e: unknown) => e instanceof UiError && e.code === UiErrorCode.Canceling);
   assert.equal(pending(h.manager), true); assert.equal(prompts(h).length, 1);
   turn.canceling = false; await h.manager.cancel("1");

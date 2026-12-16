@@ -14,7 +14,7 @@ import type { AsyncOutputOptions } from "./async-output.js";
 import type { ChatControl } from "./chat-control.js";
 import type { ChannelInstructions } from "./instructions.js";
 import { ToolLoopGuard } from "./tool-loop-guard.js";
-import { TurnTracker, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
+import { eventTurn, TurnTracker, type ActiveTurn, type TurnOutcome } from "./turn-tracker.js";
 import type { BridgeEvent, Runtime } from "./types.js";
 import type { Watch } from "./watch.js";
 
@@ -183,7 +183,7 @@ export class SessionRuntimes {
     const r = this.acquire(chatKey);
     const sessionStatus: "running" | "hibernated" | "none" = r.session ? "running" :
       r.state.activeSessionId && this.ownsSession(r) ? "hibernated" : "none";
-    return { state: { ...r.state }, options: r.session?.options ?? [], version: r.version, turn: r.tracker.activeTurn, loaded: !!r.session, sessionStatus,
+    return { state: { ...r.state }, options: r.session?.options ?? [], version: r.version, turn: r.tracker.activeTurn && eventTurn(r.tracker.activeTurn), loaded: !!r.session, sessionStatus,
       contextUsage: r.session?.contextUsage ? { ...r.session?.contextUsage } : undefined, lastTurnUsage: r.session?.lastTurnUsage,
       availableCommands: new Set([...r.session?.availableCommands.values() ?? []].map(command => command.name)),
       availableCommandList: [...r.session?.availableCommands.values() ?? []].map(command => ({ ...command })) };

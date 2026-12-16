@@ -1,16 +1,21 @@
 import { mkdirSync, opendirSync, realpathSync, type Stats } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { isUtf8 } from "node:buffer";
-import { canonicalPath, within } from "./paths.js";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { acquireLock, LockError } from "./file-lock.js";
+import { redactSecretsPreserveLines } from "./secrets.js";
+import { canonicalPath, pathRuleKey, within } from "./paths.js";
 import { BinaryFileError, FilePolicyError, FileReadLimitError, optionalStat, readBoundedFile, sameNode, writeFileAtomic } from "./safe-fs.js";
 
 const defaults = {
-  maxReadBytes: 256 * 1024, maxWriteBytes: 512 * 1024, maxListDepth: 5, maxListEntries: 1000,
+  maxReadBytes: 256 * 1024, maxWriteBytes: 512 * 1024, maxListDepth: 5, maxListEntries: 1000, listTimeoutMs: 3000,
   maxSearchDepth: 8, maxSearchFiles: 500, maxSearchFileBytes: 256 * 1024, maxSearchMatches: 100, searchTimeoutMs: 3000,
 };
 export interface SandboxedFsPolicy extends Partial<typeof defaults> {
   allowedRoots: readonly string[];
   defaultCwd?: string;
+  lockDir?: string;
   readOnlyPaths?: readonly string[];
   deniedPaths?: readonly string[];
   isSensitivePath?: (path: string) => boolean;
@@ -26,6 +31,7 @@ function fail(code: SandboxedFsError["code"]): never { throw new SandboxedFsErro
 function guarded<T>(operation: () => T): T {
   try { return operation(); } catch (error) {
     if (error instanceof SandboxedFsError) throw error;
+    if (error instanceof LockError) fail(error.reason === "occupied" ? "edit_conflict" : "io_error");
     if (error instanceof BinaryFileError) fail("binary_file");
     if (error instanceof FileReadLimitError) fail("size_limit");
     if (error instanceof FilePolicyError) fail(error.code === "notFile" ? "not_file" : "denied_path");
@@ -55,13 +61,21 @@ function absolute(path: string) {
   return resolve(path);
 }
 // A rule may refer to a missing file or to the host alias of a root (e.g. /tmp on macOS).
-const ruleKey = (path: string) => process.platform === "darwin" ? path.normalize("NFC").toLowerCase() : path;
 function rules(paths: readonly string[] = []) {
-  return paths.flatMap(path => [ruleKey(absolute(path)), ruleKey(canonicalPath(path))]);
+  return paths.flatMap(path => [pathRuleKey(absolute(path)), pathRuleKey(canonicalPath(path))]);
 }
 function file(stat: Stats) {
   if (!stat.isFile()) fail("not_file");
   if (stat.nlink !== 1) fail("hardlink");
+}
+
+const defaultLocks = resolve(tmpdir(), "wanda-fs-locks-" + process.getuid?.());
+function writerLock(target: string, dir: string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = optionalStat(dir);
+  if (!stat?.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077) fail("denied_path");
+  const digest = createHash("sha256").update(pathRuleKey(target)).digest("hex");
+  return acquireLock(resolve(dir, digest + ".lock"));
 }
 
 class Sandbox {
@@ -79,11 +93,11 @@ class Sandbox {
       if (!stat.isDirectory()) fail("not_directory");
       return realpathSync(root);
     });
-    this.denied = rules(policy.deniedPaths);
+    this.denied = rules([...(policy.deniedPaths ?? []), policy.lockDir ?? defaultLocks]);
     this.readOnly = rules(policy.readOnlyPaths);
   }
   private check(path: string, write: boolean) {
-    const key = ruleKey(path);
+    const key = pathRuleKey(path);
     if (this.denied.some(rule => within(key, rule)) || this.policy.isSensitivePath?.(path) ||
         this.policy.isProtectedStatePath?.(path)) fail("denied_path");
     if (write && this.readOnly.some(rule => within(key, rule))) fail("read_only");
@@ -113,7 +127,13 @@ class Sandbox {
       }
       if (!stat && !(write && last && i > 0)) fail("not_found");
       if (stat?.isSymbolicLink()) fail("symlink");
-      if (stat && realpathSync(path) !== path) fail("symlink");
+      if (stat) {
+        const native = realpathSync.native(path);
+        if (native !== path) {
+          this.check(native, write);
+          if (pathRuleKey(native) !== pathRuleKey(path)) fail("symlink");
+        }
+      }
       if (last) return { path, stat, parent };
       if (!stat?.isDirectory()) fail("not_directory");
       parent = stat;
@@ -135,9 +155,10 @@ class Sandbox {
 
 /** Relative paths start at defaultCwd or the first root. Line offsets are zero-based. */
 export function sandboxedRead(path: string, policy: SandboxedFsPolicy,
-  options: { offset?: number; limit?: number; rejectBinary?: boolean } = {}) {
+  options: { offset?: number; limit?: number; rejectBinary?: boolean; redactSecrets?: boolean } = {}) {
   return guarded(() => {
     const result = new Sandbox(policy).read(path, limit(policy.maxReadBytes, defaults.maxReadBytes), options.rejectBinary);
+    if (options.redactSecrets) result.content = redactSecretsPreserveLines(result.content);
     if (options.offset === undefined && options.limit === undefined) return result;
     const start = options.offset ?? 0;
     if (!Number.isSafeInteger(start) || start < 0) fail("limit_exceeded");
@@ -161,16 +182,23 @@ export function sandboxedWrite(path: string, content: string, policy: SandboxedF
           expectedStat.mtimeMs !== stat.mtimeMs || expectedStat.ctimeMs !== stat.ctimeMs : stat) fail("edit_conflict");
     };
     verify(entry.stat);
-    const result = writeFileAtomic(entry.path, content, { mode: 0o600, maxBytes, expectedStat, createOnly: expectedStat === null,
-      beforePublish(temp, created) {
-        const current = sandbox.inspect(entry.path, true), staged = optionalStat(temp);
-        if (!current.parent || !entry.parent || !sameNode(entry.parent, current.parent) ||
-            !staged || staged.nlink !== 1 || !sameNode(created, staged)) fail("edit_conflict");
-        verify(current.stat);
-      } });
-    const published = optionalStat(entry.path);
-    if (!published || !sameNode(published, result.stat)) fail("edit_conflict");
-    return { stat: published, uncertain: result.uncertain };
+    // Serialize cooperating publishers, not arbitrary external writers. Always
+    // recheck the pre-lock baseline and keep the final pre-rename checks.
+    const lock = writerLock(entry.path, policy.lockDir ?? defaultLocks);
+    try {
+      verify(sandbox.inspect(entry.path, true).stat);
+      const result = writeFileAtomic(entry.path, content, { mode: 0o600, maxBytes, expectedStat, createOnly: expectedStat === null,
+        beforePublish(temp, created) {
+          lock.verify();
+          const current = sandbox.inspect(entry.path, true), staged = optionalStat(temp);
+          if (!current.parent || !entry.parent || !sameNode(entry.parent, current.parent) ||
+              !staged || staged.nlink !== 1 || !sameNode(created, staged)) fail("edit_conflict");
+          verify(current.stat);
+        } });
+      const published = optionalStat(entry.path);
+      if (!published || !sameNode(published, result.stat)) fail("edit_conflict");
+      return { stat: published, uncertain: result.uncertain };
+    } finally { lock.release(); }
   });
 }
 
@@ -216,21 +244,25 @@ function walk(sandbox: Sandbox, input: string, depth: number, budget: number, ch
   descend(base.path, 1);
   check();
 }
+function timeBudget(ms: number | undefined, max: number) {
+  const deadline = performance.now() + limit(ms, max);
+  return () => { if (performance.now() >= deadline) fail("timeout"); };
+}
 export function sandboxedList(path: string, policy: SandboxedFsPolicy, options: { depth?: number; limit?: number } = {}) {
   return guarded(() => {
+    const check = timeBudget(policy.listTimeoutMs, defaults.listTimeoutMs);
     const entries: Entry[] = [], max = limit(policy.maxListEntries, defaults.maxListEntries);
     const count = limit(options.limit, max);
     walk(new Sandbox(policy), path, limit(options.depth ?? 1, limit(policy.maxListDepth, defaults.maxListDepth)),
-      max * 10, () => {}, entry => entries.push(entry) >= count);
+      max * 10, check, entry => entries.push(entry) >= count);
     return entries;
   });
 }
 export function sandboxedSearch(path: string, query: string, policy: SandboxedFsPolicy,
-  options: { caseSensitive?: boolean; depth?: number; limit?: number; filename?: string } = {}) {
+  options: { caseSensitive?: boolean; depth?: number; limit?: number; filename?: string; redactSecrets?: boolean } = {}) {
   return guarded(() => {
     if (typeof query !== "string" || !query) fail("invalid_path");
-    const deadline = performance.now() + limit(policy.searchTimeoutMs, defaults.searchTimeoutMs);
-    const check = () => { if (performance.now() >= deadline) fail("timeout"); };
+    const check = timeBudget(policy.searchTimeoutMs, defaults.searchTimeoutMs);
     const sandbox = new Sandbox(policy), files = limit(policy.maxSearchFiles, defaults.maxSearchFiles);
     const bytes = limit(policy.maxSearchFileBytes, defaults.maxSearchFileBytes);
     const count = limit(options.limit, limit(policy.maxSearchMatches, defaults.maxSearchMatches));
@@ -243,6 +275,7 @@ export function sandboxedSearch(path: string, query: string, policy: SandboxedFs
       let content: string;
       try { content = guarded(() => sandbox.read(file, bytes).content); }
       catch (error) { if (error instanceof SandboxedFsError) return false; throw error; }
+      if (options.redactSecrets) content = redactSecretsPreserveLines(content);
       let line = 0;
       for (const text of content.split("\n")) {
         line++; check();

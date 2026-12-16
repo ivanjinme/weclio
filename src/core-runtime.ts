@@ -6,7 +6,7 @@ export { normalizeLaunchEnv } from "./env-file.js";
 export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 export { expandPath, canonicalPath, within } from "./core/paths.js";
 export { SandboxedFsError, sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch,
-  type SandboxedFsPolicy } from "./core/sandboxed-fs.js";
+  type SandboxedFsPolicy } from "./policy/sandboxed-fs.js";
 export { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS, isSandboxedFsTool,
   type SandboxedFsToolName } from "./policy/sandboxed-fs-tools.js";
 export { FS_READ_TOOL, FS_WRITE_TOOL, FS_EDIT_TOOL, FS_LIST_TOOL, FS_SEARCH_TOOL,

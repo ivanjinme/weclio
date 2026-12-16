@@ -1,4 +1,4 @@
-import { redactSecrets, redactStreamingBatch, redactStreamingSecrets } from "../../core/secrets.js";
+import { redactSettledSecrets, redactStreamingBatch, type SecretStreamState } from "../../core/secrets.js";
 import { joinOutputSegments } from "../agent-output.js";
 import type { SessionUpdate } from "../../backend/types.js";
 
@@ -24,7 +24,7 @@ interface PendingOutput {
 }
 const MAX_SECRET_LOOKAHEAD = 8192;
 export const MAX_ASYNC_ACTIVE_TOOLS = 512;
-interface SessionMemory {
+interface SessionMemory extends SecretStreamState {
   sessionId: string;
   activeTools: Map<string, string>;
   toolsOverflowed: boolean;
@@ -58,7 +58,7 @@ export class AsyncOutputBuffer {
   private memory(chatKey: string, sessionId: string): SessionMemory {
     let memory = this.sessions.get(chatKey);
     if (memory?.sessionId !== sessionId) {
-      memory = { sessionId, seenMessageIds: new Set(), retiredToolIds: new Set(), activeTools: new Map(), toolsOverflowed: false };
+      memory = { sessionId, carryTail: "", inPemBlock: false, seenMessageIds: new Set(), retiredToolIds: new Set(), activeTools: new Map(), toolsOverflowed: false };
       this.sessions.set(chatKey, memory);
     }
     return memory;
@@ -92,7 +92,7 @@ export class AsyncOutputBuffer {
   }
   private settle(chatKey: string, pending: PendingOutput, ms: number): void {
     if (pending.timer) clearTimeout(pending.timer);
-    pending.timer = setTimeout(() => this.flush(chatKey), ms);
+    pending.timer = setTimeout(() => this.drain(chatKey, false), ms);
     pending.timer.unref();
   }
   private hasText(pending: PendingOutput): boolean {
@@ -117,7 +117,12 @@ export class AsyncOutputBuffer {
           // A size-based flush is not an end-of-message boundary. If it
           // would split a key, keep bounded lookahead until settlement.
           const batch = redactStreamingBatch(joinOutputSegments(pending));
-          if (batch !== undefined) { this.deliver(chatKey, pending, batch); return; }
+          if (batch !== undefined) {
+            if (memory.carryTail || memory.inPemBlock || memory.registeredPrefix || pending.completedSegments.length)
+              this.drain(chatKey, false);
+            else this.deliver(chatKey, pending, batch);
+            return;
+          }
           pending.holdingTail = true;
         }
         const excess = pending.chars - this.options.maxBufferChars - MAX_SECRET_LOOKAHEAD;
@@ -162,11 +167,21 @@ export class AsyncOutputBuffer {
     const memory = this.sessions.get(chatKey);
     return !!memory && (sessionId === undefined || memory.sessionId === sessionId) && (memory.toolsOverflowed || memory.activeTools.size > 0);
   }
-  flush(chatKey: string): void {
+  flush(chatKey: string): void { this.drain(chatKey, true); }
+  private drain(chatKey: string, final: boolean) {
     const pending = this.pending.get(chatKey);
     if (!pending) return;
-    const raw = joinOutputSegments(pending);
-    this.deliver(chatKey, pending, pending.truncated ? redactStreamingSecrets(raw) : redactSecrets(raw));
+    const memory = this.memory(chatKey, pending.sessionId);
+    // Usage events add display separators, not credential boundaries.
+    const parts = [...pending.completedSegments];
+    if (pending.currentSegmentText) parts.push(pending.currentSegmentText);
+    const text = parts.map((part, i) => {
+      // Whitespace may be part of an exact secret or PEM delimiter even
+      // when it would not produce a standalone message.
+      const safe = redactSettledSecrets(part, memory, final && !pending.truncated && i === parts.length - 1);
+      return part.trim() && safe.trim() ? safe : "";
+    }).filter(Boolean).join("\n\n");
+    this.deliver(chatKey, pending, text);
   }
   private deliver(chatKey: string, pending: PendingOutput, text: string): void {
     if (pending.timer) clearTimeout(pending.timer);

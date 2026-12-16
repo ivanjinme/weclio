@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs, { existsSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch, SandboxedFsError } from "../src/core/sandboxed-fs.js";
+import * as api from "../src/core-runtime.js";
 import { isSensitivePath } from "../src/policy/sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "../src/policy/state-paths.js";
 import { workspaceFixture, writeNote } from "./fixture-helpers.js";
@@ -56,6 +57,58 @@ test("policy filters exact files, descendants, sensitive and protected state pat
   sandboxedWrite("docs-public/a", "ok", policy); sandboxedWrite("memory2", "ok", policy);
 });
 
+test("wanda/core file operations enforce shared sensitive and state policy in addition to caller checks", t => {
+  const { cwd, path } = setup(t);
+  const basic = { allowedRoots: [cwd] };
+  const strict = { ...basic, stateFile: path("private.json"), isSensitivePath: (p: string) => p === path("custom"),
+    isProtectedStatePath: (p: string) => p === path("extra") };
+  for (const name of [".env", ".ssh/id_rsa", "custom", "extra", "private.json", "private.json-wal"]) {
+    writeNote(cwd, name, "needle");
+    if (name.startsWith(".")) assert.throws(() => api.sandboxedRead(name, basic), blocked("denied_path"));
+    assert.throws(() => api.sandboxedRead(name, strict), blocked("denied_path"));
+    assert.throws(() => api.sandboxedWrite(name, "x", strict), blocked("denied_path"));
+    assert.throws(() => api.sandboxedEdit(name, { oldText: "needle", newText: "x" }, strict), blocked("denied_path"));
+  }
+  assert.deepEqual(api.sandboxedList(".", strict, { depth: 3 }), []);
+  assert.deepEqual(api.sandboxedSearch(".", "needle", strict), []);
+});
+
+test("state suffixes and descendants follow macOS case and Unicode aliases", t => {
+  const { cwd, path } = setup(t);
+  const stateFile = writeNote(cwd, "AGENTS.md", "private"), states = protectedStatePaths(stateFile);
+  const name = process.platform === "darwin" ? "agents.md" : "AGENTS.md";
+  for (const suffix of ["", "/child", ".tmp", ".lock", "-wal", "-shm", "-journal"]) {
+    assert.ok(isProtectedStatePath(path(name + suffix), states));
+    if (process.platform === "darwin") assert.ok(isProtectedStatePath(path("cafe\u0301" + suffix.toUpperCase()), [path("CAFÉ")]));
+  }
+  const policy = { allowedRoots: [cwd], stateFile };
+  assert.throws(() => api.sandboxedRead(name, policy), blocked("denied_path"));
+  assert.throws(() => api.sandboxedWrite(name, "no", policy), blocked("denied_path"));
+  assert.equal(readFileSync(stateFile, "utf8"), "private");
+});
+
+test("two processes editing the same baseline cannot both publish", t => {
+  const { cwd, path } = setup(t), policy = { allowedRoots: [cwd] };
+  const target = writeNote(cwd, "shared", "one;two");
+  const rename = fs.renameSync;
+  let competitor = "";
+  // Run B after A's final stat check, while A is still inside publication.
+  t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    if (to === target && !competitor) competitor = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { sandboxedEdit } from "./src/core/sandboxed-fs.ts";
+      try { sandboxedEdit("shared", { oldText: "two", newText: "B" }, JSON.parse(process.argv[1])); console.log("published"); }
+      catch (error) { console.log(error.code); }
+    `, JSON.stringify(policy)], { timeout: 10000, encoding: "utf8" }).trim();
+    rename(from, to);
+  });
+  sandboxedEdit("shared", { oldText: "one", newText: "A" }, policy);
+  assert.equal(competitor, "edit_conflict");
+  assert.equal(readFileSync(path("shared"), "utf8"), "A;two");
+  assert.deepEqual(fs.readdirSync(cwd), ["shared"]);
+  sandboxedEdit("shared", { oldText: "two", newText: "B" }, policy);
+  assert.equal(readFileSync(target, "utf8"), "A;B");
+});
+
 test("bounded UTF-8 reads, private atomic creation, literal edits and concurrent replacement checks", t => {
   const { cwd, policy, path } = setup(t);
   const name = "a/b/c";
@@ -69,7 +122,10 @@ test("bounded UTF-8 reads, private atomic creation, literal edits and concurrent
   assert.throws(() => sandboxedWrite(name, "stale", policy, { expectedStat: stat }), blocked("edit_conflict"));
   // Change the destination after staging the edit but before publication.
   const sync = fs.fsyncSync;
-  t.mock.method(fs, "fsyncSync", (fd: number) => { sync(fd); writeFileSync(path(name), "manual change"); }, { times: 1 });
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    sync(fd);
+    if (fs.fstatSync(fd).size === Buffer.byteLength("x\n$&\n$&")) writeFileSync(path(name), "manual change");
+  });
   assert.throws(() => sandboxedEdit(name, { oldText: "one", newText: "x" }, policy), blocked("edit_conflict"));
   assert.equal(sandboxedRead(name, policy).content, "manual change");
   writeNote(cwd, "binary", "abc\0"); writeNote(cwd, "invalid", Buffer.from([255]));
@@ -105,9 +161,9 @@ test("a competing create at publication cannot be overwritten", t => {
   const { path, policy } = setup(t);
   const link = fs.linkSync;
   t.mock.method(fs, "linkSync", (from: string, to: string) => {
-    writeFileSync(to, "winner", { flag: "wx" });
+    if (to === path("new")) writeFileSync(to, "winner", { flag: "wx" });
     link(from, to);
-  }, { times: 1 });
+  });
   assert.throws(() => sandboxedWrite("new", "stale", policy, { createOnly: true }), blocked("edit_conflict"));
   assert.equal(readFileSync(path("new"), "utf8"), "winner");
   assert.deepEqual(sandboxedList(".", policy), [{ path: "new", type: "file" }]);
@@ -126,5 +182,6 @@ test("bounded list and literal search: depth, entries, files, bytes, matches and
   assert.ok(sandboxedSearch("dir", "ab.c", { ...policy, maxSearchFiles: 1 }).length <= 2);
   assert.deepEqual(sandboxedSearch("dir", "ab.c", { ...policy, maxSearchFileBytes: 2 }), []);
   let now = 0; t.mock.method(performance, "now", () => ++now);
+  assert.throws(() => sandboxedList("dir", { ...policy, listTimeoutMs: 2 }), blocked("timeout"));
   assert.throws(() => sandboxedSearch("dir", "ab.c", { ...policy, searchTimeoutMs: 2 }), blocked("timeout"));
 });

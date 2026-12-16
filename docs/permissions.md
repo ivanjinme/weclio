@@ -70,11 +70,11 @@ Disabling only the shell (`WANDA_DISABLE_SHELL=true`) preserves the normal Pi pr
 
 ### Controlled file tools on Pi and Claude
 
-With `filesystem.enforceRoots: true`, specify at least one absolute path in `allowedRoots`. A filesystem policy disables native file tools. Allow the separate `wanda-fs` server for bounded UTF-8 reads (`fs_read`), listings (`fs_list`) and literal searches (`fs_search`). Atomic writes (`fs_write`) and exact replacements (`fs_edit`) are unavailable in `plan` and in unattended tasks without approved `auto` access. Disabling the server does not restore native file tools.
+With `filesystem.enforceRoots: true`, specify at least one absolute path in `allowedRoots`. A filesystem policy disables native file tools. Allow the separate `wanda-fs` server for bounded UTF-8 reads (`fs_read`), listings (`fs_list`) and literal searches (`fs_search`). Atomic writes (`fs_write`) and exact replacements (`fs_edit`) are unavailable in `plan` and in unattended tasks without approved `auto` access. In `default`, sensitive writes (including `BOT.md`, `MEMORY.md`, `schedules.json` and `.agents/skills/*/SKILL.md`) require one-time approval. Disabling the server does not restore native file tools.
 
 Relative paths start at the session working directory. Each operation checks containment and blocks symlinks, multiply linked files, non-regular files, sensitive files and protected state. `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. These checks also apply in `auto`.
 
-These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. `wanda-brain` retains its own access scope.
+These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. The same filesystem roots and denied paths also restrict `[[send-file: ...]]`, in addition to the normal outbound roots. `wanda-brain` retains its own access scope.
 
 ## Pi extension tools
 

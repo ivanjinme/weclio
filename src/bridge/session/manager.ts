@@ -1,4 +1,4 @@
-import { CapabilityPolicyError, normalizeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
+import { CapabilityPolicyError, normalizeCapabilityPolicy, requiredSecurityCapabilities, serializeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
 import { BackendEvents } from "./backend-events.js";
 import { SessionRuntimes, sessionManagerOptions, type SessionEnvironment, type SessionManagerOptions } from "./runtime.js";
 export { sessionManagerOptions, type SessionManagerOptions } from "./runtime.js";
@@ -81,13 +81,25 @@ export class SessionManager {
     // Headless callers may pass a structurally wider object than the production launcher.
     const config = this.config = sessionManagerOptions(options);
     config.capabilityPolicy ??= normalizeCapabilityPolicy(subscriptionClient.capabilityPolicy);
+    const policy = config.capabilityPolicy, expected = serializeCapabilityPolicy(policy);
     const checkedClient = (client = this.client) => {
-      if (config.capabilityPolicy) validateCapabilityPolicy(client.capabilities, config.capabilityPolicy);
+      if (policy) validateCapabilityPolicy(client.capabilities, policy);
+      if (policy && policy.failClosed !== false) {
+        let bound: string | undefined;
+        try {
+          const actual = client.capabilityPolicy;
+          bound = actual === policy ? expected : serializeCapabilityPolicy(actual);
+        } catch { /* An unreadable policy is not proof of enforcement. */ }
+        if (bound !== expected) throw new CapabilityPolicyError("unsupported_capability", client.capabilities.kind,
+          requiredSecurityCapabilities(policy).map(capability => ({ capability, level: "unsupported" })));
+      }
       return client;
     };
     const bindPolicy = (client: AgentBackend) => {
+      if (!policy) return;
+      validateCapabilityPolicy(client.capabilities, policy);
+      client.configureCapabilityPolicy?.(policy);
       checkedClient(client);
-      if (config.capabilityPolicy) client.configureCapabilityPolicy?.(config.capabilityPolicy);
     };
     bindPolicy(subscriptionClient);
     this.now = config.now ?? Date.now;
@@ -446,7 +458,7 @@ export class SessionManager {
   outboundBaseCwd(chatKey: string): string { return this.runtimes.outboundBaseCwd(chatKey); }
   prepareOutboundFile(chatKey: string, rawPath: string, caption?: string, baseCwd = this.outboundBaseCwd(chatKey)): OutboundFile {
     // Read-only: no session acquisition, control queue.
-    return prepareOutboundFile(rawPath, { baseCwd,
+    return prepareOutboundFile(rawPath, { baseCwd, filesystem: this.config.capabilityPolicy?.filesystem,
       allowedRoots: this.config.allowedCwdRoots, stateFile: this.config.stateFile, caption });
   }
   document(chatKey: string, data: Buffer, name: string, mimeType: string, caption?: string): Promise<void> {

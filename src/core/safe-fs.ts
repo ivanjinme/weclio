@@ -81,6 +81,7 @@ export class FilePolicyError extends Error {
 
 interface ReadOptions {
   allowedRoots?: readonly string[];
+  additionalAllowedRoots?: readonly string[];
   isSensitivePath?: (path: string) => boolean;
   isProtectedStatePath?: (path: string) => boolean;
   rejectBinary?: boolean;
@@ -95,8 +96,9 @@ export function readBoundedFile(path: string, maxBytes: number, options: ReadOpt
   const before = io.lstatSync(raw);
   if (options.noFollow && before.isSymbolicLink()) throw new FilePolicyError("notAllowed");
   const canonical = io.realpathSync(raw);
-  if (options.allowedRoots && !options.allowedRoots.some(root => within(canonical, canonicalPath(root))))
-    throw new FilePolicyError("notAllowed");
+  for (const roots of [options.allowedRoots, options.additionalAllowedRoots]) {
+    if (roots && !roots.some(root => within(canonical, canonicalPath(root)))) throw new FilePolicyError("notAllowed");
+  }
   for (const name of [raw, canonical]) {
     if (options.isSensitivePath?.(name) || options.isProtectedStatePath?.(name)) throw new FilePolicyError("blocked");
   }

@@ -21,6 +21,9 @@ for (const kind of ["agy", "pi", "claude", "codex"] as const) {
       const event = h.events.at(-1)!;
       assert.ok(event.kind === "turn-update");
       assert.equal(event.turn, start.turn);
+      const snapshot = h.manager.snapshot("1").turn!;
+      assert.equal(rawTurnText(snapshot), hidden);
+      assert.equal(structuredClone(snapshot).currentSegmentText, hidden);
       assert.equal(event.turn.currentSegmentText, hidden);
       assert.equal(structuredClone(event.turn).currentSegmentText, hidden);
       assert.equal(turnText(event.turn, true), hidden);
@@ -28,6 +31,7 @@ for (const kind of ["agy", "pi", "claude", "codex"] as const) {
     h.update(id, { sessionUpdate: "usage_update" });
     assert.deepEqual(earlier, []);
     assert.deepEqual(start.turn.completedSegments, [hidden]);
+    assert.deepEqual(h.manager.snapshot("1").turn?.completedSegments, [hidden]);
     h.update(id, { sessionUpdate: "tool_call", toolCallId: "1", title: "read " + key });
     assert.equal(start.turn.activeTools.get("1")?.title, "read " + hidden);
     h.update(id, { sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed" });

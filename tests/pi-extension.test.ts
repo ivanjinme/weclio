@@ -114,10 +114,33 @@ test("registered filesystem tools honor auto approval in isolated sessions witho
   for (const mode of ["default", "plan", "auto"]) for (const isolated of [true, false]) {
     const h = harness({ ...guardedEnv, WANDA_PI_APPROVAL_MODE: mode, WANDA_PI_ISOLATED: isolated ? "1" : "0" });
     for (const name of ["fs_read", "fs_list", "fs_search"]) assert.equal(await h.call("mcp__wanda_fs__" + name), undefined);
-    for (const name of ["fs_write", "fs_edit"]) assert.deepEqual(await h.call("mcp__wanda_fs__" + name),
+    for (const name of ["fs_write", "fs_edit"]) assert.deepEqual(await h.call("mcp__wanda_fs__" + name, { path: "notes" }),
       mode === "auto" ? undefined : isolated ? isolatedDenied : mode === "plan" ? planDenied : undefined);
     assert.equal((await h.call("bash"))?.block, true);
     assert.equal(h.prompts.length, 0);
+  }
+});
+
+test("Pi and Claude require one-time approval for sensitive controlled writes in default only", async () => {
+  const h = harness(guardedEnv);
+  for (const tool of ["fs_write", "fs_edit"]) {
+    const pi = "mcp__wanda_fs__" + tool, name = "mcp__wanda-fs__" + tool;
+    for (const path of ["BOT.md", "MEMORY.md", "schedules.json", ".agents/skills/example/SKILL.md", "./BOT.md/."]) {
+      const input = tool === "fs_write" ? { path, content: "data" } : { path, oldText: "x", newText: "y" };
+      await h.mode("default"); h.choose("deny");
+      assert.deepEqual(await h.call(pi, input), denied);
+      assert.equal(payload(h).summary.path, path);
+      h.choose("allow_once"); assert.equal(await h.call(pi, input), undefined);
+      const check = (mode: ApprovalMode) => claude(name, input, mode, "/work", undefined, undefined, restricted);
+      assert.deepEqual(check("default"), { title: "Claude: " + name, rawInput: { path } });
+      assert.equal(check("auto"), "allow"); assert.equal(check("plan"), "deny");
+      const prompts = h.prompts.length;
+      await h.mode("plan"); assert.deepEqual(await h.call(pi, input), planDenied);
+      await h.mode("auto"); assert.equal(await h.call(pi, input), undefined);
+      assert.equal(h.prompts.length, prompts);
+    }
+    await h.mode("default"); h.choose("deny");
+    for (const input of [{}, { path: " " }, { file_path: "notes" }]) assert.deepEqual(await h.call(pi, input), denied);
   }
 });
 

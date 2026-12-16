@@ -3,7 +3,8 @@ export { extractOutboundFiles, parseOutboundRequest, MAX_OUTBOUND_FILES_PER_TURN
   type OutboundFileRequest } from "./agent-output.js";
 import { FilePolicyError, FileReadLimitError, readBoundedFile } from "../core/safe-fs.js";
 import { basename, extname, resolve } from "node:path";
-import { expandPath } from "../core/paths.js";
+import type { CapabilityFilesystemPolicy } from "../policy/capability-policy.js";
+import { canonicalPath, expandPath, pathRuleKey, within } from "../core/paths.js";
 import { redact } from "../logger.js";
 import { isSensitivePath } from "../policy/sensitive-paths.js";
 export { isSensitivePath } from "../policy/sensitive-paths.js";
@@ -45,6 +46,7 @@ export class OutboundFileError extends Error {
   }
 }
 export function prepareOutboundFile(rawPath: string, options: {
+  filesystem?: CapabilityFilesystemPolicy;
   baseCwd: string; allowedRoots: string[]; stateFile: string; home?: string; caption?: string;
 }): OutboundFile {
   const fail = (code: OutboundFileErrorCode): never => { throw new OutboundFileError(code, rawPath); };
@@ -52,8 +54,10 @@ export function prepareOutboundFile(rawPath: string, options: {
   try {
     const path = rawPath === "~" || rawPath.startsWith("~/") ? expandPath(rawPath, options.home) : resolve(options.baseCwd, rawPath);
     const states = protectedStatePaths(options.stateFile);
+    const denied = options.filesystem?.deniedPaths?.flatMap(p => [pathRuleKey(resolve(p)), pathRuleKey(canonicalPath(p))]);
     const { canonical, data } = readBoundedFile(path, MAX_OUTBOUND_FILE_BYTES, {
-      allowedRoots: options.allowedRoots, isSensitivePath, isProtectedStatePath: p => isProtectedStatePath(p, states),
+      allowedRoots: options.allowedRoots, additionalAllowedRoots: options.filesystem?.allowedRoots, isSensitivePath,
+      isProtectedStatePath: p => isProtectedStatePath(p, states) || !!denied?.some(rule => within(pathRuleKey(p), rule)),
       // An outbound hardlink may alias a private state file or credential outside the roots.
       singleLink: true,
     });

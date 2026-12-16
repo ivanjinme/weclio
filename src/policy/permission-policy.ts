@@ -93,13 +93,18 @@ function outputRisk(cmd: string, args: string[], sensitive: WriteCheck) {
 }
 
 // Lexical only: the Pi extension must load without Node built-ins.
-function shellPath(cwd: string, path: string) {
+function lexicalPath(cwd: string, path: string) {
   const parts: string[] = [];
   for (const part of (path.startsWith("/") ? path : cwd + "/" + path).split("/")) {
     if (part === "..") parts.pop();
     else if (part && part !== ".") parts.push(part);
   }
   return "/" + parts.join("/");
+}
+
+// wanda-fs resolves relative targets against the session cwd and rejects traversal and links.
+export function isSensitiveFsWritePath(path?: string, cwd = "."): boolean {
+  return !path || isSensitiveWritePath(path) || isSensitiveWritePath(lexicalPath(cwd, path));
 }
 
 function shellRisk(command: string, depth: number, parent?: { cwd: string; guarded: boolean }): boolean {
@@ -110,13 +115,13 @@ function shellRisk(command: string, depth: number, parent?: { cwd: string; guard
     // Shell redirections use the outer cwd. env -C affects only its wrapped command.
     const local = { cwd, guarded };
     const sensitive = (path?: string) => isSensitiveWritePath(path) || !!path &&
-      (isSensitiveWritePath(shellPath(local.cwd, path)) || local.guarded && !path.startsWith("/"));
+      (isSensitiveWritePath(lexicalPath(local.cwd, path)) || local.guarded && !path.startsWith("/"));
     if (part.outputRedirects.some(sensitive)) return true;
     let wrapperRisk = false;
     const exec = unwrapCommand(part.words, (kind, path) => {
       if (kind === "output") wrapperRisk ||= sensitive(path);
       else {
-        local.cwd = shellPath(local.cwd, path);
+        local.cwd = lexicalPath(local.cwd, path);
         local.guarded ||= path.includes("$") || isSensitiveWritePath(local.cwd);
       }
     });
@@ -125,7 +130,7 @@ function shellRisk(command: string, depth: number, parent?: { cwd: string; guard
       const target = exec.args.at(-1);
       if (!target || target.startsWith("-") || target.includes("$")) guarded = true;
       else {
-        cwd = shellPath(cwd, target);
+        cwd = lexicalPath(cwd, target);
         guarded ||= isSensitiveWritePath(cwd);
       }
     }

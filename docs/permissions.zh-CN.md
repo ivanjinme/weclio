@@ -70,11 +70,11 @@
 
 ### Pi 和 Claude 的受控文件工具
 
-启用 `filesystem.enforceRoots: true` 时，须在 `allowedRoots` 中指定至少一个绝对路径。文件策略关闭原生文件工具。允许独立的 `wanda-fs` 服务后，可通过 `fs_read`、`fs_list`、`fs_search` 限量读取 UTF-8 文本、列目录和按字面量搜索。`fs_write` 原子写入，`fs_edit` 精确替换；`plan` 和未获 `auto` 批准的无人值守任务不能写入。禁用该服务不会恢复原生文件工具。
+启用 `filesystem.enforceRoots: true` 时，须在 `allowedRoots` 中指定至少一个绝对路径。文件策略关闭原生文件工具。允许独立的 `wanda-fs` 服务后，可通过 `fs_read`、`fs_list`、`fs_search` 限量读取 UTF-8 文本、列目录和按字面量搜索。`fs_write` 原子写入，`fs_edit` 精确替换；`plan` 和未获 `auto` 批准的无人值守任务不能写入。在 `default` 下，写入 `BOT.md`、`MEMORY.md`、`schedules.json`、`.agents/skills/*/SKILL.md` 等敏感目标须单次确认。禁用该服务不会恢复原生文件工具。
 
 相对路径从会话工作目录起算。每次操作都检查根目录，拒绝软链、多硬链接文件、非普通文件、敏感文件和受保护状态。`deniedPaths` 隐藏整个子树，`readOnlyPaths` 禁止写入。`auto` 也不能绕过这些检查。
 
-这些限制作用于工具，不提供操作系统沙箱。隔离文件访问时还须禁用 Shell 和动态发现，并限制扩展及 MCP 服务器。`wanda-brain` 仍有独立的访问范围。
+这些限制作用于工具，不提供操作系统沙箱。隔离文件访问时还须禁用 Shell 和动态发现，并限制扩展及 MCP 服务器。`[[send-file: ...]]` 也须同时满足原有发送范围、文件策略根目录和禁止路径限制。`wanda-brain` 仍有独立的访问范围。
 
 ## Pi 扩展工具
 

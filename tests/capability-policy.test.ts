@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { AgyProviders } from "../src/backend/agy/providers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
@@ -199,6 +200,39 @@ test("client rechecks advertised enforcement on connect, new and resume before a
       await assert.rejects(client.resumeSession("offline", config.defaultCwd), unsupported);
     } finally { await client.dispose(); }
   }
+});
+
+test("manager requires a matching bound snapshot, including prebound wrappers and subsequent rechecks", async t => {
+  const { root, env, stateFile } = knowledgeFixture(t);
+  const config = { ...loadCoreRuntimeConfig(env, root, { readOnly: true }), capabilityPolicy: shell };
+  for (const configure of [undefined, () => {}]) {
+    const client = new ClaudeCodeClient({ env: { HOME: root } });
+    Object.defineProperty(client, "configureCapabilityPolicy", { value: configure });
+    assert.throws(() => new SessionManager(client, new StateStore(stateFile), config), unsupported);
+    await client.dispose();
+  }
+  const bound = new ClaudeCodeClient({ env: { HOME: root }, capabilityPolicy: shell, spawn: () => assert.fail("must not spawn") });
+  Object.defineProperty(bound, "configureCapabilityPolicy", { value: undefined });
+  const manager = new SessionManager(bound, new StateStore(stateFile), config);
+  try {
+    Object.defineProperty(bound, "capabilityPolicy", { value: normalizeCapabilityPolicy({ allowedTools: ["Read"] }) });
+    await assert.rejects(manager.ensureSession("1"), unsupported);
+  } finally { await manager.dispose(); }
+});
+
+test("a saved fallback cannot claim enforcement without binding the manager policy", async t => {
+  const { root, env, stateFile } = knowledgeFixture(t);
+  const store = new StateStore(stateFile); store.setActiveProvider("gemini_api");
+  const subscription = new ClaudeCodeClient({ env: { HOME: root } });
+  const fallback = new ClaudeCodeClient({ env: { HOME: root } });
+  Object.defineProperty(fallback, "configureCapabilityPolicy", { value: () => {} });
+  Object.assign(subscription, { providerControl: new AgyProviders(subscription, () => fallback) });
+  try {
+    assert.throws(() => new SessionManager(subscription, store,
+      { ...loadCoreRuntimeConfig(env, root, { readOnly: true }), capabilityPolicy: shell }), unsupported);
+    assert.equal(subscription.capabilityPolicy?.disableShell, true);
+    assert.equal(fallback.capabilityPolicy, undefined);
+  } finally { await subscription.dispose(); await fallback.dispose(); }
 });
 
 test("direct client construction and manager startup fail before transport or provider creation", t => {
