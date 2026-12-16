@@ -1,11 +1,11 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSync, readdirSync, symlinkSync, linkSync } from "node:fs";
+import { appendFileSync, chmodSync, renameSync, unlinkSync, utimesSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSync, readdirSync, symlinkSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { queryHistory, type HistoryQueryResult } from "../src/bridge/memory/history-query.js";
-import { type HistoryOptions } from "../src/bridge/memory/history.js";
+import { appendHistoryChecked, syncHistoryIndex, type HistoryOptions } from "../src/bridge/memory/history.js";
 import { formatHistoryResult, parseHistoryArgs } from "../src/commands/cli/brain/history.js";
 import { runCli } from "../src/cli.js";
 
@@ -35,6 +35,80 @@ test("Chinese two-character AND, punctuation, identifiers and mixed case; determ
   assert.equal(ok(h.query({ query: "记忆", excludeSessionId: "s1" })).messages!.length, 1);
   assert.equal(ok(h.query({ query: "记忆", excludeSessionId: null })).messages!.length, 3);
 });
+test("incremental, clean and rebuilt results agree across monthly edits, stale mtimes, torn lines and idem winners", t => {
+  const h = setup(t), path = resolve(h.history, "2026-06.jsonl"), jan = resolve(h.history, "2026-01.jsonl");
+  const id = "idem-" + "c".repeat(32);
+  const event = (text: string, anchor: string) => row(text, { v: 2, id: anchor, origin: "interactive" });
+  const original = row("needle 记忆 " + "x".repeat(250)) + row("needle middle-A") +
+    event("needle 目知识库目 foobar", "center") + event("needle winner-june " + "z".repeat(300), id);
+  const stamp = new Date("2026-01-01T00:00:00Z");
+  const requests = [{}, { query: "needle", context: true, limit: 20 }, { query: "needle", sort: "relevance" },
+    { query: "oob 知识库 absent", sort: "relevance" }, { query: "/middle-[A-Z]/" }, { anchor: "center", sessionId: "s1" }];
+  const read = () => requests.map(q => h.query(q));
+  function verify(expected: string, unavailable = false) {
+    const incremental = read(), search = ok(incremental[1]!);
+    assert.equal(search.unavailable, unavailable);
+    assert.equal(search.budgetReached, false);
+    const winners = search.messages!.filter(m => m.anchor === id);
+    assert.deepEqual(winners.map(m => m.text.split(" ")[1]), [expected]);
+    assert.deepEqual(read(), incremental);
+    assert.equal(syncHistoryIndex(h.options, true), !unavailable);
+    assert.deepEqual(read(), incremental);
+    return search.messages!;
+  }
+  h.put(original); utimesSync(path, stamp, stamp);
+  const initial = verify("winner-june");
+  const middle = initial.find(m => m.text.includes("middle-A"))!.anchor;
+  const edited = original.replace("middle-A", "middle-B");
+  h.put(edited); utimesSync(path, stamp, stamp);
+  assert.ok(!verify("winner-june").some(m => m.anchor === middle));
+  const replacement = path + ".new";
+  writeFileSync(replacement, original); utimesSync(replacement, stamp, stamp); renameSync(replacement, path);
+  assert.ok(verify("winner-june").some(m => m.anchor === middle));
+
+  // Same length and unchanged final 128 bytes before an append: replay the whole month.
+  h.put(edited); appendFileSync(path, row("needle external"));
+  const external = verify("winner-june");
+  assert.ok(external.some(m => m.text.includes("middle-B")));
+  assert.ok(external.some(m => m.text.includes("external")));
+  // A local append must not bless an external rewrite as its own indexed prefix.
+  h.put(original); utimesSync(path, stamp, stamp);
+  verify("winner-june");
+  h.put(edited); utimesSync(path, stamp, stamp);
+  assert.equal(appendHistoryChecked(h.options, { role: "user", kind: "message", origin: "interactive",
+    chatKey: "paseo", sessionId: "s1", text: "needle local" }).status, "appended");
+  const local = verify("winner-june");
+  assert.ok(local.some(m => m.text.includes("middle-B")));
+  assert.ok(local.some(m => m.text === "needle local"));
+  h.put(original + row("needle torn").trimEnd());
+  assert.ok(!verify("winner-june").some(m => m.text.includes("torn")));
+  const appended = appendHistoryChecked(h.options, { role: "user", kind: "message", origin: "interactive",
+    chatKey: "paseo", sessionId: "s1", text: "needle after torn" });
+  assert.equal(appended.status, "appended");
+  const repaired = verify("winner-june");
+  assert.ok(repaired.some(m => m.text === "needle torn"));
+  assert.ok(repaired.some(m => m.anchor === appended.id));
+  h.put(original); verify("winner-june");
+  writeFileSync(jan, event("needle winner-jan", id)); verify("winner-jan");
+  chmodSync(jan, 0); verify("winner-june", true);
+  chmodSync(jan, 0o600); verify("winner-jan");
+  unlinkSync(jan); verify("winner-june");
+  writeFileSync(jan, event("needle restored", id)); verify("restored");
+});
+
+test("regex scan budget and partial results survive a read-only hit and forced rebuild", t => {
+  const h = setup(t);
+  h.put(row("a".repeat(16000)).repeat(530) + row("needle"));
+  const search = () => ok(h.query({ query: "/needle/" }));
+  const result = search();
+  assert.equal(result.budgetReached, true);
+  assert.equal(result.unavailable, false);
+  assert.equal(result.messages!.length, 1);
+  assert.deepEqual(search(), result);
+  assert.ok(syncHistoryIndex(h.options, true));
+  assert.deepEqual(search(), result);
+});
+
 test("v2 IDs are direct anchors, v1 offsets count UTF-8 bytes and hashes bind unchanged source", t => {
   const h = setup(t), first = row("中文😀"), second = row("legacy needle");
   h.put(first + second + row("v2 needle", { v: 2, id: "event-2", origin: "interactive" }));

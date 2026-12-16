@@ -1,7 +1,7 @@
 import { constants as C, chmodSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync,
   readdirSync, realpathSync, rmdirSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { closeQuietly, optionalStat } from "../../core/safe-fs.js";
+import { closeQuietly, optionalStat, sameNode } from "../../core/safe-fs.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../../core/paths.js";
@@ -40,9 +40,10 @@ function location(options: HistoryOptions, create: boolean) {
     }
   }
   if (create) mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (!create && !optionalStat(directory)) throw new EmptyArchive();
-  if (!lstatSync(directory).isDirectory() || realpathSync(directory) !== directory) fail();
-  if (create) chmodSync(directory, 0o700);
+  const stat = optionalStat(directory);
+  if (!create && !stat) throw new EmptyArchive();
+  if (!stat?.isDirectory() || realpathSync(directory) !== directory) fail();
+  if (create && (stat.mode & 0o7777) !== 0o700) chmodSync(directory, 0o700);
   return directory;
 }
 
@@ -93,32 +94,48 @@ export function parseHistoryRow(line: string, file: string, number: number, offs
 }
 
 
-const schema = `
-CREATE TABLE IF NOT EXISTS indexed_files(filename TEXT PRIMARY KEY, mtime_ms REAL, size INTEGER, line_count INTEGER);
-CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, filename TEXT, line INTEGER, anchor TEXT,
-  ts TEXT, sessionId TEXT, chatKey TEXT, origin TEXT, kind TEXT, role TEXT, body TEXT, normalized TEXT);
-CREATE INDEX IF NOT EXISTS by_source ON messages(filename,line);
-CREATE INDEX IF NOT EXISTS by_time ON messages(ts);
-CREATE INDEX IF NOT EXISTS by_session ON messages(sessionId,chatKey,ts);
-CREATE INDEX IF NOT EXISTS by_anchor ON messages(anchor);
-CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(tokens);
-CREATE TRIGGER IF NOT EXISTS forget AFTER DELETE ON messages BEGIN DELETE FROM messages_fts WHERE rowid=old.id; END;`;
+// SQLite stores each CREATE statement without its trailing semicolon. Check the actual
+// definitions, including the FTS deletion trigger, rather than just a schema version.
+const schema = [
+  `CREATE TABLE indexed_files(filename TEXT PRIMARY KEY, mtime_ms REAL, size INTEGER, line_count INTEGER, identity TEXT)`,
+  `CREATE TABLE messages(id INTEGER PRIMARY KEY, filename TEXT, line INTEGER, anchor TEXT,
+  ts TEXT, sessionId TEXT, chatKey TEXT, origin TEXT, kind TEXT, role TEXT, body TEXT, normalized TEXT)`,
+  `CREATE INDEX by_source ON messages(filename,line)`,
+  `CREATE INDEX by_time ON messages(ts)`,
+  `CREATE INDEX by_session ON messages(sessionId,chatKey,ts)`,
+  `CREATE INDEX by_anchor ON messages(anchor)`,
+  `CREATE VIRTUAL TABLE messages_fts USING fts5(tokens)`,
+  `CREATE TRIGGER forget AFTER DELETE ON messages BEGIN DELETE FROM messages_fts WHERE rowid=old.id; END`,
+];
+function schemaReady(db: DatabaseSync) {
+  const installed = new Set(db.prepare("SELECT sql FROM sqlite_schema").all().map(row => row.sql));
+  return schema.every(sql => installed.has(sql));
+}
+
+// Size/mtime alone miss a same-length replacement or an edit with a restored mtime.
+function identity(stat: Stats) { return `${stat.dev}:${stat.ino}:${stat.ctimeMs}`; }
+function matches(file: Record<string, unknown> | undefined, stat: Stats) {
+  return file?.size === stat.size && file.mtime_ms === stat.mtimeMs && file.identity === identity(stat);
+}
 
 function writer(db: DatabaseSync) {
   const add = db.prepare("INSERT INTO messages VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)");
-  const seen = db.prepare("SELECT 1 FROM messages WHERE anchor=?");
+  let seen: ReturnType<DatabaseSync["prepare"]> | undefined;
   const fts = db.prepare("INSERT INTO messages_fts(rowid,tokens) VALUES(?,?)");
-  const save = db.prepare("INSERT OR REPLACE INTO indexed_files VALUES(?,?,?,?)");
+  const save = db.prepare("INSERT OR REPLACE INTO indexed_files VALUES(?,?,?,?,?)");
   return {
-    row(r: Row) {
+    row(r: Row, tokens?: string) {
       // Offline retries can leave multiple physical records. Do not collapse
       // unrelated hand-edited/ambiguous anchors, only our idempotent IDs.
-      if (r.id && /^idem-[a-f0-9]{32}$/.test(r.id) && seen.get(r.id)) return;
+      if (r.id && /^idem-[a-f0-9]{32}$/.test(r.id)) {
+        seen ??= db.prepare("SELECT 1 FROM messages WHERE anchor=?");
+        if (seen.get(r.id)) return;
+      }
       const { lastInsertRowid } = add.run(r.file, r.line, r.anchor, r.ts, r.sessionId ?? null, r.chatKey,
         r.origin ?? (r.kind === "scheduled" ? "scheduled" : "legacy"), r.kind, r.role, JSON.stringify(r), r.text.normalize("NFKC").toLowerCase());
-      fts.run(lastInsertRowid, tokenizeForFts(r.text).join(" "));
+      fts.run(lastInsertRowid, tokens ?? tokenizeForFts(r.text).join(" "));
     },
-    file(name: string, stat: Stats, lines: number) { save.run(name, stat.mtimeMs, stat.size, lines); },
+    file(name: string, stat: Stats, lines: number) { save.run(name, stat.mtimeMs, stat.size, lines, identity(stat)); },
   };
 }
 
@@ -126,15 +143,23 @@ function writer(db: DatabaseSync) {
 function replay(path: string, filename: string, stat: Stats, write: ReturnType<typeof writer>) {
   const fd = openSync(path, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
   try {
+    const opened = fstatSync(fd);
+    if (!sameNode(stat, opened) || opened.nlink !== 1 || !(opened.mode & 0o444) || realpathSync(path) !== path) fail();
     const buf = Buffer.allocUnsafe(256 * 1024), decoder = new TextDecoder("utf8", { fatal: true });
-    let offset = 0, lines = 0, start = 0, pending = Buffer.alloc(0);
+    const empty = Buffer.alloc(0);
+    let offset = 0, lines = 0, start = 0, pending: Buffer = empty;
     while (offset < stat.size) {
       const n = readSync(fd, buf, 0, Math.min(buf.length, stat.size - offset), null);
       if (!n) fail();
+      const chunk = buf.subarray(0, n);
       let pos = 0;
       while (pos < n) {
-        const lf = buf.subarray(0, n).indexOf(10, pos), end = lf < 0 ? n : lf;
-        if (offset + end - start <= buf.length) pending = Buffer.concat([pending, buf.subarray(pos, end)]);
+        const lf = chunk.indexOf(10, pos), end = lf < 0 ? n : lf;
+        if (offset + end - start <= buf.length) {
+          const part = buf.subarray(pos, end);
+          // Complete lines need no copy. Only carry bytes across a buffer refill.
+          pending = !pending.length && lf >= 0 ? part : Buffer.concat([pending, part]);
+        }
         if (lf < 0) break;
         lines++;
         if (pending.length === offset + end - start) {
@@ -142,25 +167,31 @@ function replay(path: string, filename: string, stat: Stats, write: ReturnType<t
           try { row = parseHistoryRow(decoder.decode(pending), filename, lines, start); } catch { /* invalid UTF-8 */ }
           if (row) write.row(row);
         }
-        pos = lf + 1; start = offset + pos; pending = Buffer.alloc(0);
+        pos = lf + 1; start = offset + pos; pending = empty;
       }
       offset += n;
     }
+    const end = fstatSync(fd);
+    if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs || identity(end) !== identity(stat)) fail();
     write.file(filename, stat, lines);
   } finally { closeQuietly(fd); }
 }
-function sync(db: DatabaseSync, dir: string) {
-  const files = new Map(db.prepare("SELECT * FROM indexed_files").all().map(r => [String(r.filename), r]));
+function inventory(db: DatabaseSync, dir: string) {
+  const files = new Map(db.prepare("SELECT filename,mtime_ms,size,identity FROM indexed_files").all().map(r => [String(r.filename), r]));
   const current = new Map<string, Stats>(), dirty = new Set<string>();
   let unavailable = false;
   for (const name of readdirSync(dir).filter(n => archiveName.test(n)).sort()) {
-    const path = resolve(dir, name), stat = lstatSync(path);
+    const stat = lstatSync(dir + "/" + name); // Canonical directory and exact YYYY-MM.jsonl basenames.
     if (!stat.isFile() || stat.nlink !== 1 || !(stat.mode & 0o444)) { unavailable = true; continue; }
     const old = files.get(name); files.delete(name);
     current.set(name, stat);
-    if (old?.mtime_ms !== stat.mtimeMs || old.size !== stat.size) dirty.add(name);
+    if (!matches(old, stat)) dirty.add(name);
   }
   for (const name of files.keys()) dirty.add(name);
+  return { current, dirty, removed: files.keys(), unavailable };
+}
+function sync(db: DatabaseSync, dir: string) {
+  const { current, dirty, removed, unavailable } = inventory(db, dir);
   if (!dirty.size) return unavailable;
   // The earliest physical idem row wins. Removing its month can unmask a later
   // copy; inserting an earlier month can also displace the current winner.
@@ -170,7 +201,7 @@ function sync(db: DatabaseSync, dir: string) {
   const write = writer(db), drop = db.prepare("DELETE FROM messages WHERE filename=?");
   for (const name of dirty) drop.run(name);
   const forget = db.prepare("DELETE FROM indexed_files WHERE filename=?");
-  for (const name of files.keys()) forget.run(name);
+  for (const name of removed) forget.run(name);
   for (const [name, stat] of current) if (dirty.has(name)) replay(resolve(dir, name), name, stat, write);
   return unavailable;
 }
@@ -194,35 +225,60 @@ function retireLegacyCache(dir: string, stateFile: string) {
 }
 
 export function withHistory<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild = false): T {
-  return historyTransaction(options, work, rebuild, false);
+  return historyTransaction(options, work, rebuild);
 }
 
-function historyTransaction<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild: boolean, writing: boolean): T {
-  const dir = location(options, false), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
+function beginHistory(db: DatabaseSync, dir: string, existing: boolean, rebuild: boolean, writing: boolean) {
+  db.exec("PRAGMA busy_timeout=2000");
+  if (existing && !writing && !rebuild) {
+    db.exec("PRAGMA query_only=ON; BEGIN");
+    if (schemaReady(db) && db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal") {
+      const { dirty, unavailable } = inventory(db, dir);
+      if (!dirty.size) return unavailable; // Keep this WAL snapshot through work().
+    }
+    // Never upgrade a stale read snapshot (SQLITE_BUSY_SNAPSHOT). Recheck everything
+    // after obtaining the reservation: another process may already have synced it.
+    db.exec("ROLLBACK; PRAGMA query_only=OFF");
+  }
+  db.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE");
+  if (rebuild || !schemaReady(db)) {
+    db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
+    db.exec(schema.join(";\n"));
+  }
+  const unavailable = sync(db, dir);
+  if (!writing) db.exec("COMMIT; PRAGMA query_only=ON; BEGIN");
+  return unavailable;
+}
+
+function historyTransaction<T>(options: HistoryOptions, work: (db: DatabaseSync, unavailable: boolean) => T, rebuild: boolean, appendDir?: string): T {
+  const dir = appendDir ?? location(options, false), parent = resolve(canonicalPath(dirname(options.stateFile)), "cache", "history");
   const { DatabaseSync } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const path = resolve(parent, createHash("sha256").update(dir).digest("hex").slice(0, 24) + ".sqlite");
   if (within(parent, dir) || canonicalPath(options.stateFile) === path) fail();
-  if (canonicalPath(parent) !== parent) fail();
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (!optionalStat(parent)) {
+    if (canonicalPath(parent) !== parent) fail();
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+  }
   if (realpathSync(parent) !== parent) fail();
   const files = ["", "-wal", "-shm", "-journal"].map(s => path + s);
   for (let attempt = 0;; attempt++) {
+    let existing = false;
     for (const file of files) {
       const stat = optionalStat(file);
+      if (file === path && stat) existing = true;
       if (stat && (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.())) fail();
-      if (stat && stat.mode & 0o077) chmodSync(file, 0o600);
+      if (stat && stat.mode & 0o7177) chmodSync(file, 0o600); // No extra permission or special bits.
     }
-    const fd = openSync(path, C.O_CREAT | C.O_RDWR | C.O_NOFOLLOW, 0o600);
-    try { fchmodSync(fd, 0o600); } finally { closeQuietly(fd); }
+    // Do not open/close a second raw descriptor on an existing SQLite database:
+    // closing it can release POSIX locks held by other connections in this process.
+    if (!existing) {
+      const fd = openSync(path, C.O_CREAT | C.O_RDWR | C.O_NOFOLLOW, 0o600);
+      try { fchmodSync(fd, 0o600); } finally { closeQuietly(fd); }
+    }
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(path);
-      db.exec("PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;");
-      const tables = db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name IN ('messages','messages_fts','indexed_files')").get();
-      if (rebuild || tables?.n !== 3 || !db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='normalized'").get()) db.exec("DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS messages_fts; DROP TABLE IF EXISTS indexed_files;");
-      db.exec(schema);
-      const unavailable = sync(db, dir);
-      if (!writing) db.exec("COMMIT; PRAGMA query_only=ON; BEGIN");
+      const unavailable = beginHistory(db, dir, existing, rebuild, appendDir !== undefined);
       const result = work(db, unavailable);
       db.exec("COMMIT");
       retireLegacyCache(path.slice(0, -7), options.stateFile);
@@ -250,14 +306,16 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
     const now = options.now ?? new Date(), ts = now.toISOString();
     const name = `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}.jsonl`;
     if (!archiveName.test(name)) fail();
-    const path = resolve(location(options, true), name);
+    const dir = location(options, true), path = resolve(dir, name);
     const id = entry.idempotencyKey ? "idem-" + createHash("sha256").update(entry.idempotencyKey).digest("hex").slice(0, 32) : randomUUID();
     const record = { v: 2, id, origin: entry.origin, ts, role: entry.role, chatKey: cleanHistoryField(entry.chatKey),
       ...(entry.threadId !== undefined ? { threadId: entry.threadId } : {}),
       ...(entry.sessionId ? { sessionId: cleanHistoryField(entry.sessionId) } : {}), ...(entry.cwd ? { cwd: cleanHistoryField(entry.cwd) } : {}), kind: entry.kind, text,
       ...(text !== redacted ? { truncated: true } : {}) };
-    const data = Buffer.from(JSON.stringify(record) + "\n", "utf8");
-    let started = false;
+    const serialized = JSON.stringify(record), data = Buffer.from(serialized + "\n", "utf8");
+    // v2 anchors are independent of physical position. Segment before taking the writer lock.
+    const row = parseHistoryRow(serialized, name, 0, 0);
+    let tokens: string | undefined, started = false;
     const append = (db?: DatabaseSync): AppendHistoryResult => {
       if (saved) return saved;
       if (entry.idempotencyKey && db?.prepare("SELECT 1 FROM messages WHERE anchor=?").get(id)) return { status: "duplicate", id };
@@ -266,8 +324,8 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
       const fd = openSync(path, C.O_RDWR | C.O_CREAT | C.O_APPEND | C.O_NOFOLLOW | C.O_NONBLOCK, 0o600);
       try {
         const stat = fstatSync(fd);
-        if (!stat.isFile() || stat.nlink !== 1) fail();
-        fchmodSync(fd, 0o600);
+        if (!stat.isFile() || stat.nlink !== 1 || realpathSync(path) !== path || !sameNode(stat, lstatSync(path))) fail();
+        if ((stat.mode & 0o7777) !== 0o600) fchmodSync(fd, 0o600);
         const last = Buffer.alloc(1);
         if (stat.size) readSync(fd, last, 0, 1, stat.size - 1);
         const torn = stat.size && last[0] !== 10;
@@ -275,19 +333,22 @@ export function appendHistoryChecked(options: HistoryOptions, entry: HistoryEntr
         if (writeSync(fd, bytes, 0, bytes.length) !== bytes.length) fail();
         saved = { status: "appended", id };
         if (db) {
-          const end = fstatSync(fd), write = writer(db), line = Number(previous?.line_count ?? 0) + 1;
-          if (torn || (previous?.size ?? 0) !== stat.size || end.size !== stat.size + bytes.length) sync(db, dirname(path));
+          const end = fstatSync(fd);
+          const unchanged = previous ? matches(previous, stat) : stat.size === 0;
+          if (torn || !unchanged || end.size !== stat.size + bytes.length) sync(db, dir);
           else {
-            const row = parseHistoryRow(JSON.stringify(record), name, line, stat.size);
-            if (row) write.row(row);
+            const write = writer(db), line = Number(previous?.line_count ?? 0) + 1;
+            if (row) write.row({ ...row, line, offset: stat.size }, tokens);
             write.file(name, end, line);
           }
         }
         return saved;
       } finally { closeQuietly(fd); }
     };
-    try { return historyTransaction(options, append, false, true); }
-    catch (e) {
+    try {
+      tokens = row && tokenizeForFts(row.text).join(" ");
+      return historyTransaction(options, append, false, dir);
+    } catch (e) {
       if (saved) return saved;
       if (started) throw e;
       return append(); // The plaintext archive remains writable even when SQLite isn't.

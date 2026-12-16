@@ -1,6 +1,8 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmdirSync, rmSync,
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdtempSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmdirSync, rmSync,
   statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -77,6 +79,121 @@ test("WAL search snapshot holds no writer reservation", t => {
     try { other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE; COMMIT"); } finally { other.close(); }
     assert.throws(() => db.exec("DELETE FROM messages"), /readonly/);
   });
+});
+
+test("clean WAL queries use one read snapshot without waiting for an uncommitted writer", t => {
+  const h = fixture(t), other = new DatabaseSync(h.db);
+  const baseline = queryHistory(h.o, { query: "needle", sort: "relevance" });
+  assert.equal(baseline.kind, "ok"); assert.equal(baseline.messages!.length, 1);
+  try {
+    other.exec("BEGIN IMMEDIATE; DELETE FROM messages");
+    const sql = t.mock.method(DatabaseSync.prototype, "exec");
+    const start = performance.now();
+    assert.deepEqual(queryHistory(h.o, { query: "needle", sort: "relevance" }), baseline);
+    assert.ok(performance.now() - start < 1000, "reader waited for the 2s writer timeout");
+    const statements = sql.mock.calls.map(c => c.arguments[0]).join(";");
+    assert.match(statements, /query_only=ON; BEGIN/i);
+    assert.doesNotMatch(statements, /IMMEDIATE|journal_mode\s*=|CREATE |DROP |ROLLBACK/i);
+    assert.equal(other.isTransaction, true);
+  } finally { other.close(); }
+  assert.deepEqual(queryHistory(h.o, { query: "needle", sort: "relevance" }), baseline);
+});
+
+test("writes skip DDL on a complete schema and reads repair missing indexes, triggers and old file metadata", t => {
+  const h = fixture(t);
+  const sql = t.mock.method(DatabaseSync.prototype, "exec");
+  const statements = () => sql.mock.calls.map(c => c.arguments[0]).join(";");
+  assert.equal(h.append("needle updated").status, "appended");
+  assert.match(statements(), /BEGIN IMMEDIATE/);
+  assert.doesNotMatch(statements(), /CREATE |DROP /i);
+  for (const alter of ["DROP INDEX by_source", "DROP TRIGGER forget", "ALTER TABLE indexed_files DROP COLUMN identity"]) {
+    const partial = new DatabaseSync(h.db);
+    try { partial.exec(alter); } finally { partial.close(); }
+    sql.mock.resetCalls();
+    assert.equal(h.search("needle").length, 2);
+    assert.match(statements(), /CREATE TRIGGER forget/);
+    sql.mock.resetCalls();
+    assert.equal(h.search("needle").length, 2);
+    assert.doesNotMatch(statements(), /IMMEDIATE|CREATE |DROP /i);
+  }
+});
+
+test("dirty read releases its snapshot and inventories again under the write reservation", t => {
+  const h = fixture(t), line = readFileSync(h.file, "utf8");
+  appendFileSync(h.file, line.replace("needle", "first-change"));
+  const exec = DatabaseSync.prototype.exec;
+  let reserved = false;
+  t.mock.method(DatabaseSync.prototype, "exec", function(this: DatabaseSync, sql: string) {
+    exec.call(this, sql);
+    if (/BEGIN IMMEDIATE/.test(sql)) {
+      assert.equal(this.isTransaction, true);
+      reserved = true;
+      writeFileSync(h.file, line.replace("needle", "second-change"));
+    }
+  });
+  const result = withHistory(h.o, db => {
+    assert.equal(db.prepare("PRAGMA query_only").get()?.query_only, 1);
+    return db.prepare("SELECT normalized FROM messages").all().map(r => r.normalized);
+  });
+  assert.equal(reserved, true);
+  assert.deepEqual(result, ["记忆 second-change"]);
+});
+
+test("sidecars must be private regular single-link files before the read fast path", t => {
+  const h = fixture(t), target = resolve(h.root, "target");
+  writeFileSync(target, "untouched"); chmodSync(target, 0o644);
+  for (const suffix of ["-shm", "-wal", "-journal"]) {
+    const path = h.db + suffix;
+    for (const link of [symlinkSync, linkSync]) {
+      link(target, path);
+      assert.equal(syncHistoryIndex(h.o), false);
+      assert.equal(queryHistory(h.o, { query: "needle" }).unavailable, true);
+      assert.equal(statSync(target).mode & 0o777, 0o644);
+      assert.equal(readFileSync(target, "utf8"), "untouched");
+      unlinkSync(path);
+    }
+  }
+  const other = new DatabaseSync(h.db);
+  try {
+    other.exec("BEGIN IMMEDIATE");
+    const files = [h.db, h.db + "-wal", h.db + "-shm"];
+    for (const file of files) chmodSync(file, 0o644);
+    assert.equal(h.search("needle").length, 1);
+    for (const file of files) assert.equal(statSync(file).mode & 0o777, 0o600);
+  } finally { other.close(); }
+});
+
+test("busy, read-only and full-disk SQLite errors never retire an existing cache", t => {
+  const h = fixture(t), stat = statSync(h.db);
+  for (const errcode of [5, 8, 13]) {
+    const failure = Object.assign(new Error("sqlite error"), { errcode });
+    assert.throws(() => withHistory(h.o, () => { throw failure; }), e => e === failure);
+    assert.equal(statSync(h.db).ino, stat.ino);
+    assert.equal(h.search("needle").length, 1);
+  }
+});
+
+test("two processes can interleave appends, WAL queries and rebuilds without losing records", async t => {
+  const h = fixture(t);
+  const script = `import assert from "node:assert/strict";
+    import { appendHistoryChecked, queryHistory, syncHistoryIndex } from "./src/bridge/memory/history.ts";
+    const o = JSON.parse(process.argv[1]); o.now = new Date(o.now);
+    const sessionId = process.argv[2];
+    for (let i = 0; i < 10; i++) {
+      const text = sessionId + "-entry-" + i;
+      const r = appendHistoryChecked(o, { text, idempotencyKey: text, sessionId, origin: "interactive", chatKey: "1", role: "user", kind: "message" });
+      assert.equal(r.status, "appended");
+      if (i % 3 === 0) assert.equal(syncHistoryIndex(o, true), true);
+      const result = queryHistory(o, { query: text, sessionId });
+      assert.equal(result.unavailable, false);
+      assert.equal(result.messages[0].anchor, r.id);
+    }`;
+  await Promise.all(["one", "two"].map(name => promisify(execFile)(process.execPath,
+    ["--import", "tsx", "--input-type=module", "--eval", script, JSON.stringify(h.o), name])));
+  const before = h.search("entry", { limit: 20, sort: "relevance" });
+  assert.equal(new Set(before.map(m => m.anchor)).size, 20);
+  assert.ok(syncHistoryIndex(h.o, true));
+  assert.deepEqual(h.search("entry", { limit: 20, sort: "relevance" }), before);
 });
 
 test("busy index preserves idempotent plaintext, replays only once, and cleans only recognized old cache files", t => {

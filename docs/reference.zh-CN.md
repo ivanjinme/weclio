@@ -144,7 +144,7 @@ Review 需要当前用户私有、非链接的 `$CODEX_HOME/auth.json`（默认 
 
 这是脱敏、有界的可检索对话归档，不保存完整工具原始日志或附件全文。默认将脱敏对话追加到 `<DEFAULT_CWD>/history/YYYY-MM.jsonl`，按宿主机本地月份分档，目录 `0700`、文件 `0600`。新记录采用 `v: 2` 格式，包含稳定 UUID `id` 与调用方指定的 `origin`（`interactive`、`scheduled`、`memory_consolidation`、`review`），同时保留 `ts`、`role`、`chatKey`、可选 `threadId`、`sessionId`、`cwd`、`kind`（`message`、`async`、`partial`、`scheduled`）、`text` 和可选 `truncated`，并向后兼容旧 v1 记录。用户侧记录原始文本及图片/文件标记，不写首轮注入、上传模板、原生命令或自动恢复提示；助手侧记录完成、中断部分回复与异步正文，剥离文件回传指令行。脱敏后单条最多 16,000 个 Unicode 字符；普通网址保留，URL 凭据、敏感参数、常见 Token/API Key 和 PEM 私钥会隐藏。脱敏是尽力防护而非绝对保证，请勿在聊天中发送密钥，并妥善保护归档。写入失败只记 `history_write_failed`，不影响对话。`HISTORY_ARCHIVE_ENABLED=false` 会停止新增归档并关闭 CLI/MCP 历史检索，同时保留 Telegram 本地 `/history` 只读搜索以及 `memory_read`/`memory_write` 工具；`/topic delete` 同样保留归档。
 
-月度 JSONL 是唯一事实源。每次追加后直接更新 `dirname(STATE_FILE)/cache/history/<归档路径哈希>.sqlite`（0600，WAL，FTS5）。查询前按月核对文件大小和修改时间，重扫变化月份，移除已删除月份；索引缺失或损坏时从归档重建，也可执行 `wanda history index --rebuild`。默认按时间排序；关键词检索可用 `--sort relevance` 按 BM25 相关性排序，正则、滚动和会话列表不支持相关性排序。
+月度 JSONL 是唯一事实源。每次追加后直接更新 `dirname(STATE_FILE)/cache/history/<归档路径哈希>.sqlite`（0600，WAL，FTS5）。查询前按月核对文件身份、大小、修改时间和状态变更时间。索引已同步时直接读取 WAL 快照，不抢写锁；有变动时完整重扫变化月份，并从索引移除已删除月份。索引缺失或损坏时从归档重建，也可执行 `wanda history index --rebuild`。默认按时间排序；关键词检索可用 `--sort relevance` 按 BM25 相关性排序，正则、滚动和会话列表不支持相关性排序。
 
 用 `/history 设计决策`、`/history release`、`/history 2026-01 项目` 或 `/history /发布|release/i` 本地检索，不启动 ACP、不消耗 token、不失效静默恢复。返回最近 8 条命中，自动合并同轮问答并以本地时间、来源标签、关键词高亮和可折叠引用块卡片展示（若 Telegram 拒绝 HTML 则自动降级纯文本）。正则最长 120 字符，并保守限制重复量词、反向引用及环视。
 

@@ -175,18 +175,21 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
             firstAt: first.ts, lastAt: last.ts, first: first.text, last: last.text, messageCount: Number(r.n), latestAnchor: last.anchor };
         }) };
       }
-      const tokens = regex ? [] : [...new Set(tokenizeForFts(q.query))].map(t => '"' + t.replaceAll('"', '""') + '"*');
+      const tokens = q.sort !== "relevance" ? [] : [...new Set(tokenizeForFts(q.query))].map(t => '"' + t.replaceAll('"', '""') + '"*');
       const priority = q.sessionId ? "" : "(origin='scheduled' OR kind='scheduled'),";
       const hits: QueryMessage[] = [];
       function collect(relaxed: boolean) {
         // FTS ranks token matches, but token boundaries must not decide membership.
         // Literal substrings (including inside words) share one predicate for both sorts.
         const ranked = q.sort === "relevance" && tokens.length > 0;
-        const source = ranked ? "messages LEFT JOIN (SELECT rowid AS mid,rank AS score FROM messages_fts WHERE messages_fts MATCH ?) ON mid=messages.id" : "messages";
+        // Flattening this join makes SQLite run MATCH once per candidate. Compute
+        // scores once, still keeping every literal substring hit via the LEFT JOIN.
+        const ranks = ranked ? "WITH scores AS MATERIALIZED (SELECT rowid AS mid,rank AS score FROM messages_fts WHERE messages_fts MATCH ?)" : "";
+        const source = ranked ? "messages LEFT JOIN scores ON mid=messages.id" : "messages";
         const score = terms.map(() => "(instr(normalized,?)>0)").join("+") || "0";
         const order = priority + (relaxed ? "coverage DESC," : "") + (ranked ? "coalesce(score,0)," : "") + newest;
-        const values = [...terms, ...(ranked ? [tokens.join(" OR ")] : []), ...args];
-        const statement = db.prepare(`SELECT body, ${score} AS coverage FROM ${source}
+        const values = [...(ranked ? [tokens.join(" OR ")] : []), ...terms, ...args];
+        const statement = db.prepare(`${ranks} SELECT body, ${score} AS coverage FROM ${source}
           WHERE ${scope} AND coverage>=${relaxed ? 1 : terms.length} ORDER BY ${order}${regex ? "" : " LIMIT " + (limit + 1)}`);
         let remaining = 8 * 1024 * 1024;
         for (const item of statement.iterate(...values)) {
