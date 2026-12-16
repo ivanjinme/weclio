@@ -165,7 +165,7 @@ assert.ok(!process.getActiveResourcesInfo().includes("Timeout"));`;
   backendCli, createSessionClient, formatUiError, knowledgeCapture, singleCardOptions,
   loadCoreRuntimeConfig, loadLongTermMemory, normalizeLaunchEnv,
   resolveRuntimeBotRouting, runGuardedRuntime, RestartGuard, queryHistory,
-  type CoreRuntimeConfig, type UploadDirName,
+  type CoreRuntimeConfig, type UploadDirName, type CreateSessionClientOptions, type PiProfileFiles,
   BACKEND_CAPABILITY_MATRIX, normalizeCapabilityPolicy, requiredSecurityCapabilities, capabilityDenial,
   type CapabilityPolicy, type CapabilityFilesystemPolicy, type NormalizedCapabilityPolicy, type CapabilityTool,
   type BackendCapabilityMatrix, type BackendSecurityCapabilities, type CapabilityBackendKind, type CapabilityEnforcement,
@@ -237,7 +237,9 @@ async function boot(env: NodeJS.ProcessEnv, home: string): Promise<number> {
   const kind = config.agentBackend ?? DEFAULT_BACKEND;
   const binary: string = backendCli[kind].binary(config);
   await backendCli[kind].checkVersion(binary);
-  const client = createSessionClient(kind, config, routing, launch.env);
+  const piProfileFiles: PiProfileFiles = { "settings.json": home + "/managed.json" };
+  const options: CreateSessionClientOptions = { capabilityPolicy: { disableUntrustedExtensions: true }, piExtensions: [], piProfileFiles };
+  const client = createSessionClient(kind, config, routing, launch.env, options);
   const store = new StateStore(config.stateFile);
   const uploadDirName: UploadDirName = CORE_UPLOAD_DIR_NAME;
   const manager = new SessionManager(client, store, {

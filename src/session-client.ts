@@ -8,11 +8,19 @@ import { AgyBackend } from "./backend/agy/client.js";
 import { ClaudeCodeClient } from "./backend/claude/client.js";
 import { CodexAppServerClient } from "./backend/codex/client.js";
 import { PiRpcClient } from "./backend/pi/rpc-client.js";
+import type { PiProfileFiles } from "./backend/pi/resources.js";
 import { knowledgeSkillDirectories, privateAndSharedSkillPaths } from "./bridge/skills/native.js";
+
+export type { PiProfileFiles };
+export interface CreateSessionClientOptions {
+  capabilityPolicy?: CapabilityPolicy;
+  piExtensions?: readonly string[];
+  piProfileFiles?: PiProfileFiles;
+}
 
 // Session clients only. Probes, review sandboxes and Paseo have separate contracts.
 const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtimeRouting: RuntimeBotRouting,
-  env: NodeJS.ProcessEnv, piExtensions?: readonly string[]) => AgentBackend> = {
+  env: NodeJS.ProcessEnv, options?: CreateSessionClientOptions) => AgentBackend> = {
   agy: (config, runtimeRouting, env) => {
     const { agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, startupTimeoutMs, geminiFallbackApiKey,
       geminiFallbackModel, geminiFallbackEffort, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries } = config;
@@ -35,16 +43,17 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
     binary: config.codexBinary, model: config.codexModel, effort: config.codexEffort, serviceTier: config.codexServiceTier,
     approvalMode: config.codexApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
-  pi: (config, runtimeRouting, env, piExtensions) => new PiRpcClient({
-    piExtensions, capabilityPolicy: config.capabilityPolicy, runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
+  pi: (config, runtimeRouting, env, options) => new PiRpcClient({
+    piExtensions: options?.piExtensions, piProfileFiles: options?.piProfileFiles,
+    capabilityPolicy: config.capabilityPolicy, runtimeRouting, env, resolveSkillPaths: privateAndSharedSkillPaths,
     binary: config.piBinary, stateFile: config.stateFile, model: config.piModel, thinking: config.piThinking,
     approvalMode: config.piApprovalMode, startupTimeoutMs: config.startupTimeoutMs,
   }),
 };
 
 export function createSessionClient(kind: AgentBackendKind, config: CoreRuntimeConfig, routing: RuntimeBotRouting,
-  env: NodeJS.ProcessEnv, options?: { capabilityPolicy?: CapabilityPolicy; piExtensions?: readonly string[] }): AgentBackend {
+  env: NodeJS.ProcessEnv, options?: CreateSessionClientOptions): AgentBackend {
   const capabilityPolicy = validateCapabilityPolicy(kind,
     options?.capabilityPolicy === undefined ? config.capabilityPolicy : options.capabilityPolicy);
-  return createClient[kind]({ ...config, capabilityPolicy }, routing, env, options?.piExtensions);
+  return createClient[kind]({ ...config, capabilityPolicy }, routing, env, options);
 }

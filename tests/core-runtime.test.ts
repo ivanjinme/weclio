@@ -70,7 +70,11 @@ test("loadCoreRuntimeConfig validates without Telegram credentials, enforces iso
   for (const kind of core.AGENT_BACKENDS) {
     assert.equal(typeof core.backendCli[kind].binary(rw), "string");
   }
-  const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {});
+  const piProfileFiles: core.PiProfileFiles = { "settings.json": resolve(home, "managed.json") };
+  const options: core.CreateSessionClientOptions = { piProfileFiles, piExtensions: [], capabilityPolicy: { disableUntrustedExtensions: true } };
+  assert.throws(() => core.createSessionClient("pi", rw, { kind: "unresolved" }, {},
+    { ...options, piProfileFiles: { "mcp.json": resolve(home, "managed.json") } }), /invalid_pi_profile_file/);
+  const client = core.createSessionClient("pi", rw, { kind: "unresolved" }, {}, options);
   assert.equal(client.capabilities.kind, "pi");
 });
 

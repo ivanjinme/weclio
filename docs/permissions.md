@@ -64,7 +64,11 @@ For native file tools, Claude and Codex check canonical write targets against th
 
 ### Restricted Pi sessions
 
-Disabling only the shell (`WANDA_DISABLE_SHELL=true`) preserves the normal Pi profile and resource discovery. Tool or MCP allowlists, filesystem restrictions and `disableUntrustedExtensions` use a temporary private profile. Only bounded, regular, single-link `auth.json` and `models.json` files are copied; changes are not written back. Set `PI_CODING_AGENT_DIR` to an empty string to skip copying.
+Disabling only the shell (`WANDA_DISABLE_SHELL=true`) preserves the normal Pi profile and resource discovery. Tool or MCP allowlists, filesystem restrictions and `disableUntrustedExtensions` use a temporary private profile. By default only bounded, regular, single-link `auth.json` and `models.json` files are copied; changes are not written back. Set `PI_CODING_AGENT_DIR` to an empty string to skip these two files.
+
+Hosts can pass `piProfileFiles` to `createSessionClient`, mapping up to 32 unique, case-insensitive JSON filenames to trusted absolute source paths (e.g. `{ "settings.json": "/opt/agent/settings.json" }`). A non-empty map always creates a private profile. Each launch copies valid UTF-8 JSON (≤ 1 MiB per file) with mode `0600`. Symlinks, multiply linked files, sensitive or protected state paths, destination subdirectories and the reserved names `auth.json`, `models.json`, `mcp.json` are rejected. Any projection failure prevents startup.
+
+`settings.json` must be an object. With `disableUntrustedExtensions`, omit `packages`, `extensions`, `mcpServers`, `skills`, `prompts` and `themes`, even if empty: Pi can install packages despite `--no-extensions`. Any `allowedMcpServers` list also forbids `mcpServers`. These checks ignore case. Settings such as `compaction` and separately approved extension JSON files are copied unchanged.
 
 `disableUntrustedExtensions` disables extension, skill, template and context discovery and ignores project settings. Hosts can still provide audited absolute `piExtensions` paths to `createSessionClient`; their tools remain subject to policy. Persistent sessions can load explicitly supplied skill directories. Pi removes prohibited shell and file tools from its native set; `disableDynamicToolDiscovery` also removes `codemode` and `tool_search`. Wanda verifies the extension, policy digest, mode and exposed tools before accepting the session and rechecks after mode changes and compaction.
 

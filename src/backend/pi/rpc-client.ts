@@ -17,7 +17,8 @@ import { brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-m
 import { buildSandboxedFsMcp } from "../sandboxed-fs-mcp.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
 import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piPolicyArgs, piToolAllowed } from "./capabilities.js";
-import { approvedPiExtensions, copyPiProviderFiles, piExtensionPath } from "./resources.js";
+import { approvedPiExtensions, approvedPiProfileFiles, copyPiProfileFiles, copyPiProviderFiles,
+  piExtensionPath, type PiProfileFiles } from "./resources.js";
 import { INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
 import { isApprovalMode, migrateApprovalMode } from "../../policy/permission-policy.js";
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
@@ -45,6 +46,8 @@ export interface PiRpcClientOptions {
   capabilityPolicy?: CapabilityPolicy;
   /** Host-approved extension entry points, never discovered from a workspace. */
   piExtensions?: readonly string[];
+  /** Explicit JSON snapshots for a private per-process agent directory. */
+  piProfileFiles?: PiProfileFiles;
   resolveSkillPaths?: (brain: BrainMcpOptions) => string[];
   binary?: string; stateFile: string; noTools?: boolean; model?: string; thinking?: string;
   /** Explicit approval mode. If omitted, only `options.env` is consulted
@@ -63,6 +66,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   readonly pid = undefined; // A pool has no single authoritative process ID.
   readonly sessionDir: string;
   private readonly piExtensions: readonly string[];
+  private readonly piProfileFiles?: PiProfileFiles;
   private sessions = new Map<string, ProcessSession>();
   private processes = new Set<ProcessSession>();
   private restoring = new Set<string>();
@@ -76,6 +80,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     super("pi", options.capabilityPolicy);
     this.sessionDir = piSessionDirectory(options.stateFile);
     this.piExtensions = approvedPiExtensions(options.piExtensions);
+    this.piProfileFiles = approvedPiProfileFiles(options.piProfileFiles, options.stateFile);
     if (!Number.isInteger(options.maxSessions ?? 32) || (options.maxSessions ?? 32) < 1 || (options.maxSessions ?? 32) > 32)
       throw new Error("invalid_pool_limit");
   }
@@ -137,11 +142,12 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     }
     let proc: JsonlProcess<TypedFrame>;
     try {
-      // Global mcp.json takes precedence over extension registrations. Keep
-      // shell-only restrictions on the user's normal profile.
-      if (policy?.disableUntrustedExtensions || policy?.allowedMcpServers || policy?.allowedTools || policy?.filesystem) {
+      // Global mcp.json takes precedence over extension registrations. Never
+      // project host files into the user's normal profile.
+      if (this.piProfileFiles || policy?.disableUntrustedExtensions || policy?.allowedMcpServers || policy?.allowedTools || policy?.filesystem) {
         agentDir = mkdtempSync(join(this.sessionDir, ".policy-"));
         copyPiProviderFiles(agentDir, this.options.env?.PI_CODING_AGENT_DIR);
+        if (this.piProfileFiles) copyPiProfileFiles(agentDir, this.piProfileFiles, this.options.stateFile, policy);
         env.PI_CODING_AGENT_DIR = agentDir;
         args.push("--agent-dir", agentDir);
       }

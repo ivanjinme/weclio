@@ -38,7 +38,7 @@ export {
 } from "./policy/capability-policy.js";
 export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./policy/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
-export { createSessionClient } from "./session-client.js";
+export { createSessionClient, type CreateSessionClientOptions, type PiProfileFiles } from "./session-client.js";
 
 // Isolated review runner and proposals.
 export { reviewPrompt, type ReviewPromptOptions } from "./backend/review.js";
