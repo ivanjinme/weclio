@@ -3,6 +3,19 @@ export type LocalePreference = "auto" | Locale;
 
 // Identical key sets are checked by TypeScript; placeholders are interpolated once, never recursively.
 const translations = {
+  nodeVersionRequired: ["Node.js >= 24 is required", "需要 Node.js >= 24"],
+  invalidEnvConfig: ["Invalid environment configuration; check required settings and values (values omitted)", "环境配置无效，请检查必填项及数值（不输出配置值）"],
+  invalidAllowedUserIds: ["Invalid allowed user IDs", "白名单 ID 无效"],
+  invalidStateFile: ["Invalid state file; refusing to overwrite. Inspect it locally.", "状态文件无效，已拒绝覆盖；请在本机检查"],
+  acpInitFailed: ["ACP initialization failed; check your local agy login status", "ACP 初始化失败；请检查本机 agy 登录状态"],
+  startupFailureHint: [
+    "Check .env, Telegram network/proxy settings, Node.js >=24, and the selected backend{versions}; if authentication failed, sign in via the corresponding CLI in a host terminal.",
+    "请检查 .env、Telegram 网络连接与代理设置、Node.js >=24 与所选后端{versions}；认证失败请在宿主机终端完成对应 CLI 登录。",
+  ],
+  deprecatedPermissionPolicyStrictHint: [
+    "PERMISSION_POLICY=strict has been removed. /mode default automatically allows routine edits, commands, and MCP while keeping single-use confirmation for high-risk actions. Use /mode plan for read-only mode.",
+    "PERMISSION_POLICY=strict 已取消。/mode default 自动放行常规编辑、命令和 MCP，高危操作仍需单次确认。只读请用 /mode plan。",
+  ],
   btwUsage: ["Usage: /btw <question> — standalone read-only session, no history archive.", "用法：/btw <问题> — 独立只读会话，不写入历史归档。"],
   btwWorking: ["💬 Quick ask in progress…", "💬 旁路快问处理中…"],
   btwHeader: ["💬 [Quick Ask]", "💬 [旁路快问]"],

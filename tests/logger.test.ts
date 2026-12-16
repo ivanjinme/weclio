@@ -3,6 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { BotError, GrammyError, HttpError, type Context } from "grammy";
+import { systemLocale, t as text } from "../src/i18n.js";
 import { extractSafeErrorCode, log, logTelegramError } from "../src/logger.js";
 
 test("network codes survive grammY, fetch and AggregateError wrappers", () => {
@@ -60,7 +61,21 @@ test("logger reads only known fields once, isolating throwing and mutating gette
   assert.doesNotMatch(lines.join(""), /PRIVATE_TOKEN/);
 });
 
-test("startup failure logging survives a missing or corrupt versions manifest", t => {
+test("strict policy hints use the requested locale without logging it and tolerate throwing getters", t => {
+  const lines: string[] = []; t.mock.method(console, "log", (line: string) => lines.push(line));
+  for (const locale of ["en", "zh"] as const) {
+    log("deprecated_permission_policy_strict", { locale });
+    const { time, ...entry } = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(entry, { event: "deprecated_permission_policy_strict", hint: text(locale, "deprecatedPermissionPolicyStrictHint") });
+  }
+  let reads = 0;
+  log("deprecated_permission_policy_strict", { get locale(): never { reads++; throw new Error("PRIVATE_TOKEN"); } });
+  assert.equal(reads, 1);
+  assert.equal(JSON.parse(lines.at(-1)!).hint, text(systemLocale(), "deprecatedPermissionPolicyStrictHint"));
+  assert.doesNotMatch(lines.join(""), /PRIVATE_TOKEN/);
+});
+
+test("startup failure hints localize backend versions and omit missing or corrupt manifests", t => {
   const lines: string[] = []; t.mock.method(console, "log", (line: string) => lines.push(line));
   const read = fs.readFileSync;
   let manifest: string | undefined;
@@ -71,14 +86,19 @@ test("startup failure logging survives a missing or corrupt versions manifest", 
   });
   syncBuiltinESMExports();
   try {
-    for (manifest of [undefined, "invalid JSON", JSON.stringify({ current: "1.0.0", versions: ["1.0.0"],
-      requirements: { backends: { agy: "PRIVATE_TOKEN" } } })]) {
-      log("startup_failed", { code: "ECONNRESET" });
-      const entry = JSON.parse(lines.at(-1)!);
-      assert.equal(entry.event, "startup_failed");
-      assert.equal(entry.code, "ECONNRESET");
-      assert.match(entry.hint, /Telegram/);
-      assert.doesNotMatch(entry.hint, /PRIVATE_TOKEN|agy >=/);
+    const withBackends = (backends: Record<string, string>) => JSON.stringify({
+      current: "1.0.0", versions: ["1.0.0"], requirements: { backends },
+    });
+    const valid = withBackends({ agy: ">=1.2.3", pi: ">=4.5.6" });
+    for (manifest of [valid, undefined, "invalid JSON", withBackends({}), withBackends({ agy: "PRIVATE_TOKEN" })]) {
+      for (const locale of ["en", "zh"] as const) {
+        log("startup_failed", { code: "ECONNRESET", locale });
+        const { time, ...entry } = JSON.parse(lines.at(-1)!);
+        const versions = manifest !== valid ? "" : locale === "zh" ? "（agy >=1.2.3、pi >=4.5.6）" : " (agy >=1.2.3, pi >=4.5.6)";
+        assert.deepEqual(entry, { event: "startup_failed", code: "ECONNRESET", hint: text(locale, "startupFailureHint", { versions }) });
+        assert.match(entry.hint, /Telegram/);
+        assert.doesNotMatch(entry.hint, /PRIVATE_TOKEN|\(\)|（）/);
+      }
     }
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
 });

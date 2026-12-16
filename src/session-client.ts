@@ -1,5 +1,6 @@
 import { validateCapabilityPolicy, type CapabilityPolicy } from "./policy/capability-policy.js";
 import type { CoreRuntimeConfig } from "./config.js";
+import { systemLocale } from "./i18n.js";
 import type { RuntimeBotRouting } from "./runtime-routing.js";
 import type { AgentBackend, AgentBackendKind } from "./backend/types.js";
 import { createGeminiApiTransport } from "./backend/agy/gemini-profile.js";
@@ -24,7 +25,8 @@ const createClient: Record<AgentBackendKind, (config: CoreRuntimeConfig, runtime
   agy: (config, runtimeRouting, env) => {
     const { agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, startupTimeoutMs, geminiFallbackApiKey,
       geminiFallbackModel, geminiFallbackEffort, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries } = config;
-    const recovery = { capabilityPolicy: config.capabilityPolicy, cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries };
+    const recovery = { capabilityPolicy: config.capabilityPolicy, locale: systemLocale(env),
+      cancelTimeoutMs, stallRecoveryEnabled, stallTimeoutMs, stallMaxRetries };
     const createApi = geminiFallbackApiKey ? () => new AgyBackend(() => createGeminiApiTransport({
       agyBinary, processPerSession, defaultCwd, stateFile, knowledgeRoot, geminiFallbackApiKey,
     }, runtimeRouting, env), startupTimeoutMs, undefined, recovery) : undefined;

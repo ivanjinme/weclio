@@ -475,7 +475,7 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | *(required)* | Bot token from `@BotFather` |
 | `TELEGRAM_ALLOWED_USER_IDS` | *(required)* | Comma-separated numeric Telegram user IDs allowed to use the bot |
-| `BOT_LOCALE` | `auto` | `auto` follows Telegram `language_code` (`zh*` -> Chinese, others -> English); set `en` or `zh` to force a language |
+| `BOT_LOCALE` | `auto` | `auto` follows Telegram `language_code` (`zh*` -> Chinese, others -> English); set `en` or `zh` to force a language. In `auto` mode, startup errors and local diagnostic hints use the first nonempty value of `LC_ALL` → `LC_MESSAGES` → `LANG`, falling back to `en`. |
 | `MESSAGE_BATCH_MS` | `300` | Ordinary-message debounce in ms, integer 0–10000; `0` disables short-message batching, not albums |
 | `ALBUM_DEBOUNCE_MS` | `800` | Album debounce in ms, integer 100–5000; albums use the larger of this and `MESSAGE_BATCH_MS` |
 | `HISTORY_ARCHIVE_ENABLED` | `true` | Append redacted monthly local history (`true` / `false`); disables new writes and CLI/MCP history search while keeping Telegram `/history` and `memory_*` tools available |

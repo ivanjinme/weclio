@@ -7,6 +7,7 @@ import { canonicalPath, expandPath, within } from "./core/paths.js";
 import { isValidInboxRelativePath } from "./bridge/knowledge/paths.js";
 import { SKILL_NAME_PATTERN } from "./bridge/skills/paths.js";
 import { validateBookmarkCwd, validateCwd, validateCwdStateIsolation, validateInboxPrefixChain, validateKnowledgeRoot } from "./workspace-paths.js";
+import { systemLocale, t } from "./i18n.js";
 import { log, registerSecret } from "./logger.js";
 import { inferWandaHome } from "./profiles.js";
 import type { CapabilityPolicy } from "./policy/capability-policy.js";
@@ -155,7 +156,11 @@ export function loadBrainConfig(env: NodeJS.ProcessEnv = process.env, home = hom
 }
 function sharedConfig(e: Omit<BrainEnv, "ACP_PROXY_SOURCE">, env: NodeJS.ProcessEnv, home: string, options: { readOnly?: boolean }) {
   if (!options.readOnly) {
-    if (env.PERMISSION_POLICY?.trim()) log(env.PERMISSION_POLICY.trim() === "strict" ? "deprecated_permission_policy_strict" : "deprecated_permission_policy");
+    const policy = env.PERMISSION_POLICY?.trim();
+    if (policy === "strict") {
+      const locale = systemLocale(env);
+      log("deprecated_permission_policy_strict", { locale });
+    } else if (policy) log("deprecated_permission_policy");
     if ([env.CLAUDE_APPROVAL_MODE, env.CODEX_APPROVAL_MODE, env.PI_APPROVAL_MODE].includes("accept-edits")) log("deprecated_approval_mode");
   }
   const stateFile = expandPath(e.STATE_FILE, home), defaultCwd = expandPath(e.DEFAULT_CWD, home);
@@ -201,8 +206,9 @@ export function providerFallback(settings: Omit<ProviderSettings, "geminiFallbac
 }
 export type Config = CoreRuntimeConfig & { token: string; allowedIds: Set<number> };
 export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): CoreRuntimeConfig {
+  const locale = systemLocale(env);
   const parsed = coreRuntimeEnvSchema.safeParse(env);
-  if (!parsed.success) throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+  if (!parsed.success) throw new Error(t(locale, "invalidEnvConfig"));
   const e = parsed.data;
   registerSecret(e.GEMINI_FALLBACK_API_KEY);
   registerSecret(env.GEMINI_API_KEY);
@@ -210,18 +216,19 @@ export function loadCoreRuntimeConfig(env: NodeJS.ProcessEnv = process.env, home
   return { ...shared, ...coreBotConfig(e, shared, home) };
 }
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, home = homedir(), options: { readOnly?: boolean } = {}): Config {
+  const locale = systemLocale(env);
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
     // Only a schema-owned name, never a rejected value, unknown key or Zod message.
     const field = Object.keys(envSchema.shape).find(key => key === parsed.error.issues[0]?.path[0]);
     if (!options.readOnly) reportLocalDiagnostic("configuration", "invalid setting", field);
-    throw new Error("环境配置无效，请检查必填项及数值（不输出配置值）");
+    throw new Error(t(locale, "invalidEnvConfig"));
   }
   const e = parsed.data;
   registerSecret(e.GEMINI_FALLBACK_API_KEY);
   registerSecret(env.GEMINI_API_KEY);
   const ids = e.TELEGRAM_ALLOWED_USER_IDS.split(",").map(Number);
-  if (!ids.every(Number.isSafeInteger)) throw new Error("白名单 ID 无效");
+  if (!ids.every(Number.isSafeInteger)) throw new Error(t(locale, "invalidAllowedUserIds"));
   const shared = sharedConfig(e, env, home, options);
   return { ...shared, ...coreBotConfig(e, shared, home), token: e.TELEGRAM_BOT_TOKEN, allowedIds: new Set(ids) };
 }

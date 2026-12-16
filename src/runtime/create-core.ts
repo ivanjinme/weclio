@@ -6,6 +6,7 @@ import { SkillProposalService } from "../bridge/skills/store.js";
 import { StateStore } from "../bridge/state-store.js";
 import { CORE_UPLOAD_DIR_NAME } from "../bridge/uploads.js";
 import type { CoreRuntimeConfig } from "../config.js";
+import { systemLocale } from "../i18n.js";
 import type { RuntimeBotRouting } from "../runtime-routing.js";
 import { createSessionClient } from "../session-client.js";
 
@@ -13,7 +14,7 @@ import { createSessionClient } from "../session-client.js";
 export function createCore(config: CoreRuntimeConfig, routing: RuntimeBotRouting, env: NodeJS.ProcessEnv,
   { channel = "headless" }: { channel?: string } = {}) {
   const kind = config.agentBackend ?? DEFAULT_BACKEND;
-  const store = new StateStore(config.stateFile);
+  const store = new StateStore(config.stateFile, systemLocale(env));
   const client = createSessionClient(kind, config, routing, env);
   const manager = new SessionManager(client, store, {
     ...sessionManagerOptions(config), channel,

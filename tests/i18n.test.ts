@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
-import { commands, help, messages, resolveLocale, t as text, UiError, UiErrorCode, formatUiError, formatCardStatus, type Locale, type MessageKey, type CardStatus } from "../src/i18n.js";
+import { commands, help, messages, resolveLocale, systemLocale, t as text, UiError, UiErrorCode, formatUiError, formatCardStatus, type Locale, type MessageKey, type CardStatus } from "../src/i18n.js";
 import { loadConfig } from "../src/config.js";
 import { StateStore } from "../src/bridge/state-store.js";
 import { SessionManager } from "../src/bridge/session/manager.js";
@@ -42,6 +42,24 @@ test("locale resolution handles absent/empty codes, history and forced overrides
   }
   for (const locale of locales) for (const code of [undefined, "zh-hans", "en-US", "ja"])
     assert.equal(resolveLocale(code, locale, locale === "zh" ? "en" : "zh"), locale);
+});
+test("systemLocale honors only exact BOT_LOCALE overrides, then the first nonblank system setting", () => {
+  assert.equal(systemLocale({ BOT_LOCALE: "zh", LC_ALL: "C" }), "zh");
+  assert.equal(systemLocale({ BOT_LOCALE: "en", LC_ALL: "zh_CN.UTF-8" }), "en");
+  for (const BOT_LOCALE of ["auto", "invalid", "ZH", " zh "])
+    assert.equal(systemLocale({ BOT_LOCALE, LC_ALL: "C", LC_MESSAGES: "zh_CN", LANG: "zh" }), "en");
+  assert.equal(systemLocale({ BOT_LOCALE: " en ", LC_ALL: "  zh_TW.UTF-8  ", LC_MESSAGES: "en" }), "zh");
+  assert.equal(systemLocale({ LC_ALL: " ", LC_MESSAGES: " zh-Hans ", LANG: "en_US.UTF-8" }), "zh");
+  assert.equal(systemLocale({ LC_MESSAGES: "fr_FR", LANG: "zh" }), "en");
+  assert.equal(systemLocale({ BOT_LOCALE: "auto", LC_ALL: "", LC_MESSAGES: "  ", LANG: " zh_CN.UTF-8 " }), "zh");
+  assert.equal(systemLocale({ LANG: "  " }), "en");
+});
+test("systemLocale reads the host only when no environment is supplied", t => {
+  t.mock.property(process, "env", { ...process.env, BOT_LOCALE: "zh" });
+  assert.equal(systemLocale(), "zh");
+  assert.equal(systemLocale(undefined), "zh");
+  assert.equal(systemLocale({}), "en");
+  assert.equal(systemLocale({ BOT_LOCALE: "auto" }), "en");
 });
 test("a locale change during session creation survives adoption in memory and on disk", async t => {
   const h = mockTelegram(t);

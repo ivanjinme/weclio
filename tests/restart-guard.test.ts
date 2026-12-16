@@ -5,6 +5,7 @@ import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { temp } from "./fixture-helpers.js";
+import { systemLocale } from "../src/i18n.js";
 import { RestartGuard, restartGuardPath, RESTART_WINDOW_MS } from "../src/runtime/restart-guard.js";
 import { runBotLifecycle, runGuardedRuntime as guardedRuntime, type BotLifecycleDeps } from "../src/index.js";
 const runGuardedRuntime = (...[run, guard, options]: Parameters<typeof guardedRuntime>) =>
@@ -43,6 +44,24 @@ test("old failures slide out; stable timer starts only after started and cancels
   }, h.make(), { schedule: (callback, ms) => { assert.equal(ms, RESTART_WINDOW_MS); scheduled = callback; return () => { cancelled = true; }; } }), 0);
   assert.equal(cancelled, true);
 });
+test("guarded startup uses the launch locale over an English host and preserves the safe error code", async t => {
+  t.mock.property(process, "env", { ...process.env, BOT_LOCALE: "auto", LC_ALL: "en_US.UTF-8" });
+  assert.equal(systemLocale(), "en");
+  const h = fixture(t), logs: string[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(line));
+  const locale = systemLocale({ BOT_LOCALE: "zh" });
+  const code = await runGuardedRuntime(async () => {
+    throw new Error("never logged", { cause: { code: "ETIMEDOUT" } });
+  }, h.make(), { locale });
+  assert.equal(code, 1);
+  assert.equal(logs.length, 1);
+  const entry = JSON.parse(logs[0]!);
+  assert.equal(entry.event, "startup_failed");
+  assert.equal(entry.code, "ETIMEDOUT");
+  assert.match(entry.hint, /^请检查 \.env、Telegram/);
+  assert.doesNotMatch(logs[0]!, /never logged/);
+});
+
 test("guarded startup errors are accounted once; normal signal is not an abnormal failure", async t => {
   const h = fixture(t);
   const logs: string[] = []; t.mock.method(console, "log", (line: unknown) => logs.push(String(line)));

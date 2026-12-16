@@ -1,3 +1,4 @@
+import type { Locale } from "../i18n.js";
 import { extractSafeErrorCode, log } from "../logger.js";
 import { RestartGuard, RESTART_WINDOW_MS } from "./restart-guard.js";
 import { acquireInstanceLock, instanceLockPath, InstanceLockError, type InstanceLock } from "./instance-lock.js";
@@ -10,6 +11,7 @@ export interface RuntimeHooks {
 export interface GuardedRuntimeOptions {
   stateFile?: string;
   instanceLock?: InstanceLock;
+  locale?: Locale;
   events?: Pick<NodeJS.Process, "on" | "off">;
   exit?: (code: number) => void;
   setExitCode?: (code: number) => void;
@@ -65,7 +67,7 @@ async function runLockedRuntime(run: (hooks: RuntimeHooks) => Promise<void>, gua
     if (fatalCleanup) return fatalCleanup;
     // Account before cleanup: shutdown may hang or cross the stable-window deadline.
     cancelStable?.();
-    if (!signalled) log("startup_failed", { code: extractSafeErrorCode(error) });
+    if (!signalled) log("startup_failed", { code: extractSafeErrorCode(error), locale: options.locale });
     const code = failureCode = signalled ? 0 : guard.failure();
     (options.setExitCode ?? (code => { process.exitCode = code; }))(code);
     fatalCleanup = (async () => {

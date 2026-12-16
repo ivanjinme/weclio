@@ -10,6 +10,13 @@ export function resolveLocale(languageCode?: string, preference: LocalePreferenc
   return /^zh(?=$|[-_])/i.test(languageCode) ? "zh" : "en";
 }
 
+export function systemLocale(env: NodeJS.ProcessEnv = process.env): Locale {
+  const preference = env.BOT_LOCALE;
+  if (preference === "zh" || preference === "en") return preference;
+  const lang = env.LC_ALL?.trim() || env.LC_MESSAGES?.trim() || env.LANG?.trim();
+  return resolveLocale(lang, "auto", "en");
+}
+
 export enum UiErrorCode {
   QueueFull = "queueFull", TaskTextInvalid = "taskTextInvalid", SideTaskLimitReached = "sideTaskLimitReached",
   TurnBusy = "turnBusy", BackendChanged = "backendChanged", SteerNotDelivered = "steerNotDelivered", SteerUncertain = "steerUncertain", CompactBusy = "compactBusy",

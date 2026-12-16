@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { t as text } from "../src/i18n.js";
 import fs from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -35,7 +36,7 @@ test("construction is read-only, uses NOFOLLOW and leaves legacy agy ownership i
 test("read and write enforce the same byte budget; a missing parent is not created by a rejection", t => {
   const { root, file } = fixture(t);
   fs.truncateSync(file, MAX_STATE_BYTES + 1);
-  assert.throws(() => new StateStore(file), /拒绝覆盖/);
+  assert.throws(() => new StateStore(file, "en"), { message: text("en", "invalidStateFile") });
   const dir = join(root, "missing"), store = new StateStore(join(dir, "state.json"));
   assert.throws(() => store.set("1", { ...chat, preferredModel: "界".repeat(Math.ceil(MAX_STATE_BYTES / 3)) }), /state_too_large/);
   assert.equal(store.lastCommit, "not_committed"); assert.equal(fs.existsSync(dir), false);
@@ -49,7 +50,7 @@ for (const kind of ["symlink", "dangling", "hardlink", "parent"] as const) test(
   else {
     fs.renameSync(file, other); fs.symlinkSync(kind === "symlink" ? other : join(root, "missing"), file);
   }
-  assert.throws(() => new StateStore(file), /拒绝覆盖/);
+  assert.throws(() => new StateStore(file, "zh"), { message: text("zh", "invalidStateFile") });
   assert.throws(() => store.setActiveProvider("gemini_api")); assert.equal(store.activeProvider(), "subscription");
   assert.equal(fs.readFileSync(kind === "parent" ? join(other, "state.json") : other, "utf8"), old);
 });
@@ -62,7 +63,8 @@ test("a link inserted between lstat and open cannot redirect a read", t => {
     if (args[0] === file) { attempted = true; fs.unlinkSync(file); fs.symlinkSync(other, file); }
     return open(...args);
   });
-  assert.throws(() => new StateStore(file), /拒绝覆盖/); assert.ok(attempted);
+  assert.throws(() => new StateStore(file, "en"), { message: text("en", "invalidStateFile") });
+  assert.ok(attempted);
   assert.equal(fs.readFileSync(other, "utf8"), old);
 });
 

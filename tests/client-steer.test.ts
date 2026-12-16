@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { t as text } from "../src/i18n.js";
 import { setup, until, fixture } from "./helpers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { StdioTransport } from "../src/backend/agy/transport.js";
@@ -60,10 +61,11 @@ test("handshake is lazy for sessions, honest capabilities; remote errors never e
   await assert.rejects(h.client.setConfigOption(h.manager.snapshot("1").state.activeSessionId!, "model", "bad"), error =>
     error instanceof Error && error.message === "Backend RPC failed (-32602)");
 });
-test("initialize timeout rejects safely and cleans the owned process", async t => {
-  const client = new AgyBackend(() => new StdioTransport({ binary: process.execPath, args: [fixture, "hang-initialize"] }), 100);
+for (const locale of ["en", "zh"] as const) test(`initialize timeout rejects safely and cleans the owned process (${locale})`, async t => {
+  const client = new AgyBackend(() => new StdioTransport({ binary: process.execPath, args: [fixture, "hang-initialize"] }),
+    100, undefined, { locale });
   t.after(() => client.dispose());
-  await assert.rejects(client.ensureConnected(), /ACP 初始化失败/);
+  await assert.rejects(client.ensureConnected(), { message: text(locale, "acpInitFailed") });
   assert.equal(client.connected, false);
 });
 test("cleanup rejection does not poison reconnect, pending RPCs or session resume", async t => {

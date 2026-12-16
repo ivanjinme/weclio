@@ -4,6 +4,7 @@ import { resolveRuntimeBotRouting, type LaunchContext } from "./runtime-routing.
 import { loadConfig } from "./config.js";
 import { ensureNetworkAutoSelectFamilyTimeout } from "./core/network.js";
 import { expandPath } from "./core/paths.js";
+import { systemLocale, t } from "./i18n.js";
 import { log, registerSecret } from "./logger.js";
 import { createCore } from "./runtime/create-core.js";
 import { seedSkillManager } from "./bridge/skills/skills.js";
@@ -25,12 +26,13 @@ export async function main(instanceLock?: InstanceLock, launchContext?: LaunchCo
   ensureNetworkAutoSelectFamilyTimeout();
   const baseDir = process.cwd(), home = homedir();
   const launch = launchContext ?? { baseDir, home, env: normalizeLaunchEnv(process.env, baseDir, home) };
+  const locale = systemLocale(launch.env);
   const stateFile = expandPath(launch.env.STATE_FILE ?? "~/.wanda/state/state.json", launch.home);
   const guard = new RestartGuard(stateFile);
-  return runGuardedRuntime(hooks => runBot(hooks, launch), guard, { stateFile, instanceLock });
+  return runGuardedRuntime(hooks => runBot(hooks, launch), guard, { stateFile, instanceLock, locale });
 }
 async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void> {
-  if (Number(process.versions.node.split(".")[0]) < 24) throw new Error("需要 Node.js >= 24");
+  if (Number(process.versions.node.split(".")[0]) < 24) throw new Error(t(systemLocale(launch.env), "nodeVersionRequired"));
   const telegramConfig = loadConfig(launch.env, launch.home);
   const { token, allowedIds, ...config } = telegramConfig;
   const routing = resolveRuntimeBotRouting(config, launch);

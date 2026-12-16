@@ -28,6 +28,24 @@ test("headless frontends share mode defaults and safe wire indices with Telegram
   assert.deepEqual(core.singleCardOptions(request), []);
 });
 
+test("core configuration and state errors use the supplied environment without changing the public API", t => {
+  const home = temp(t), stateFile = resolve(home, "state.json");
+  assert.equal("systemLocale" in core, false);
+  assert.throws(() => core.loadCoreRuntimeConfig({ BOT_LOCALE: " zh " }), { message: core.t("en", "invalidEnvConfig") });
+  assert.throws(() => core.loadCoreRuntimeConfig({ BOT_LOCALE: "invalid", LANG: "zh_CN.UTF-8" }, home),
+    { message: core.t("zh", "invalidEnvConfig") });
+  writeFileSync(stateFile, "{broken");
+  for (const locale of ["en", "zh"] as const) {
+    const env = { BOT_LOCALE: locale, STATE_FILE: stateFile, DEFAULT_CWD: resolve(home, "work") };
+    assert.throws(() => core.loadCoreRuntimeConfig({ ...env, AGENT_BACKEND: "unknown" }, home, { readOnly: true }),
+      { message: core.t(locale, "invalidEnvConfig") });
+    const config = core.loadCoreRuntimeConfig(env, home);
+    assert.equal(config.locale, locale);
+    assert.throws(() => createCore(config, { kind: "unresolved" }, env), { message: core.t(locale, "invalidStateFile") });
+  }
+  assert.equal(readFileSync(stateFile, "utf8"), "{broken");
+});
+
 test("loadCoreRuntimeConfig validates without Telegram credentials, enforces isolation, and works with backendCli", t => {
   const home = temp(t);
   const workspace = resolve(home, "workspace");

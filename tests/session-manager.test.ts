@@ -9,7 +9,7 @@ import { validateCwd } from "../src/workspace-paths.js";
 import { parseSupportedVersion } from "../src/index.js";
 import { Watch } from "../src/bridge/session/watch.js";
 import type { PendingApproval } from "../src/bridge/session/manager.js";
-import { UiErrorCode } from "../src/i18n.js";
+import { t as text, UiErrorCode } from "../src/i18n.js";
 const params = (frame: { params?: unknown }) => frame.params as Record<string, unknown>;
 const prefs = { preferredModel: "carbon", preferredEffort: "low", preferredMode: "plan" };
 const approval = (h: ReturnType<typeof setup>): PendingApproval | undefined =>
@@ -251,8 +251,12 @@ test("configuration fails closed; auto-mkdir default; state/cwd symlink and trav
   const c = loadConfig(env, root);
   assert.equal(c.defaultCwd, resolve(root, ".wanda/workspace")); assert.ok(statSync(c.defaultCwd).isDirectory());
   assert.equal(c.stateFile, resolve(root, ".wanda/state/state.json"));
-  for (const ids of ["", "0", "-1", "NaN", "1,", "9007199254740993"])
-    assert.throws(() => loadConfig({ ...env, TELEGRAM_ALLOWED_USER_IDS: ids }, root), /配置无效|白名单 ID/);
+  for (const locale of ["en", "zh"] as const) {
+    const loadIds = (ids: string) => loadConfig({ ...env, BOT_LOCALE: locale, TELEGRAM_ALLOWED_USER_IDS: ids }, root);
+    for (const ids of ["", "0", "-1", "NaN", "1,"])
+      assert.throws(() => loadIds(ids), { message: text(locale, "invalidEnvConfig") });
+    assert.throws(() => loadIds("9007199254740993"), { message: text(locale, "invalidAllowedUserIds") });
+  }
   assert.throws(() => loadConfig({ ...env, STATE_FILE: "~/.wanda/workspace/state.json" }, root), { name: "UiError", code: UiErrorCode.CwdContainsState });
   const protectedDir = resolve(root, "protected"); mkdirSync(protectedDir);
   const file = resolve(protectedDir, "state.json"); writeFileSync(file, "{}");
@@ -260,7 +264,7 @@ test("configuration fails closed; auto-mkdir default; state/cwd symlink and trav
   assert.throws(() => validateCwd(alias, [root], file), { name: "UiError", code: UiErrorCode.CwdContainsState });
   assert.throws(() => validateCwd(resolve(root, ".."), [root], c.stateFile), { name: "UiError", code: UiErrorCode.CwdNotAllowed });
   assert.throws(() => validateCwd(file, [root], c.stateFile), { name: "UiError", code: UiErrorCode.CwdNotDirectory });
-  assert.throws(() => loadConfig({ ...env, AGY_PROCESS_PER_SESSION: "maybe" }, root), /配置无效/);
+  assert.throws(() => loadConfig({ ...env, AGY_PROCESS_PER_SESSION: "maybe" }, root), { message: text("en", "invalidEnvConfig") });
 });
 test("state store atomically replaces without leaking preferences into workspace; corrupt file not overwritten", t => {
   const root = temp(t), file = resolve(root, "state", "state.json");
@@ -269,7 +273,8 @@ test("state store atomically replaces without leaking preferences into workspace
   store.set("1", { defaultCwd: resolve(root, "work"), updatedAt: "later", preferredEffort: "high" });
   assert.equal(new StateStore(file).get("1")!.preferredEffort, "high");
   writeFileSync(file, "{broken", { mode: 0o600 });
-  assert.throws(() => new StateStore(file), /拒绝覆盖/); assert.equal(readFileSync(file, "utf8"), "{broken");
+  assert.throws(() => new StateStore(file, "zh"), { message: text("zh", "invalidStateFile") });
+  assert.equal(readFileSync(file, "utf8"), "{broken");
 });
 test("launchd example sends stdout and stderr to the specified log without loading it", () => {
   const plist = readFileSync(resolve("scripts/com.example.wanda.plist.example"), "utf8");

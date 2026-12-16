@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { t as text } from "../src/i18n.js";
 import { setup, until } from "./helpers.js";
 import { cardMessageId, mockTelegram } from "./telegram-helpers.js";
 import { loadConfig, loadCoreRuntimeConfig, WANDA_CONFIG_KEYS } from "../src/config.js";
@@ -91,16 +92,21 @@ test("legacy settings migrate silently for read-only clients; strict startup exp
     STATE_FILE: h.stateFile,
     ALLOWED_CWD_ROOTS: h.root,
   };
-  const logs: string[] = [];
-  t.mock.method(console, "log", (line: string) => logs.push(line));
+  const logs: { event: string; hint?: string }[] = [];
+  t.mock.method(console, "log", (line: string) => logs.push(JSON.parse(line)));
   const env = { ...baseEnv, PERMISSION_POLICY: "strict", PI_APPROVAL_MODE: "accept-edits",
     CODEX_APPROVAL_MODE: "accept-edits", CLAUDE_APPROVAL_MODE: "accept-edits" };
   const core = loadCoreRuntimeConfig(env, h.root, { readOnly: true });
   assert.deepEqual([core.claudeApprovalMode, core.codexApprovalMode, core.piApprovalMode], ["default", "default", "default"]);
-  assert.deepEqual(logs, []);
-  assert.equal("permissionPolicy" in loadConfig(env), false);
-  assert.match(logs.join(""), /deprecated_permission_policy_strict.*hint.*\/mode default.*\/mode plan/);
-  assert.match(logs.join(""), /deprecated_approval_mode/);
+  assert.equal(logs.length, 0);
+  for (const locale of ["en", "zh"] as const) {
+    logs.length = 0;
+    assert.equal("permissionPolicy" in loadConfig({ ...env, BOT_LOCALE: locale }, h.root), false);
+    const hint: string | undefined = logs.find(entry => entry.event === "deprecated_permission_policy_strict")?.hint;
+    assert.equal(hint, text(locale, "deprecatedPermissionPolicyStrictHint"));
+    assert.match(hint, /\/mode default.*\/mode plan/);
+    assert.ok(logs.some(entry => entry.event === "deprecated_approval_mode"));
+  }
   assert.ok(WANDA_CONFIG_KEYS.has("PERMISSION_POLICY"));
   assert.equal(sanitizeChildEnv(env).PERMISSION_POLICY, undefined);
   assert.deepEqual(APPROVAL_MODES, ["default", "auto", "plan"]);

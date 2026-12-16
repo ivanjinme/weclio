@@ -10,6 +10,7 @@ import type { RecoveryOptions } from "./recovery.js";
 import { normalizeSessionCwds } from "./session-cwd.js";
 import { buildBrainMcp, type BrainMcpOptions, type StdioMcpServer } from "../brain-mcp.js";
 import type { OwnedTransport } from "./transport.js";
+import { systemLocale, t, type Locale } from "../../i18n.js";
 import { log } from "../../logger.js";
 import {
   AGY_CAPABILITIES, BackendRpcError,
@@ -25,6 +26,7 @@ const currentMode = (options: AcpConfigOption[]) => options.find(o => o.id === "
 
 export class AgyBackend extends BackendEvents implements AgentBackend {
   readonly capabilities = AGY_CAPABILITIES;
+  private readonly locale?: Locale;
   private transport?: OwnedTransport;
   private brainMcp?: StdioMcpServer;
   configureBrain(options: BrainMcpOptions): void { this.brainMcp = buildBrainMcp(options); }
@@ -45,8 +47,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   private modes = new Map<string, string>();
   private repairing = new Set<string>();
   constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend,
-    options: RecoveryOptions & Omit<ProviderSettings, "geminiFallbackApiKey"> & { capabilityPolicy?: CapabilityPolicy } = {}) {
+    options: RecoveryOptions & Omit<ProviderSettings, "geminiFallbackApiKey"> & { capabilityPolicy?: CapabilityPolicy; locale?: Locale } = {}) {
     super("agy", options.capabilityPolicy);
+    this.locale = options.locale;
     this.providerControl = new AgyProviders(this, createApi, options);
     this.sessions = new AgySessions(this, (...args) => {
       for (const fn of this.notices) fn(...args);
@@ -78,7 +81,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
           throw error;
         }
         await this.forceReset("initialize_failed");
-        throw new Error("ACP 初始化失败；请检查本机 agy 登录状态");
+        throw new Error(t(this.locale ?? systemLocale(), "acpInitFailed"));
       }
     })();
     this.connecting = connecting;

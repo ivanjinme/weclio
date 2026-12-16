@@ -20,7 +20,7 @@ test("backend env defaults, Pi selection and enum validation are backwards compa
   const pi = loadConfig({ ...env, AGENT_BACKEND: "pi", PI_BINARY: "offline-pi", PI_MODEL: "provider/model", PI_THINKING: "max", PI_APPROVAL_MODE: "plan" }, root);
   assert.deepEqual([pi.agentBackend, pi.piBinary, pi.piModel, pi.piThinking, pi.piApprovalMode], ["pi", "offline-pi", "provider/model", "max", "plan"]);
   for (const [key, value] of [["AGENT_BACKEND", "other"], ["PI_BINARY", " "], ["PI_THINKING", "extra"], ["PI_APPROVAL_MODE", "full"]])
-    assert.throws(() => loadConfig({ ...env, [key!]: value }, root), /配置无效/);
+    assert.throws(() => loadConfig({ ...env, [key!]: value }, root), { message: text("en", "invalidEnvConfig") });
   for (const thinking of ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"])
     assert.equal(loadConfig({ ...env, PI_THINKING: thinking }, root).piThinking, thinking);
 });

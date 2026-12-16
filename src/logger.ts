@@ -1,4 +1,4 @@
-import { localizeRedactions, type Locale } from "./i18n.js";
+import { localizeRedactions, systemLocale, t, type Locale } from "./i18n.js";
 import { isAgentBackendKind } from "./backend/kind.js";
 import { backendRequirements, isValidVersionString } from "./version.js";
 import { redactSecrets } from "./core/secrets.js";
@@ -67,27 +67,32 @@ export function logTelegramError(error: unknown): void {
   log("telegram_error", { code: extractSafeErrorCode(error) });
 }
 
-function startupFailureHint(): string {
+function startupFailureHint(locale: Locale): string {
   let versions = "";
   try {
     const requirements = Object.entries(backendRequirements());
     if (requirements.length && requirements.every(([kind, value]) =>
       isAgentBackendKind(kind) && typeof value === "string" && /^>=\d+\.\d+\.\d+$/.test(value))) {
-      versions = "（" + requirements.map(([kind, value]) => kind + " " + value).join("、") + "）";
+      const entries = requirements.map(([kind, value]) => kind + " " + value);
+      versions = locale === "zh" ? "（" + entries.join("、") + "）" : " (" + entries.join(", ") + ")";
     }
   } catch { /* The manifest itself may be the reason startup failed. */ }
-  return `请检查 .env、Telegram 网络连接与代理设置、Node.js >=24 与所选后端${versions}；认证失败请在宿主机终端完成对应 CLI 登录。`;
+  return t(locale, "startupFailureHint", { versions });
 }
 
-export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string; code?: string } = {}): void {
+export function log(event: LogEvent, fields: { pid?: number; count?: number; attempt?: number; version?: string; code?: string; locale?: Locale } = {}): void {
   const read = (key: keyof typeof fields): unknown => {
     try { return fields[key]; } catch { return undefined; }
   };
   const pid = read("pid"), attempt = read("attempt"), count = read("count");
   const version = event === "started" ? read("version") : undefined, code = safeErrorCode(read("code"));
-  const line = JSON.stringify({ time: new Date().toISOString(), event,
-    ...(event === "deprecated_permission_policy_strict" ? { hint: "PERMISSION_POLICY=strict 已取消。/mode default 自动放行常规编辑、命令和 MCP，高危操作仍需单次确认。只读请用 /mode plan。" } : {}),
-    ...(event === "startup_failed" ? { hint: startupFailureHint() } : {}),
+  let hint: string | undefined;
+  if (event === "deprecated_permission_policy_strict" || event === "startup_failed") {
+    const readLocale = read("locale");
+    const locale = readLocale === "en" || readLocale === "zh" ? readLocale : systemLocale();
+    hint = event === "startup_failed" ? startupFailureHint(locale) : t(locale, "deprecatedPermissionPolicyStrictHint");
+  }
+  const line = JSON.stringify({ time: new Date().toISOString(), event, hint,
     ...(code ? { code } : {}),
     ...(typeof pid === "number" ? { pid } : {}),
     ...(typeof attempt === "number" ? { attempt } : {}),

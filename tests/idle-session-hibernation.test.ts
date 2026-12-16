@@ -1,5 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { t as text } from "../src/i18n.js";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
@@ -77,7 +78,7 @@ test("idle timeout config defaults to 120 minutes, accepts 0/5/10080 and rejects
   assert.equal(load().sessionIdleTimeoutMs, 120 * 60_000);
   for (const n of [0, 5, 120, 10080]) assert.equal(load(String(n)).sessionIdleTimeoutMs, n * 60_000);
   for (const n of ["", "-1", "1", "4", "10081", "1.5", "5.0", "NaN", "Infinity", " 5", "5 ", "1e2", "true", "9999999999999999999999"])
-    assert.throws(() => load(n), /配置无效/);
+    assert.throws(() => load(n), { message: text("en", "invalidEnvConfig") });
 });
 for (const timeout of [undefined, 0, -1]) test(`standalone manager idle timeout ${timeout} is disabled`, async t => {
   const h = harness(t, "agy", { sessionIdleTimeoutMs: timeout }); await h.manager.ensureSession("1");

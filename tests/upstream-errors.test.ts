@@ -19,7 +19,7 @@ test("stall configuration defaults, boundaries, booleans and strict integer vali
     STALL_RECOVERY_ENABLED: ["", "1", "TRUE", " false ", "yes"],
     STALL_TIMEOUT_SECONDS: ["", "9", "3601", "10.5", "-10", "NaN", "Infinity", "1e2", "0x10", " 10 "],
     STALL_MAX_RETRIES: ["", "-1", "11", "0.5", "NaN", "Infinity", "1e1", " 0 "],
-  })) for (const value of values) assert.throws(() => loadConfig({ ...env, [key]: value }, root), /环境配置无效/);
+  })) for (const value of values) assert.throws(() => loadConfig({ ...env, [key]: value }, root), { message: text("en", "invalidEnvConfig") });
 });
 const categories: Array<[BackendErrorKind, string[]]> = [
   ["overloaded", ["503", "UNAVAILABLE", "no capacity available", "Overloaded", "service unavailable", "503 429"]],
