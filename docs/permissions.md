@@ -25,11 +25,19 @@ The table applies to tools the backend exposes. Protocol and identity checks sti
 Claude and Codex check canonical write targets against the working directory, `KNOWLEDGE_ROOT` and `ALLOWED_CWD_ROOTS`. Existing targets must be regular files. Normal parent navigation and in-scope links work; dangling links, ambiguous link/parent traversal and escapes do not qualify for silent approval. Reads may reach outside those roots, but sensitive and protected state targets are checked. These checks cannot inspect every indirect access inside a command.
 
 - agy checks the paths and commands forwarded over ACP, not the resolved filesystem. In `plan`, it blocks web fetches and web searches. Only a unique one-time allow option can be selected automatically in interactive use. An unsupported native mode is reset to `default` and verified; a failed reset blocks further prompts.
-- Pi checks each tool call, including nested calls, through a dependency-free extension. Neither Pi nor agy provides a Wanda filesystem sandbox.
+- Pi checks each tool call, including nested calls, through a dependency-free extension. Without an explicit policy, neither Pi nor agy restricts file access to Wanda roots.
+
+### Restricted Pi sessions
+
+A nonempty `capabilityPolicy` (including `WANDA_DISABLE_SHELL=true`) uses a fresh private Pi configuration directory. It does not inherit the normal Pi login, extensions, skills, context files or global/project MCP settings. Provide provider authentication separately via the launch environment. Wanda verifies the extension, policy and exposed tools before accepting the session; changing modes, including to `auto`, cannot grant excluded tools.
+
+With `filesystem.enforceRoots: true`, specify nonempty absolute `allowedRoots`. Pi's native file tools are disabled. Allow `wanda-fs` for bounded UTF-8 reads, atomic writes, exact edits, directory listings and literal searches. Relative paths start at the session working directory. Links, sensitive files and protected state are blocked; `deniedPaths` hides whole subtrees and `readOnlyPaths` prevents writes. Plan and unattended sessions cannot write via `wanda-fs`.
+
+These are tool boundaries, not an OS sandbox. For file isolation also disable shell and dynamic discovery and restrict extensions and MCP servers. An empty `allowedMcpServers` disables MCP. With an explicit server list, `allowedTools` only narrows MCP access if it includes an `mcp__` entry. Allowlisting a tool does not install it.
 
 ## Pi extension tools
 
-In `default`, ordinary Pi extensions such as `web_search`, `fetch_content` and `get_search_content` run without a prompt. Wanda checks top-level command and path arguments, including lists. It treats paths as potential write targets, but does not interpret search terms, URLs or body text as shell commands.
+Without a capability policy, in `default`, ordinary Pi extensions such as `web_search`, `fetch_content` and `get_search_content` run without a prompt. Wanda checks top-level command and path arguments, including lists. It treats paths as potential write targets, but does not interpret search terms, URLs or body text as shell commands.
 
 Sensitive commands or paths, ambiguous or oversized inputs, delete tools, file-tool aliases, spoofed native names, bare Brain names and unverified MCP identities require one-time approval. Invalid tool identifiers are denied without a card. In `plan` and unattended isolated tasks, only safe reads pass without a card; other calls are blocked unless the mode is `auto`.
 

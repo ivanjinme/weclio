@@ -6,6 +6,7 @@ import { brainWriteCall, parseBrainWriteReceipt, type BrainWriteCall } from "../
 import type { TypedFrame } from "../jsonl.js";
 import { BackendRpcError, type AcpConfigOption, type PromptContentBlock, type SessionUpdate } from "../types.js";
 import { modelValue } from "../model-selection.js";
+import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME } from "./capabilities.js";
 import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
 
 const number = z.number().finite().nonnegative();
@@ -18,6 +19,8 @@ export const statsSchema = z.object({ sessionFile: z.string().optional(), sessio
   contextUsage: z.object({ tokens: number.nullable(), contextWindow: number, percent: number.nullable() }).optional(),
 });
 export const modelsSchema = z.object({ models: z.array(modelSchema).max(4096) });
+export const policyReportSchema = z.strictObject({ digest: z.string().regex(/^[a-f0-9]{64}$/),
+  mode: z.enum(APPROVAL_MODES), tools: z.array(z.string().regex(PI_TOOL_NAME)).max(4096) });
 export const commandsSchema = z.object({ commands: z.array(z.object({ name: z.string(), description: z.string().optional() })).max(4096) });
 export const compactSchema = z.object({ summary: z.string().optional(), tokensBefore: number.optional(), estimatedTokensAfter: number.optional() });
 export type PiState = z.infer<typeof stateSchema>;
@@ -127,7 +130,7 @@ export function formatPiToolTitle(toolName: string, args: unknown): string {
 
 export function commandUpdate(commands: z.infer<typeof commandsSchema>["commands"]): SessionUpdate {
   return { sessionUpdate: "available_commands_update", availableCommands: commands
-    .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && c.name !== INTERNAL_MODE_COMMAND)
+    .filter(c => /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(c.name) && c.name !== INTERNAL_MODE_COMMAND && c.name !== INTERNAL_POLICY_COMMAND)
     .map(c => ({ name: c.name, ...(c.description ? { description: redact(c.description).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 120) } : {}) })) };
 }
 
@@ -198,7 +201,7 @@ export function configOptions(p: { state?: PiState; models: PiModel[]; levels: s
 export function promptContent(content: string | PromptContentBlock[]): Record<string, unknown> {
   const message = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
   // Only setConfigOption may execute this command and commit the matching local state.
-  if (new RegExp(`^/${INTERNAL_MODE_COMMAND}(?:\\s|$)`).test(message.trimStart())) throw new BackendRpcError(-32602);
+  if (new RegExp(`^/(?:${INTERNAL_MODE_COMMAND}|${INTERNAL_POLICY_COMMAND})(?:\\s|$)`).test(message.trimStart())) throw new BackendRpcError(-32602);
   if (typeof content === "string") return { message };
   const images = content.filter(b => b.type === "image").map(b => ({ type: "image", data: b.data, mimeType: b.mimeType }));
   return { message, ...(images.length ? { images } : {}) };

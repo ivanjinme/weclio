@@ -125,6 +125,7 @@ function stageRuntime(stageDir, tag) {
     "dist/acp-proxy.js",
     "dist/acp-proxy/proxy.js", "dist/core/ndjson.js",
     "dist/mcp/entry.js",
+    "dist/mcp/sandboxed-fs-entry.js",
     "dist/commands/service/execute.js",
     "dist/commands/paseo/planner.js",
     "dist/commands/paseo/runner.js",

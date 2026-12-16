@@ -1,6 +1,10 @@
 // Loaded directly by Pi as well as imported by the RPC client. Keep this module
 // dependency-free: importing the client/logger here would pull in app packages.
 import { isPlainObject as isRecord } from "../../core/values.js";
+import { capabilityDenial, deserializeCapabilityPolicy, serializeCapabilityPolicy, type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
+import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool, piToolAllowed } from "./capabilities.js";
+export { PI_TOOL_NAME } from "./capabilities.js";
 import { BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
   APPROVAL_MODES, type ApprovalMode, isApprovalMode, migrateApprovalMode,
@@ -25,9 +29,11 @@ type BrainConfig = { command: string; args?: string[]; env?: Record<string, stri
 interface PiAPI {
   on(event: "tool_call", handler: ToolHandler): unknown;
   on(event: "session_start" | "session_shutdown", handler: () => void): unknown;
+  getActiveTools?(): string[];
+  getAllTools?(): { name: string }[];
   registerCommand(name: string, options: {
     description: string;
-    handler: (args: string) => Promise<void>;
+    handler: (args: string, ctx?: { ui: { notify(message: string): void } }) => Promise<void>;
   }): void;
   registerMcpServer(name: string, config: BrainConfig & {
     exposure: "direct";
@@ -45,7 +51,6 @@ const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const KNOWLEDGE_CAPTURE = "mcp__wanda_brain__knowledge_capture";
 const EXTERNAL_MCP_TOOL_PATTERN = /^mcp__(?!wanda[-_]brain__)[a-z0-9_-]+__[a-z0-9_-]+$/i;
-export const PI_TOOL_NAME = /^[\w.:-]{1,128}$/;
 export const SUMMARY_FIELDS = ["command", "path", "file_path", "cwd", "url", "query"] as const;
 const RESERVED_TOOLS = new Set([
   ...BASE_READ_ONLY_TOOLS, ...WRITE_TOOLS, ...SHELL_TOOLS, ...Object.keys(BRAIN_TOOLS), "call_mcp_tool",
@@ -105,11 +110,11 @@ function ordinaryExtension(toolName: string, input: unknown): boolean {
   return true;
 }
 
-function brainConfig(raw: string | undefined): BrainConfig | undefined {
+function stdioConfig(raw: string | undefined, strict = false): BrainConfig | undefined {
   if (!raw) return;
   try {
     const value: unknown = JSON.parse(raw);
-    if (!isRecord(value) || typeof value.command !== "string" || !value.command.trim()
+    if (!isRecord(value) || strict && Object.keys(value).some(key => !["command", "args", "env"].includes(key)) || typeof value.command !== "string" || !value.command.trim()
       || value.command.includes("\0")) return;
     if (value.args !== undefined && (!Array.isArray(value.args)
       || !value.args.every(arg => typeof arg === "string" && !arg.includes("\0")))) return;
@@ -201,7 +206,15 @@ function summary(input: unknown, toolName?: string): Record<string, string> {
 export default function wandaPiExtension(pi: PiAPI, env: Environment = process.env): void {
   let mode: ApprovalMode = migrateApprovalMode(env.WANDA_PI_APPROVAL_MODE)?.mode ?? "default";
   const isolated = env.WANDA_PI_ISOLATED === "1";
-  const config = brainConfig(env.WANDA_PI_BRAIN_MCP);
+  let policy: NormalizedCapabilityPolicy | undefined;
+  try { policy = deserializeCapabilityPolicy(env.WANDA_PI_CAPABILITY_POLICY); } catch { /* Lock down below. */ }
+  const allowServer = (name: string) => !policy?.allowedMcpServers || policy.allowedMcpServers.includes(name);
+  const config = allowServer("wanda-brain") ? stdioConfig(env.WANDA_PI_BRAIN_MCP) : undefined;
+  const wantsFs = policy?.filesystem && allowServer(SANDBOXED_FS_MCP_SERVER_NAME);
+  const fs = wantsFs ? stdioConfig(env.WANDA_PI_SANDBOXED_FS_MCP, true) : undefined;
+  const locked = env.WANDA_PI_CAPABILITY_POLICY !== undefined && !policy || !!(wantsFs && !fs && policy?.failClosed);
+  const fsTools = new Map<string, boolean>();
+  if (fs) for (const [name, metadata] of Object.entries(SANDBOXED_FS_TOOLS)) fsTools.set("mcp__wanda_fs__" + name, metadata.readOnly);
   const brainReadTools = new Set<string>();
   const brainWriteTools = new Set<string>();
   if (config) {
@@ -224,11 +237,47 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       resetApprovals();
     },
   });
+  if (policy && !locked) {
+    const snapshot = policy;
+    pi.registerCommand(INTERNAL_POLICY_COMMAND, {
+      description: "Verify Wanda capability policy (internal client command)",
+      handler: async (_, ctx) => {
+        if (!ctx || !pi.getAllTools || !pi.getActiveTools) return;
+        // Pi connects direct MCP servers asynchronously at session_start.
+        const expected = [...fsTools.keys(), ...brainReadTools, ...brainWriteTools].filter(name => piToolAllowed(snapshot, name));
+        const deadline = Date.now() + 5000;
+        let tools: Set<string>;
+        do {
+          tools = new Set([...pi.getActiveTools(), ...pi.getAllTools().map(tool => tool.name)]);
+          if (expected.every(name => tools.has(name))) break;
+          if (Date.now() >= deadline) return;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        } while (true);
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serializeCapabilityPolicy(snapshot)));
+        ctx.ui.notify(POLICY_REPORT + JSON.stringify({ digest: Buffer.from(hash).toString("hex"), mode, tools: [...tools] }));
+      },
+    });
+  }
   pi.on("session_start", resetApprovals);
   pi.on("session_shutdown", resetApprovals);
   pi.on("tool_call", async (event, ctx) => {
-    if (mode === "auto") return;
     const { toolName, input } = event;
+    if (typeof toolName !== "string" || !PI_TOOL_NAME.test(toolName)) return { block: true, reason: "Invalid tool name." };
+    if (locked) return { block: true, reason: "Invalid capability policy." };
+    if (policy) {
+      const tool = piCapabilityTool(toolName);
+      if (!tool || capabilityDenial(policy, tool) ||
+          tool.mcpServer === "wanda-brain" && !brainReadTools.has(toolName) && !brainWriteTools.has(toolName) ||
+          tool.mcpServer === SANDBOXED_FS_MCP_SERVER_NAME && !fsTools.has(toolName))
+        return { block: true, reason: "Blocked by capability policy." };
+      if (fsTools.has(toolName)) {
+        if (fsTools.get(toolName)) return;
+        if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
+        if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
+        return;
+      }
+    }
+    if (mode === "auto") return;
     const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     const read = BASE_READ_ONLY_TOOLS.has(toolName) || brainReadTools.has(toolName);
     if (read) try {
@@ -236,7 +285,6 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     } catch { /* Uninspectable reads require approval too. */ }
     if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
-    if (typeof toolName !== "string" || !PI_TOOL_NAME.test(toolName)) return { block: true, reason: "Denied by user." };
 
     // A gated native call must never be reconsidered as an ordinary extension.
     if (!read) try {
@@ -245,7 +293,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       } else if (SHELL_TOOLS.has(toolName)) {
         if (!isSensitiveCommand(ownString(input, "command"))) return;
       } else if (brainWriteTools.has(toolName) || EXTERNAL_MCP_TOOL_PATTERN.test(toolName)) return;
-      else if (ordinaryExtension(toolName, input)) return;
+      else if (!policy?.disableUntrustedExtensions && !policy?.allowedTools && ordinaryExtension(toolName, input)) return;
     } catch { /* Inspection failed: ask instead of granting access. */ }
 
     const requestedRevision = revision;
@@ -259,6 +307,10 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     return { block: true, reason: "Denied by user." };
   });
 
+  if (locked) return;
+  if (fs) pi.registerMcpServer(SANDBOXED_FS_MCP_SERVER_NAME, {
+    ...fs, exposure: "direct", description: "Bounded text operations inside approved directories",
+  });
   if (config) pi.registerMcpServer("wanda-brain", {
     ...config,
     exposure: "direct",

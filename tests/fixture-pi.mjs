@@ -1,10 +1,12 @@
 // Deterministic offline Pi RPC fixture. No model, network, auth or user profile access.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawn } from "node:child_process";
 const args = process.argv.slice(2), flag = name => args[args.indexOf(name) + 1];
 const mode = process.env.PI_FIXTURE_MODE ?? "normal";
+const policy = process.env.WANDA_PI_CAPABILITY_POLICY;
+let approvalMode = process.env.WANDA_PI_APPROVAL_MODE, reports = 0;
 const sessionFile = args.includes("--session") ? flag("--session") : undefined;
 const header = sessionFile ? JSON.parse(readFileSync(sessionFile, "utf8").split("\n")[0]) : undefined;
 const sessionId = mode === "wrong-session" ? randomUUID() : header?.id ?? randomUUID();
@@ -61,7 +63,7 @@ function reply(req) {
     return response(req, { models });
   }
   if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
-  if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "note" }, { name: "FOOTER" }, { name: "compact" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }])] });
+  if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "note" }, { name: "FOOTER" }, { name: "compact" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }]), ...(policy && mode !== "missing-policy" ? [{ name: "wanda-internal-policy" }] : [])] });
   if (req.type === "set_model" && (mode === "ignore-model" || mode === "catalog-nested-ignore" && req.modelId === "family/4"))
     return response(req, model);
   if (req.type === "set_model" && (mode === "provider-collision-ignored" || mode === "provider-collision-wrong-id")) {
@@ -103,7 +105,20 @@ function reply(req) {
   }
   if (req.type !== "prompt") return error(req);
   const text = req.message;
-  if (text.startsWith("/wanda-internal-mode ")) return mode === "bad-mode-ack" ? response(req, { disposition: "started" }) : response(req, { disposition: "handled" });
+  if (text.startsWith("/wanda-internal-mode ")) {
+    approvalMode = text.split(" ")[1];
+    return mode === "bad-mode-ack" ? response(req, { disposition: "started" }) : response(req, { disposition: "handled" });
+  }
+  if (text === "/wanda-internal-policy" && policy) {
+    const tools = process.env.WANDA_PI_SANDBOXED_FS_MCP && mode !== "missing-fs" ?
+      ["read", "write", "edit", "list", "search"].map(name => "mcp__wanda_fs__fs_" + name) : [];
+    if (mode.startsWith("exposed:")) tools.push(mode.slice(8));
+    const digest = createHash("sha256").update(mode === "bad-policy" || mode === "drift" && reports ? "wrong" : policy).digest("hex");
+    reports++;
+    if (mode !== "no-report") output({ type: "extension_ui_request", id: "verify", method: "notify",
+      message: "[WANDA_POLICY_V1] " + JSON.stringify({ digest, mode: approvalMode, tools }) });
+    return response(req, { disposition: "handled" });
+  }
   if (text.startsWith("error:")) return error(req, text.slice(6));
   if (text === "reject" || mode === "quota" || mode === "provider-collision-manual") return error(req);
   if (text === "exit-before-ack") return process.exit(2);

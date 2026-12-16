@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
-import type { CapabilityPolicy } from "../../policy/capability-policy.js";
+import { serializeCapabilityPolicy, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { assistantResult, commandUpdate, commandsSchema, compactSchema, configOptions, eventUpdate, levelsSchema, modelsSchema,
-  promptContent, record, stateSchema, statsSchema, type PiModel, type PiState, type PiToolCall } from "./protocol.js";
+  policyReportSchema, promptContent, record, stateSchema, statsSchema, type PiModel, type PiState, type PiToolCall } from "./protocol.js";
 import { nativeModel, resolveModelSelection } from "../model-selection.js";
 import type { AcpConfigOption, ElicitationResult, PermissionOutcome,
   PromptContentBlock, PromptResult, RpcId, SessionUpdate } from "../types.js";
@@ -11,6 +14,9 @@ import { type GroupStopOptions } from "../process-group.js";
 import { type ProcessFingerprint } from "../../core/process-fingerprint.js";
 import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environment.js";
 import { brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
+import { buildSandboxedFsMcp } from "../sandboxed-fs-mcp.js";
+import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
+import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piPolicyArgs, piToolAllowed } from "./capabilities.js";
 import { piExtensionPath } from "./resources.js";
 import { INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
 import { isApprovalMode, migrateApprovalMode } from "../../policy/permission-policy.js";
@@ -30,6 +36,7 @@ interface Turn {
 interface ProcessSession {
   proc: JsonlProcess<TypedFrame>; rpc: RpcChannel; sessionId?: string;
   alive: boolean; closing?: Promise<void>;
+  agentDir?: string; policyReport?: string; fsMcp: boolean;
   compacting?: boolean; usageRevision: number; awaitingUsage?: boolean;
   state?: PiState; models: PiModel[]; levels: string[];
   turn?: Turn; tools: Map<string, PiToolCall>; brainMcp: boolean; approvalMode: ApprovalMode; isolated: boolean;
@@ -104,13 +111,42 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
     if (isolated) env.WANDA_PI_ISOLATED = "1";
-    const brain = !this.options.noTools && this.brain && buildBrainMcp(this.brain);
-    if (brain) env.WANDA_PI_BRAIN_MCP = JSON.stringify({ command: brain.command, args: brain.args,
-      env: Object.fromEntries(brain.env.map(({ name, value }) => [name, value])) });
-    const proc = new JsonlProcess<TypedFrame>({ ...this.options, binary: this.options.binary ?? "pi", cwd, env, args,
-      decoder: emit => typedJsonl(emit), frame: frame => this.receive(p, frame), fail: reason => this.fail(p, reason) });
+    delete env.WANDA_PI_CAPABILITY_POLICY; delete env.WANDA_PI_SANDBOXED_FS_MCP; delete env.WANDA_FS_POLICY;
+    const policy = this.capabilityPolicy;
+    if (policy && this.options.noTools) throw new Error("pi_capability_policy_mismatch");
+    const permitted = (server: string) => !policy?.allowedMcpServers || policy.allowedMcpServers.includes(server);
+    const brain = !this.options.noTools && this.brain && permitted("wanda-brain") && buildBrainMcp(this.brain);
+    const wantsFs = !this.options.noTools && policy?.filesystem && permitted(SANDBOXED_FS_MCP_SERVER_NAME);
+    const fs = wantsFs && buildSandboxedFsMcp(policy.filesystem!, { stateFile: this.options.stateFile, defaultCwd: cwd });
+    if (wantsFs && !fs && policy.failClosed) throw new Error("pi_filesystem_unavailable");
+    const servers: string[] = [];
+    for (const server of [brain, fs]) {
+      if (!server) continue;
+      servers.push(server.name);
+      env[server === brain ? "WANDA_PI_BRAIN_MCP" : "WANDA_PI_SANDBOXED_FS_MCP"] = JSON.stringify({
+        command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])),
+      });
+    }
+    let agentDir: string | undefined;
+    if (policy) {
+      env.WANDA_PI_CAPABILITY_POLICY = serializeCapabilityPolicy(policy);
+      args.push(...piPolicyArgs(policy, servers));
+      // Pi gives global mcp.json precedence over extension registrations.
+      // A fresh private profile cannot override the trusted stdio commands.
+      agentDir = mkdtempSync(join(this.sessionDir, ".policy-"));
+      env.PI_CODING_AGENT_DIR = agentDir;
+      args.push("--agent-dir", agentDir);
+    }
+    let proc: JsonlProcess<TypedFrame>;
+    try {
+      proc = new JsonlProcess<TypedFrame>({ ...this.options, binary: this.options.binary ?? "pi", cwd, env, args,
+        decoder: emit => typedJsonl(emit), frame: frame => this.receive(p, frame), fail: reason => this.fail(p, reason) });
+    } catch (error) {
+      if (agentDir) rmSync(agentDir, { recursive: true, force: true });
+      throw error;
+    }
     const rpc = new RpcChannel(reason => this.fail(p, reason));
-    const p: ProcessSession = { proc, rpc, sessionId, alive: true, usageRevision: 0, models: [], levels: [],
+    const p: ProcessSession = { proc, rpc, sessionId, agentDir, fsMcp: !!fs, alive: true, usageRevision: 0, models: [], levels: [],
       tools: new Map(), brainMcp: !!brain, approvalMode, isolated };
     this.processes.add(p);
     return p;
@@ -122,7 +158,10 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     p.rpc.rejectAll("backend_closed");
     this.clearUi(p, false);
     p.turn?.cleanup(); p.turn?.reject(new Error("backend_closed")); p.turn = undefined; p.tools.clear();
-    return p.closing = p.proc.reclaim().finally(() => { this.processes.delete(p); });
+    return p.closing = p.proc.reclaim().finally(() => {
+      this.processes.delete(p);
+      if (p.agentDir) rmSync(p.agentDir, { recursive: true, force: true });
+    });
   }
   private fail(p: ProcessSession, reason: string): void {
     if (!p.alive) return;
@@ -193,6 +232,10 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     }
   }
   private routeUi(p: ProcessSession, frame: TypedFrame): void {
+    if (p.agentDir && frame.method === "notify" && typeof frame.message === "string" && frame.message.startsWith(POLICY_REPORT)) {
+      p.policyReport = frame.message.slice(POLICY_REPORT.length);
+      return;
+    }
     if (["notify", "setStatus", "setWidget", "setTitle", "set_editor_text"].includes(String(frame.method))) return;
     if (typeof frame.id !== "string" || !frame.id || frame.id.length > 200) { this.fail(p, "invalid_protocol"); return; }
     const cancel = () => { void p.proc.send({ type: "extension_ui_response", id: frame.id, cancelled: true }).catch(() => this.fail(p, "backend_pipe_failed")); };
@@ -263,6 +306,26 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       return await this.open(cwd, sessionId);
     } finally { this.restoring.delete(sessionId); }
   }
+  private async verifyPolicy(p: ProcessSession, options: AcpCallOptions = {}) {
+    const policy = this.capabilityPolicy;
+    if (!policy) return;
+    try {
+      delete p.policyReport;
+      const ack = await this.request(p, "prompt", { message: "/" + INTERNAL_POLICY_COMMAND }, options).promise;
+      if (record(ack).disposition !== "handled" || !p.policyReport) throw new Error();
+      const report = policyReportSchema.parse(JSON.parse(p.policyReport));
+      const digest = createHash("sha256").update(serializeCapabilityPolicy(policy)!).digest("hex");
+      if (report.digest !== digest || report.mode !== p.approvalMode || report.tools.some(name => !piToolAllowed(policy, name)))
+        throw new Error();
+      if (p.fsMcp) for (const tool of Object.keys(SANDBOXED_FS_TOOLS)) {
+        const name = "mcp__wanda_fs__" + tool;
+        if (piToolAllowed(policy, name) && !report.tools.includes(name)) throw new Error();
+      }
+    } catch {
+      this.fail(p, "pi_capability_policy_mismatch");
+      throw new Error("pi_capability_policy_mismatch");
+    }
+  }
   private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean } = {}) {
     if (options.signal?.aborted) throw new Error("rpc_aborted");
     await this.ensureConnected();
@@ -270,7 +333,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     if (sessionId && !file) throw new Error("pi_session_not_found");
     const mode = migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default")?.mode;
     if (!mode) throw new BackendRpcError(-32602);
-    const skillPaths = !options.ephemeral && this.brain ? this.options.resolveSkillPaths?.(this.brain) ?? [] : [];
+    const skillPaths = !this.capabilityPolicy && !options.ephemeral && this.brain ? this.options.resolveSkillPaths?.(this.brain) ?? [] : [];
     const args = ["--mode", "rpc", ...(this.options.noTools
       ? ["--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve"]
       : ["-e", piExtensionPath()]),
@@ -291,13 +354,18 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       p.models = modelsSchema.parse(models).models;
       p.levels = levelsSchema.parse(levels).levels;
       const commands = commandsSchema.parse(menu).commands;
-      if (!this.options.noTools && !commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
+      if (this.capabilityPolicy) {
+        if (![INTERNAL_MODE_COMMAND, INTERNAL_POLICY_COMMAND].every(name => commands.filter(c => c.name === name).length === 1))
+          throw new Error("pi_capability_policy_mismatch");
+        await this.verifyPolicy(p, options);
+      } else if (!this.options.noTools && !commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
       if (!p.alive || this.disposed || options.signal?.aborted) throw new Error("backend_unavailable");
       this.sessions.set(p.sessionId, p);
       this.emit(p, commandUpdate(commands));
       return { sessionId: p.sessionId, configOptions: configOptions(p) };
     } catch (error) {
       await this.shutdown(p).catch(() => {});
+      if (error instanceof Error && error.message === "pi_capability_policy_mismatch") throw error;
       if (options.ephemeral && error instanceof BackendRpcError && error.authenticationRequired) throw error;
       throw new Error(sessionId ? "pi_resume_failed" : "pi_start_failed");
     }
@@ -314,6 +382,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       const result = await this.request(p, "prompt", { message: `/${INTERNAL_MODE_COMMAND} ${value}` }, options).promise;
       if (record(result).disposition !== "handled") { this.fail(p, "pi_extension_unavailable"); throw new BackendRpcError(-32603); }
       p.approvalMode = value;
+      if (this.capabilityPolicy) await this.verifyPolicy(p, options);
       p.turn?.denies.reset();
       this.clearUi(p, true, true);
       return configOptions(p);
@@ -396,6 +465,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       if (/nothing to compact|session too small/i.test(error)) return { skippedReason: "nothing_to_compact" as const };
       return undefined;
     }).promise;
+    if (this.capabilityPolicy) await this.verifyPolicy(p, options);
     const skipped = record(raw).skippedReason;
     if (skipped === "already_compacted" || skipped === "nothing_to_compact") return { skippedReason: skipped };
     const result = compactSchema.parse(raw);

@@ -5,6 +5,8 @@ export { configuredApprovalMode, loadCoreRuntimeConfig, type CoreRuntimeConfig }
 export { normalizeLaunchEnv } from "./env-file.js";
 export { resolveRuntimeBotRouting, type LaunchContext, type RuntimeBotRouting } from "./runtime-routing.js";
 export { expandPath, canonicalPath, within } from "./core/paths.js";
+export { SandboxedFsError, sandboxedRead, sandboxedWrite, sandboxedEdit, sandboxedList, sandboxedSearch,
+  type SandboxedFsPolicy } from "./core/sandboxed-fs.js";
 export { isSensitivePath } from "./policy/sensitive-paths.js";
 
 // Process lifecycle and diagnostics.

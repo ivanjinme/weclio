@@ -14,24 +14,29 @@ export function brainMcpOptions({ defaultCwd, stateFile, allowedCwdRoots, mcpEna
 }
 
 export interface StdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
-export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
-  if (config.mcpEnabled === false) return;
+export function stdioMcpCommand(module: "entry" | "sandboxed-fs-entry") {
   try {
-    let entry = fileURLToPath(new URL("../mcp/entry.js", import.meta.url)), args: string[] = [];
+    let entry = fileURLToPath(new URL(`../mcp/${module}.js`, import.meta.url)), args: string[] = [];
     if (!existsSync(entry) && import.meta.url.endsWith(".ts")) {
       // Source checkout only; tsx is an existing dev dependency. Installed builds use plain Node.
-      entry = fileURLToPath(new URL("../mcp/entry.ts", import.meta.url));
+      entry = fileURLToPath(new URL(`../mcp/${module}.ts`, import.meta.url));
       args = ["--import", fileURLToPath(import.meta.resolve("tsx"))];
     }
     entry = realpathSync(entry);
-    return { name: "wanda-brain", command: realpathSync(process.execPath), args: [...args, entry], env: [
+    return { command: realpathSync(process.execPath), args: [...args, entry] };
+  } catch { log("mcp_mount_unavailable"); return; }
+}
+export function buildBrainMcp(config: BrainMcpOptions): StdioMcpServer | undefined {
+  if (config.mcpEnabled === false) return;
+  const command = stdioMcpCommand("entry");
+  if (!command) return;
+  return { name: "wanda-brain", ...command, env: [
       { name: "DEFAULT_CWD", value: config.defaultCwd }, { name: "ALLOWED_CWD_ROOTS", value: config.allowedCwdRoots.join(",") },
       { name: "STATE_FILE", value: config.stateFile }, { name: "HISTORY_ARCHIVE_ENABLED", value: String(config.historyArchiveEnabled !== false) },
       { name: "WANDA_MCP_ENABLED", value: "true" },
       ...(config.knowledgeRoot ? [{ name: "KNOWLEDGE_ROOT", value: config.knowledgeRoot }] : []),
       ...(config.knowledgeRoot && config.knowledgeInbox ? [{ name: "KNOWLEDGE_INBOX", value: config.knowledgeInbox }] : []),
-    ] };
-  } catch { log("mcp_mount_unavailable"); return; }
+  ] };
 }
 function pairs(value: unknown): value is Array<{ name: string; value: string }> {
   return Array.isArray(value) && value.every(e => object(e) && typeof e.name === "string" && !!e.name && !/[\0=]/.test(e.name) && typeof e.value === "string" && !e.value.includes("\0"));
