@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { SessionManager, StateStore, UiError, UiErrorCode, type AcpConfigOption, type AgentBackend,
+import { BACKEND_CAPABILITY_MATRIX, SessionManager, StateStore, UiError, UiErrorCode, type AcpConfigOption, type AgentBackend,
   type BackendCapabilities, type SessionManagerOptions } from "../src/core-runtime.js";
 import { temp } from "./fixture-helpers.js";
 import { piSetup } from "./pi-helpers.js";
@@ -52,7 +52,7 @@ function headless(t: TestContext, capabilities: BackendCapabilities, overrides: 
   return { client, manager, store, cwd, prompts, changes, closed, run };
 }
 
-const pi: BackendCapabilities = { kind: "pi", steer: true, usageQuery: "session_stats",
+const pi: BackendCapabilities = { kind: "pi", security: BACKEND_CAPABILITY_MATRIX.pi, steer: true, usageQuery: "session_stats",
   cancelResetScope: "session", listSessionsScope: "all", approval: "explicit" };
 
 test("v2.4 Pi snapshots scope cold and live menus and reject foreign scheduled models", async t => {
@@ -416,7 +416,7 @@ test("v2.4 Pi rechecks native provider after a successful config reply", async t
 });
 
 for (const explicit of [undefined, false]) test("legacy Claude local skill indexing: " + (explicit ?? "default"), async t => {
-  const h = headless(t, { kind: "claude", steer: false, usageQuery: "session_stats", cancelResetScope: "session",
+  const h = headless(t, { kind: "claude", security: BACKEND_CAPABILITY_MATRIX.claude, steer: false, usageQuery: "session_stats", cancelResetScope: "session",
     listSessionsScope: "cwd", approval: "guarded", ...(explicit === undefined ? {} : { indexLocalSkills: explicit }) });
   assert.equal(h.manager.backendCapabilities(), h.client.capabilities);
   assert.equal(h.manager.backendCapabilities().indexLocalSkills, explicit);
@@ -427,6 +427,7 @@ for (const explicit of [undefined, false]) test("legacy Claude local skill index
 });
 
 class Guarded implements BackendCapabilities {
+  readonly security = BACKEND_CAPABILITY_MATRIX.claude;
   readonly kind = "claude";
   readonly steer = false;
   readonly usageQuery = "session_stats";
@@ -437,7 +438,7 @@ class Guarded implements BackendCapabilities {
 
 for (const bad of ["string", "getter"]) for (const kind of ["claude", "codex"] as const) {
   test(kind + " uses its skill indexing default for a malformed " + bad, async t => {
-    const caps = Object.defineProperty({ ...new Guarded(), kind, approval: "guarded" as const }, "indexLocalSkills",
+    const caps = Object.defineProperty({ ...new Guarded(), kind, security: BACKEND_CAPABILITY_MATRIX[kind], approval: "guarded" as const }, "indexLocalSkills",
       bad === "string" ? { value: "false" } : { get() { throw new Error("unavailable"); } });
     const h = headless(t, caps);
     await h.manager.prompt("1", "hello");
@@ -484,7 +485,7 @@ for (const [shape, caps] of Object.entries(guarded)) for (const source of ["manu
 }
 
 for (const custom of [false, true]) test("v2.4 agy provider defaults: " + (custom ? "configured" : "builtin"), async t => {
-  const h = headless(t, { kind: "agy", steer: true, usageQuery: "quota", cancelResetScope: "transport",
+  const h = headless(t, { kind: "agy", security: BACKEND_CAPABILITY_MATRIX.agy, steer: true, usageQuery: "quota", cancelResetScope: "transport",
     listSessionsScope: "cwd", approval: "explicit" }, { providerControl: {
     get current(): AgentBackend { return h.client; }, active: "gemini_api", available: true,
     bind() {}, switchTo: async () => {}, dispose: async () => {},

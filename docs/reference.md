@@ -488,6 +488,7 @@ All environment variables are documented in [`.env.example`](../.env.example):
 | `KNOWLEDGE_SKILLS` | empty | Knowledge-only subset: empty preserves existing behavior and first-turn prompt bytes; `NONE` hides all knowledge skills, or use up to 50 comma-separated `SKILL_NAME_PATTERN` names (deduplicated in order). Nonempty requires `KNOWLEDGE_ROOT`; empty items, invalid names and mixing `NONE` fail closed. Missing names only warn in doctor. Bot-private skills are never filtered. |
 | `ALLOWED_CWD_ROOTS` | *(empty)* | Comma-separated allowed root directories; empty defaults to your home directory |
 | `STATE_FILE` | `~/.wanda/state/state.json` | Persisted chat state (session ID, preferences, locale), kept isolated from any workspace |
+| `WANDA_DISABLE_SHELL` | `false` | Request a mandatory shell restriction for sessions, independent of approval mode. Unsupported backends (agy and Codex) refuse startup. |
 | `AGENT_BACKEND` | `agy` | Per-profile backend: `agy` (>=1.5.15), `pi` (>=1.8.0), `claude` (>=2.1.346) or `codex` (>=0.177.3); no cross-backend session migration |
 | `CLAUDE_BINARY` | `claude` | Claude Code executable; prefer a persistent absolute path for services |
 | `CLAUDE_MODEL` / `CLAUDE_EFFORT` | empty | Model and effort; blank inherits CLI defaults |

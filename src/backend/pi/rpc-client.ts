@@ -1,5 +1,6 @@
 import type { spawn } from "node:child_process";
 import { JsonlProcess, DeliveryError } from "../stdio-process.js";
+import type { CapabilityPolicy } from "../../policy/capability-policy.js";
 import { RpcChannel, BackendEvents, DenyCircuitBreaker } from "../rpc-channel.js";
 import { assistantResult, commandUpdate, commandsSchema, compactSchema, configOptions, eventUpdate, levelsSchema, modelsSchema,
   promptContent, record, stateSchema, statsSchema, type PiModel, type PiState, type PiToolCall } from "./protocol.js";
@@ -34,6 +35,7 @@ interface ProcessSession {
   turn?: Turn; tools: Map<string, PiToolCall>; brainMcp: boolean; approvalMode: ApprovalMode; isolated: boolean;
 }
 export interface PiRpcClientOptions {
+  capabilityPolicy?: CapabilityPolicy;
   resolveSkillPaths?: (brain: BrainMcpOptions) => string[];
   binary?: string; stateFile: string; noTools?: boolean; model?: string; thinking?: string;
   /** Explicit approval mode. If omitted, only `options.env` is consulted
@@ -61,12 +63,13 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   configureBrain(options: BrainMcpOptions): void { this.brain = brainMcpOptions(options); }
   get connected(): boolean { return !this.disposed; }
   constructor(private options: PiRpcClientOptions) {
-    super();
+    super("pi", options.capabilityPolicy);
     this.sessionDir = piSessionDirectory(options.stateFile);
     if (!Number.isInteger(options.maxSessions ?? 32) || (options.maxSessions ?? 32) < 1 || (options.maxSessions ?? 32) > 32)
       throw new Error("invalid_pool_limit");
   }
   async ensureConnected(): Promise<void> {
+    this.checkCapabilityPolicy();
     if (this.disposed) throw new Error("client_disposed");
     ensurePiSessionDirectory(this.options.stateFile);
   }

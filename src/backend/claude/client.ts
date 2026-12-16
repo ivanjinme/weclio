@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { brainMcpOptions, type BrainMcpOptions } from "../brain-mcp.js";
+import type { CapabilityPolicy } from "../../policy/capability-policy.js";
 import { migrateApprovalMode, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import { CLAUDE_CAPABILITIES, BackendRpcError, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ElicitationResult, type PermissionOutcome,
@@ -16,6 +17,7 @@ import { ClaudeSessions } from "./sessions.js";
 import { ClaudeProcess } from "./transport.js";
 
 interface Options {
+  capabilityPolicy?: CapabilityPolicy;
   noTools?: boolean;
   binary?: string; env?: NodeJS.ProcessEnv; runtimeRouting?: RuntimeBotRouting; spawn?: typeof spawn; startupTimeoutMs?: number; maxSessions?: number;
   model?: string; effort?: string; approvalMode?: Mode;
@@ -44,7 +46,8 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
   private callbacks = new Map<RpcId, Callback>();
   private sequence = 0;
   private disposed = false;
-  constructor(private options: Options = {}) { super();
+  constructor(private options: Options = {}) {
+    super("claude", options.capabilityPolicy);
     this.env = buildBackendChildEnv(options.env, options.runtimeRouting, "claude");
     this.store = new ClaudeSessions(this.env);
     if (!Number.isSafeInteger(options.maxSessions ?? 8) || (options.maxSessions ?? 8) < 1) throw invalid();
@@ -54,11 +57,12 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (this.sessions.size) throw new Error("claude_busy");
     this.brain = brainMcpOptions(brain); this.store = new ClaudeSessions(this.env, this.brain);
   }
-  async ensureConnected() { if (this.disposed) throw unavailable(); }
+  async ensureConnected() { this.checkCapabilityPolicy(); if (this.disposed) throw unavailable(); }
   async listSessions(cwd?: string) { return this.store.list(cwd); }
   newSession(cwd: string, options: SessionOpenOptions = {}) { return this.open(cwd, options); }
   resumeSession(id: string, cwd: string, options: Pick<SessionOpenOptions, "approvalMode" | "requireExisting"> = {}) { return this.open(cwd, options, id); }
   private async open(cwd: string, options: SessionOpenOptions, resume?: string) {
+    this.checkCapabilityPolicy();
     if (resume) await this.sessions.get(resume)?.closing;
     options.signal?.throwIfAborted();
     const id = resume ?? randomUUID(), ephemeral = !!options.ephemeral, unattended = ephemeral && !options.interactive;

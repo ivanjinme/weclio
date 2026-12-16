@@ -123,6 +123,78 @@ function fixture(t: TestContext, overrides: Partial<ManagerConfig> = {}, state?:
   return { root, cwd, stateFile, store, subscription, apis, config, factory, manager, api, events, rateEvents, finish, fail, logs };
 }
 
+function checkPermission(client: FakeClient, toolCall: PermissionRequest["toolCall"], allowed = false) {
+  const rpcId = client.permissionReplies.length + 1;
+  for (const handler of client.permissions) handler({ rpcId, sessionId: client.last.sessionId, toolCall,
+    options: [{ optionId: "yes", name: "allow", kind: "allow_once" }, { optionId: "no", name: "deny", kind: "reject_once" }] });
+  assert.deepEqual(client.permissionReplies.at(-1), [rpcId, allowed ? { outcome: "selected", optionId: "yes" } : { outcome: "cancelled" }]);
+}
+const command = { name: "run_command", kind: "execute", rawInput: { CommandLine: "git status" } };
+const read = { name: "read_file", kind: "read", rawInput: { Path: "README.md" } };
+
+test("ACP hard refusals precede auto, never offer approval or trip the human rejection breaker", async t => {
+  const policy = { disableShell: true, disableDynamicToolDiscovery: true, allowedMcpServers: ["docs"],
+    allowedTools: ["run_command", "read_file", "tool_search", "mcp__docs__search", "mcp__other__search"], failClosed: false };
+  const h = fixture(t, { capabilityPolicy: policy }), client = h.subscription;
+  policy.disableShell = false; policy.allowedTools.push("unknown"); policy.allowedMcpServers.push("other");
+  await h.manager.setConfig("1", "mode", "auto");
+  await h.manager.prompt("1", "test");
+  const mcp = { name: "call_mcp_tool", rawInput: { ServerName: "docs", ToolName: "search", Arguments: {} } };
+  for (const call of [command, { name: "read_file", rawInput: { command: "ls" } }, { name: "tool_search", rawInput: {} },
+    { name: "unknown", rawInput: {} }, { title: "read_file", rawInput: {} }, { name: "read_file", rawInput: [] }, { name: "read_file", rawInput: {} },
+    { ...mcp, args: { ServerName: "other", ToolName: "search" } }, { ...mcp, rawInput: { ServerName: "other", ToolName: "search" } },
+    { ...mcp, kind: "execute" }, { ...mcp, rawInput: { ...mcp.rawInput, CommandLine: "ls" } }]) checkPermission(client, call);
+  checkPermission(client, read, true);
+  checkPermission(client, mcp, true);
+  await flush();
+  assert.deepEqual(client.cancelled, []);
+  assert.equal(h.events.some(e => e.kind === "approval"), false);
+  await h.finish();
+});
+
+test("ACP constraints survive preferred auto, explicit mode changes, compact, hibernation and new/resumed sessions", async t => {
+  const h = fixture(t, { capabilityPolicy: { disableShell: true, failClosed: false } },
+    cwd => ({ version: 1, chats: { "1": chat(cwd, { activeSessionId: "saved", preferredMode: "auto" }) } }));
+  const idle = idleClock(h.manager), client = h.subscription;
+  const probe = async () => {
+    await h.manager.prompt("1", "test");
+    checkPermission(client, command); checkPermission(client, read, true);
+    await h.finish();
+  };
+  await probe();
+  assert.deepEqual(client.resumed, ["saved"]);
+  assert.equal(h.manager.snapshot("1").options.find(o => o.id === "mode")?.currentValue, "auto");
+  await h.manager.setConfig("1", "mode", "default"); await probe();
+  await h.manager.setConfig("1", "mode", "auto");
+  await h.manager.compact("1", undefined, { skipFlush: true });
+  checkPermission(client, command); await h.finish();
+  await idle(); assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  await probe(); assert.deepEqual(client.resumed, ["saved", "saved"]);
+  await h.manager.newSession("1"); await probe();
+  await h.manager.resumeSession("1", { sessionId: "saved" }); await probe();
+  assert.equal(h.events.some(e => e.kind === "approval"), false);
+});
+
+test("fallback, bg, btw and subscription Cron share the same constraints before unattended approval", async t => {
+  const h = fixture(t, { capabilityPolicy: { disableShell: true, allowedTools: ["run_command"], failClosed: false } });
+  await h.manager.switchProvider("gemini_api");
+  const api = h.api();
+  await h.manager.setConfig("1", "mode", "auto");
+  await h.manager.prompt("1", "test");
+  checkPermission(api, command); await h.finish(api);
+  h.manager.startBackgroundTask("1", "work");
+  await until(() => api.requests.length === 2);
+  checkPermission(api, command); await h.finish(api);
+  const question = h.manager.runSideQuestion("1", "question");
+  await until(() => api.requests.length === 3);
+  checkPermission(api, read); await h.finish(api); await question;
+  const cron = h.manager.runIsolatedTask({ id: "daily", name: "daily", prompt: "work", cwd: h.cwd,
+    mode: "auto", approvedFull: true, source: "scheduled", timeoutSeconds: 30 });
+  await until(() => h.subscription.requests.length === 1);
+  checkPermission(h.subscription, command); await h.finish(); await cron;
+  assert.equal(h.events.some(e => e.kind === "approval"), false);
+});
+
 test("Cron discovery deadline and manager shutdown release a stalled probe without affecting foreground", async t => {
   const h = fixture(t), sub = h.subscription;
   await h.manager.ensureSession("1");

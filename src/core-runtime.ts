@@ -22,6 +22,12 @@ export {
   type PromptContentBlock, type SessionInfo, type SessionUsageStats, type AcpConfigOption, type PermissionRequest,
   type BackendCapabilities, type CompactResult, type ContextUsage, type AccountRateLimits, type RateLimitWindow,
 } from "./backend/types.js";
+export {
+  BACKEND_CAPABILITY_MATRIX, CapabilityPolicyError, normalizeCapabilityPolicy, validateCapabilityPolicy,
+  requiredSecurityCapabilities, serializeCapabilityPolicy, deserializeCapabilityPolicy, capabilityDenial,
+  type BackendCapabilityMatrix, type BackendSecurityCapabilities, type CapabilityBackendKind, type CapabilityEnforcement, type CapabilityFilesystemPolicy,
+  type CapabilityPolicy, type NormalizedCapabilityPolicy, type CapabilityTool,
+} from "./policy/capability-policy.js";
 export { APPROVAL_MODES, isApprovalMode, type ApprovalMode } from "./policy/permission-policy.js";
 export { backendCli } from "./backend/registry.js";
 export { createSessionClient } from "./session-client.js";

@@ -1,4 +1,6 @@
-import type { BackendNotice, AcpCallOptions, SessionUpdate, PermissionRequest, ElicitationRequest, RpcId } from "./types.js";
+import type { BackendCapabilities, BackendNotice, AcpCallOptions, SessionUpdate, PermissionRequest, ElicitationRequest, RpcId } from "./types.js";
+import { CapabilityPolicyError, serializeCapabilityPolicy, validateCapabilityPolicy, type CapabilityBackendKind,
+  type CapabilityPolicy, type NormalizedCapabilityPolicy } from "../policy/capability-policy.js";
 import { CONSECUTIVE_DENY_LIMIT } from "../policy/permission-policy.js";
 import { DeliveryError } from "./stdio-process.js";
 
@@ -9,7 +11,26 @@ export class DenyCircuitBreaker {
 }
 
 function listen<T>(set: Set<T>, fn: T) { set.add(fn); return () => { set.delete(fn); }; }
-export class BackendEvents {
+export abstract class BackendEvents {
+  abstract readonly capabilities: BackendCapabilities;
+  private policy?: NormalizedCapabilityPolicy;
+  private policyLocked = false;
+  protected constructor(policyBackend: CapabilityBackendKind, policy?: CapabilityPolicy) {
+    this.policy = validateCapabilityPolicy(policyBackend, policy);
+  }
+  get capabilityPolicy() { return this.policy; }
+  // Manager-only configuration must precede the first connection. Never
+  // replace a client's existing constraints, including across reconnects.
+  configureCapabilityPolicy(policy: CapabilityPolicy): void {
+    const next = validateCapabilityPolicy(this.capabilities, policy);
+    if ((this.policy || this.policyLocked) && serializeCapabilityPolicy(next) !== serializeCapabilityPolicy(this.policy))
+      throw new CapabilityPolicyError("invalid_policy");
+    this.policy = next;
+  }
+  protected checkCapabilityPolicy(): void {
+    validateCapabilityPolicy(this.capabilities, this.policy);
+    this.policyLocked = true;
+  }
   protected notices = new Set<BackendNotice>();
   onNotice(fn: BackendNotice) { return listen(this.notices, fn); }
   protected updates = new Set<(id: string, update: SessionUpdate) => void>();

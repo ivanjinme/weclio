@@ -1,4 +1,5 @@
 import { isApprovalMode } from "../../policy/permission-policy.js";
+import type { CapabilityPolicy } from "../../policy/capability-policy.js";
 import type { ProviderSettings } from "../../config.js";
 import { AgyProviders } from "./providers.js";
 import { BackendEvents, RpcChannel } from "../rpc-channel.js";
@@ -41,8 +42,9 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
   trackAcpPermission: AgySessions["trackAcpPermission"];
   private modes = new Map<string, string>();
   private repairing = new Set<string>();
-  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend, options: RecoveryOptions & Omit<ProviderSettings, "geminiFallbackApiKey"> = {}) {
-    super();
+  constructor(private createTransport: () => OwnedTransport, private startupTimeoutMs = 90000, createApi?: () => AgentBackend,
+    options: RecoveryOptions & Omit<ProviderSettings, "geminiFallbackApiKey"> & { capabilityPolicy?: CapabilityPolicy } = {}) {
+    super("agy", options.capabilityPolicy);
     this.providerControl = new AgyProviders(this, createApi, options);
     this.sessions = new AgySessions(this, (...args) => {
       for (const fn of this.notices) fn(...args);
@@ -51,6 +53,7 @@ export class AgyBackend extends BackendEvents implements AgentBackend {
     this.trackAcpPermission = this.sessions.trackAcpPermission;
   }
   ensureConnected(): Promise<void> {
+    this.checkCapabilityPolicy();
     if (this.disposed) return Promise.reject(new Error("client_disposed"));
     if (this.connecting) return this.connecting;
     if (this.transport?.usable) return Promise.resolve();

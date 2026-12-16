@@ -98,7 +98,7 @@ export class SessionLifecycle {
   async ensure(r: Runtime, chatKey: string, gen: number, assertLive?: () => void, shouldRoll?: () => boolean): Promise<void> {
     this.env.controls.checkGeneration(chatKey, gen);
     r.idleMs = 0;
-    await this.env.client().ensureConnected(); this.env.controls.checkGeneration(chatKey, gen);
+    await this.env.checkedClient().ensureConnected(); this.env.controls.checkGeneration(chatKey, gen);
     assertLive?.();
     if (r.state.activeSessionId && sessionBackend(r.state) !== this.env.client().capabilities.kind) {
       delete r.state.activeSessionId; delete r.state.activeSessionCwd; delete r.state.activeSessionBackend;
@@ -134,7 +134,7 @@ export class SessionLifecycle {
 
   async warmupExisting(r: Runtime, chatKey: string, gen: number, sessionId: string): Promise<void> {
     if (!sessionId) return;
-    const client = this.env.client(), provider = this.host.runtimes.provider(), backend = client.capabilities.kind;
+    const client = this.env.checkedClient(), provider = this.host.runtimes.provider(), backend = client.capabilities.kind;
     const cwd = this.host.runtimes.cwd(r.state.activeSessionCwd ?? r.state.defaultCwd);
     const matches = (state?: Runtime["state"]) => state?.activeSessionId === sessionId &&
       normalizedCwd(state.activeSessionCwd ?? state.defaultCwd) === cwd && sessionBackend(state) === backend &&
@@ -156,12 +156,12 @@ export class SessionLifecycle {
   } = {}): Promise<void> {
     const { sessionId, explicitResume, assertLive, rolloverFrom } = options;
     this.env.controls.checkGeneration(chatKey, gen);
+    const client = this.env.checkedClient();
     // Reserve synchronously before the RPC await: different chat queues may resume concurrently.
     if (sessionId) {
       if (this.isSessionInUse(chatKey, sessionId)) throw new UiError(UiErrorCode.SessionInUse);
       this.resumingSessions.set(sessionId, chatKey);
     }
-    const client = this.env.client();
     const epoch = r.sessionEpoch;
     this.host.asyncOutput.resetSession(chatKey);
     this.host.events.beginOpen();
@@ -222,7 +222,7 @@ export class SessionLifecycle {
     for (const [id, value] of orderedOptions(model, effort, state.preferredMode)) {
       const option = r.options.find(o => o.id === id);
       if (value && option && option.currentValue !== value && option.options.some(o => o.value === value)) {
-        const client = this.env.client();
+        const client = this.env.checkedClient();
         if (id === "model") {
           const resolve = backendModelResolver(client);
           const inheritedProvider = savedModelProvider(state, this.host.runtimes.provider());
@@ -270,7 +270,7 @@ export class SessionLifecycle {
       const cwd = this.host.runtimes.cwd(path ?? r.state.defaultCwd);
       if (r.tracker.activeTurn) await this.host.cancelRuntime(chatKey, r);
       this.env.controls.checkGeneration(chatKey, gen);
-      await this.env.client().ensureConnected(); this.env.controls.checkGeneration(chatKey, gen);
+      await this.env.checkedClient().ensureConnected(); this.env.controls.checkGeneration(chatKey, gen);
       await this.closeCurrent(chatKey, r, gen); this.env.controls.checkGeneration(chatKey, gen);
       await this.openSession(chatKey, r, cwd, gen);
     }, undefined);
@@ -301,7 +301,7 @@ export class SessionLifecycle {
       if (this.isSessionInUse(chatKey, session.sessionId))
         throw new UiError(UiErrorCode.SessionInUse);
       const cwd = this.host.runtimes.cwd(session.cwd ?? r.state.defaultCwd);
-      await this.env.client().ensureConnected(); this.env.controls.checkGeneration(chatKey, gen);
+      await this.env.checkedClient().ensureConnected(); this.env.controls.checkGeneration(chatKey, gen);
       await this.closeCurrent(chatKey, r, gen, true); this.env.controls.checkGeneration(chatKey, gen);
       await this.openSession(chatKey, r, cwd, gen, { sessionId: session.sessionId, explicitResume: true });
     }, undefined);
@@ -358,7 +358,7 @@ export class SessionLifecycle {
     const epoch = r.sessionEpoch;
     const option = r.session?.options.find(o => o.id === id);
     if (id === "mode" && !isApprovalMode(value) || !option?.options.some(o => o.value === value)) throw new UiError(UiErrorCode.UnsupportedOption);
-    const client = this.env.client(), sessionId = r.state.activeSessionId!;
+    const client = this.env.checkedClient(), sessionId = r.state.activeSessionId!;
     const options = await client.setConfigOption(sessionId, id, value);
     onApplied?.();
     if (!r.session || r.sessionEpoch !== epoch || this.env.isStopping()) throw new StaleChatOperation();

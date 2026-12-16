@@ -1,5 +1,6 @@
 // Shared with the directly loaded Pi extension. A guardrail, not an OS sandbox.
 import { isPlainObject as isRecord } from "../core/values.js";
+import { DISCOVERY_TOOL_NAMES, SHELL_TOOL_NAMES, type CapabilityTool } from "./capability-policy.js";
 import { BRAIN_TOOLS, isBrainTool, type BrainToolName } from "./brain-tools.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 import { FAIL_CLOSED_CMD, MAX_SHELL_PARSE_DEPTH, parseShellSegments, unwrapCommand, type LexedSegment } from "./shell-lexer.js";
@@ -193,7 +194,7 @@ export function isSensitiveCommand(value?: string, depth = 0): boolean {
 const COMMAND_KEYS = ["command", "commandline", "cmd"];
 const PATH_KEYS = ["path", "file_path", "filepath", "targetfile", "target_file", "absolutepath", "destination", "dest", "source", "src", "from", "to"];
 
-const SHELL_TOOL_NAMES = new Set(["run_command", "bash", "powershell", "shell", "exec", "terminal"]);
+const shellTools = new Set(SHELL_TOOL_NAMES);
 const WRITE_TOOL_NAMES = new Set([
   "write_file", "edit_file", "write", "edit", "write_to_file", "replace_file_content",
   "multi_replace_file_content", "move_file", "rename_file", "create_file", "patch_file",
@@ -218,13 +219,20 @@ const ordinary = (reason: string, allowInPlan = false): ToolPermissionClassifica
 const mcpShaped = (value: unknown) => isRecord(value) && ("ServerName" in value || "ToolName" in value);
 const identifier = (v: unknown): v is string => typeof v === "string" && !!v && v.trim() === v;
 
-function classifyMcp(call: Record<string, unknown>): ToolPermissionClassification {
+function mcpIdentity(call: Record<string, unknown>) {
   const { name, rawInput, args } = call;
-  if (name !== "call_mcp_tool" || !isRecord(rawInput)) return gate("malformed_mcp");
+  if (name !== "call_mcp_tool" || !isRecord(rawInput)) return "malformed_mcp";
   const { ServerName: server, ToolName: tool, Arguments: input } = rawInput;
-  if (!identifier(server) || !identifier(tool) || (input !== undefined && !isRecord(input))) return gate("malformed_mcp");
+  if (!identifier(server) || !identifier(tool) || (input !== undefined && !isRecord(input))) return "malformed_mcp";
   if (args !== undefined && (!isRecord(args) || args.ServerName !== server || args.ToolName !== tool ||
-      args.Arguments !== undefined && !isRecord(args.Arguments))) return gate("mismatched_mcp_args");
+      args.Arguments !== undefined && !isRecord(args.Arguments))) return "mismatched_mcp_args";
+  return { server, tool };
+}
+
+function classifyMcp(call: Record<string, unknown>): ToolPermissionClassification {
+  const identity = mcpIdentity(call);
+  if (typeof identity === "string") return gate(identity);
+  const { server, tool } = identity;
   if (server.toLowerCase() !== "wanda-brain") return ordinary("mcp_tool");
   if (server !== "wanda-brain") return gate("spoofed_brain_server");
   if (!isBrainTool(tool)) return gate("unknown_brain_tool");
@@ -233,6 +241,68 @@ function classifyMcp(call: Record<string, unknown>): ToolPermissionClassificatio
 }
 
 const lower = (v: unknown) => typeof v === "string" ? v.trim().toLowerCase() : "";
+function acpTargets(call: Record<string, unknown>) {
+  const commands: string[] = [], paths: string[] = [], extraPaths: string[] = [];
+  if (call.locations != null) {
+    if (!Array.isArray(call.locations)) return "malformed_locations";
+    for (const location of call.locations) {
+      if (!isRecord(location) || typeof location.path !== "string" || !location.path.trim()) return "malformed_locations";
+      paths.push(location.path);
+    }
+  }
+  for (const source of [call.rawInput, call.args]) {
+    if (source === undefined) continue;
+    if (!isRecord(source)) return "malformed_input";
+    for (const [key, value] of Object.entries(source)) {
+      const field = key.toLowerCase();
+      const target = COMMAND_KEYS.includes(field) ? commands : PATH_KEYS.includes(field) ? paths : undefined;
+      if (!target) {
+        // Extra fields may veto a decision but cannot supply required targets.
+        if (/path|dir|file/.test(field) && typeof value === "string" && value.trim()) extraPaths.push(value);
+        continue;
+      }
+      if (typeof value !== "string" || !value.trim()) return "malformed_input";
+      if (source !== call.rawInput && !target.length) return "ambiguous_input";
+      target.push(value);
+    }
+  }
+  return { commands, paths, extraPaths };
+}
+
+const toolIdentifier = (value: unknown): value is string => typeof value === "string" && /^[\w.:-]{1,128}$/.test(value);
+const dynamicTools = new Set(DISCOVERY_TOOL_NAMES);
+
+// A constrained callback needs a real identity, not a display title. Never
+// authorize a generic MCP wrapper on behalf of every tool behind it.
+export function acpCapabilityTool(call: Record<string, unknown>): CapabilityTool | undefined {
+  if (!isRecord(call) || !toolIdentifier(call.name) || call.kind != null && typeof call.kind !== "string" ||
+      call.title != null && typeof call.title !== "string") return;
+  const name = call.name.toLowerCase(), title = lower(call.title), kind = lower(call.kind);
+  if (name === "call_mcp_tool" || title.startsWith("mcp tool ") || mcpShaped(call.rawInput) || mcpShaped(call.args)) {
+    const mcp = mcpIdentity(call);
+    if (typeof mcp === "string" || !toolIdentifier(mcp.server) || !toolIdentifier(mcp.tool) ||
+        mcp.server.includes("__") || mcp.tool.includes("__") ||
+        mcp.server.toLowerCase() === "wanda-brain" && (mcp.server !== "wanda-brain" || !isBrainTool(mcp.tool))) return;
+    if (kind === "execute" || [call.rawInput, call.args].some(input => isRecord(input) &&
+        Object.keys(input).some(k => !["ServerName", "ToolName", "Arguments"].includes(k)))) return;
+    const tool = mcp.tool.toLowerCase();
+    return { name: `mcp__${mcp.server}__${mcp.tool}`, mcpServer: mcp.server, shell: shellTools.has(tool),
+      dynamicDiscovery: dynamicTools.has(tool), untrustedExtension: mcp.server !== "wanda-brain" };
+  }
+  if (name.startsWith("mcp__")) return;
+  const targets = acpTargets(call);
+  if (typeof targets === "string") return;
+  const matches = (names: Set<string>) => names.has(name) || names.has(title);
+  const shell = kind === "execute" || matches(shellTools) || !!targets.commands.length;
+  const file = matches(FILE_READ_TOOL_NAMES) || matches(WRITE_TOOL_NAMES) || matches(DELETE_TOOL_NAMES);
+  if (shell && !targets.commands.length || file && !targets.paths.length) return;
+  const nativeFile = file || ["read", "edit", "move", "delete", "search"].includes(kind) || matches(READ_TOOL_NAMES) ||
+    !!targets.paths.length || !!targets.extraPaths.length;
+  const known = [shellTools, FILE_READ_TOOL_NAMES, WRITE_TOOL_NAMES, DELETE_TOOL_NAMES, READ_TOOL_NAMES,
+    NETWORK_TOOL_NAMES, dynamicTools].some(names => names.has(name));
+  return { name: call.name, shell, nativeFile, dynamicDiscovery: matches(dynamicTools), untrustedExtension: !known };
+}
+
 export function classifyAcpPermissionToolCall(call: Record<string, unknown>): ToolPermissionClassification {
   const name = lower(call.name), kind = lower(call.kind), title = lower(call.title);
   const label = name || title;
@@ -241,36 +311,13 @@ export function classifyAcpPermissionToolCall(call: Record<string, unknown>): To
     return classifyMcp(call);
   if (kind === "delete" || matches(DELETE_TOOL_NAMES) || /\b(?:delete|remove)_file\b/.test(label)) return gate("delete_tool");
 
-  const commands: string[] = [], paths: string[] = [];
-  if (call.locations != null) {
-    if (!Array.isArray(call.locations)) return gate("malformed_locations");
-    for (const location of call.locations) {
-      if (!isRecord(location) || typeof location.path !== "string" || !location.path.trim()) return gate("malformed_locations");
-      paths.push(location.path);
-    }
-  }
+  const targets = acpTargets(call);
+  if (typeof targets === "string") return gate(targets);
+  const { commands, paths, extraPaths } = targets;
   const write = ["edit", "move"].includes(kind) || matches(WRITE_TOOL_NAMES);
-  for (const source of [call.rawInput, call.args]) {
-    if (source === undefined) continue;
-    if (!isRecord(source)) return gate("malformed_input");
-    for (const [key, value] of Object.entries(source)) {
-      const field = key.toLowerCase();
-      const target = COMMAND_KEYS.includes(field) ? commands : PATH_KEYS.includes(field) ? paths : undefined;
-      if (!target) {
-        // Extra ACP fields can veto a decision, but FileContent, FileType, etc.
-        // must not substitute for a file tool's required target.
-        if (/path|dir|file/i.test(key) && typeof value === "string" && value.trim() &&
-            (write ? isSensitiveWritePath(value) : isSensitiveReadPath(value))) return gate("sensitive_path");
-        continue;
-      }
-      if (typeof value !== "string" || !value.trim()) return gate("malformed_input");
-      // Supplemental args can veto approval, but cannot supply missing primary targets.
-      if (source !== call.rawInput && !target.length) return gate("ambiguous_input");
-      target.push(value);
-    }
-  }
+  if (extraPaths.some(path => write ? isSensitiveWritePath(path) : isSensitiveReadPath(path))) return gate("sensitive_path");
 
-  const shell = kind === "execute" || matches(SHELL_TOOL_NAMES) || commands.length > 0;
+  const shell = kind === "execute" || matches(shellTools) || commands.length > 0;
   if (shell && (!commands.length || commands.some(command => isSensitiveCommand(command)))) return gate("sensitive_command");
   if (write && (!paths.length || paths.some(isSensitiveWritePath))) return gate("sensitive_write");
   if (paths.some(isSensitiveReadPath)) return gate("sensitive_read");

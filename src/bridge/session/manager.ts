@@ -1,3 +1,4 @@
+import { CapabilityPolicyError, normalizeCapabilityPolicy, validateCapabilityPolicy } from "../../policy/capability-policy.js";
 import { BackendEvents } from "./backend-events.js";
 import { SessionRuntimes, sessionManagerOptions, type SessionEnvironment, type SessionManagerOptions } from "./runtime.js";
 export { sessionManagerOptions, type SessionManagerOptions } from "./runtime.js";
@@ -79,6 +80,16 @@ export class SessionManager {
   constructor(readonly subscriptionClient: AgentBackend, private store: StateStore, options: SessionManagerOptions) {
     // Headless callers may pass a structurally wider object than the production launcher.
     const config = this.config = sessionManagerOptions(options);
+    config.capabilityPolicy ??= normalizeCapabilityPolicy(subscriptionClient.capabilityPolicy);
+    const checkedClient = (client = this.client) => {
+      if (config.capabilityPolicy) validateCapabilityPolicy(client.capabilities, config.capabilityPolicy);
+      return client;
+    };
+    const bindPolicy = (client: AgentBackend) => {
+      checkedClient(client);
+      if (config.capabilityPolicy) client.configureCapabilityPolicy?.(config.capabilityPolicy);
+    };
+    bindPolicy(subscriptionClient);
     this.now = config.now ?? Date.now;
     this.asyncOutput = new AsyncOutputBuffer({
       onOutput: (chatKey, sessionId, text) => {
@@ -94,7 +105,7 @@ export class SessionManager {
         code: "quietNotice" }); },
     });
     const env: SessionEnvironment = {
-      config, store, controls: this.controls, now: () => this.now(), client: () => this.client,
+      config, store, controls: this.controls, now: () => this.now(), client: () => this.client, checkedClient,
       isStopping: () => this.stopping, isSwitching: () => !!this.switching, emit: event => this.emit(event),
     };
     const userInput = (key: string) => this.userInput(key);
@@ -132,7 +143,12 @@ export class SessionManager {
       runtimes, lifecycle: this.lifecycle, interactions, queue, watch: this.watch, asyncOutput: this.asyncOutput,
       failedInputs: this.failedInputs, userInput, archive: (...args) => this.completion.archive(...args),
     });
-    subscriptionClient.providerControl?.bind(store.activeProvider(), client => events.attachClient(client));
+    subscriptionClient.providerControl?.bind(store.activeProvider(), client => {
+      bindPolicy(client);
+      return events.attachClient(client);
+    });
+    // Reading current also materializes a saved fallback through the binding above.
+    if (config.capabilityPolicy) checkedClient();
     if (store.activeProvider() !== this.provider) {
       store.setActiveProvider(this.provider); log("provider_fallback_key_missing");
     }
@@ -174,7 +190,10 @@ export class SessionManager {
       log("provider_switched");
       this.emit({ kind: "provider-switched", provider });
       return true;
-    }, () => { throw new UiError(UiErrorCode.ProviderUnavailable); });
+    }, error => {
+      if (error instanceof CapabilityPolicyError) throw error;
+      throw new UiError(UiErrorCode.ProviderUnavailable);
+    });
     this.switching = job;
     void job.finally(() => { if (this.switching === job) this.switching = undefined; }).catch(() => {});
     return job;

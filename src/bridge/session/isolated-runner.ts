@@ -55,7 +55,7 @@ export class IsolatedRunner {
   readonly isolated = new Set<IsolatedRun>();
   readonly isolatedPending = new Set<{ client: AgentBackend; abort(reason: "cancelled" | "error", kind?: IsolatedTaskResult["errorKind"]): void; done: Promise<IsolatedTaskResult> }>();
 
-  constructor(private readonly env: Pick<SessionEnvironment, "client" | "config" | "isStopping">, private readonly host: IsolatedRunnerHost) {}
+  constructor(private readonly env: Pick<SessionEnvironment, "client" | "checkedClient" | "config" | "isStopping">, private readonly host: IsolatedRunnerHost) {}
 
   getRun(client: AgentBackend, id: string): IsolatedRun | undefined {
     for (const run of this.isolated) if (run.client === client && run.sessionId === id) return run;
@@ -108,7 +108,7 @@ export class IsolatedRunner {
     side?: SideSession): Promise<IsolatedTaskResult> {
     if (this.env.isStopping() || options.signal?.aborted)
       return Promise.resolve({ status: "cancelled", text: "", cwd: options.cwd, durationMs: 0 });
-    const client = side ? this.env.client() : this.host.subscriptionClient, caps = capabilitiesFor(client.capabilities);
+    const client = this.env.checkedClient(side ? undefined : this.host.subscriptionClient), caps = capabilitiesFor(client.capabilities);
     const probing = "inspect" in options;
     const plan = planSessionOptions(options, !!side, client, this.host.runtimes);
     if (!plan) return Promise.resolve({ status: "error", errorKind: "provider_unavailable", text: "", cwd: options.cwd, durationMs: 0 });
@@ -182,7 +182,7 @@ export class IsolatedRunner {
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         await client.ensureConnected(); check();
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
-        const session = await client.newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guarded ? { approvedFull } : {}),
+        const session = await this.env.checkedClient(client).newSession(cwd, { ...rpcOptions, ephemeral: true, ...(side ? { interactive: true } : {}), ...(guarded ? { approvedFull } : {}),
           ...(guarded && effort ? { deferEffort: true } : {}), approvalMode, onLateResult: result => {
           // Cleanup only needs the id; missing/invalid optional metadata must not leak an orphan.
           const parsed = sessionSchema.pick({ sessionId: true }).safeParse(result);

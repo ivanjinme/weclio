@@ -5,7 +5,8 @@ import {
 } from "../../backend/types.js";
 import { isPlainObject as isRecord } from "../../core/values.js";
 import { brainToolEnabled } from "../../policy/brain-tools.js";
-import { classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
+import { capabilityDenial } from "../../policy/capability-policy.js";
+import { acpCapabilityTool, classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
 import { redact, redactSecrets } from "../../logger.js";
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
@@ -195,6 +196,14 @@ export class InteractionCoordinator {
     };
     const r = match?.[1], turn = r?.tracker.activeTurn;
     if (isolated ? !isolated.active || !isolated.modeVerified : !turn || turn.canceling) return reply();
+    // Reject malformed or disallowed ACP requests before either foreground
+    // auto mode or unattended approval. Cancellation is not a user denial.
+    const policy = this.env.config.capabilityPolicy;
+    if (policy && (client.trackAcpPermission || client.capabilities.kind === "agy")) {
+      const tool = acpCapabilityTool(req.toolCall);
+      if (!tool || req.options.some(o => !o.optionId.trim()) ||
+          new Set(req.options.map(o => o.optionId)).size !== req.options.length || capabilityDenial(policy, tool)) return reply();
+    }
     const option = this.singleAllowOnceOption(req);
     const allowed = (plan: boolean) => {
       const rule = classifyAcpPermissionToolCall(req.toolCall);
