@@ -111,10 +111,10 @@ export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: re
 }
 export type KnowledgeContext = ReturnType<typeof openKnowledgeContext>;
 
-type WalkLimits = { files: number; entries: number; depth: number; milliseconds: number; rgBytes: number };
+type WalkLimits = { files: number; entries: number; depth: number; milliseconds: number; deadline?: number; rgBytes: number };
 /** rg supplies candidates only. Both engines use the same root, budgets and final reader. */
-export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimits, filter?: { anchor?: string; links?: string[] }) {
-  const end = performance.now() + limits.milliseconds, expired = () => performance.now() >= end;
+export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimits, filter?: { anyOf?: readonly string[]; links?: readonly string[] }) {
+  const end = limits.deadline ?? performance.now() + limits.milliseconds, expired = () => performance.now() >= end;
   const verify = () => ctx.check(scope, true);
   verify();
   const files: string[] = [], dirs: string[] = [], stats = new Map<string, Stats>();
@@ -130,10 +130,11 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
     if (!run.error && !run.signal && (run.status === 0 || run.status === 1))
       return run.status === 1 ? [] : run.stdout.split("\0").filter(Boolean).map(normalizeRelPosix);
   };
-  const anchor = filter?.anchor;
+  const { anyOf, links } = filter ?? {};
   let names = rg(["--files"]), matching: Set<string> | undefined;
-  if (names && (anchor || filter?.links)) {
-    const terms = anchor ? [anchor, ...(/[i\u0307]/u.test(anchor) ? ["\u0130"] : [])] : filter!.links!;
+  if (names && (anyOf || links)) {
+    // JS lowercases İ to two code points; rg's simple case folding can miss it.
+    const terms = anyOf ? [...new Set(anyOf.flatMap(t => /[i\u0307]/u.test(t) ? [t, "İ"] : [t]))] : links!;
     const body = rg(["--files-with-matches", "--fixed-strings", "--ignore-case", "--max-filesize", "512K",
       ...terms.flatMap(term => ["-e", term])], [...ctx.globs, ...KNOWLEDGE_SENSITIVE_GLOBS]);
     if (!body) names = undefined;
@@ -141,9 +142,9 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
       matching = new Set(body);
       for (const name of names) {
         const rel = relative(ctx.root, resolve(scope, name)).toLowerCase();
-        if (anchor && rel.includes(anchor) || /(?:^|\/)(?:\.env\..*(?:example|sample|template)|id_[^/]+\.pub)(?:\/|$)/.test(rel)) matching.add(name);
+        if (anyOf?.some(t => rel.includes(t)) || /(?:^|\/)(?:\.env\..*(?:example|sample|template)|id_[^/]+\.pub)(?:\/|$)/.test(rel)) matching.add(name);
       }
-      if (anchor) names = [...matching];
+      if (anyOf) names = [...matching];
     }
   }
   const add = (name: string, depth: number) => {

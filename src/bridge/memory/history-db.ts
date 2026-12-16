@@ -5,6 +5,7 @@ import { closeQuietly, optionalStat, sameNode } from "../../core/safe-fs.js";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { canonicalPath, within } from "../../core/paths.js";
+import { tokenizeForFts } from "../../core/search-terms.js";
 import { log } from "../../logger.js";
 import { cleanHistoryField, redactHistory } from "../../core/text-redaction.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
@@ -47,15 +48,8 @@ function location(options: HistoryOptions, create: boolean) {
   return directory;
 }
 
-let words: Intl.Segmenter | undefined;
-function segmenter() { return words ??= new Intl.Segmenter("und", { granularity: "word" }); }
-export function tokenizeForFts(text: string): string[] {
-  const tokens: string[] = [];
-  for (const part of segmenter().segment(text.normalize("NFKC").toLowerCase())) {
-    if (part.isWordLike) tokens.push(part.segment);
-  }
-  return tokens;
-}
+export { tokenizeForFts };
+
 function limitText(text: string, maximum: number): string {
   let end = 0, count = 0;
   for (const char of text) { if (count++ >= maximum) break; end += char.length; }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { cleanHistoryField } from "../../core/text-redaction.js";
-import { EmptyArchive, tokenizeForFts, withHistory, monthName, type HistoryOptions, type HistoryRow } from "./history-db.js";
+import { cjkFallbackMinimum, expandCjkFallbackTerms, tokenizeForFts } from "../../core/search-terms.js";
+import { EmptyArchive, withHistory, monthName, type HistoryOptions, type HistoryRow } from "./history-db.js";
 
 const identifier = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s));
 export const historyQuerySchema = z.object({
@@ -74,26 +75,7 @@ function safeRegex(pattern: string): boolean {
   return true;
 }
 
-export function expandCjkFallbackTerms(query: string): string[] {
-  const normalized = query.normalize("NFKC").toLowerCase();
-  if (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(normalized)) return [];
-  const terms = new Set<string>();
-  let end = 0, previous = "";
-  for (const token of tokenizeForFts(normalized)) {
-    // The tokenizer drops separators. Only join singles that touch in the source.
-    const start = normalized.indexOf(token, end), chars = Array.from(token);
-    const single = /^\p{Script=Han}$/u.test(token);
-    if (single && previous && start === end) terms.add(previous + token);
-    previous = single ? token : "";
-    end = start + token.length;
-    if (chars.length >= 2) terms.add(token);
-    if (chars.length >= 4 && /^\p{Script=Han}+$/u.test(token)) {
-      for (let i = 1; i < chars.length && terms.size < 12; i++) terms.add(chars[i - 1]! + chars[i]!);
-    }
-    if (terms.size >= 12) break;
-  }
-  return terms.size >= 2 ? [...terms] : [];
-}
+export { expandCjkFallbackTerms };
 
 export function historyExcerpt(text: string, offset: number, length: number): string {
   const chars = Array.from(text), at = Array.from(text.slice(0, offset)).length;
@@ -253,7 +235,7 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
         // A repeated space-separated term may have collapsed to one. Keep paths and identifiers literal too.
         else if (!/[\s/\\_]/u.test(q.query)) {
           const fallback = expandCjkFallbackTerms(q.query);
-          if (fallback.length) collect(fallback, Math.max(2, Math.ceil(fallback.length / 2)), true, fallback);
+          if (fallback.length) collect(fallback, cjkFallbackMinimum(fallback.length), true, fallback);
         }
         relaxed = hits.length > 0;
       }

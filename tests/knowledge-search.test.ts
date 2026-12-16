@@ -110,6 +110,292 @@ test("multiword AND covers paths and content; path/title rank first with stable 
   assert.deepEqual(paths(h.search({ query: "[regex]*" })), []);
 });
 
+// Exercise the same fixtures with the real prefilter whenever a trusted rg is available.
+function both(h: ReturnType<typeof fixture>, input: { query: string; scope?: string; includeArchive?: boolean; sort?: string; limit?: number }) {
+  const node = ok(h.search(input)), rgBinary = rgPath();
+  if (rgBinary) assert.deepEqual(ok(knowledgeSearch({ ...h.options, rgBinary }, input)), { ...node, engine: "rg" }, input.query);
+  return node;
+}
+
+const cjk = "深圳跨境物流";
+const testLimits: Record<keyof typeof KNOWLEDGE_SEARCH_LIMITS, number> = KNOWLEDGE_SEARCH_LIMITS;
+
+test("Node reads each file once and discards tentative CJK hits on a later strict hit", t => {
+  const h = fixture(t);
+  const files = [h.put("a.md", "深圳 物流"), h.put("b.md", cjk), h.put("c.md", "跨境 物流")];
+  const opened: string[] = [], open = fs.openSync;
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+    if (files.includes(String(args[0]))) opened.push(String(args[0]));
+    return open(...args);
+  });
+  const result = ok(h.search({ query: cjk }));
+  assert.deepEqual(opened, files);
+  assert.deepEqual(paths(result), ["b.md"]);
+  assert.equal("relaxed" in result, false);
+  assert.equal(result.budgetReached, false);
+});
+
+for (const budget of ["files", "bytes", "deadline"]) test("Node never adopts tentative hits on an incomplete strict scan: " + budget, t => {
+  const h = fixture(t), first = h.put("a.md", "深圳 物流");
+  if (budget === "deadline") {
+    // Expire during the last read, with no next iteration to set budgetReached.
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const open = fs.openSync;
+    t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      if (args[0] === first) now = testLimits.milliseconds;
+      return open(...args);
+    });
+  } else {
+    h.put("b.md", cjk);
+    if (budget === "files") t.mock.property(testLimits, "files", 1);
+    else t.mock.property(testLimits, "readBytes", Buffer.byteLength("深圳 物流") + 1);
+  }
+  const result = ok(h.search({ query: cjk }));
+  assert.equal(result.budgetReached, true);
+  assert.equal(result.totalMatched, 0);
+  assert.equal("relaxed" in result, false);
+});
+
+test("CJK matches count only distinct visible terms, not masked values or generated placeholders", t => {
+  const h = fixture(t);
+  h.put("inline.md", "深圳 password=物流_PRIVATE");
+  h.put("reuse.md", "深圳\npassword=物流_PRIVATE\n物流_PRIVATE");
+  h.put("key.md", "深圳\n-----BEGIN PRIVATE KEY-----\n物流_PRIVATE\n-----END PRIVATE KEY-----");
+  h.put("mask.md", "微信 token=hidden_PRIVATE");
+  h.put("other-line.md", "微信 token=PRIVATE_VALUE\npassword=hidden");
+  for (const query of [cjk, "微信hidden"]) {
+    const result = both(h, { query });
+    assert.equal(result.totalMatched, 0);
+    assert.equal("relaxed" in result, false);
+  }
+  h.put("safe.md", [
+    "---", "title: PRIVATE_REUSED", "tags: [public, PRIVATE_REUSED]", "---",
+    "password=PRIVATE_REUSED", "深圳 PRIVATE_REUSED", "-----BEGIN PRIVATE KEY-----",
+    "物流 PRIVATE_KEY_BODY", "-----END PRIVATE KEY-----", 'authorization="start', "深圳 PRIVATE_BODY", 'end"',
+    "深圳 visible", "深圳 duplicate", "物流 password=PRIVATE_VALUE", "跨境 last",
+  ].join("\r\n"));
+  const result = both(h, { query: cjk }), hit = result.results[0]!;
+  assert.equal(result.relaxed, true);
+  assert.deepEqual(paths(result), ["safe.md"]);
+  assert.equal(hit.title, undefined);
+  assert.deepEqual(hit.tags, ["public"]);
+  assert.deepEqual(hit.matches, [{ line: 13, snippet: "深圳 visible" }, { line: 15, snippet: "物流 password=[sensitive field hidden]" }]);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+});
+
+test("CJK coverage precedes both sorts; path, title and repeated lines count once", t => {
+  const h = fixture(t);
+  h.put("深圳.md", "# 深圳\n深圳\n深圳", 500);
+  h.put("深圳/new.md", "# 深圳\n深圳\n物流\n物流", 400);
+  h.put("深圳/物流.md", "", 100);
+  h.put("body.md", "深圳\n深圳\n跨境\n物流", 10);
+  h.put("跨境/path.md", "物流\n物流\n物流", 200);
+  const rel = both(h, { query: cjk });
+  assert.equal(rel.relaxed, true);
+  assert.deepEqual(paths(rel), ["body.md", "深圳/new.md", "深圳/物流.md", "跨境/path.md"]);
+  assert.deepEqual(rel.results[0]!.matches.map(m => m.line), [1, 3]);
+  assert.deepEqual(rel.results[2]!.matches, []);
+  assert.equal(rel.results[3]!.pathMatched, true);
+  assert.deepEqual(rel.results[3]!.matches.map(m => m.line), [1, 2]);
+  const recent = both(h, { query: cjk, sort: "recent" });
+  assert.deepEqual(paths(recent), ["body.md", "深圳/new.md", "跨境/path.md", "深圳/物流.md"]);
+});
+
+test("CJK snippet diversity uses the clipped first snippet and centers the next new term", t => {
+  const h = fixture(t), prefix = "深圳" + "文".repeat(160);
+  h.put("note.md", [prefix + "物流", "深圳", prefix + "物流", "跨境"].join("\n"));
+  const hit = both(h, { query: cjk }).results[0]!;
+  assert.deepEqual(hit.matches.map(m => m.line), [1, 3]);
+  assert.doesNotMatch(hit.matches[0]!.snippet, /物流/);
+  assert.match(hit.matches[1]!.snippet, /物流/);
+});
+
+test("CJK expansion covers mixed scripts, NFKC queries only, hyphens, dotted I and Han bigrams", t => {
+  const h = fixture(t);
+  h.put("ascii.md", "微信 iLink");
+  h.put("wide.md", "微信 ｉＬｉｎｋ");
+  h.put("dotted.md", "微信 İSTANBUL");
+  h.put("word.md", "一心 一意");
+  h.put("singles.md", "𠀀𠀁 𠀁𠀂");
+  for (const [query, path] of [["微信iLink过期", "ascii.md"], ["微信ｉＬｉｎｋ", "ascii.md"],
+    ["微信-iLink", "ascii.md"], ["微信İstanbul", "dotted.md"], ["一心一意", "word.md"], ["𠀀𠀁𠀂", "singles.md"]] as const) {
+    const result = both(h, { query });
+    assert.equal(result.relaxed, true, query);
+    assert.deepEqual(paths(result), [path], query);
+  }
+  const strict = both(h, { query: "微信 ｉＬｉｎｋ" });
+  assert.deepEqual(paths(strict), ["wide.md"]);
+  assert.equal("relaxed" in strict, false);
+});
+
+test("spaced AND, repeated terms, paths, identifiers and extensions stay literal before and after NFKC", t => {
+  const h = fixture(t);
+  h.put("note.md", "alpha 深圳 跨境 物流 腾讯云 部署 方案");
+  for (const query of ["alpha absent", cjk + " absent", cjk + "  " + cjk, "深圳\t跨境物流", "深圳　跨境物流",
+    ...["/", "\\", "_", "／", "＼", "＿", "¨"].map(gap => "深圳" + gap + "跨境物流"),
+    "腾讯云部署方案.md", "腾讯云部署方案．ＭＤ", "腾讯云部署方案.X1234567"]) {
+    const result = both(h, { query });
+    assert.equal(result.totalMatched, 0, query);
+    assert.equal("relaxed" in result, false, query);
+  }
+  assert.deepEqual(paths(both(h, { query: "腾讯云部署方案" })), ["note.md"]);
+});
+
+test("CJK thresholds round up over at most twelve unique terms", t => {
+  const h = fixture(t), words = Array.from({ length: 15 }, (_, i) => "v" + (10 + i));
+  h.put("six.md", words.slice(0, 6).join(" "));
+  h.put("five.md", [...words.slice(0, 5), ...words.slice(11)].join(" "));
+  h.put("three.md", "深圳 v10 v11");
+  h.put("two.md", "深圳 v10");
+  const query = "深圳，深圳，" + words.join("，");
+  assert.deepEqual(paths(both(h, { query })), ["six.md"]);
+  assert.deepEqual(paths(both(h, { query: "深圳，v10，v11，v12，v13" })).sort(), ["five.md", "six.md", "three.md"]);
+});
+
+test("CJK filters respect scope, archives, public exceptions and sensitive paths", t => {
+  const h = fixture(t);
+  for (const path of [".env.example", "id_ed25519.pub", "Archive/old.md", ".env", "id_ed25519", ".ssh/note.md"])
+    h.put("docs/" + path, "深圳 物流");
+  h.put("outside.md", cjk);
+  const input = { query: cjk, scope: "docs" };
+  const scoped = both(h, input);
+  assert.equal(scoped.relaxed, true);
+  assert.deepEqual(paths(scoped), ["docs/.env.example", "docs/id_ed25519.pub"]);
+  assert.deepEqual(paths(both(h, { ...input, includeArchive: true })), ["docs/.env.example", "docs/Archive/old.md", "docs/id_ed25519.pub"]);
+  const strict = both(h, { query: cjk });
+  assert.deepEqual(paths(strict), ["outside.md"]);
+  assert.equal("relaxed" in strict, false);
+});
+
+test("relaxed totals and flags survive limit, 7 KiB clipping and removal of the last result", t => {
+  const h = fixture(t);
+  for (let i = 0; i < 12; i++) h.put(i + ".md", ("深圳 物流 " + "文".repeat(160) + "\n").repeat(2));
+  for (const limit of [1, 20]) {
+    const result = both(h, { query: cjk, limit });
+    assert.equal(result.totalMatched, 12);
+    assert.equal(result.relaxed, true);
+    assert.equal(result.truncated, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 7 * 1024);
+    if (limit === 1) assert.equal(result.results.length, 1);
+    else assert.ok(result.results.length > 1 && result.results.length < 12);
+  }
+  t.mock.property(testLimits, "responseBytes", 256);
+  const empty = both(h, { query: cjk });
+  assert.deepEqual(empty.results, []);
+  assert.equal(empty.totalMatched, 12);
+  assert.equal(empty.truncated, true);
+  assert.equal(empty.relaxed, true);
+});
+
+for (const budget of ["files", "readBytes"] as const) test("rg shares " + budget + " across strict exceptions and relaxed candidates", t => {
+  const h = fixture(t), rgBinary = rgPath();
+  if (!rgBinary) return t.skip("No trusted absolute rg installed.");
+  const exception = "x".repeat(20), body = "深圳 物流";
+  h.put(".env.example", exception);
+  h.put("a.md", body);
+  h.put("b.md", body);
+  const search = () => ok(knowledgeSearch({ ...h.options, rgBinary }, { query: cjk }));
+  // The exception consumes one read in each pass. Only a.md still fits.
+  const limit = t.mock.property(testLimits, budget, budget === "files" ? 3 : 2 * exception.length + Buffer.byteLength(body));
+  const result = search();
+  assert.equal(result.engine, "rg");
+  assert.equal(result.budgetReached, true);
+  assert.equal(result.relaxed, true);
+  assert.deepEqual(paths(result), ["a.md"]);
+  limit.mock.restore();
+  t.mock.property(testLimits, budget, budget === "files" ? 1 : exception.length);
+  const exhausted = search();
+  assert.equal(exhausted.engine, "rg");
+  assert.equal(exhausted.budgetReached, true);
+  assert.equal(exhausted.totalMatched, 0);
+  assert.equal("relaxed" in exhausted, false);
+});
+
+function secondPassRg(root: string, script: string, query = cjk) {
+  return fakeRg(root, `if (process.argv.includes("--files")) process.stdout.write("note.md\\0");
+else if (process.argv.includes(${JSON.stringify(query.toLowerCase())})) process.exit(1);
+else { ${script} }`);
+}
+
+test("rg expands each fallback term with distinct -e arguments and a single dotted I", t => {
+  const h = fixture(t), query = "微信-İstanbul-iLink";
+  h.put("note.md", "微信 İSTANBUL");
+  const rgBinary = secondPassRg(h.root, `const terms = process.argv.flatMap((arg, i) => arg === "-e" ? [process.argv[i+1]] : []);
+if (terms.length !== 4 || !["微信", "i\\u0307stanbul", "ilink", "İ"].every(t => terms.includes(t))) process.exit(2);
+process.stdout.write("note.md\\0");`, query);
+  const result = ok(knowledgeSearch({ ...h.options, rgBinary }, { query }));
+  assert.equal(result.engine, "rg");
+  assert.equal(result.budgetReached, false);
+  assert.equal(result.relaxed, true);
+  assert.deepEqual(paths(result), ["note.md"]);
+});
+
+for (const mode of ["exit 1", "failure", "overflow", "timeout"]) test("second rg filter handles " + mode, t => {
+  const h = fixture(t);
+  h.put("note.md", "深圳 物流");
+  const script = mode === "exit 1" ? "process.exit(1)" : mode === "failure" ? "process.exit(2)" :
+    mode === "overflow" ? `process.stdout.write("x".repeat(${testLimits.rgBytes * 2}))` :
+      "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000)";
+  const rgBinary = secondPassRg(h.root, script);
+  const result = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: cjk }));
+  assert.equal(result.engine, mode === "exit 1" ? "rg" : "node");
+  assert.equal(result.budgetReached, mode !== "exit 1");
+  if (mode === "failure" || mode === "overflow") {
+    assert.deepEqual(paths(result), ["note.md"]);
+    assert.equal(result.relaxed, true);
+  } else {
+    assert.equal(result.totalMatched, 0);
+    assert.equal("relaxed" in result, false);
+  }
+});
+
+test("the second rg filter inherits the request deadline instead of resetting it", t => {
+  const h = fixture(t), marker = resolve(h.root, "second");
+  h.put("note.md", "深圳 物流");
+  const rgBinary = secondPassRg(h.root, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "");
+process.stdout.write("note.md\\0");`);
+  // The first pass spends half the budget; the second filter uses the rest.
+  let start = true;
+  t.mock.method(performance, "now", () => {
+    if (start) { start = false; return 0; }
+    return fs.existsSync(marker) ? testLimits.milliseconds : testLimits.milliseconds / 2;
+  });
+  const result = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: cjk }));
+  assert.ok(fs.existsSync(marker));
+  assert.equal(result.engine, "rg");
+  assert.equal(result.budgetReached, true);
+  assert.equal(result.totalMatched, 0);
+  assert.equal("relaxed" in result, false);
+});
+
+test("rg cannot start relaxed matching after an incomplete strict filter", t => {
+  const h = fixture(t);
+  h.put("note.md", "深圳 物流");
+  const rgBinary = fakeRg(h.root, "process.exit(2)");
+  const result = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: cjk }));
+  assert.equal(result.engine, "node");
+  assert.equal(result.budgetReached, true);
+  assert.equal(result.totalMatched, 0);
+  assert.equal("relaxed" in result, false);
+});
+
+test("scope replacement during the second rg pass fails closed", t => {
+  const h = fixture(t), scope = dirname(h.put("project/note.md", "深圳 物流"));
+  const outside = resolve(h.root, "outside");
+  mkdirSync(outside);
+  writeFileSync(resolve(outside, "note.md"), "深圳 物流 OUTSIDE_PRIVATE");
+  const rgBinary = secondPassRg(h.root, `const fs = require("node:fs"), scope = process.cwd();
+fs.renameSync(scope, scope + "-saved");
+fs.symlinkSync(${JSON.stringify(outside)}, scope);
+process.stdout.write("note.md\\0");`);
+  const result = knowledgeSearch({ ...h.options, rgBinary }, { query: cjk, scope: "project" });
+  assert.equal(result.kind, "error");
+  assert.equal(result.error, "unavailable");
+  assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_PRIVATE|outside|project/);
+  assert.ok(fs.lstatSync(scope).isSymbolicLink());
+});
+
 test("frontmatter title/tags, heading fallback, credentials and reused values are redacted before clipping", t => {
   const h = fixture(t);
   h.put("inline.md", '---\ntitle: "needle password=DO_NOT_RETAIN_TITLE"\ntags: [one, "two", token=DO_NOT_RETAIN_TAG]\n---\n# Ignored\nneedle password=DO_NOT_RETAIN_BODY\nneedle DO_NOT_RETAIN_BODY\nneedle /Users/private/secret.md\n' + "x".repeat(230) + " needle Bearer DO_NOT_RETAIN_END");
