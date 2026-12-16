@@ -17,6 +17,8 @@ import { type InstanceLock } from "./runtime/instance-lock.js";
 import { runGuardedRuntime, type GuardedRuntimeOptions, type RuntimeHooks } from "./runtime/guarded-runtime.js";
 import { readWandaVersion } from "./version.js";
 
+export const BOT_AUTO_REVIEW_THRESHOLDS = { minEvents: 10, minUserMessages: 4, maxWaitDays: 3 } as const;
+
 export const { checkVersion: checkAgyVersion, parse: parseSupportedVersion } = backendCli.agy;
 export { runGuardedRuntime, type GuardedRuntimeOptions, type RuntimeHooks };
 export async function main(instanceLock?: InstanceLock, launchContext?: LaunchContext): Promise<number> {
@@ -50,7 +52,7 @@ async function runBot(hooks: RuntimeHooks, launch: LaunchContext): Promise<void>
   telegram.setCronScheduler(scheduler);
   const reviewAuto = autoReview({ reviewAutoEnabled: config.reviewAutoEnabled, historyArchiveEnabled: config.historyArchiveEnabled,
     reviewAutoIntervalMinutes: config.reviewAutoIntervalMinutes, reviewAutoMaxRunsPerDay: config.reviewAutoMaxRunsPerDay },
-    core.review, telegram.deliverAutoReview, telegram.isReviewBusy);
+    core.review, telegram.deliverAutoReview, telegram.isReviewBusy, BOT_AUTO_REVIEW_THRESHOLDS);
   await runBotLifecycle({ client, manager: core, telegram, scheduler, reviewAuto }, hooks);
 }
 

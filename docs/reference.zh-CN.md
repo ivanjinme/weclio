@@ -158,6 +158,7 @@ wanda history search '设计 决策' --sort relevance
 wanda history index [--rebuild]
 wanda history scroll --session-id <sessionId> --anchor <anchor> --window 5
 wanda history sessions --limit 8
+wanda history messages --after 24h --context --json
 
 # 协作式版本化 MEMORY.md 与主题笔记读写（精确唯一 oldText，各自独立 16 KiB UTF-8 预算）
 wanda memory read [--topic <slug>] --json
@@ -180,10 +181,14 @@ wanda review reject-all
 wanda mcp
 ```
 
-- 内置 MCP 工具（基础三件 `session_search`、`memory_read`、`memory_write` 合计约 2.5 KiB；配置 `KNOWLEDGE_ROOT` 后额外暴露 5 个零业务目录假设的知识库原语 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`，八工具 schema 总计控制在 6.5 KiB 以内）：绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`、`KNOWLEDGE_INBOX`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持多词 AND 关键词搜索（零命中时自动放宽为按命中词数排序的 OR 匹配并标明 `relaxed: true`，同步适用于 CLI 与 Telegram `/history`）、有界正则、消息时间窗（`after`/`before`）、分桶 `scheduled` 降权、v1/v2 稳定锚点滚动与近期会话浏览。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、按 ID 确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。知识库五件套中前四项只读（全文检索、目录树与近期动态、双向链接与改名影响面、断链/孤立页/YAML frontmatter/同步冲突空大文件/沉睡页单趟体检），`knowledge_capture` 仅允许写入受控收件箱（`note` 独占新建与 `append` 当日聚合追加，多 profile 共享锁、高危凭据拒写与独立 3 次失败熔断）；Telegram 同时提供零 Token 本地 `/note [-a|--append] [标题 | ] <内容>` 直达收件箱（优先捕获选中引用 `quote.text`）。
+- 内置 MCP 工具（基础三件 `session_search`、`memory_read`、`memory_write` 合计约 2.5 KiB；配置 `KNOWLEDGE_ROOT` 后额外暴露 5 个零业务目录假设的知识库原语 `knowledge_search`、`knowledge_overview`、`knowledge_links`、`knowledge_health`、`knowledge_capture`，八工具 schema 总计控制在 6.5 KiB 以内）：绑定启动配置的大脑目录。Wanda 显式 MCP env 配置只含 5 个大脑设置（配置时另有 `KNOWLEDGE_ROOT`、`KNOWLEDGE_INBOX`），不含凭据；这不是 Pi 下实际进程环境的完整白名单，Pi 原生 MCP transport 仍按上文说明继承已清理的 Pi 环境。`session_search` 支持关键词、有界正则、消息时间窗（含 `after`、不含 `before`）与 v1/v2 稳定锚点滚动。仅在精确搜索零命中时，空格分隔的多词查询从 AND 放宽到 OR，单个含中日韩文字的查询可按分词覆盖率匹配（至少命中两词且不少于一半）。放宽匹配时结构化结果标明 `relaxed: true`，CLI 与 Telegram `/history` 共用同一搜索逻辑。不传关键词和锚点时默认列出会话摘要；传 `view: "messages"` 则按时间倒序列出消息，不对定时消息降权，上下文也受同一时间窗限制。`memory_read` / `memory_write` 使用协作锁（`dirname(STATE_FILE)/memory.lock`，不按 TTL 抢锁）、原始字节 SHA-256 `expectedVersion` 乐观校验、同目录临时文件 + `fsync` + 原子 `rename` 替换、凭据/注入辅助扫描以及单会话连续 3 次写入失败熔断。交互会话内用户显式指令允许通过 `memory_write` 协作直写，无需单独 `/review` 提案，以兼顾单人使用流畅度；离线／定时 `/review` 仍严格提案先审、按 ID 确认。它不构成 OS 层原生编辑器锁，人工手改仍受支持并在下次写入时通过版本冲突检出。知识库五件套中前四项只读（全文检索、目录树与近期动态、双向链接与改名影响面、断链/孤立页/YAML frontmatter/同步冲突空大文件/沉睡页单趟体检），`knowledge_capture` 仅允许写入受控收件箱（`note` 独占新建与 `append` 当日聚合追加，多 profile 共享锁、高危凭据拒写与独立 3 次失败熔断）；Telegram 同时提供零 Token 本地 `/note [-a|--append] [标题 | ] <内容>` 直达收件箱（优先捕获选中引用 `quote.text`）。
 - 知识库检索保留笔记里的本地路径，仍对凭据脱敏。链接与 frontmatter 检查面向常见 Markdown 和 Obsidian 写法，并非完整 CommonMark 或 YAML 解析器。收件箱锁被占用时立即返回，不阻塞会话。
 - 主题记忆：`<DEFAULT_CWD>/memory/<topic>.md` 是普通 Markdown，每份 16 KiB。新会话首轮注入首行摘要索引；明确提及 `memory/<topic>.md` 才自动带入正文。用日期和来源关键词配合 `session_search` 追溯。旧 YAML 只作正文，`locked` 不再阻止写入。每次替换非空内容前保存私有纯文本备份，每目标最近 10 份、总计 100 份。详见[分层记忆指南](./memory-architecture.zh-CN.md)。
 - 增量复盘（`wanda review` 和 Telegram `/review`）共用一个待审列表。`run` 读取上次时间戳之后最多 80 条交互消息，必要时调用所选后端的独立 `plan` 会话。复盘不挂载大脑工具，不自动写记忆；模型调用可能产生费用。`REVIEW_AUTO_ENABLED` 默认关闭，开启后按 `REVIEW_AUTO_INTERVAL_MINUTES` 定期检查，模型调用受 `REVIEW_AUTO_MAX_RUNS_PER_DAY` 限制。
+
+Telegram Bot 默认等到新增交互消息至少 10 条、其中用户消息至少 4 条，才自动调用模型。若有未复盘的用户消息已等待 3 天，下次符合调度条件时可跳过这两项门槛。手动复盘不受限制。本地过期清理无需调用模型，仍可生成删除提案。
+
+复盘没有提案是正常结果。模型应跳过寒暄、短确认、一次性问答、临时排错和未定讨论。合并提案前，Wanda 会过滤与同一文件中已有事实重复的独立单行新增，仅忽略外围空白和顶层列表前缀 `- `、`* `、`• `，保留大小写和标点。同一文件还涉及修改、删除或批量操作时不做此过滤。即使全部提案都因重复被过滤，成功复盘后仍会推进时间戳。
 
 Telegram `/review` 只有一条待审提案时直接展示详情，多条时展示编号列表（最多 20 条）。手动和自动复盘结果也使用这套卡片。核对目标文件、理由、逐行差异和依据数量后，可在卡片上批准或拒绝。卡片会更新处理结果，有剩余提案时可点按钮查看下一条。“全部拒绝”只处理该列表显示的 ID，不影响后来新增的提案；CLI `reject-all` 拒绝当前全部待审提案。
 

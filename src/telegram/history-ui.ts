@@ -1,6 +1,6 @@
 import { parseChatKey } from "../bridge/chat-key.js";
 import { monthName, queryHistory, redactHistory, type HistoryOptions } from "../bridge/memory/history.js";
-import type { QueryMessage } from "../bridge/memory/history-query.js";
+import { expandCjkFallbackTerms, type QueryMessage } from "../bridge/memory/history-query.js";
 import type { MessageKey } from "../i18n.js";
 import { splitText, type FormattedChunk } from "./formatter.js";
 import { escapeHtml } from "./markdown.js";
@@ -43,8 +43,10 @@ export function historyCards(options: HistoryOptions, raw: string, t: Translator
   if (!cards.length) return [{ plain: t("historyEmpty") + (result.budgetReached ? "\n\n" + t("historyBudget") : "") }];
 
   // The query has already passed the bounded-regex validator.
+  const terms = query.split(/\s+/);
+  const fallback = result.relaxed && terms.length === 1 && !query.startsWith("/") ? expandCjkFallbackTerms(query) : [];
   const pattern = new RegExp(query.startsWith("/") ? query.slice(1, query.lastIndexOf("/"))
-    : query.split(/\s+/).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "giu");
+    : (fallback.length ? fallback : terms).map(s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "giu");
   const header = t("historyHeader", { query: Array.from(redactHistory(raw)).slice(0, 80).join(""),
     count: cards.length, unit: t(cards.length === 1 ? "historyTurnOne" : "historyTurnMany") });
   const chunks: FormattedChunk[] = [];

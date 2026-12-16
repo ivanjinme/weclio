@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { HistoryEntry } from "../../../bridge/memory/history-db.js";
 import type { HistoryQuery, HistoryQueryResult } from "../../../bridge/memory/history-query.js";
 
-export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | append [--stdin] [--json] | index [--rebuild]\nOptions: --context --chat-key KEY --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
+export const HISTORY_USAGE = "wanda history search <terms> [--session-id ID] [--sort recent|relevance] | scroll --session-id ID --anchor ANCHOR [--window 0..20] | sessions [--limit 1..20] | messages [--session-id ID] [--context] [--limit 1..20] [--month YYYY-MM] | append [--stdin] [--json] | index [--rebuild]\nOptions: --context --chat-key KEY --after ISO|7d --before ISO|24h --include-internal --exclude-session-id ID --include-current --json --env-file PATH";
 
 const appendInputSchema = z.object({
   role: z.enum(["user", "assistant"]),
@@ -38,14 +38,16 @@ export function parseHistoryAppendArgs(args: string[]): { json: boolean; envFile
 
 export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: boolean; envFile?: string } {
   const [mode, ...rest] = args;
-  if (!["search", "scroll", "sessions"].includes(mode ?? "")) throw new Error("invalid_arguments");
+  if (!["search", "scroll", "sessions", "messages"].includes(mode ?? "")) throw new Error("invalid_arguments");
   const { values: v, positionals: positional } = argumentsFor(rest, { ...brainFlags, "chat-key": value, query: value,
-    "session-id": value, anchor: value, window: value, limit: value, after: value, before: value, sort: value,
+    "session-id": value, anchor: value, window: value, limit: value, month: value, after: value, before: value, sort: value,
     "exclude-session-id": value, "include-current": flag, "include-internal": flag, context: flag }, true);
-  if (v.sort && v.sort !== "recent" && v.sort !== "relevance" || v.context && mode !== "search" ||
+  if (v.sort && v.sort !== "recent" && v.sort !== "relevance" ||
+      v.context && mode !== "search" && mode !== "messages" || v.month && mode !== "messages" ||
       v["include-current"] && v["exclude-session-id"]) throw new Error("invalid_arguments");
   const json = !!v.json, envFile = v["env-file"];
   const input: HistoryQuery = {};
+  if (mode === "messages") input.view = "messages";
   if (v.context) input.context = true;
   if (v["include-internal"]) input.includeInternal = true;
   if (v["include-current"]) input.excludeSessionId = null;
@@ -55,7 +57,7 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
     input[key] = Number(v[key]);
   }
   const fields = { "chat-key": "chatKey", query: "query", "session-id": "sessionId", anchor: "anchor",
-    after: "after", before: "before", "exclude-session-id": "excludeSessionId" } as const;
+    after: "after", before: "before", month: "month", "exclude-session-id": "excludeSessionId" } as const;
   for (const key of Object.keys(fields) as (keyof typeof fields)[]) if (v[key]) input[fields[key]] = v[key];
   if (mode === "search") {
     if (input.query && positional.length) throw new Error("invalid_arguments");
@@ -67,14 +69,15 @@ export function parseHistoryArgs(args: string[]): { input: HistoryQuery; json: b
       [input.sessionId, input.anchor] = positional;
     }
     if (!input.sessionId || !input.anchor || input.query || input.limit !== undefined) throw new Error("invalid_arguments");
-  } else if (positional.length || input.query || input.sessionId || input.anchor || input.window !== undefined) throw new Error("invalid_arguments");
+  } else if (positional.length || input.query || (mode === "sessions" && input.sessionId) || input.anchor || input.window !== undefined) throw new Error("invalid_arguments");
   if (input.sort === "relevance" && (mode !== "search" || input.query!.trim().startsWith("/"))) throw new Error("invalid_arguments");
   return { input, json, envFile };
 }
-export function formatHistoryResult(result: HistoryQueryResult): string {
+export function formatHistoryResult(result: HistoryQueryResult, query?: string): string {
   if (result.kind === "error") return "History: " + result.error + (result.budgetReached ? " (search budget reached; result incomplete)" : "");
   const lines = [`History ${result.mode} · bounded archive${result.after ? " · after " + result.after : ""}${result.before ? " · before " + result.before : ""}`];
-  if (result.relaxed) lines.push("Relaxed OR match (no exact all-terms match)");
+  if (result.relaxed) lines.push(query && !/\s/u.test(query.trim())
+    ? "Relaxed CJK match (no exact phrase match)" : "Relaxed OR match (no exact all-terms match)");
   for (const row of result.messages ?? []) {
     lines.push(`${row.ts} · ${row.chatKey} · ${row.origin} · ${row.role}/${row.kind}\nSession: ${row.sessionId ?? "unknown"}\nAnchor: ${row.anchor}\n${row.text}`);
     if (row.neighbor) lines.push(`Context · ${row.neighbor.role} · ${row.neighbor.anchor}\n${row.neighbor.text}`);

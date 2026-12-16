@@ -13,11 +13,6 @@ With the core architecture now settled, Wanda is in a focused maintenance phase:
 - [ ] Long-term memory topic clarity & budget governance
   - Improve `memory/<topic>.md` index summary clarity (encouraging clear project names and common aliases in line-one headings) so models find relevant topics with fewer misses.
   - When `MEMORY.md` approaches its 16 KiB limit, strengthen core budget-governance and offloading mechanics to move project blocks into `memory/<topic>.md` while pruning stale entries.
-- [ ] CJK history recall & time-range browsing
-  - While staying strictly vector-free, add a lightweight CJK substring fallback when FTS5 lexical search yields zero or sparse hits, improving recall for unsegmented Chinese terms, abbreviations, and mixed Chinese/English queries.
-  - Make time-range browsing smoother (e.g., reviewing what was discussed yesterday or last week without crafting keywords).
-- [ ] Higher signal-to-noise `/review` proposals
-  - Tighten automatic review thresholds against trivial small-talk proposals to reduce low-value memory suggestions.
 - [ ] Multi-process shared-directory concurrency hygiene
   - Harden lock hygiene and concurrent read/write safety across `history/` (JSONL + SQLite WAL) and `MEMORY.md` when multiple local processes or `wanda/core` channels share the same data directory simultaneously.
 

@@ -10,7 +10,7 @@ import type { MemoryOptions } from "../memory/memory.js";
 import { listTopicMemories } from "../memory/topics.js";
 import { memoryRead, memoryWrite, type MemoryReadResult } from "../memory/store.js";
 import { findExpiredMemoryEntries, promptFor } from "./anti-entropy.js";
-import { candidate, stateSchema, fitEvents, parseResponse, previewProposals,
+import { candidate, stateSchema, fitEvents, parseResponse, dropDuplicateAdds, previewProposals,
   type Candidate, type State, type ReviewResult } from "./planner.js";
 import { scheduleReview, type AutoConfig, type AutoReviewOptions, type Schedule } from "./scheduler.js";
 
@@ -291,7 +291,7 @@ export class ReviewService {
             return { kind: "error", error: "model_failed", reason: parsed };
           return failWindow(parsed);
         }
-        changes = parsed.filter(allowed);
+        changes = dropDuplicateAdds(parsed, targets).filter(allowed);
       }
       for (const { topic, oldText } of expired) {
         if (changes.length >= maxProposals) break;

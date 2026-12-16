@@ -82,6 +82,105 @@ test("a concurrent legal Memory write during the model call keeps cursor and que
   assert.deepEqual(ok(service.list()).proposals, []);
   assert.equal(ok(await f.service().run()).consumed, 1);
 });
+test("duplicate facts are filtered after validation, consume history and leave no pending state", async t => {
+  const f = reviewFixture(t), memory = resolve(f.brain, "MEMORY.md"), path = resolve(f.state, "review-state.json");
+  const original = "- Plain text.  \r\n* 中文。\r\n• Another fact\r\n";
+  writeFileSync(memory, original); f.archive([f.row("a")]);
+  const duplicate = f.candidate(["a"], "\r\n* Plain text. \r\n\r\n");
+  for (const [extra, code] of [[{ sourceAnchors: ["unknown"] }, "invalid_response"], [{ unexpected: true }, "invalid_schema"],
+    [{ topic: "missing" }, "invalid_target"]] as const) {
+    err(await f.service(async () => ({ proposals: [{ ...duplicate, ...extra }] })).run(), code);
+    assert.equal(existsSync(path), false);
+  }
+  const service = f.service(async () => ({ proposals: [duplicate, f.candidate(["a"], "• 中文。\n"), f.candidate(["a"], " Another fact  ")] }));
+  const run = ok(await service.run());
+  assert.equal(run.consumed, 1); assert.deepEqual(run.proposals, []);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { version: 1, lastReviewedTs: f.row("a").ts, pending: [] });
+  assert.equal(ok(await f.service().run()).noNew, true);
+  assert.equal(readFileSync(memory, "utf8"), original);
+});
+
+test("filter before merging, keeping only surviving evidence and comparing against the same file", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a"), f.row("b")]);
+  fs.mkdirSync(resolve(f.brain, "memory"));
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "Core fact\n");
+  writeFileSync(resolve(f.brain, "memory/work.md"), "# Work\n- Topic fact\n");
+  const core = f.candidate(["b"], "Topic fact\n");
+  const service = f.service(async () => ({ proposals: [
+    f.candidate(["a"], "Core fact\n"), { ...f.candidate(["a"], "Topic fact\n"), topic: "work" },
+    core, { ...f.candidate(["b"], "Core fact\n"), topic: "work" },
+  ] }));
+  const proposals = ok(await service.run()).proposals!;
+  assert.deepEqual(proposals.map(p => [p.topic, p.operation, p.sourceAnchors]), [
+    [undefined, core.operation, ["b"]], ["work", { op: "add", text: "Core fact\n" }, ["b"]],
+  ]);
+});
+
+test("deduplication preserves Markdown structure, code, literal continuations, case and punctuation", async t => {
+  const f = reviewFixture(t);
+  const cases = [
+    ["# Fact\n", "# Fact\n"], ["| Fact |\n", "| Fact |\n"], ["Fact\n", "  - Fact\n"], ["  * Fact\n", "Fact\n"],
+    ["    Fact\n", "Fact\n"], ["Fact\n", "Fact\n\nFact\n"], ["Fact\n", "fact\n"], ["Fact.\n", "Fact\n"],
+    ["Fact\n", "Fact!\n"], ["Some  fact\n", "Some fact\n"], ["Fact\npart", "Fact\n"],
+    ["~~~md\nFact\n~~~\n", "Fact\n"], ["````md\n```\nFact\n````\n", "Fact\n"], ["Fact\n```\n", "Fact\n"],
+    ["```\n```\n", "```\n"], ["Fact\n", "\n  \n"],
+  ] as const;
+  for (const [i, [original, text]] of cases.entries()) {
+    writeFileSync(resolve(f.brain, "MEMORY.md"), original);
+    f.archive([f.row("a", { ts: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() })]);
+    const proposal = f.candidate(["a"], text);
+    const result = ok(await f.service(async () => ({ proposals: [proposal] })).run());
+    assert.deepEqual(result.proposals![0]?.operation, proposal.operation, JSON.stringify([original, text]));
+  }
+});
+
+test("a leading newline separates a duplicate from an unterminated file; adjacent add fragments stay intact", async t => {
+  const f = reviewFixture(t), path = resolve(f.brain, "MEMORY.md");
+  f.archive([f.row("a")]); writeFileSync(path, "Fact");
+  const add = (text: string) => f.candidate(["a"], text);
+  const service = (...texts: string[]) => f.service(async () => ({ proposals: texts.map(add) }));
+  assert.deepEqual(ok(await service("\r\n- Fact\n").run()).proposals, []);
+  f.archive([f.row("a", { ts: "2026-01-02T00:00:00Z" })]); writeFileSync(path, "Fact\n");
+  const fragments = ["Fact", " details\n", "New ", "Fact\n"];
+  assert.deepEqual(ok(await service(...fragments).run()).proposals![0]!.operation,
+    { op: "batch", operations: fragments.map(text => add(text).operation) });
+});
+
+test("appended fenced examples are not facts, but an independent duplicate after the fence is still removed", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a")]);
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "Fact\n");
+  const changes = ["~~~md\n", "Fact\n", "~~~\n", "Fact\n"].map(text => f.candidate(["a"], text));
+  const result = ok(await f.service(async () => ({ proposals: changes })).run());
+  assert.deepEqual(result.proposals![0]!.operation, { op: "batch", operations: changes.slice(0, 3).map(c => c.operation) });
+});
+
+test("even a duplicate-only response must revalidate the reviewed baseline before consuming history", async t => {
+  const f = reviewFixture(t), path = resolve(f.brain, "MEMORY.md");
+  f.archive([f.row("a")]); writeFileSync(path, "Fact\n");
+  const service = f.service(async () => {
+    writeFileSync(path, "Changed\n");
+    return { proposals: [f.candidate(["a"], "Fact\n")] };
+  });
+  err(await service.run(), "conflict");
+  assert.equal(existsSync(resolve(f.state, "review-state.json")), false);
+  assert.equal(readFileSync(path, "utf8"), "Changed\n");
+});
+
+for (const operation of [
+  { op: "remove", oldText: "Other\n" }, { op: "patch", oldText: "Other", text: "Updated" },
+  { op: "batch", operations: [{ op: "add", text: "Fact\n" }] },
+]) test("a same-file " + operation.op + " disables add filtering only for that file", async t => {
+  const f = reviewFixture(t); f.archive([f.row("a")]);
+  fs.mkdirSync(resolve(f.brain, "memory"));
+  writeFileSync(resolve(f.brain, "memory/work.md"), "# Work\nFact\n");
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "Fact\nOther\n");
+  const add = f.candidate(["a"], "Fact\n");
+  const service = f.service(async () => ({ proposals: [add, { ...add, operation }, { ...add, topic: "work" }] }));
+  const proposals = ok(await service.run()).proposals!;
+  assert.equal(proposals.length, 1); assert.equal(proposals[0]!.topic, undefined);
+  assert.deepEqual(proposals[0]!.operation, { op: "batch", operations: [add.operation, ...(operation.operations ?? [operation])] });
+});
+
 test("same-target additions merge evidence and approve in a single batch", async t => {
   const f = reviewFixture(t); f.archive([f.row("a"), f.row("b")]);
   const service = f.service(async () => ({ proposals: [f.candidate(["a"], "One\n"), f.candidate(["b"], "Two\n")] }));

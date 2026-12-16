@@ -6,6 +6,7 @@ import { autoReview, ReviewService, type AutoReviewOptions, type RunPrompt } fro
 import { ok, reviewFixture } from "./review-helpers.js";
 import { autoReview as scheduleReview } from "../src/bridge/review/review.js";
 import { loadConfig } from "../src/config.js";
+import { BOT_AUTO_REVIEW_THRESHOLDS } from "../src/app.js";
 import { temp } from "./fixture-helpers.js";
 
 const interval = 900000;
@@ -24,6 +25,37 @@ function fixture(t: TestContext) {
   const tick = async (ms = interval) => { t.mock.timers.tick(ms); await new Promise(r => setImmediate(r)); };
   return { ...f, path, read: () => JSON.parse(readFileSync(path, "utf8")), clock, schedule, tick };
 }
+
+test("bot thresholds require ten events and four user messages without jitter; SDK defaults remain ungated", async t => {
+  const f = fixture(t), ts = new Date(f.clock.now).toISOString();
+  let calls = 0;
+  const run = async () => { calls++; return empty; };
+  const bot = f.schedule(run, BOT_AUTO_REVIEW_THRESHOLDS);
+  const rows = Array.from({ length: 10 }, (_, i) => f.row("m" + i, { ts, role: i < 4 ? "user" : "assistant" }));
+  f.archive(rows.slice(0, 9)); await f.tick();
+  f.archive([...rows.slice(1), f.row("extra", { ts, role: "assistant" })]); await f.tick();
+  assert.equal(calls, 0); assert.equal(existsSync(f.path), false);
+  f.archive(rows); await f.tick(interval - 1); assert.equal(calls, 0);
+  await f.tick(1); assert.equal(calls, 1); assert.equal(f.read().lastReviewedTs, ts);
+  await bot.stop();
+
+  f.clock.now += 86400000;
+  f.archive([f.row("single", { ts: new Date(f.clock.now).toISOString() })], undefined, true);
+  const sdk = f.schedule(run);
+  await f.tick(); assert.equal(calls, 2);
+  await sdk.stop();
+});
+
+test("bot waits three days for a low-volume user message, not an older assistant reply", async t => {
+  const f = fixture(t);
+  const ts = new Date(f.clock.now - 3 * 86400000 + 1).toISOString();
+  f.archive([f.row("old", { role: "assistant" }), f.row("user", { ts })]);
+  const bot = f.schedule(async () => empty, BOT_AUTO_REVIEW_THRESHOLDS);
+  await f.tick(); assert.equal(existsSync(f.path), false);
+  f.clock.now++; await f.tick();
+  assert.equal(f.read().lastReviewedTs, ts);
+  await bot.stop();
+});
 
 test("thresholds count eligible events and user messages, manual runs remain ungated", async t => {
   const f = fixture(t), seen: string[][] = [];

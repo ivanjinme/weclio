@@ -46,7 +46,7 @@ Setup & Runtime:
                                Emit shared-brain instructions and wanda-brain MCP config
   paseo status|sync|unlink [options]
                                Inspect or sync Wanda bots as Paseo providers (--all, --dry-run, --reload, --json)
-  history search|scroll|sessions|append|index [options]
+  history search|scroll|sessions|messages|append|index [options]
                                Read or safely append archived history (--json, --env-file supported)
   memory <action> [options]     Read, write, list topics/backups, backup-read or restore (--json, --env-file supported)
   review [list|run|show <id>|approve <id>|reject <id>|reject-all]

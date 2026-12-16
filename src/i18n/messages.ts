@@ -382,7 +382,7 @@ const translations = {
   historyKindScheduled: ["scheduled", "定时"],
   historyKindAsync: ["async", "异步"],
   historyKindPartial: ["partial", "中断"],
-  historyRelaxed: ["No exact match for all terms; showing relaxed matches:", "未找到同时包含全部关键词的记录，以下为放宽匹配结果："],
+  historyRelaxed: ["No exact match; showing relaxed matches:", "未找到精确匹配的记录，以下为放宽匹配结果："],
   historyMore: ["More matches exist. Narrow your search.", "还有更多匹配，请缩小搜索范围。"],
   historyBudget: ["Search budget reached; results may be incomplete. Narrow your search.", "已达到搜索预算，结果可能不完整，请缩小搜索范围。"],
   effortUnsupported: ["This model does not support an independent thinking level.", "当前模型不支持独立调整思考档位"],

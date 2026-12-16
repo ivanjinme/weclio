@@ -366,6 +366,23 @@ for (const [kind, label, chatKey, threadId] of [
   assert.match(card!.plain, /needle-01/); assert.doesNotMatch(card!.plain, /needle-02/);
 });
 
+test("historyCards highlights CJK fallback words, escapes literal punctuation and folds the neighboring turn", t => {
+  const options = mockTelegram(t).manager.memoryOptions();
+  for (const role of ["user", "assistant"] as const) appendHistory(options, {
+    role, chatKey: "1", sessionId: "s1", kind: "message", origin: "interactive",
+    text: role === "user" ? "微信 <I.Link> ixlink" : "微信 已过期 & " + "过期".repeat(12),
+  });
+  const [card] = historyCards(options, "微信i.link过期", en);
+  assert.ok(card!.plain.includes(en("historyRelaxed")));
+  assert.ok(card!.html!.includes("<b>微信</b> &lt;<b>I.Link</b>&gt; ixlink"));
+  assert.ok(card!.html!.includes("<b>微信</b> 已<b>过期</b> &amp;"));
+  assert.equal(card!.html!.match(/<b>过期<\/b>/g)?.length, 11);
+  assert.equal(card!.html!.match(/<blockquote>/g)?.length, 2);
+  const strict = historyCards(options, "微信", en)[0]!;
+  assert.ok(!strict.plain.includes(en("historyRelaxed")));
+  assert.ok(strict.html!.includes("<b>微信</b> 已过期"));
+});
+
 test("historyCards caps nonempty highlights at 12 and escapes the unmatched suffix", t => {
   const options = mockTelegram(t).manager.memoryOptions();
   appendHistory(options, { role: "user", chatKey: "1", kind: "message", origin: "interactive", text: "X".repeat(13) + "<&>" });

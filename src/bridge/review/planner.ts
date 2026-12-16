@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { hasUnsafeDisplayControl } from "../../core/display-safety.js";
+import { fenceScanner } from "../../core/fences.js";
 import type { QueryMessage } from "../memory/history-query.js";
 import { scanMemory } from "../memory/memory.js";
 import { validTopicSlug } from "../memory/topics.js";
@@ -67,6 +68,45 @@ export function fitEvents(events: QueryMessage[], budget: number) {
     }
   }
   return "fits";
+}
+
+function plainFact(line: string) {
+  // Inspect indentation before trimming: nested lists and indented code are not standalone facts.
+  if (/^(?: {4}|\t|\s+[-*•]\s)/u.test(line)) return;
+  const fact = line.trim().replace(/^[-*•]\s+/u, "");
+  if (!fact || fact.includes("|") || /^(?:[#>]|`{3}|~{3}|<!--|[-*•+]\s|\d+[.)]\s)/u.test(fact)) return;
+  return fact;
+}
+
+function lineBoundary(before: string, after?: string) {
+  return !after || before.endsWith("\n") || /^\r?\n/.test(after);
+}
+
+export function dropDuplicateAdds(changes: Candidate[], targets: Map<string, MemoryReadResult>): Candidate[] {
+  const duplicates = new Set<Candidate>();
+  for (const [topic, group] of Map.groupBy(changes, c => c.topic ?? "")) {
+    const original = targets.get(topic)?.text, adds = group.map(c => c.operation);
+    if (!original || !adds.every(op => op.op === "add")) continue;
+    const fenced = fenceScanner(), facts = new Set<string>();
+    for (const line of original.split(/\r?\n/)) {
+      if (fenced(line)) continue;
+      const fact = plainFact(line);
+      if (fact) facts.add(fact);
+    }
+    // Compare only to the reviewed baseline. Literal appends can also continue one another.
+    let tail = original;
+    for (const [i, { text }] of adds.entries()) {
+      const lines = text.split(/\r?\n/).filter(line => line.trim());
+      let fact: string | undefined;
+      // Track fences through multiline additions, but never filter those additions.
+      for (const line of lines) if (!fenced(line) && lines.length === 1) fact = plainFact(line);
+      const next = adds[i + 1]?.text;
+      if (fact && facts.has(fact) && lineBoundary(original, text) && lineBoundary(tail, text) &&
+          lineBoundary(text, next) && lineBoundary(tail, next)) duplicates.add(group[i]!);
+      else tail = text;
+    }
+  }
+  return changes.filter(c => !duplicates.has(c));
 }
 
 export function previewProposals(changes: Candidate[], targets: Map<string, MemoryReadResult>, nextId: () => string): ReviewProposal[] | string {

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, renameSync, unlinkSync, utimesSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, realpathSync, readdirSync, symlinkSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { queryHistory, type HistoryQueryResult } from "../src/bridge/memory/history-query.js";
+import { expandCjkFallbackTerms, queryHistory, type HistoryQueryResult } from "../src/bridge/memory/history-query.js";
 import { appendHistoryChecked, syncHistoryIndex, type HistoryOptions } from "../src/bridge/memory/history.js";
 import { formatHistoryResult, parseHistoryArgs } from "../src/commands/cli/brain/history.js";
 import { runCli } from "../src/cli.js";
@@ -35,6 +35,67 @@ test("Chinese two-character AND, punctuation, identifiers and mixed case; determ
   assert.equal(ok(h.query({ query: "记忆", excludeSessionId: "s1" })).messages!.length, 1);
   assert.equal(ok(h.query({ query: "记忆", excludeSessionId: null })).messages!.length, 3);
 });
+test("CJK expansion keeps whole words and only joins adjacent Han code points", () => {
+  assert.deepEqual(expandCjkFallbackTerms("深圳跨境物流"), ["深圳", "跨境", "物流"]);
+  assert.deepEqual(expandCjkFallbackTerms("微信ｉＬｉｎｋ过期123"), ["微信", "ilink", "过期", "123"]);
+  assert.deepEqual(expandCjkFallbackTerms("𠀀𠀁𠀂"), ["𠀀𠀁", "𠀁𠀂"]);
+  assert.deepEqual(expandCjkFallbackTerms("一心一意"), ["一心一意", "一心", "心一", "一意"]);
+  for (const gap of [" ", "，", "a", "1"]) assert.deepEqual(expandCjkFallbackTerms("微" + gap + "信过期v4"), ["过期", "v4"]);
+  assert.deepEqual(expandCjkFallbackTerms("微信微信"), ["微信", "信微"]);
+  assert.deepEqual(expandCjkFallbackTerms("微信，微信"), []);
+  assert.deepEqual(expandCjkFallbackTerms("深圳"), []);
+  const words = Array.from({ length: 15 }, (_, i) => "v" + i);
+  assert.deepEqual(expandCjkFallbackTerms("深圳，深圳，" + words.join("，")), ["深圳", ...words.slice(0, 11)]);
+});
+
+for (const sort of ["recent", "relevance"]) test(sort + ": CJK zero-hit fallback ranks coverage within scheduled buckets and locates excerpts", t => {
+  const h = setup(t);
+  h.put(row("x".repeat(600) + "物流 " + "y".repeat(500) + "深圳 跨境", { v: 2, id: "all", origin: "interactive" }) +
+    row("深圳的物流", { v: 2, id: "two", origin: "interactive" }) +
+    row("深圳 深圳 深圳") +
+    row("深圳 跨境 物流", { v: 2, id: "cron", origin: "scheduled", kind: "scheduled" }));
+  const query = "深圳跨境物流";
+  const fallback = ok(h.query({ query, sort }));
+  assert.equal(fallback.relaxed, true);
+  assert.deepEqual(fallback.messages!.map(m => m.anchor), ["all", "two", "cron"]);
+  assert.match(fallback.messages![0]!.text, /物流/);
+  assert.doesNotMatch(fallback.messages![0]!.text, /深圳/);
+  const limited = ok(h.query({ query, sort, sessionId: "s1", limit: 2 }));
+  assert.equal(limited.hasMore, true);
+  assert.deepEqual(limited.messages!.map(m => m.anchor).sort(), ["all", "cron"]);
+  const two = ok(h.query({ query: "深圳物流", sort }));
+  assert.equal(two.relaxed, true);
+  assert.equal(two.messages!.length, 3);
+  appendFileSync(resolve(h.history, "2026-06.jsonl"), row(query));
+  const strict = ok(h.query({ query, sort }));
+  assert.equal("relaxed" in strict, false);
+  assert.deepEqual(strict.messages!.map(m => m.text), [query]);
+  assert.equal(strict.hasMore, false);
+});
+
+for (const sort of ["recent", "relevance"]) test(sort + ": CJK fallback requires at least two and half the unique terms", t => {
+  const h = setup(t);
+  h.put(row("微信和iLink") + row("微信、iLink 已过期") + row("过期") + row("微信") + row("iLink v4"));
+  for (const query of ["微信iLink过期", "微信iLink过期v4"]) {
+    const r = ok(h.query({ query, sort }));
+    assert.equal(r.relaxed, true);
+    assert.equal(r.messages![0]!.text, "微信、iLink 已过期");
+    assert.equal(r.messages!.length, query.endsWith("v4") ? 3 : 2);
+  }
+  const five = ok(h.query({ query: "微信iLink过期v4深圳", sort }));
+  assert.deepEqual(five.messages!.map(m => m.text), ["微信、iLink 已过期"]);
+  for (const query of ["微信深圳", "微信iLink过期 缺词", "微信iLink过期 微信iLink过期", "/微信iLink过期/",
+    "微信_iLink_过期", "微信/iLink/过期", "iLink-v4"]) {
+    if (sort === "relevance" && query.startsWith("/")) {
+      assert.deepEqual(h.query({ query, sort }), { kind: "error", error: "invalid_arguments" });
+      continue;
+    }
+    const r = ok(h.query({ query, sort }));
+    assert.deepEqual(r.messages, [], query);
+    assert.equal("relaxed" in r, false, query);
+  }
+});
+
 test("incremental, clean and rebuilt results agree across monthly edits, stale mtimes, torn lines and idem winners", t => {
   const h = setup(t), path = resolve(h.history, "2026-06.jsonl"), jan = resolve(h.history, "2026-01.jsonl");
   const id = "idem-" + "c".repeat(32);
@@ -153,6 +214,15 @@ test("strict anchor ownership, ambiguous IDs rejected, unowned legacy rows stay 
   h.put(row("one", { v: 2, id: "a", origin: "interactive" }) + row("two", { v: 2, id: "a", origin: "interactive" }));
   assert.equal((h.query({ sessionId: "s1", anchor: "a" }) as { error: string }).error, "ambiguous_anchor");
 });
+test("CJK fallback breaks equal coverage ties by recency or FTS rank without losing substring hits", t => {
+  const h = setup(t);
+  h.put(row("过期 iLink") + row("过期 prefixilink"));
+  const query = "微信iLink过期";
+  const recent = ok(h.query({ query })), ranked = ok(h.query({ query, sort: "relevance" }));
+  assert.deepEqual(recent.messages!.map(m => m.text), ["过期 prefixilink", "过期 iLink"]);
+  assert.deepEqual(ranked.messages!.map(m => m.text), ["过期 iLink", "过期 prefixilink"]);
+});
+
 test("time filtering is message-based across filename months, UTC boundaries echoed; before exclusive", t => {
   const h = setup(t); h.put(row("needle", { ts: "2026-06-14T12:00:00Z" }) + row("needle", { ts: "2026-06-15T00:00:00Z" }), "2025-12");
   const r = ok(h.query({ query: "needle", after: "24h", before: "2026-06-15T08:00:00+08:00" }));
@@ -163,6 +233,66 @@ test("time filtering is message-based across filename months, UTC boundaries ech
   for (const after of ["yesterday", "2026-02-30", "2026-06-15T00:00:00", "2026-06-15T24:00:00Z"]) assert.equal(h.query({ after }).kind, "error");
   assert.equal(h.query({ after: "2026-06-15", before: "2026-06-14" }).kind, "error");
 });
+test("messages view is newest-first even for scheduled events, with stable filename/line ties and scoped limits", t => {
+  const h = setup(t);
+  h.put(row("other file"), "2026-05");
+  h.put(row("latest", { ts: "2026-06-15T11:00:00Z", kind: "scheduled" }) +
+    row("first") + row("second") + row("elsewhere", { chatKey: "other" }) + row("excluded", { sessionId: "s2" }) +
+    row("internal", { v: 2, id: "internal", origin: "review" }));
+  const input = { view: "messages", chatKey: "paseo", excludeSessionId: "s2", sort: "recent" };
+  const r = ok(h.query(input));
+  assert.equal(r.mode, "search"); assert.equal(r.hasMore, false);
+  assert.deepEqual(r.messages!.map(m => m.text), ["latest", "second", "first", "other file"]);
+  const page = ok(h.query({ ...input, sessionId: "s1", month: "2026-06", limit: 2, includeInternal: true }));
+  assert.equal(page.hasMore, true);
+  assert.deepEqual(page.messages!.map(m => m.text), ["latest", "internal"]);
+  assert.deepEqual(ok(h.query({ ...input, month: "2026-05" })).messages!.map(m => m.text), ["other file"]);
+  assert.deepEqual(h.query({ view: "sessions" }), h.query());
+  h.put(row("many").repeat(21));
+  assert.equal(ok(h.query({ view: "messages" })).messages!.length, 8);
+  assert.equal(ok(h.query({ view: "messages", limit: 20 })).messages!.length, 20);
+});
+
+test("message neighbors stay in the same session, chat and half-open time window, even across page edges", t => {
+  const h = setup(t);
+  h.put(row("outside before", { ts: "2026-06-15T09:59:59Z" }) + row("left", { role: "assistant" }) +
+    row("question") + row("unrelated", { role: "assistant", sessionId: "s2" }) +
+    row("another chat", { chatKey: "other", role: "assistant" }) + row("answer", { role: "assistant" }) +
+    row("right") + row("outside after", { role: "assistant", ts: "2026-06-15T11:00:00Z" }));
+  const input = { view: "messages", sessionId: "s1", chatKey: "paseo", after: "2h", before: "2026-06-15T19:00+08:00", context: true };
+  const r = ok(h.query(input));
+  assert.equal(r.after, "2026-06-15T10:00:00.000Z"); assert.equal(r.before, "2026-06-15T11:00:00.000Z");
+  assert.deepEqual(r.messages!.map(m => [m.text, m.neighbor?.text]), [
+    ["right", undefined], ["answer", "question"], ["question", "answer"], ["left", undefined],
+  ]);
+  assert.equal(ok(h.query({ ...input, limit: 2 })).messages![1]!.neighbor!.text, "question");
+  assert.ok(ok(h.query({ ...input, context: false })).messages!.every(m => !m.neighbor));
+});
+
+test("explicit sessions view cannot be combined with keyword search, scroll or a session filter", t => {
+  const h = setup(t);
+  for (const fields of [{ query: "keyword" }, { query: "" }, { sessionId: "s1" }, { sessionId: "s1", anchor: "id" }, { window: 0 }])
+    assert.deepEqual(h.query({ view: "sessions", ...fields }), { kind: "error", error: "invalid_arguments" });
+});
+
+test("messages view rejects conflicting arguments and preserves its result shape without an archive or usable index", t => {
+  const h = setup(t), input = { view: "messages", after: "1d" };
+  for (const extra of [{ query: "anything" }, { query: " " }, { sessionId: "s1", anchor: "event" }, { window: 0 },
+    { sort: "relevance" }, { view: "timeline" }, { limit: 21 }]) {
+    assert.deepEqual(h.query({ ...input, ...extra }), { kind: "error", error: "invalid_arguments" });
+  }
+  for (const after of ["today", "yesterday"]) assert.deepEqual(h.query({ ...input, after }), { kind: "error", error: "invalid_time" });
+  const empty = ok(h.query(input));
+  assert.equal(empty.mode, "search"); assert.deepEqual(empty.messages, []); assert.equal(empty.unavailable, false);
+  assert.equal(empty.hasMore, false);
+  renameSync(h.history, resolve(h.cwd, "archived"));
+  assert.deepEqual(h.query(input), empty);
+  mkdirSync(h.history); h.put(row("uncached"));
+  const blocked = resolve(h.root, "blocked");
+  writeFileSync(blocked, "not a directory");
+  assert.deepEqual(queryHistory({ ...h.options, stateFile: resolve(blocked, "state.json") }, input), { ...empty, unavailable: true });
+});
+
 test("scheduled flood cannot fill the interactive quota; internal origins opt-in only", t => {
   const h = setup(t);
   h.put(row("needle human", { v: 2, id: "human", origin: "interactive", ts: "2026-06-01T00:00:00Z" }) +
@@ -212,6 +342,12 @@ test("CLI parsing, human and JSON output, explicit env file; no state or archive
   const h = setup(t); h.put(row("记忆 needle"));
   assert.deepEqual(parseHistoryArgs(["search", "记忆", "needle", "--json", "--after", "7d"]).input, { after: "7d", query: "记忆 needle" });
   assert.deepEqual(parseHistoryArgs(["scroll", "s1", "a", "--window", "0"]).input, { sessionId: "s1", anchor: "a", window: 0 });
+  assert.deepEqual(parseHistoryArgs(["messages", "--session-id", "s1", "--chat-key", "paseo", "--context", "--include-internal",
+    "--limit", "4", "--after", "7d", "--before", "24h", "--month", "2026-06", "--exclude-session-id", "s2"]).input,
+    { view: "messages", sessionId: "s1", chatKey: "paseo", context: true, includeInternal: true, limit: 4,
+      after: "7d", before: "24h", month: "2026-06", excludeSessionId: "s2" });
+  for (const rest of [["words"], ["--query", "term"], ["--session-id", "s1", "--anchor", "a"], ["--window", "0"], ["--sort", "relevance"]])
+    assert.throws(() => parseHistoryArgs(["messages", ...rest]), /invalid_arguments/);
   for (const args of [["sessions", "words"], ["search"], ["search", "a", "--window", "2"], ["scroll", "s1", "a", "--limit", "2"], ["sessions", "--json", "--json"], ["sessions", "--env-file"], ["sessions", "--include-current", "--exclude-session-id", "s1"]]) assert.throws(() => parseHistoryArgs(args));
   const envFile = resolve(h.root, "test.env"); writeFileSync(envFile, `DEFAULT_CWD=${h.cwd}\nALLOWED_CWD_ROOTS=${h.root}\nSTATE_FILE=${h.options.stateFile}\nTELEGRAM_BOT_TOKEN=DO_NOT_RETAIN\n`);
   const out: string[] = [], errors: string[] = [], before = readFileSync(resolve(h.history, "2026-06.jsonl"));
@@ -219,6 +355,12 @@ test("CLI parsing, human and JSON output, explicit env file; no state or archive
   assert.equal(await runCli(["history", "search", "记忆", "--json", "--env-file", envFile], ctx), 0);
   assert.equal(JSON.parse(out[0]!).messages.length, 1); assert.deepEqual(errors, []);
   assert.equal(await runCli(["history", "sessions", "--env-file", envFile], ctx), 0); assert.match(out.at(-1)!, /observed messages/);
+  assert.equal(await runCli(["history", "messages", "--session-id", "s1", "--after", "2026-06-15", "--json", "--env-file", envFile], ctx), 0);
+  const messages = JSON.parse(out.at(-1)!);
+  assert.equal(messages.mode, "search"); assert.equal(messages.messages[0].text, "记忆 needle");
+  assert.equal(await runCli(["history", "search", "记忆needle", "--env-file", envFile], ctx), 0);
+  assert.match(out.at(-1)!, /Relaxed CJK match/);
+  assert.equal(await runCli(["history", "messages", "--help"], ctx), 0); assert.match(out.at(-1)!, /messages \[--session-id ID\]/);
   assert.equal(await runCli(["history", "search", "a", "--env-file", resolve(h.root, "missing")], ctx), 1);
   assert.doesNotMatch([...out, ...errors].join(""), /DO_NOT_RETAIN/);
   assert.deepEqual(readFileSync(resolve(h.history, "2026-06.jsonl")), before); assert.equal(readdirSync(h.root).includes("state.json"), false);

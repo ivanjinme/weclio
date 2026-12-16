@@ -5,13 +5,16 @@ import { EmptyArchive, tokenizeForFts, withHistory, monthName, type HistoryOptio
 const identifier = z.string().min(1).max(256).refine(s => !/[\p{Cc}\p{Cf}]/u.test(s));
 export const historyQuerySchema = z.object({
   chatKey: identifier.optional(), month: z.string().regex(monthName).optional(), context: z.boolean().optional(),
-  sort: z.enum(["recent", "relevance"]).optional(),
+  view: z.enum(["sessions", "messages"]).optional(), sort: z.enum(["recent", "relevance"]).optional(),
   query: z.string().trim().max(512).optional(), sessionId: identifier.optional(),
   anchor: z.string().min(1).max(256).optional(), window: z.number().int().min(0).max(20).optional(),
   limit: z.number().int().min(1).max(20).optional(), after: z.string().max(64).optional(), before: z.string().max(64).optional(),
   includeInternal: z.boolean().optional(), excludeSessionId: identifier.nullable().optional(),
 }).strict().refine(q => q.sort !== "relevance" || (!!q.query && !q.query.startsWith("/") && !q.anchor))
-  .refine(q => q.anchor ? !!q.sessionId && !q.query && q.limit === undefined : q.window === undefined && (!q.sessionId || !!q.query));
+  .refine(q => {
+    if (q.view !== undefined) return q.query === undefined && !q.anchor && q.window === undefined && (q.view === "messages" || !q.sessionId);
+    return q.anchor ? !!q.sessionId && !q.query && q.limit === undefined : q.window === undefined && (!q.sessionId || !!q.query);
+  });
 export type HistoryQuery = z.infer<typeof historyQuerySchema>;
 export type QueryError = "invalid_arguments" | "invalid_regex" | "invalid_time" | "disabled" | "anchor_not_found" | "anchor_session_mismatch" | "ambiguous_anchor";
 export interface QueryMessage {
@@ -70,6 +73,28 @@ function safeRegex(pattern: string): boolean {
   }
   return true;
 }
+
+export function expandCjkFallbackTerms(query: string): string[] {
+  const normalized = query.normalize("NFKC").toLowerCase();
+  if (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(normalized)) return [];
+  const terms = new Set<string>();
+  let end = 0, previous = "";
+  for (const token of tokenizeForFts(normalized)) {
+    // The tokenizer drops separators. Only join singles that touch in the source.
+    const start = normalized.indexOf(token, end), chars = Array.from(token);
+    const single = /^\p{Script=Han}$/u.test(token);
+    if (single && previous && start === end) terms.add(previous + token);
+    previous = single ? token : "";
+    end = start + token.length;
+    if (chars.length >= 2) terms.add(token);
+    if (chars.length >= 4 && /^\p{Script=Han}+$/u.test(token)) {
+      for (let i = 1; i < chars.length && terms.size < 12; i++) terms.add(chars[i - 1]! + chars[i]!);
+    }
+    if (terms.size >= 12) break;
+  }
+  return terms.size >= 2 ? [...terms] : [];
+}
+
 export function historyExcerpt(text: string, offset: number, length: number): string {
   const chars = Array.from(text), at = Array.from(text.slice(0, offset)).length;
   const start = Math.max(0, Math.min(at - Math.floor(length / 3), chars.length - length));
@@ -160,7 +185,7 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
           hasMore: prev.length > width || next.length > width,
           messages: [...prev.slice(0, width).reverse(), row, ...next.slice(0, width)].map(r => message(r)) };
       }
-      if (!q.query) {
+      if (!q.query && q.view !== "messages") {
         const rows = db.prepare(`WITH edges AS (
           SELECT COALESCE('session:'||sessionId,'unknown:'||anchor) AS key,
             first_value(id) OVER w AS first, last_value(id) OVER w AS last, count(*) OVER w AS n
@@ -175,51 +200,69 @@ export function queryHistory(options: HistoryOptions, input: unknown, review?: {
             firstAt: first.ts, lastAt: last.ts, first: first.text, last: last.text, messageCount: Number(r.n), latestAnchor: last.anchor };
         }) };
       }
-      const tokens = q.sort !== "relevance" ? [] : [...new Set(tokenizeForFts(q.query))].map(t => '"' + t.replaceAll('"', '""') + '"*');
+      function resultMessage(row: HistoryRow, at = 0, size = 800) {
+        const hit = message(row, at, size);
+        if (q.context && row.kind === "message") {
+          const user = row.role === "user";
+          const adjacent = db.prepare(`SELECT body FROM messages WHERE ${scope} AND sessionId IS ? AND chatKey=?
+            AND (ts,filename,line) ${user ? ">" : "<"} (?,?,?) ORDER BY ${user ? oldest : newest} LIMIT 1`)
+            .get(...args, row.sessionId ?? null, row.chatKey, row.ts, row.file, row.line);
+          const pair = adjacent && decode(adjacent);
+          if (pair && pair.threadId === row.threadId && pair.kind === "message" && pair.role !== row.role && pair.origin === row.origin)
+            hit.neighbor = message(pair, 0, 240);
+        }
+        return hit;
+      }
+      if (!q.query) {
+        const rows = db.prepare(`SELECT body FROM messages WHERE ${scope} ORDER BY ${newest} LIMIT ?`).all(...args, limit + 1);
+        return { ...base, mode: "search" as const, hasMore: rows.length > limit,
+          messages: rows.slice(0, limit).map(r => resultMessage(decode(r))) };
+      }
+      const tokens = q.sort === "relevance" ? [...new Set(tokenizeForFts(q.query))] : [];
       const priority = q.sessionId ? "" : "(origin='scheduled' OR kind='scheduled'),";
       const hits: QueryMessage[] = [];
-      function collect(relaxed: boolean) {
+      function collect(words: string[], minimum: number, relaxed: boolean, rankTerms = tokens) {
         // FTS ranks token matches, but token boundaries must not decide membership.
         // Literal substrings (including inside words) share one predicate for both sorts.
-        const ranked = q.sort === "relevance" && tokens.length > 0;
+        const ranked = q.sort === "relevance" && rankTerms.length > 0;
         // Flattening this join makes SQLite run MATCH once per candidate. Compute
         // scores once, still keeping every literal substring hit via the LEFT JOIN.
         const ranks = ranked ? "WITH scores AS MATERIALIZED (SELECT rowid AS mid,rank AS score FROM messages_fts WHERE messages_fts MATCH ?)" : "";
         const source = ranked ? "messages LEFT JOIN scores ON mid=messages.id" : "messages";
-        const score = terms.map(() => "(instr(normalized,?)>0)").join("+") || "0";
+        const score = words.map(() => "(instr(normalized,?)>0)").join("+") || "0";
         const order = priority + (relaxed ? "coverage DESC," : "") + (ranked ? "coalesce(score,0)," : "") + newest;
-        const values = [...(ranked ? [tokens.join(" OR ")] : []), ...terms, ...args];
+        const values = [...words, ...args];
+        if (ranked) values.unshift(rankTerms.map(t => '"' + t.replaceAll('"', '""') + '"*').join(" OR "));
         const statement = db.prepare(`${ranks} SELECT body, ${score} AS coverage FROM ${source}
-          WHERE ${scope} AND coverage>=${relaxed ? 1 : terms.length} ORDER BY ${order}${regex ? "" : " LIMIT " + (limit + 1)}`);
+          WHERE ${scope} AND coverage>=${minimum} ORDER BY ${order}${regex ? "" : " LIMIT " + (limit + 1)}`);
         let remaining = 8 * 1024 * 1024;
         for (const item of statement.iterate(...values)) {
           const row = decode(item);
           if (regex && (remaining -= row.text.length) < 0) { base.budgetReached = true; break; }
           const lower = row.text.normalize("NFKC").toLowerCase();
-          const positions = terms.map(t => lower.indexOf(t)).filter(n => n >= 0);
-          if (regex ? !regex.test(row.text) : positions.length < (relaxed ? 1 : terms.length)) continue;
-          const hit = message(row, regex ? row.text.search(regex) : Math.min(...positions), 300);
-          if (q.context && row.kind === "message") {
-            const user = row.role === "user";
-            const adjacent = db.prepare(`SELECT body FROM messages WHERE ${scope} AND sessionId IS ? AND chatKey=?
-              AND (ts,filename,line) ${user ? ">" : "<"} (?,?,?) ORDER BY ${user ? oldest : newest} LIMIT 1`)
-              .get(...args, row.sessionId ?? null, row.chatKey, row.ts, row.file, row.line);
-            const pair = adjacent && decode(adjacent);
-            if (pair && pair.threadId === row.threadId && pair.kind === "message" && pair.role !== row.role && pair.origin === row.origin)
-              hit.neighbor = message(pair, 0, 240);
-          }
-          hits.push(hit); if (hits.length > limit) break;
+          const positions = words.map(t => lower.indexOf(t)).filter(n => n >= 0);
+          if (regex ? !regex.test(row.text) : positions.length < minimum) continue;
+          hits.push(resultMessage(row, regex ? row.text.search(regex) : Math.min(...positions), 300));
+          if (hits.length > limit) break;
         }
       }
-      collect(false);
-      const relaxed = !hits.length && terms.length > 1;
-      if (relaxed) collect(true);
-      return { ...base, mode: "search" as const, ...(relaxed && hits.length ? { relaxed: true } : {}),
+      collect(terms, terms.length, false);
+      let relaxed = false;
+      if (!hits.length && !regex) {
+        if (terms.length > 1) collect(terms, 1, true);
+        // A repeated space-separated term may have collapsed to one. Keep paths and identifiers literal too.
+        else if (!/[\s/\\_]/u.test(q.query)) {
+          const fallback = expandCjkFallbackTerms(q.query);
+          if (fallback.length) collect(fallback, Math.max(2, Math.ceil(fallback.length / 2)), true, fallback);
+        }
+        relaxed = hits.length > 0;
+      }
+      return { ...base, mode: "search" as const, ...(relaxed ? { relaxed: true } : {}),
         hasMore: hits.length > limit, messages: hits.slice(0, limit) };
     });
   } catch (e) {
     if (e instanceof EmptyArchive && q.anchor) return { kind: "error", error: "anchor_not_found" };
-    return { ...base, unavailable: !(e instanceof EmptyArchive), hasMore: false, ...(review || q.query || q.anchor
+    return { ...base, unavailable: !(e instanceof EmptyArchive), hasMore: false, ...(review || q.query || q.anchor || q.view === "messages"
       ? { mode: q.anchor ? "scroll" as const : "search" as const, messages: [] } : { mode: "sessions" as const, sessions: [] }) };
   }
 }

@@ -33,6 +33,7 @@ test("MCP version negotiation, lifecycle, ping, three compact tools and structur
   const tools = h.call({ id: 3, method: "tools/list" })!.result.tools;
   assert.equal(tools.length, 3); assert.deepEqual(tools.map((t: Frame) => t.name), ["session_search", "memory_read", "memory_write"]); assert.equal(tools[0].name, "session_search"); assert.equal(tools[0].annotations.readOnlyHint, true);
   assert.equal(tools[0].inputSchema.additionalProperties, false); assert.equal(tools[0].inputSchema.properties.path, undefined);
+  assert.deepEqual(tools[0].inputSchema.properties.view, { type: "string", enum: ["sessions", "messages"] });
   assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 3500);
   assert.equal(h.call(initialize())!.error.code, -32600);
   assert.equal(h.call({ id: 4, method: "resources/list" })!.error.code, -32601);
@@ -60,6 +61,19 @@ test("MCP calls share redacted queries, reject paths/write parameters; unavailab
   assert.equal((s.handle(wire({ id: 2, method: "tools/call", params: { name: "session_search" } })) as Frame).result.isError, true);
   assert.deepEqual((s.handle(wire({ id: 3, method: "ping" })) as Frame).result, {});
 });
+test("session_search exposes bounded messages without changing the default sessions view", t => {
+  const h = setup(t); h.call(initialize()); h.call(initialized);
+  const call = (args: Frame) => h.call({ id: 2, method: "tools/call", params: { name: "session_search", arguments: args } })!.result;
+  const bounds = { after: "2026-06-01", before: "2026-06-02" };
+  assert.equal(JSON.parse(call(bounds).content[0].text).mode, "sessions");
+  const input = { ...bounds, view: "messages", context: true, sessionId: "synthetic", month: "2026-06" };
+  const result = JSON.parse(call(input).content[0].text);
+  assert.equal(result.mode, "search"); assert.equal(result.messages[0].anchor, "test-event");
+  assert.doesNotMatch(result.messages[0].text, /DO_NOT_RETAIN/);
+  assert.deepEqual(JSON.parse(call({ ...input, before: bounds.after }).content[0].text).messages, []);
+  assert.equal(call({ ...input, query: "needle" }).isError, true);
+});
+
 test("NDJSON handles split UTF-8/CRLF, multiple frames, invalid JSON recovery, EOF; serial backpressure", async t => {
   const h = setup(t), input = Buffer.from([wire(initialize()), wire(initialized), "not-json\n", ...Array.from({ length: 30 }, (_, id) => wire({ id: "中文-" + id, method: "ping" }))].join("").replaceAll("\n", "\r\n").trimEnd());
   let active = 0, peak = 0; const output: string[] = [];

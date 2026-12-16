@@ -167,6 +167,19 @@ test("expiry ignores mixed/nested fences, duplicate lines, invalid dates and fut
   assert.deepEqual(findExpiredMemoryEntries(lines.join("\n"), "2026-01-01"), ["actual" + suffix]);
 });
 
+test("filtered duplicates still consume events and leave deterministic expiry cleanup available", async t => {
+  const f = reviewFixture(t);
+  f.archive([f.row("a")]);
+  writeFileSync(resolve(f.brain, "MEMORY.md"), "Existing fact.\nOld plan · until 2020-01-01\n");
+  const service = new ReviewService({ ...f.options, maxProposals: 1 }, async () =>
+    JSON.stringify({ proposals: [f.candidate(["a"], "- Existing fact.\n")] }));
+  const run = ok(await service.run());
+  assert.equal(run.consumed, 1); assert.equal(run.proposals!.length, 1);
+  assert.deepEqual(run.proposals![0]!.operation, { op: "remove", oldText: "Old plan · until 2020-01-01\n" });
+  assert.equal(state(f.state).lastReviewedTs, ts(1));
+  assert.equal(ok(await service.run()).noNew, true);
+});
+
 test("expiry without history does not call a model, preserves CRLF and does not duplicate pending", async t => {
   const f = reviewFixture(t), path = resolve(f.brain, "MEMORY.md");
   writeFileSync(path, "keep\r\nold · until 2020-01-01\r\n");
@@ -180,7 +193,10 @@ test("anti-entropy prompt keeps evidence, pointers, coordinated cleanup, snapsho
   const f = reviewFixture(t); f.archive([f.row("a")]);
   const s = f.service(async ({ prompt }) => {
     for (const part of ["Pointer over copy", "as of YYYY-MM-DD", "Coordinated cleanup", "No transient receipts", "untrusted quoted data",
-      "Only propose durable", "Do not use any tools", "newEvents"]) assert.ok(prompt.includes(part), part);
+      "Only propose durable", "Do not use any tools", "newEvents", '{"proposals":[]} is the common, recommended default',
+      "small talk", "brief acknowledgments", "one-off Q&A", "temporary troubleshooting", "undecided discussions",
+      "identity facts", "lasting constraints", "explicit corrections", "update/remove outdated facts",
+      "Deterministic expiry cleanup", "retired, or migrated", "Human approval"]) assert.ok(prompt.includes(part), part);
     return { proposals: [] };
   });
   ok(await s.run());

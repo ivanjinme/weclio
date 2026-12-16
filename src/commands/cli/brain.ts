@@ -129,7 +129,7 @@ export async function runHistoryCommand(args: string[], ctx: CliContext, help: b
     const { options } = loadCliBrainConfig(ctx, parsed.envFile);
     const { queryHistory } = await import("../../bridge/memory/history-query.js");
     const result = queryHistory(options, parsed.input);
-    ctx.stdout(parsed.json ? JSON.stringify(result) : formatHistoryResult(result));
+    ctx.stdout(parsed.json ? JSON.stringify(result) : formatHistoryResult(result, parsed.input.query));
     return result.kind === "error" ? 1 : 0;
   } catch { ctx.stderr("History configuration/read failed (details omitted)."); return 1; }
 }
