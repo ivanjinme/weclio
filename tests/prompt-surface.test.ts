@@ -9,80 +9,71 @@ import { McpSession } from "../src/mcp/server.js";
 import { skillDraftPrompt } from "../src/bridge/session/prompts.js";
 
 // Growth-budget ceilings guard Wanda's lightweight positioning across both channels and MCP.
-const MAX_TELEGRAM_BUILTIN_BYTES = 7168;
-const MAX_ACP_BUILTIN_BYTES = 4608;
+const MAX_TELEGRAM_BUILTIN_BYTES = 4800;
+const MAX_ACP_BUILTIN_BYTES = 3200;
+const MAX_BRIDGE_BUILTIN_BYTES = 3584;
 const MAX_MCP_TOOLS_BYTES = 3072;
 const MAX_BUILTIN_SKILL_MANAGER_BYTES = 4096;
 
-test("Telegram and ACP builtin session instructions stay within byte budgets and channel boundaries", t => {
+test("builtin byte budgets include bounded path growth, even for long and CJK paths", t => {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-prompt-surface-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const longBase = resolve(root, "nested-".repeat(25) + "root");
-  const normalizeRoot = (text: string, base: string) => text.replaceAll(base, "/wanda");
-
-  for (const base of [root, longBase]) {
-    const options = {
-      defaultCwd: resolve(base, "workspace"),
-      allowedRoots: [base],
-      stateFile: resolve(base, "state", "state.json"),
-    };
-
-    const telegram = normalizeRoot(buildSessionInstructions({ ...options, channel: "telegram" }).text, base);
-    const telegramBytes = Buffer.byteLength(telegram, "utf8");
-    assert.ok(telegramBytes <= MAX_TELEGRAM_BUILTIN_BYTES, `Telegram builtin instructions ${telegramBytes}B > ${MAX_TELEGRAM_BUILTIN_BYTES}B`);
-    const bridge = buildSessionInstructions({ ...options, channel: "custom_bridge" }).text;
-    for (const prompt of [telegram, bridge]) {
-      assert.deepEqual(prompt.match(/\[\[send-file[^\n]*/g), ["[[send-file: <path> | optional short caption]]"]);
-    }
-    for (const phrase of [
-      "Long-term memory:",
-      "History archive:",
-      "Skill responsibilities:",
-      "prefer patching the relevant skill in place",
-      "add one brief closing line offering to update that skill or draft a new one",
-      "stay silent on routine/one-off tasks and never write without confirmation",
-      "Scheduled tasks:",
-    ]) assert.ok(telegram.includes(phrase), `missing Telegram phrase: ${phrase}`);
-
-    const acp = normalizeRoot(buildSessionInstructions({ ...options, channel: "acp" }).text, base);
-    const acpBytes = Buffer.byteLength(acp, "utf8");
-    assert.ok(acpBytes <= MAX_ACP_BUILTIN_BYTES, `ACP builtin instructions ${acpBytes}B > ${MAX_ACP_BUILTIN_BYTES}B`);
-    for (const phrase of [
-      "shared-brain ACP proxy",
-      "Long-term memory:",
-      "History archive:",
-      "Skill responsibilities:",
-      "prefer patching the relevant skill in place",
-      "add one brief closing line offering to update that skill or draft a new one",
-      "stay silent on routine/one-off tasks and never write without confirmation",
-    ]) assert.ok(acp.includes(phrase), `missing ACP phrase: ${phrase}`);
-    assert.doesNotMatch(acp, /send-file|file directives/);
-    assert.equal(acp.includes("Scheduled tasks:"), false);
-    assert.equal(acp.includes("/cron"), false);
-    const generic = normalizeRoot(buildSessionInstructions({ ...options, channel: "acp", indexLocalSkills: true }).text, base);
-    assert.ok(Buffer.byteLength(generic) <= MAX_ACP_BUILTIN_BYTES);
-    assert.match(generic, /New sessions refresh the skill index/);
-    assert.doesNotMatch(generic, /native discovery|Telegram|send-file|file directives|\/new|\/cron/);
-    assert.match(acp, /native discovery in new sessions/);
-  }
-
-  // Unnormalized realistic home, named-bot, and multi-byte CJK paths must also fit within raw byte budgets
-  // (builtin session instructions only, excluding optional BOT.md / MEMORY.md / shared context / knowledge).
-  for (const realisticCwd of [
+  const channels = [
+    { channel: "telegram", budget: MAX_TELEGRAM_BUILTIN_BYTES, paths: 4 },
+    { channel: "acp", budget: MAX_ACP_BUILTIN_BYTES, paths: 3 },
+    { channel: "acp", indexLocalSkills: true, budget: MAX_ACP_BUILTIN_BYTES, paths: 3 },
+    { channel: "custom_bridge", budget: MAX_BRIDGE_BUILTIN_BYTES, paths: 3 },
+  ];
+  for (const defaultCwd of [
+    resolve(root, "workspace"),
     resolve(root, "Users", "robbin", ".wanda", "workspace"),
     resolve(root, "Users", "example-user", ".wanda", "bots", "engineer", "workspace"),
     resolve(root, "Users", "主人测试", ".wanda", "bots", "科研助手", "workspace"),
+    resolve(root, "nested-".repeat(25) + "root", "workspace"),
   ]) {
-    const rawOptions = {
-      defaultCwd: realisticCwd,
-      allowedRoots: [root],
-      stateFile: resolve(root, "state", "state.json"),
-    };
-    const rawTelegramBytes = Buffer.byteLength(buildSessionInstructions({ ...rawOptions, channel: "telegram" }).text, "utf8");
-    const rawAcpBytes = Buffer.byteLength(buildSessionInstructions({ ...rawOptions, channel: "acp" }).text, "utf8");
-    assert.ok(rawTelegramBytes <= MAX_TELEGRAM_BUILTIN_BYTES, `Unnormalized Telegram instructions for ${realisticCwd}: ${rawTelegramBytes}B > ${MAX_TELEGRAM_BUILTIN_BYTES}B`);
-    assert.ok(rawAcpBytes <= MAX_ACP_BUILTIN_BYTES, `Unnormalized ACP instructions for ${realisticCwd}: ${rawAcpBytes}B > ${MAX_ACP_BUILTIN_BYTES}B`);
+    const options = { defaultCwd, allowedRoots: [root], stateFile: resolve(root, "state/state.json") };
+    for (const { budget, paths, ...variant } of channels) {
+      const { text } = buildSessionInstructions({ ...options, ...variant });
+      // Charge the actual UTF-8 path delta only for memory, history, skills and (Telegram) schedules.
+      const limit = budget + paths * (Buffer.byteLength(defaultCwd) - Buffer.byteLength("/wanda/workspace"));
+      const bytes = Buffer.byteLength(text);
+      assert.ok(bytes <= limit, `${JSON.stringify(variant)} at ${defaultCwd}: ${bytes}B > ${limit}B`);
+    }
   }
+});
+
+test("builtin rules preserve channel boundaries and skill correction priorities", t => {
+  const root = mkdtempSync(resolve(tmpdir(), "wanda-prompt-surface-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const options = { defaultCwd: resolve(root, "workspace"), allowedRoots: [root], stateFile: resolve(root, "state/state.json") };
+  const build = (channel: string, indexLocalSkills = false) =>
+    buildSessionInstructions({ ...options, channel, indexLocalSkills }).text;
+  const telegram = build("telegram"), bridge = build("custom_bridge"), acp = build("acp"), generic = build("acp", true);
+  for (const prompt of [telegram, bridge, acp, generic]) {
+    for (const phrase of [
+      "Long-term memory:", "History archive:", "Skill responsibilities:",
+      "patch outdated lines in place: first the skill used in this task, then a related skill; create only if none fits",
+      "Never append patches or duplicate in MEMORY.md",
+      "used skill needed fixes or revealed new pitfalls", "user corrected a recurring workflow",
+      "multi-step work yielded a reusable method", "offer an update or new draft in one brief closing line",
+      "Stay silent on routine/one-off tasks", "Never write without confirmation",
+      "Limit changes to " + resolve(options.defaultCwd, ".agents/skills") + "/",
+      "present a draft (name, triggers, core steps) and wait for explicit user confirmation",
+    ]) assert.ok(prompt.includes(phrase), phrase);
+  }
+  for (const prompt of [telegram, bridge]) {
+    assert.deepEqual(prompt.split("\n").filter(line => line.includes("[[send-file")), ["[[send-file: <path> | optional short caption]]"]);
+    assert.match(prompt, /ask the user to run \/new for native discovery/);
+  }
+  assert.match(telegram, /Scheduled tasks:/);
+  assert.doesNotMatch(bridge, /Telegram|Scheduled tasks:|\/cron/);
+  for (const prompt of [acp, generic]) {
+    assert.match(prompt, /shared-brain ACP proxy/);
+    assert.doesNotMatch(prompt, /Telegram|send-file|file directives|\/new|\/cron|Scheduled tasks:/);
+  }
+  assert.match(acp, /native discovery in new sessions/);
+  assert.match(generic, /New sessions refresh the skill index/);
+  assert.doesNotMatch(generic, /native discovery/);
 });
 
 test("MCP tools/list schema stays within strict tool count and byte budget", () => {

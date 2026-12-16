@@ -268,7 +268,8 @@ All subcommands support `--json` and `--env-file <path>`. Only `propose` accepts
 
 - Script warnings are non-blocking: pipe-to-shell, destructive removal, privilege escalation, dynamic evaluation, network access, sensitive credential paths and core configuration writes. Updates with an old body of at least 120 characters also warn if body length shrinks by over 25%, or if at least 20 old non-ASCII characters shrink by over 25%. Review language and detail loss carefully.
 - These checks assume cooperating local processes. They are not an OS sandbox against a hostile process running as the same user.
-- Long sessions notice approved changes on the next ordinary message through the existing body-free skill delta; no forced `/new`. The built-in v7 template preserves its description, recognizes unmodified v1–v6 as legacy, and never overwrites installed copies automatically. Upgrade an old template only after reviewing and approving its replacement. No new dependency or MCP tool was added: existing ceilings remain Telegram instructions 7168 B, ACP instructions 4608 B, MCP tools/list 3072 B, and built-in skill-manager 4096 B.
+- Long sessions notice approved changes on the next ordinary message through the existing body-free skill delta; no forced `/new`. The built-in v7 template preserves its description, recognizes unmodified v1–v6 as legacy, and never overwrites installed copies automatically. Upgrade an old template only after reviewing and approving its replacement. No new dependency or MCP tool was added.
+- First-turn built-in instruction budgets at `/wanda/workspace`: Telegram 4800 B, ACP 3200 B (including local-index mode), default custom bridge 3584 B. Tests adjust for UTF-8 path length and exclude optional context. MCP tools/list and built-in skill-manager budgets remain 3072 B and 4096 B respectively.
 
 ## Scheduled tasks and Heartbeat
 

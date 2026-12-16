@@ -91,8 +91,8 @@ test("unbound defaults, prompt bytes, skill listing and state version retain the
   const defaultConfig = loadBrainConfig({}, h.root, { readOnly: true });
   assert.equal(defaultConfig.defaultCwd, resolve(h.root, ".wanda/workspace"));
   for (const [channel, bytes, hash] of [
-    ["telegram", 5952, "387e2279f1d8242860268b66a3dce34dc04b99750d08e90ed57418ed686f05e3"],
-    ["acp", 3972, "e552d263c7450ceb6f1b9056ebc4854e19e75aecc2c1927ac9579ca082c00d2b"],
+    ["telegram", 4693, "554b13c447d01f7d8adc16b7f5ec8fc92be70d244607ddeef3dc0334fbdd3eee"],
+    ["acp", 3089, "efa16eb109abb06c9c27e7cb19ec3bdcce3283a7a8e0293094242e62e0560d12"],
   ] as const) {
     const prompt = buildSessionInstructions({ defaultCwd: "/wanda/workspace", stateFile: "/wanda/state/state.json", allowedRoots: ["/wanda"], channel }).text;
     assert.equal(Buffer.byteLength(prompt), bytes); assert.equal(createHash("sha256").update(prompt).digest("hex"), hash);
