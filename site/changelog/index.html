@@ -95,6 +95,7 @@
             <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
           </div>
           <div class="cl-jump" aria-label="Jump to version">
+            <a href="#v2.7.0">v2.7.0</a>
             <a href="#v2.6.0">v2.6.0</a>
             <a href="#v2.5.0">v2.5.x</a>
             <a href="#v2.4.0">v2.4.0</a>
@@ -117,11 +118,31 @@
       <div class="container">
         <div class="cl-list">
 
+          <article class="cl-entry" id="v2.7.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.7.0"><span class="cl-hash">#</span>v2.7.0</a>
+                <span class="cl-badge cl-badge-latest">Latest</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-16">December 16, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.7.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>Orthogonal Security Guardrails, Capability Policies &amp; Sandboxed File MCP</h2>
+              <p class="cl-summary">Introduced composable, Fail-Closed capability constraints independent of approval modes, strengthened cross-backend credential redaction and environment-dump detection, and added a safe-fs-backed <code>wanda-fs</code> MCP server for strict directory isolation.</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">Shared cross-backend security baseline:</span> Added <code>/proc/*/environ</code> and bare <code>env</code>/<code>printenv</code>/<code>export -p</code>/<code>declare -x</code> dump detection, expanded high-confidence vendor token, Bearer, and PEM redaction with cross-chunk streaming protection, and unified anti-injection baseline instructions across all channels.</li>
+                <li><span class="cl-item-title">Orthogonal <code>CapabilityPolicy</code> &amp; backend matrix:</span> Preserved <code>default</code>/<code>auto</code>/<code>plan</code> approval semantics while adding higher-priority capability boundaries (<code>disableShell</code>, <code>disableDynamicToolDiscovery</code>, <code>disableUntrustedExtensions</code>, explicit tool/MCP allowlists, filesystem roots, and <code>failClosed</code>) with honest per-backend enforcement declarations.</li>
+                <li><span class="cl-item-title">Hardened Pi &amp; Claude enforcement:</span> Wired Pi restricted CLI launches, explicit <code>piExtensions</code>, and Fail-Closed <code>piProfileFiles</code> projection (blocking indirect profile overrides and unsafe <code>settings.json</code> keys), alongside Claude native tool-list trimming and strict MCP checks.</li>
+                <li><span class="cl-item-title"><code>wanda-fs</code> sandboxed file MCP &amp; <code>wanda/core</code> exports:</span> Built <code>O_NOFOLLOW</code>, single-link, inode-verified read/write/edit/list/search primitives supporting <code>allowedRoots</code>, <code>readOnlyPaths</code>, and <code>deniedPaths</code>, exposed via <code>wanda-fs</code> MCP and exported through <code>wanda/core</code>.</li>
+              </ul>
+            </div>
+          </article>
+
           <article class="cl-entry" id="v2.6.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
                 <a class="cl-ver" href="#v2.6.0"><span class="cl-hash">#</span>v2.6.0</a>
-                <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
               <time class="cl-date" datetime="2026-12-16">December 16, 2026</time>
               <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.6.0" target="_blank" rel="noopener">GitHub Release ↗</a>
