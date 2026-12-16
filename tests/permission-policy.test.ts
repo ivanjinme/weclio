@@ -35,6 +35,7 @@ test("environment dumps and direct credential expansions require approval", () =
     ...["typeset", "declare"].flatMap(cmd => ["-x", "-p", "-xp", "-px", "-rxp"].map(flag => cmd + " " + flag)),
     "cat /proc/self/environ", "cat < /proc/123/task/456/environ", "cat /proc/$$/environ",
     'echo "$DEEPSEEK_API_KEY"', "echo ${OPENAI_API_KEY}", "echo ${ANTHROPIC_API_KEY:-default}",
+    "echo ${#DEEPSEEK_API_KEY}", 'echo "${!DEEPSEEK_API_KEY}"',
     "echo $GEMINI_API_KEY", "echo $TELEGRAM_BOT_TOKEN", "X=$MY_SECRET_KEY", "env X=$MY_PRIVATE_KEY ls",
     "curl -H \"Bearer $MY_ACCESS_TOKEN\" example.org", "sh -c 'echo $MY_AUTH_TOKEN'",
     "echo hello > ${MY_CLIENT_SECRET}", "true && echo prefix:${MY_SIGNING_KEY:-fallback}",
@@ -46,6 +47,7 @@ test("environment dumps and direct credential expansions require approval", () =
     "env NODE_ENV=test pnpm test", "env -u FOO npm test", "env -C subdir ls", "env -- FOO=1 ls",
     "set -e", "set -euo pipefail", "set +x", "set -- a b", "export NODE_ENV=test", "declare -a files",
     "typeset -i count", "echo DEEPSEEK_API_KEY", "echo '$OPENAI_API_KEY'", "echo \\$GEMINI_API_KEY",
+    "echo ${#PATH} ${!name}", "echo '${#DEEPSEEK_API_KEY}'", "echo \\${!DEEPSEEK_API_KEY}",
     "echo $PATH $HOME ${NODE_ENV:-test} $MY_API_KEY_NAME", "echo ok # echo $MY_ACCESS_TOKEN",
   ]) assert.equal(isSensitiveCommand(command), false, command);
 });

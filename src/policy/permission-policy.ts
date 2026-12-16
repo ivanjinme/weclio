@@ -135,7 +135,8 @@ function shellRisk(command: string, depth: number, parent?: { cwd: string; guard
 function segmentRisk(part: LexedSegment, exec: ReturnType<typeof unwrapCommand>, sensitive: WriteCheck, directory: { cwd: string; guarded: boolean }, depth: number): boolean {
   if (part.expansions?.some(name => /(?:^|_)(?:API_KEY|BOT_TOKEN|SECRET_KEY|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN|CLIENT_SECRET|SIGNING_KEY)$/i.test(name))) return true;
   for (const word of [...part.words, ...part.inputRedirects, ...part.outputRedirects]) {
-    const path = word.replace(/[,;:]+$/, "");
+    // Model the shell's numeric PID in paths such as /proc/$$/environ.
+    const path = word.replace(/[,;:]+$/, "").replaceAll("$$", "0");
     const eq = path.indexOf("=");
     if (isSensitiveCredentialPath(path) || (eq >= 0 && isSensitiveCredentialPath(path.slice(eq + 1)))) return true;
   }

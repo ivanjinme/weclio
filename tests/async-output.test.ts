@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AsyncOutputBuffer, type AsyncOutputOptions } from "../src/bridge/session/async-output.js";
+import { scanHistory } from "../src/bridge/memory/history.js";
 import type { SessionUpdate } from "../src/backend/types.js";
 import { splitText, toSafeHtml, renderTables } from "../src/telegram/formatter.js";
 import { t as text } from "../src/i18n.js";
@@ -105,6 +106,27 @@ test("session change flushes old text; reset/dispose drop timers and reject furt
   h.observe(message("stopped")); h.b.recordTurnUpdate("1", "s", message("x", "id")); h.b.flush("1");
   assert.equal(h.outputs.length, 1); assert.equal(h.b["pending"].size, 0); assert.equal(h.b["sessions"].size, 0);
 });
+test("settled async output and history preserve ordinary suffixes but redact complete keys", async t => {
+  const h = setup(t, { asyncOutput: { textSettleMs: 60_000 }, historyArchiveEnabled: true });
+  await h.manager.ensureSession("1");
+  const ordinary = ["Plan A", "option a", "done -", "unit s", "unit g"];
+  for (const value of [...ordinary, "result: sk-" + "x".repeat(24)]) {
+    await emitUpdate(h, message(value));
+    h.manager["asyncOutput"].flush("1");
+  }
+  const expected = [...ordinary, "result: [credential hidden]"];
+  assert.deepEqual(asyncEvents(h).map(e => e.text), expected);
+  assert.deepEqual(scanHistory(h.manager.memoryOptions()).rows.reverse().map(row => row.text), expected);
+});
+
+test("truncated async output withholds a key cut below the full detection threshold", t => {
+  const h = buffer(t, { ...fast, maxBufferChars: 8 });
+  const prefix = "x".repeat(8192) + " ";
+  h.observe(message(prefix + "sk-" + "y".repeat(24)));
+  h.tick(100);
+  assert.equal(h.outputs[0]?.text, prefix + "[credential hidden]\n\n[output truncated]");
+});
+
 test("a forced batch boundary never exposes either half of a credential", t => {
   const h = buffer(t, { ...fast, maxBufferChars: 8 });
   const key = "github_pat_" + "fixture".repeat(5);

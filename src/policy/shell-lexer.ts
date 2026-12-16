@@ -79,7 +79,7 @@ export function parseShellSegments(command: string, depth = 0, budget: ParseBudg
   if (budget.overflow || depth > MAX_SHELL_PARSE_DEPTH || command.length > MAX_SHELL_COMMAND_CHARS ||
       /[\x00\x60]|[$<>]\(/.test(command)) return fail();
 
-  const expansion = /\$\{?([A-Za-z_]\w*)/y;
+  const expansion = /\$(?:\{[!#]?([A-Za-z_]\w*)|([A-Za-z_]\w*))/y;
   const result: LexedSegment[] = [];
   let part = segment(false), redirect: string[] | undefined;
   let quote = "", word = "", started = false;
@@ -101,7 +101,7 @@ export function parseShellSegments(command: string, depth = 0, budget: ParseBudg
     if (c === "$" && quote !== "'") {
       expansion.lastIndex = i;
       const match = expansion.exec(command);
-      if (match) (part.expansions ??= []).push(match[1]!);
+      if (match) (part.expansions ??= []).push(match[1] ?? match[2]!);
     }
     if (quote) {
       if (c === quote) quote = "";

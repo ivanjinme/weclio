@@ -1,4 +1,4 @@
-import { redactStreamingBatch, redactStreamingSecrets } from "../../core/secrets.js";
+import { redactSecrets, redactStreamingBatch, redactStreamingSecrets } from "../../core/secrets.js";
 import { joinOutputSegments } from "../agent-output.js";
 import type { SessionUpdate } from "../../backend/types.js";
 
@@ -165,7 +165,8 @@ export class AsyncOutputBuffer {
   flush(chatKey: string): void {
     const pending = this.pending.get(chatKey);
     if (!pending) return;
-    this.deliver(chatKey, pending, redactStreamingSecrets(joinOutputSegments(pending)));
+    const raw = joinOutputSegments(pending);
+    this.deliver(chatKey, pending, pending.truncated ? redactStreamingSecrets(raw) : redactSecrets(raw));
   }
   private deliver(chatKey: string, pending: PendingOutput, text: string): void {
     if (pending.timer) clearTimeout(pending.timer);
