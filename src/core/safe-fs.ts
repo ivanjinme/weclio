@@ -7,7 +7,7 @@ type ReadIO = Pick<typeof fs, "lstatSync" | "realpathSync" | "openSync" | "close
 export type FileIO = ReadIO & Pick<typeof fs, "mkdirSync" | "writeFileSync" | "fsyncSync" | "fchmodSync" | "renameSync" | "unlinkSync">;
 export const exclusive = C.O_CREAT | C.O_EXCL | C.O_WRONLY | C.O_NOFOLLOW;
 export class FileReadLimitError extends Error {
-  constructor() { super("file_read_limit"); }
+  constructor(readonly bytesRead = 0) { super("file_read_limit"); }
 }
 export class BinaryFileError extends Error {
   constructor(readonly bytesRead: number) { super("binary_file"); }
@@ -17,21 +17,24 @@ export class BinaryFileError extends Error {
 export function readFdBounded(
   fd: number,
   limit: number,
-  options: { rejectBinary?: boolean; io?: Pick<typeof fs, "readSync"> } = {},
+  options: { rejectBinary?: boolean; head?: boolean; io?: Pick<typeof fs, "readSync"> } = {},
 ): Buffer {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new FileReadLimitError();
   const io = options.io ?? fs;
   const chunks: Buffer[] = [];
   let length = 0;
-  while (true) {
-    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit + 1 - length));
+  // Only an explicit prefix read may stop without probing for overflow.
+  const bound = options.head ? limit : limit + 1;
+  while (length < bound) {
+    const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, bound - length));
     const count = io.readSync(fd, chunk, 0, chunk.length, null);
-    if (!count) return Buffer.concat(chunks, length);
+    if (!count) break;
     length += count;
-    if (length > limit) throw new FileReadLimitError();
+    if (length > limit) throw new FileReadLimitError(length);
     if (options.rejectBinary && chunk.subarray(0, count).includes(0)) throw new BinaryFileError(length);
     chunks.push(chunk.subarray(0, count));
   }
+  return Buffer.concat(chunks, length);
 }
 
 export const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -84,8 +87,13 @@ interface ReadOptions {
   isSensitivePath?: (path: string) => boolean;
   isProtectedStatePath?: (path: string) => boolean;
   rejectBinary?: boolean;
-  noFollow?: boolean;
+  /** true rejects a symlink leaf; "all" also requires canonical ancestors. */
+  noFollow?: boolean | "all";
   singleLink?: boolean;
+  /** Allow a prefix of a larger file, never more than maxBytes. */
+  head?: boolean;
+  /** Additional caller policy after descriptor identity checks, before reading any bytes. */
+  checkOpened?: (canonical: string, stat: Stats) => void;
   io?: ReadIO;
 }
 
@@ -95,6 +103,7 @@ export function readBoundedFile(path: string, maxBytes: number, options: ReadOpt
   const before = io.lstatSync(raw);
   if (options.noFollow && before.isSymbolicLink()) throw new FilePolicyError("notAllowed");
   const canonical = io.realpathSync(raw);
+  if (options.noFollow === "all" && canonical !== raw) throw new FilePolicyError("notAllowed");
   if (options.allowedRoots && !options.allowedRoots.some(root => within(canonical, canonicalPath(root))))
     throw new FilePolicyError("notAllowed");
   for (const name of [raw, canonical]) {
@@ -108,8 +117,10 @@ export function readBoundedFile(path: string, maxBytes: number, options: ReadOpt
     if (!stat.isFile()) throw new FilePolicyError("notFile");
     if (!(stat.mode & 0o444) || (options.singleLink && stat.nlink !== 1) || !sameNode(target, stat) ||
         io.realpathSync(canonical) !== canonical || !sameNode(io.lstatSync(canonical), stat)) throw new FilePolicyError("notAllowed");
-    if (stat.size > maxBytes) throw new FileReadLimitError();
-    return { canonical, stat, data: readFdBounded(fd, maxBytes, { io, rejectBinary: options.rejectBinary }) };
+    options.checkOpened?.(canonical, stat);
+    const head = options.head && stat.size > maxBytes;
+    if (!head && stat.size > maxBytes) throw new FileReadLimitError();
+    return { canonical, stat, data: readFdBounded(fd, maxBytes, { io, head, rejectBinary: options.rejectBinary }) };
   } finally { closeQuietly(fd, io); }
 }
 

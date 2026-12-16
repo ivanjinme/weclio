@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, lstatSync, realpathSync, opendirSync, openSync, readSync, closeSync, type Stats } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, opendirSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { z } from "zod";
-import { BinaryFileError, readBoundedFile } from "../../core/safe-fs.js";
+import { BinaryFileError, FileReadLimitError, readBoundedFile } from "../../core/safe-fs.js";
 import { validateKnowledgeRoot, validateInboxPrefixChain } from "../../workspace-paths.js";
 import { within } from "../../core/paths.js";
 import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED } from "./paths.js";
@@ -96,15 +96,18 @@ export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: re
   if (!includeArchive) exclusions.add("archive");
   const blocked = (path: string) => !within(path, root) || isSensitivePath(path) || isProtectedStatePath(path, states);
   const excludedDirectory = (name: string) => exclusions.has(name.toLowerCase());
+  function authorize(path: string, directory = false) {
+    if (blocked(path) || relative(root, directory ? path : dirname(path)).split(sep).some(excludedDirectory)) knowledgeUnsafe();
+  }
   function check(path: string, directory = false) {
-    const real = realpathSync(path);
-    if (real !== path || blocked(real) || relative(root, directory ? path : dirname(path)).split(sep).some(excludedDirectory)) knowledgeUnsafe();
+    authorize(path, directory);
+    if (realpathSync(path) !== path) knowledgeUnsafe();
     const stat = lstatSync(path);
     if (directory ? !stat.isDirectory() : !stat.isFile()) knowledgeUnsafe();
     return stat;
   }
   check(root, true);
-  return { root, clean, check, blocked, excludedDirectory, options, globs: [...exclusions].map(n => "!**/" + n + "/**") };
+  return { root, clean, check, authorize, blocked, excludedDirectory, options, globs: [...exclusions].map(n => "!**/" + n + "/**") };
 }
 export type KnowledgeContext = ReturnType<typeof openKnowledgeContext>;
 
@@ -147,7 +150,7 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
     if (!isValidRelativeKnowledgePath(name, 4096)) return;
     if (depth > limits.depth) { budgetReached = true; return; }
     const abs = resolve(scope, name), rel = normalizeRelPosix(relative(ctx.root, abs));
-    if (ctx.blocked(abs) || clean(rel, rel.length) !== rel) return;
+    if (clean(rel, rel.length) !== rel) return;
     try { stats.set(rel, ctx.check(abs)); files.push(rel); } catch { /* unsafe or removed */ }
   };
   function walk(dir: string, depth: number) {
@@ -175,27 +178,37 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
     add(name, name.split("/").length - 1);
   } else { budgetReached = !!binary; walk(scope, 0); }
   verify();
-  return { engine: names ? "rg" as const : "node" as const, files, dirs, stats, matching, expired, budgetReached, verify };
+  const read = (rel: string, maxBytes: number, remaining = Infinity, head = false) =>
+    readNote(ctx, resolve(ctx.root, rel), maxBytes, remaining, head, stats.get(rel));
+  return { engine: names ? "rg" as const : "node" as const, files, dirs, stats, matching, expired, budgetReached, verify, read };
 }
 
-export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, remaining = Infinity, head = false):
+const overBudget = Symbol("overBudget");
+
+export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, remaining = Infinity, head = false, listed?: Stats):
   { kind: "ok"; value: { raw: string; stat: Stats; bytesRead: number } } | { kind: "budget" } | { kind: "skip"; chargedBytes: number } {
   let chargedBytes = 0;
   try {
-    const stat = ctx.check(path);
-    if (!(stat.mode & 0o444) || !head && stat.size > maxBytes) return { kind: "skip", chargedBytes };
-    if (stat.size > remaining) return { kind: "budget" };
-    let data: Buffer;
-    if (head && stat.size > maxBytes) {
-      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      try { data = Buffer.alloc(maxBytes); data = data.subarray(0, readSync(fd, data)); }
-      finally { closeSync(fd); }
-      if (data.includes(0)) return { kind: "skip", chargedBytes: data.length };
-    } else data = readBoundedFile(path, maxBytes, { allowedRoots: [ctx.root], noFollow: true, rejectBinary: true }).data;
+    // Inventory metadata may reject a candidate, never authorize a read.
+    if (listed) {
+      if (!(listed.mode & 0o444) || !head && listed.size > maxBytes) return { kind: "skip", chargedBytes };
+      if (listed.size > remaining) return { kind: "budget" };
+    } else ctx.authorize(path);
+    const { data, stat } = readBoundedFile(path, Math.min(maxBytes, remaining), {
+      noFollow: "all", rejectBinary: true, head,
+      checkOpened(canonical, opened) {
+        ctx.authorize(canonical);
+        if (opened.size > remaining && (head || opened.size <= maxBytes)) throw overBudget;
+      },
+    });
     chargedBytes = data.length;
     const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, { stream: head && stat.size > maxBytes });
     return { kind: "ok", value: { raw, stat, bytesRead: data.length } };
-  } catch (e) { return { kind: "skip", chargedBytes: e instanceof BinaryFileError ? e.bytesRead : chargedBytes }; }
+  } catch (e) {
+    if (e === overBudget) return { kind: "budget" };
+    if (e instanceof BinaryFileError || e instanceof FileReadLimitError) chargedBytes = e.bytesRead;
+    return chargedBytes > remaining ? { kind: "budget" } : { kind: "skip", chargedBytes };
+  }
 }
 
 /** A credential can be revealed by another line. Only emit lines that survive both passes.

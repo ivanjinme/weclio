@@ -2,7 +2,7 @@ import { basename, relative, resolve } from "node:path";
 import { z } from "zod";
 import { inspectFrontmatter, type FrontmatterIssueReason } from "./frontmatter-lint.js";
 import { buildLinkIndex, cleanRedacted, extractMarkdownLinks, formatUtcTimestamp, openKnowledgeContext, probeInbox,
-  readNote, resolveLinkTarget, scopeFields, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions } from "./fs.js";
+  resolveLinkTarget, scopeFields, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export { inspectFrontmatter, type FrontmatterIssueReason };
 export interface KnowledgeBrokenLinkIssue {
@@ -140,7 +140,7 @@ export function knowledgeHealth(options: KnowledgeHealthOptions, input: unknown 
     if (graph || issues.frontmatter) for (const path of candidates) {
       if (expired() || remaining <= 0) { budgetReached = true; break; }
       if (!stats.get(path)!.size) continue;
-      const note = readNote(ctx, resolve(root, path), maxBytes, remaining);
+      const note = vault.read(path, maxBytes, remaining);
       if (note.kind === "budget") { budgetReached = true; break; }
       if (note.kind === "skip") { skipped = true; remaining -= note.chargedBytes; continue; }
       const { raw, bytesRead } = note.value;

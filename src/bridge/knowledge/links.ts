@@ -1,7 +1,7 @@
 import { dirname, posix, resolve } from "node:path";
 import { z } from "zod";
 import { optionalStat } from "../../core/safe-fs.js";
-import { buildLinkIndex, cleanRedacted, extractMarkdownLinks, isValidRelativeKnowledgePath, openKnowledgeContext, readNote,
+import { buildLinkIndex, cleanRedacted, extractMarkdownLinks, isValidRelativeKnowledgePath, openKnowledgeContext,
   resolveLinkTarget, snippetAt, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions, type ParsedLink } from "./fs.js";
 
 export type KnowledgeLinksOptions = KnowledgeBaseOptions;
@@ -109,7 +109,7 @@ export function knowledgeLinks(options: KnowledgeLinksOptions, input: unknown): 
     if (exists && direction !== "backlinks") candidates.unshift(path);
     for (const rel of candidates) {
       if (vault.expired()) { budgetReached = true; break; }
-      const note = readNote(ctx, resolve(root, rel), limits.fileBytes, remaining);
+      const note = vault.read(rel, limits.fileBytes, remaining);
       if (note.kind === "budget") { budgetReached = true; break; }
       if (note.kind === "skip") { remaining -= note.chargedBytes; continue; }
       const { raw, bytesRead } = note.value;

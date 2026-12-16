@@ -1,7 +1,7 @@
 import { dirname, relative, resolve } from "node:path";
 import { z } from "zod";
 import { redactHistory } from "../../core/text-redaction.js";
-import { extractNoteMetadata, formatUtcTimestamp, openKnowledgeContext, probeInbox, readNote, scopeFields,
+import { extractNoteMetadata, formatUtcTimestamp, openKnowledgeContext, probeInbox, scopeFields,
   truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export type KnowledgeOverviewOptions = KnowledgeBaseOptions;
@@ -77,7 +77,7 @@ export function knowledgeOverview(options: KnowledgeOverviewOptions, input: unkn
     notes.sort((a, b) => seconds(b) - seconds(a) || (a < b ? -1 : 1));
     for (const path of notes.slice(0, args.recentLimit)) {
       if (vault.expired()) break;
-      const head = readNote(ctx, resolve(root, path), limits.headBytes, Infinity, true);
+      const head = vault.read(path, limits.headBytes, Infinity, true);
       const raw = head.kind === "ok" ? head.value.raw : "";
       const title = extractNoteMetadata(raw, redactHistory(raw), path).title;
       recent.push({ path, updatedAt: formatUtcTimestamp(seconds(path) * 1000), ...(title ? { title } : {}) });

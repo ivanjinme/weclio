@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { accessSync, chmodSync, constants, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { knowledgeSearch, KNOWLEDGE_RG_PATHS, KNOWLEDGE_SEARCH_LIMITS, type KnowledgeSearchOptions, type KnowledgeSearchResult } from "../src/bridge/knowledge/search.js";
@@ -267,6 +267,39 @@ test("rg prefilter preserves JS lowercase expansion and allowed sensitive-glob e
     assert.deepEqual({ ...rg, engine: "node" }, ok(h.search({ query })));
     assert.doesNotMatch(JSON.stringify(rg), /PRIVATE_ENV|PRIVATE_KEY/);
   }
+});
+
+test("rg and Node reject a swapped ancestor at open but keep safe hardlinked notes", t => {
+  const h = fixture(t), other = resolve(h.root, "outside");
+  mkdirSync(other);
+  const source = resolve(other, "source.md");
+  writeFileSync(source, "needle safe hardlink");
+  linkSync(source, resolve(h.knowledgeRoot, "hard.md"));
+  const file = h.put("docs/note.md", "needle original");
+  writeFileSync(resolve(other, "note.md"), "needle OUTSIDE_PRIVATE");
+  const open = fs.openSync, parent = dirname(file);
+  let swaps = 0;
+  t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+    if (args[0] === file) {
+      swaps++;
+      renameSync(parent, parent + "-saved");
+      symlinkSync(other, parent);
+    }
+    return open(...args);
+  });
+  const engines = [null, ...(rgPath() ? [rgPath()!] : [])];
+  let baseline: KnowledgeSearchResult | undefined;
+  for (const rgBinary of engines) {
+    const result = ok(knowledgeSearch({ ...h.options, rgBinary }, { query: "needle" }));
+    assert.equal(result.engine, rgBinary ? "rg" : "node");
+    assert.equal(result.budgetReached, false);
+    assert.deepEqual(paths(result), ["hard.md"]);
+    assert.doesNotMatch(JSON.stringify(result), /OUTSIDE_PRIVATE/);
+    if (baseline) assert.deepEqual({ ...result, engine: "node" }, baseline);
+    baseline = result;
+    fs.unlinkSync(parent); renameSync(parent + "-saved", parent);
+  }
+  assert.equal(swaps, engines.length);
 });
 
 test("early binary detection leaves Node read budget for late text results", t => {

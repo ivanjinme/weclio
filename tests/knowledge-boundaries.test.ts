@@ -8,7 +8,8 @@ import { inspectFrontmatter } from "../src/bridge/knowledge/frontmatter-lint.js"
 import { knowledgeCapture } from "../src/bridge/knowledge/capture.js";
 import { knowledgeLinks } from "../src/bridge/knowledge/links.js";
 import { knowledgeOverview } from "../src/bridge/knowledge/overview.js";
-import { knowledgeHealth } from "../src/bridge/knowledge/health.js";
+import { knowledgeHealth, KNOWLEDGE_HEALTH_LIMITS } from "../src/bridge/knowledge/health.js";
+import { openKnowledgeContext, readNote, walkVault } from "../src/bridge/knowledge/fs.js";
 import { knowledgeFixture, writeNote } from "./fixture-helpers.js";
 
 const day = "2026-06-07", daily = `Inbox/${day}-captures.md`;
@@ -25,6 +26,145 @@ function ok<T extends { kind: string }>(result: T) {
 function fails(result: { kind: string; error?: string }, error: string) {
   assert.equal(result.kind, "error"); assert.equal(result.error, error);
 }
+
+function inventory(h: ReturnType<typeof vault>) {
+  const ctx = openKnowledgeContext(h.options);
+  return walkVault(ctx, ctx.root, KNOWLEDGE_HEALTH_LIMITS);
+}
+
+for (const head of [false, true]) {
+  for (const phase of ["after inventory", "at open", "after open"]) test(`note rejects redirected ancestor ${phase} (head=${head})`, t => {
+    const h = vault(t), rel = "notes/body.md", file = h.put(rel, "private content");
+    const scan = inventory(h), dir = h.path("notes"), outside = h.path("../moved");
+    const redirect = () => {
+      // Keep dev/ino identical: only re-resolving the ancestor detects the redirect.
+      fs.renameSync(dir, outside);
+      fs.symlinkSync(outside, dir);
+    };
+    if (phase === "after inventory") redirect();
+    const open = fs.openSync, reads = t.mock.method(fs, "readSync");
+    let opened: number | undefined;
+    t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      if (args[0] !== file) return open(...args);
+      if (phase === "at open") redirect();
+      opened = open(...args);
+      if (phase === "after open") redirect();
+      return opened;
+    });
+    assert.deepEqual(scan.read(rel, head ? 4 : 64, Infinity, head), { kind: "skip", chargedBytes: 0 });
+    assert.equal(reads.mock.callCount(), 0);
+    if (phase !== "after inventory") {
+      assert.ok(opened !== undefined);
+      assert.throws(() => fs.fstatSync(opened!), { code: "EBADF" });
+    }
+  });
+
+  test(`note rechecks the opened inode against its current name (head=${head})`, t => {
+    const h = vault(t), file = h.put("body.md", "original"), scan = inventory(h);
+    const open = fs.openSync;
+    t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+      const fd = open(...args);
+      if (args[0] === file) fs.renameSync(h.path("new.md"), file);
+      return fd;
+    });
+    h.put("new.md", "replaced");
+    const reads = t.mock.method(fs, "readSync");
+    assert.deepEqual(scan.read("body.md", head ? 4 : 64, Infinity, head), { kind: "skip", chargedBytes: 0 });
+    assert.equal(h.read("body.md"), "replaced");
+    assert.equal(reads.mock.callCount(), 0);
+  });
+
+  test(`listed files cannot bypass type, mode or path policy (head=${head})`, t => {
+    const h = vault(t);
+    for (const name of ["sym", "dir", "mode", "hard"]) h.put(name, "old");
+    const scan = inventory(h), source = h.put("other", "permitted");
+    for (const name of ["sym", "dir", "hard"]) fs.unlinkSync(h.path(name));
+    fs.symlinkSync(source, h.path("sym")); fs.mkdirSync(h.path("dir")); fs.chmodSync(h.path("mode"), 0);
+    fs.linkSync(source, h.path("hard"));
+    const max = head ? 4 : 64;
+    for (const name of ["sym", "dir", "mode"])
+      assert.deepEqual(scan.read(name, max, Infinity, head), { kind: "skip", chargedBytes: 0 });
+    const hard = ok(scan.read("hard", max, Infinity, head));
+    assert.equal(hard.value.raw, head ? "perm" : "permitted");
+    assert.equal(hard.value.stat.ino, fs.statSync(source).ino);
+    const ctx = openKnowledgeContext(h.options);
+    for (const name of [".env", "Archive/a.md", ".obsidian/a.md", "../outside.md"]) {
+      const file = h.put(name, "not allowed");
+      // Even a plausible inventory hint cannot authorize a path.
+      assert.deepEqual(readNote(ctx, file, max, Infinity, head, fs.statSync(file)), { kind: "skip", chargedBytes: 0 });
+    }
+  });
+}
+
+test("inventory skips oversized or unreadable notes before budget; fd size enforces the remaining budget", t => {
+  const h = vault(t);
+  h.put("large", "123456789"); h.put("small", "abc"); h.put("growing", "abc");
+  fs.chmodSync(h.put("private", "abc"), 0);
+  const scan = inventory(h), open = t.mock.method(fs, "openSync");
+  assert.deepEqual(scan.read("large", 8, 2), { kind: "skip", chargedBytes: 0 });
+  assert.deepEqual(scan.read("private", 8, 2), { kind: "skip", chargedBytes: 0 });
+  assert.deepEqual(scan.read("small", 8, 2), { kind: "budget" });
+  assert.equal(open.mock.callCount(), 0);
+  fs.appendFileSync(h.path("growing"), "def");
+  const read = t.mock.method(fs, "readSync");
+  assert.deepEqual(scan.read("growing", 8, 4), { kind: "budget" });
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(ok(scan.read("small", 8, 3)).value.bytesRead, 3);
+});
+
+for (const remaining of [6, 64]) test(`growth during reads is bounded and charged (remaining=${remaining})`, t => {
+  const h = vault(t), file = h.put("note", "abc"), scan = inventory(h);
+  const read = fs.readSync;
+  let bytes = 0;
+  t.mock.method(fs, "readSync", ((fd: number, buffer: Buffer, offset: number, length: number, position: null) => {
+    const count = read(fd, buffer, offset, length, position);
+    if (!bytes) fs.appendFileSync(file, "x".repeat(1000));
+    bytes += count;
+    return count;
+  }) as typeof read);
+  const result = scan.read("note", 8, remaining);
+  assert.equal(bytes, Math.min(8, remaining) + 1);
+  assert.deepEqual(result, remaining < 8 ? { kind: "budget" } : { kind: "skip", chargedBytes: bytes });
+});
+
+test("binary and malformed notes charge only consumed bytes; a prefix never probes past its boundary", t => {
+  const h = vault(t), block = 64 * 1024;
+  h.put("binary", "x".repeat(block) + "\0" + "x".repeat(2 * block));
+  fs.writeFileSync(h.path("invalid"), Buffer.from([0xe4, 0xb8]));
+  const scan = inventory(h);
+  assert.deepEqual(scan.read("binary", 4 * block), { kind: "skip", chargedBytes: 2 * block });
+  assert.deepEqual(scan.read("binary", block + 1, Infinity, true), { kind: "skip", chargedBytes: block + 1 });
+  assert.equal(ok(scan.read("binary", block, Infinity, true)).value.bytesRead, block);
+  assert.deepEqual(scan.read("invalid", 2, Infinity, true), { kind: "skip", chargedBytes: 2 });
+});
+
+test("unsafe or oversized existing daily captures stay unavailable, not a new or partial note", t => {
+  const h = vault(t), input = { mode: "append", content: "next" };
+  for (const value of ["x".repeat(262145), "binary\0note"]) {
+    h.put(daily, value);
+    fails(knowledgeCapture(h.options, input), "unavailable");
+    assert.equal(h.read(daily), value);
+  }
+  fs.unlinkSync(h.path(daily));
+  fs.symlinkSync(h.put("other.md", "original"), h.path(daily));
+  fails(knowledgeCapture(h.options, input), "unavailable");
+  assert.ok(fs.lstatSync(h.path(daily)).isSymbolicLink());
+  assert.equal(h.read("other.md"), "original");
+});
+
+test("daily append keeps its lock-time baseline if an editor replaces the note during the read", t => {
+  const h = vault(t), file = h.put(daily, "previous"), replacement = h.put("manual.md", "manually edited");
+  const read = fs.readSync, ino = fs.statSync(file).ino;
+  let edited = false;
+  t.mock.method(fs, "readSync", ((fd: number, buffer: Buffer, offset: number, length: number, position: null) => {
+    const n = read(fd, buffer, offset, length, position);
+    if (!edited && fs.fstatSync(fd).ino === ino) { edited = true; fs.renameSync(replacement, file); }
+    return n;
+  }) as typeof read);
+  fails(knowledgeCapture(h.options, { mode: "append", content: "new" }), "unavailable");
+  assert.equal(edited, true);
+  assert.equal(h.read(daily), "manually edited");
+});
 
 test("link indexes preserve case, extensions and all basename candidates", () => {
   const paths = ["b/Note.md", "Note.md", "note.MD", "b/Note.pdf"], index = buildLinkIndex(paths);

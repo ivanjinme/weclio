@@ -2,7 +2,7 @@ import { relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { redactHistory } from "../../core/text-redaction.js";
 import { cleanRedacted, extractNoteMetadata, formatUtcTimestamp, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_RG_PATHS,
-  openKnowledgeContext, readNote, scopeFields, snippetAt, truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
+  openKnowledgeContext, scopeFields, snippetAt, truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export { KNOWLEDGE_RG_PATHS };
 export type KnowledgeSearchOptions = KnowledgeBaseOptions;
@@ -39,7 +39,7 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
     const hits: Array<{ hit: KnowledgeSearchHit; priority: number; score: number; mtimeSec: number; dateKey: number }> = [];
     for (const rel of vault.files) {
       if (expired() || readBytes >= limits.readBytes) { budgetReached = true; break; }
-      const loaded = readNote(ctx, resolve(root, rel), limits.fileBytes, limits.readBytes - readBytes);
+      const loaded = vault.read(rel, limits.fileBytes, limits.readBytes - readBytes);
       if (loaded.kind === "budget") { budgetReached = true; break; }
       if (loaded.kind === "skip") { readBytes += loaded.chargedBytes; continue; }
       const { raw, stat, bytesRead } = loaded.value;

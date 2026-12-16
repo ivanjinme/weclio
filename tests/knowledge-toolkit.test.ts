@@ -155,6 +155,26 @@ for (const rgMode of ["default", "node"] as const) {
   });
 }
 
+test("overview isolates consecutive UTF-8 prefixes and completes short reads", t => {
+  const h = fixture(t);
+  for (const [name, suffix] of [["First", "中"], ["Second", "🙂"], ["Third", "é"]] as const) {
+    const heading = "# " + name + "\n";
+    writeNote(h.knowledgeRoot, name + ".md", heading + "a".repeat(4095 - heading.length) + suffix);
+  }
+  const read = fs.readSync;
+  let consumed = 0;
+  t.mock.method(fs, "readSync", ((fd: number, buffer: Buffer, offset: number, length: number, position: null) => {
+    const count = read(fd, buffer, offset, Math.min(3, length), position);
+    consumed += count;
+    return count;
+  }) as typeof read);
+  const result = knowledgeOverview(h.options, { recentLimit: 3 });
+  assert.equal(result.kind, "ok");
+  if (result.kind !== "ok") return;
+  assert.deepEqual(result.recent.map(n => n.title).sort(), ["First", "Second", "Third"]);
+  assert.equal(consumed, 3 * 4096);
+});
+
 test("health only redacts notes with broken links and checks each source line once", t => {
   const h = fixture(t), options = { ...h.options, rgBinary: null };
   const valid = "# Valid\n[[Target]] [next](Target.md)\n" + "Healthy paragraph.\n".repeat(40);
