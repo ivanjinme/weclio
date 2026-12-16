@@ -79,7 +79,7 @@ export function knowledgeOverview(options: KnowledgeOverviewOptions, input: unkn
       if (vault.expired()) break;
       const head = readNote(ctx, resolve(root, path), limits.headBytes, Infinity, true);
       const raw = head.kind === "ok" ? head.value.raw : "";
-      const title = extractNoteMetadata(raw, redactHistory(raw), clean, path).title;
+      const title = extractNoteMetadata(raw, redactHistory(raw), path).title;
       recent.push({ path, updatedAt: formatUtcTimestamp(seconds(path) * 1000), ...(title ? { title } : {}) });
     }
     let hasAgentsGuide = false;

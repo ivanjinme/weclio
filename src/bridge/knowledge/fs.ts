@@ -9,6 +9,7 @@ import { KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_TOOL_EXCLUDED } from "./paths.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
 import { redactHistory } from "../../core/text-redaction.js";
+import type { ParsedLink } from "./markdown-links.js";
 
 export { validateInboxPrefixChain, KNOWLEDGE_BASE_EXCLUDED };
 export const KNOWLEDGE_RG_PATHS = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"] as const;
@@ -61,8 +62,22 @@ export function normalizeRelPosix(rel: string): string {
 }
 
 
-const clean = (text: string, limit: number) =>
-  Array.from(redactHistory(text).replace(/[\p{Cc}\p{Cf}]/gu, "")).slice(0, limit).join("");
+/** Only for text already checked against the document's redaction boundary. */
+export function cleanRedacted(text: string, limit = text.length): string {
+  const value = text.replace(/[\p{Cc}\p{Cf}]/gu, "");
+  if (value.length <= limit) return value;
+  let end = 0;
+  for (let i = 0; i < limit && end < value.length; i++) end += value.codePointAt(end)! > 0xffff ? 2 : 1;
+  return value.slice(0, end);
+}
+
+const clean = (text: string, limit: number) => cleanRedacted(redactHistory(text), limit);
+
+// Search offsets and the snippet budget use UTF-16 units. Drop partial edge pairs.
+export function snippetAt(text: string, position: number, limit: number) {
+  const start = Math.max(0, position - 40);
+  return text.slice(start, start + limit).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+}
 
 export function rgExecutable(injected: string | null | undefined): string | undefined {
   if (injected === null) return;
@@ -187,14 +202,22 @@ export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, 
  * Links are in source order; redact each line once even when it contains many links. */
 export function visibleLines(raw: string) {
   const lines = raw.split(/\r?\n/), safe = new Set(redactHistory(raw).split(/\r?\n/));
-  let last = 0, visible: string | undefined;
-  return (line: number) => {
-    if (last !== line) {
-      const text = redactHistory(lines[line - 1] ?? "");
+  let last = 0, offset = 0, visible: string | undefined;
+  return (link: ParsedLink) => {
+    if (last !== link.line) {
+      const text = redactHistory(lines[link.line - 1] ?? "");
       visible = safe.has(text) ? text : undefined;
-      last = line;
+      last = link.line;
+      offset = 0;
     }
-    return visible;
+    if (visible === undefined) return;
+    // An assignment can hide the entire link, or a label can swallow its destination.
+    // Prove each occurrence survives in context before clipping or reporting its target.
+    const fragment = redactHistory(link.raw);
+    const at = visible.indexOf(fragment, offset);
+    if (at < 0 || fragment !== link.raw && !fragment.includes(link.target)) return;
+    offset = at + fragment.length;
+    return { line: visible, fragment, at };
   };
 }
 
@@ -210,7 +233,6 @@ export function dateKeyFrom(text: string): number {
 export function extractNoteMetadata(
   text: string,
   redacted: string,
-  clean: (text: string, limit: number) => string,
   relPath: string,
 ): { title?: string; tags?: string[]; dateKey: number } {
   const front = /^---\r?\n([\s\S]{0,16384}?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
@@ -218,16 +240,26 @@ export function extractNoteMetadata(
   const rawTitle = front?.match(/^title:[ \t]*(.+)$/m)?.[1] ?? text.match(/^# +(.+?)\s*#*$/m)?.[1];
   // Parse structure before redaction: credential masking may consume YAML quotes or
   // brackets. Only retain values also surviving whole-document secret redaction.
-  const surviving = (s: string) => redacted.includes(redactHistory(s));
-  const title = rawTitle && surviving(scalar(rawTitle)) ? clean(scalar(rawTitle), 120) : undefined;
-  let tags: string[] = [];
+  const surviving = (value: string, limit: number) => {
+    const safe = redactHistory(value);
+    return redacted.includes(safe) ? cleanRedacted(safe, limit) : undefined;
+  };
+  const title = rawTitle && surviving(scalar(rawTitle), 120);
+  let values: string[] = [];
   const rawTags = front?.match(/^tags:[ \t]*(.*)$/m)?.[1]?.trim();
-  if (rawTags) tags = rawTags.replace(/^\[|\]$/g, "").split(",").map(scalar);
+  if (rawTags) values = rawTags.replace(/^\[|\]$/g, "").split(",");
   else {
     const block = front?.match(/^tags:[ \t]*\r?\n((?:[ \t]*- [^\r\n]+\r?\n?)+)/m)?.[1];
-    if (block) tags = block.split(/\r?\n/).filter(Boolean).map(s => scalar(s.replace(/^[ \t]*- /, "")));
+    if (block) values = block.split(/\r?\n/).map(s => s.replace(/^[ \t]*- /, ""));
   }
-  tags = tags.filter(s => s && surviving(s)).slice(0, 8).map(s => clean(s, 64));
+  const tags: string[] = [];
+  for (const value of values) {
+    const tag = scalar(value);
+    if (!tag) continue;
+    const safe = surviving(tag, 64);
+    if (safe !== undefined) tags.push(safe);
+    if (tags.length === 8) break;
+  }
   const frontDates = front ? [...front.matchAll(/^(?:date|updated|created|published)[a-z_-]*:[ \t]*(.+)$/gim)].map(m => m[1]!).join(" ") : "";
   const dateKey = Math.max(dateKeyFrom(relPath), dateKeyFrom(frontDates));
   return { ...(title ? { title } : {}), ...(tags.length ? { tags } : {}), dateKey };

@@ -128,6 +128,42 @@ test("frontmatter title/tags, heading fallback, credentials and reused values ar
   assert.ok(ok(h.search({ query: "needle" })).results.every(r => r.matches.every(m => m.snippet.length <= KNOWLEDGE_SEARCH_LIMITS.snippetChars)));
 });
 
+test("document masking preserves CRLF source lines and hides multiline and reused YAML values in both engines", t => {
+  const h = fixture(t);
+  h.put("masked.md", [
+    "---", 'title: "REUSED_PRIVATE_VALUE"', "tags:", "  - safe", "  - REUSED_PRIVATE_VALUE", "  - token=TAG_PRIVATE_VALUE", "---",
+    "password=", "REUSED_PRIVATE_VALUE", "needle REUSED_PRIVATE_VALUE",
+    "-----BEGIN RSA PRIVATE KEY-----", "needle PRIVATE_KEY_BODY", "-----END RSA PRIVATE KEY-----",
+    'authorization="start', "needle PRIVATE_BODY", 'end"', "needle visible", "needle password=INLINE_PRIVATE_VALUE",
+  ].join("\r\n"));
+  const input = { query: "Needle" }, node = ok(h.search(input));
+  const hit = node.results[0]!;
+  assert.equal(hit.title, undefined);
+  assert.deepEqual(hit.tags, ["safe", "token=[sensitive field hidden]"]);
+  assert.deepEqual(hit.matches, [{ line: 17, snippet: "needle visible" }, { line: 18, snippet: "needle password=[sensitive field hidden]" }]);
+  assert.doesNotMatch(JSON.stringify(node), /PRIVATE/);
+  const rgBinary = rgPath();
+  if (rgBinary) assert.deepEqual(ok(knowledgeSearch({ ...h.options, rgBinary }, input)), { ...node, engine: "rg" });
+});
+
+test("long single lines keep late matches and bounded, control-free Unicode titles, tags and snippets", t => {
+  const h = fixture(t), emoji = "😀", prefix = "文".repeat(90_000);
+  h.put("long.md", [
+    "---", "title: " + "a".repeat(119) + "\u200B" + emoji + "end",
+    "tags: [" + "b".repeat(63) + "\u0001" + emoji + "end]", "---",
+    prefix + "NeEdLe " + emoji.repeat(100), "needle\u200b again",
+  ].join("\n"));
+  const input = { query: "needle" }, node = ok(h.search(input)), hit = node.results[0]!;
+  assert.equal(hit.title, "a".repeat(119) + emoji);
+  assert.deepEqual(hit.tags, ["b".repeat(63) + emoji]);
+  assert.equal(hit.matches[0]?.line, 5);
+  assert.ok(hit.matches[0]?.snippet.startsWith("文".repeat(40) + "NeEdLe "));
+  assert.equal(hit.matches[1]?.snippet, "needle again");
+  assert.ok(hit.matches.every(m => m.snippet.isWellFormed() && m.snippet.length <= KNOWLEDGE_SEARCH_LIMITS.snippetChars));
+  const rgBinary = rgPath();
+  if (rgBinary) assert.deepEqual(ok(knowledgeSearch({ ...h.options, rgBinary }, input)), { ...node, engine: "rg" });
+});
+
 test("binary, invalid UTF-8, oversized and unreadable files are skipped; missing rg falls back safely", t => {
   const h = fixture(t); h.put("good.md"); h.put("binary.md", Buffer.from("needle\0binary")); h.put("invalid.md", Buffer.from([0xff, 0xfe]));
   h.put("large.md", "needle" + "x".repeat(KNOWLEDGE_SEARCH_LIMITS.fileBytes));

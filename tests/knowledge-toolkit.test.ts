@@ -155,6 +155,58 @@ for (const rgMode of ["default", "node"] as const) {
   });
 }
 
+test("health only redacts notes with broken links and checks each source line once", t => {
+  const h = fixture(t), options = { ...h.options, rgBinary: null };
+  const valid = "# Valid\n[[Target]] [next](Target.md)\n" + "Healthy paragraph.\n".repeat(40);
+  writeNote(h.knowledgeRoot, "Target.md", "# Target");
+  for (let i = 0; i < 100; i++) writeNote(h.knowledgeRoot, "valid-" + i + ".md", valid);
+  const line = "[[MissingA]] [[MissingB]] [[MissingC]]", mixed = valid + line;
+  writeNote(h.knowledgeRoot, "mixed.md", mixed);
+  // redactSecrets starts every history pass with this exact-marker replacement.
+  const replace = t.mock.method(String.prototype, "replace");
+  const result = knowledgeHealth(options, { checks: ["broken_links"], limitPerCheck: 1 });
+  replace.mock.restore();
+  const passes = (value: string) => replace.mock.calls.filter(c => c.this === value && Object.is(c.arguments[1], "[credential hidden]")).length;
+  assert.equal(passes(valid), 0);
+  assert.equal(passes(mixed), 1);
+  assert.equal(passes(line), 1);
+  assert.equal(result.kind, "ok");
+  if (result.kind !== "ok") return;
+  assert.equal(result.scanned.markdownFiles, 102);
+  assert.equal(result.scanned.budgetReached, false);
+  assert.equal(result.summary.broken_links, 3);
+  assert.deepEqual(result.issues.broken_links, [{ path: "mixed.md", line: 43, raw: "[[MissingA]]" }]);
+  assert.equal(result.truncated.broken_links, true);
+});
+
+test("link fragments must survive their assignment context before counting, resolving or clipping", t => {
+  const h = fixture(t);
+  writeNote(h.knowledgeRoot, "Target.md", "# Target");
+  writeNote(h.knowledgeRoot, "Source.md", [
+    "password=[HIDDEN_LABEL](HIDDEN_PATH.md) [[VisibleA]]",
+    'token="see [HIDDEN_BACKLINK](Target.md)" [[Target]]',
+    "secret=[[HIDDEN_WIKI]]", "-----BEGIN PRIVATE KEY-----", "[[HIDDEN_KEY]]", "-----END PRIVATE KEY-----",
+    "password=", "[HIDDEN_SPLIT](HIDDEN_SPLIT.md)",
+    "[token=HIDDEN_FIELD](HIDDEN_DEST.md)", "[[VisibleB]] [[VisibleC]]",
+  ].join("\r\n"));
+  for (const rgBinary of [null, undefined]) {
+    const options = { ...h.options, rgBinary };
+    const health = knowledgeHealth(options, { checks: ["broken_links"], limitPerCheck: 2 });
+    const links = knowledgeLinks(options, { path: "Source.md" });
+    const back = knowledgeLinks(options, { path: "Target.md" });
+    assert.doesNotMatch(JSON.stringify([health, links, back]), /HIDDEN_/);
+    assert.equal(health.kind, "ok"); assert.equal(links.kind, "ok"); assert.equal(back.kind, "ok");
+    if (health.kind !== "ok" || links.kind !== "ok" || back.kind !== "ok") return;
+    assert.equal(health.summary.broken_links, 3);
+    assert.equal(health.truncated.broken_links, true);
+    assert.deepEqual(health.issues.broken_links, [
+      { path: "Source.md", line: 1, raw: "[[VisibleA]]" }, { path: "Source.md", line: 10, raw: "[[VisibleB]]" },
+    ]);
+    assert.deepEqual(links.counts, { outlinks: 4, brokenOutlinks: 3, backlinks: 0 });
+    assert.deepEqual(back.backlinks.map(b => b.raw), ["[[Target]]"]);
+  }
+});
+
 test("link reports cap a dense line without losing counts or exposing credential context", t => {
   const h = fixture(t);
   const note = "[[Missing]] ".repeat(500) + "\npassword=hiddenReference42\n[[hiddenReference42]]";

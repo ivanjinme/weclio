@@ -1,8 +1,8 @@
 import { relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { redactHistory } from "../../core/text-redaction.js";
-import { extractNoteMetadata, formatUtcTimestamp, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_RG_PATHS,
-  openKnowledgeContext, readNote, scopeFields, truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
+import { cleanRedacted, extractNoteMetadata, formatUtcTimestamp, KNOWLEDGE_BASE_EXCLUDED, KNOWLEDGE_RG_PATHS,
+  openKnowledgeContext, readNote, scopeFields, snippetAt, truncateResponse, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export { KNOWLEDGE_RG_PATHS };
 export type KnowledgeSearchOptions = KnowledgeBaseOptions;
@@ -46,25 +46,34 @@ export function knowledgeSearch(options: KnowledgeSearchOptions, input: unknown)
       readBytes += bytesRead;
       const lower = raw.toLowerCase(), lowerPath = rel.toLowerCase();
       if (!terms.every(term => lowerPath.includes(term) || lower.includes(term))) continue;
-      const safe = redactHistory(raw), { dateKey, ...meta } = extractNoteMetadata(raw, safe, clean, rel);
-      const pathTerms = terms.filter(term => lowerPath.includes(term)).length;
-      const titleTerms = terms.filter(term => meta.title?.toLowerCase().includes(term)).length;
+      const safe = redactHistory(raw), { dateKey, ...meta } = extractNoteMetadata(raw, safe, rel);
+      const title = meta.title?.toLowerCase();
+      let pathTerms = 0, titleTerms = 0, score = 0;
+      for (const term of terms) {
+        if (lowerPath.includes(term)) pathTerms++;
+        if (title?.includes(term)) titleTerms++;
+      }
       const matches: KnowledgeSearchHit["matches"] = [];
-      let score = 0;
-      const safeLines = new Set(safe.split(/\r?\n/));
-      for (const [index, line] of raw.split(/\r?\n/).entries()) {
-        if (!terms.some(term => line.toLowerCase().includes(term))) continue;
-        const redacted = redactHistory(line);
-        // Whole-document redaction can hide multiline keys and reused secret values.
-        // Only emit lines surviving that pass; retain ORIGINAL file line numbers.
-        if (!safeLines.has(redacted)) continue;
-        const sanitized = clean(redacted, redacted.length);
-        const positions = terms.map(term => sanitized.toLowerCase().indexOf(term)).filter(n => n >= 0);
-        if (!positions.length) continue;
-        score += positions.length;
-        if (matches.length < limits.maxMatches) {
-          const at = Math.max(0, Math.min(...positions) - 40);
-          matches.push({ line: index + 1, snippet: sanitized.slice(at, at + limits.snippetChars) });
+      // Redaction can collapse multiline keys and mask reused values on other lines.
+      // Keep source numbering and require agreement with the document whenever it changed.
+      const safeLines = safe === raw ? undefined : new Set(safe.split(/\r?\n/));
+      const lines = raw.split(/\r?\n/), lowerLines = lower === raw ? lines : lower.split(/\r?\n/);
+      for (let index = 0; index < lines.length; index++) {
+        const line = lines[index]!, lowerLine = lowerLines[index]!;
+        if (!terms.some(term => lowerLine.includes(term))) continue;
+        const redacted = safeLines ? redactHistory(line) : line;
+        if (safeLines && !safeLines.has(redacted)) continue;
+        const sanitized = cleanRedacted(redacted);
+        const folded = sanitized === line ? lowerLine : sanitized.toLowerCase();
+        let first = Infinity;
+        for (const term of terms) {
+          const position = folded.indexOf(term);
+          if (position < 0) continue;
+          score++;
+          if (position < first) first = position;
+        }
+        if (first !== Infinity && matches.length < limits.maxMatches) {
+          matches.push({ line: index + 1, snippet: snippetAt(sanitized, first, limits.snippetChars) });
         }
       }
       const mtimeSec = Math.floor(stat.mtimeMs / 1000);

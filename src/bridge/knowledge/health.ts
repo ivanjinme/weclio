@@ -1,7 +1,7 @@
 import { basename, relative, resolve } from "node:path";
 import { z } from "zod";
 import { inspectFrontmatter, type FrontmatterIssueReason } from "./frontmatter-lint.js";
-import { buildLinkIndex, extractMarkdownLinks, formatUtcTimestamp, openKnowledgeContext, probeInbox,
+import { buildLinkIndex, cleanRedacted, extractMarkdownLinks, formatUtcTimestamp, openKnowledgeContext, probeInbox,
   readNote, resolveLinkTarget, scopeFields, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions } from "./fs.js";
 
 export { inspectFrontmatter, type FrontmatterIssueReason };
@@ -152,15 +152,19 @@ export function knowledgeHealth(options: KnowledgeHealthOptions, input: unknown 
       if (!index || vault.budgetReached) continue;
       const parsed = extractMarkdownLinks(raw, expired);
       if (parsed.timedOut) { budgetReached = true; break; }
-      const report = broken && local(path) && parsed.links.length;
-      const visible = report ? visibleLines(raw) : undefined;
+      const report = broken && local(path);
+      let visible: ReturnType<typeof visibleLines> | undefined;
       for (const link of parsed.links) {
         if (expired()) { budgetReached = true; break; }
         const target = resolveLinkTarget(path, link, index);
         if (target.exists && target.resolvedPath && target.resolvedPath !== path) {
           connected.add(path); connected.add(target.resolvedPath);
-        } else if (!target.exists && visible?.(link.line) !== undefined && ++brokenCount <= limitPerCheck) {
-          issues.broken_links!.push({ path, line: link.line, raw: clean(link.raw, 180) });
+        } else if (!target.exists && report) {
+          visible ??= visibleLines(raw);
+          const match = visible(link);
+          if (!match) continue;
+          if (++brokenCount <= limitPerCheck)
+            issues.broken_links!.push({ path, line: link.line, raw: cleanRedacted(match.fragment, 180) });
         }
       }
     }

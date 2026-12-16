@@ -1,8 +1,8 @@
 import { dirname, posix, resolve } from "node:path";
 import { z } from "zod";
 import { optionalStat } from "../../core/safe-fs.js";
-import { buildLinkIndex, extractMarkdownLinks, isValidRelativeKnowledgePath, openKnowledgeContext, readNote,
-  resolveLinkTarget, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions, type ParsedLink } from "./fs.js";
+import { buildLinkIndex, cleanRedacted, extractMarkdownLinks, isValidRelativeKnowledgePath, openKnowledgeContext, readNote,
+  resolveLinkTarget, snippetAt, truncateResponse, visibleLines, walkVault, type KnowledgeBaseOptions, type ParsedLink } from "./fs.js";
 
 export type KnowledgeLinksOptions = KnowledgeBaseOptions;
 export interface KnowledgeOutlink {
@@ -114,22 +114,22 @@ export function knowledgeLinks(options: KnowledgeLinksOptions, input: unknown): 
       if (note.kind === "skip") { remaining -= note.chargedBytes; continue; }
       const { raw, bytesRead } = note.value;
       remaining -= bytesRead;
-      const visible = visibleLines(raw);
       const parsed = extractMarkdownLinks(raw, vault.expired);
       if (parsed.timedOut) budgetReached = true;
+      if (!parsed.links.length) continue;
+      const visible = visibleLines(raw);
       for (const link of parsed.links) {
         if (vault.expired()) { budgetReached = true; break; }
-        const line = visible(link.line);
-        if (line === undefined) continue;
+        const match = visible(link);
+        if (!match) continue;
         const target = resolveLinkTarget(rel, link, index);
-        const item = { line: link.line, raw: clean(link.raw, 180), kind: link.kind };
+        const item = { line: link.line, raw: cleanRedacted(match.fragment, 180), kind: link.kind };
         if (rel === path) {
           if (!target.exists) counts.brokenOutlinks++;
           if (++counts.outlinks <= limit) outlinks.push({ ...item, exists: target.exists,
             ...(target.resolvedPath ? { resolvedPath: clean(target.resolvedPath, 256) } : {}) });
         } else if (linkTargetsTarget(link, target, path, exists, siblings) && ++counts.backlinks <= limit) {
-          const at = Math.max(0, line.indexOf(link.raw) - 40);
-          backlinks.push({ ...item, path: rel, snippet: clean(line, line.length).slice(at, at + limits.snippetChars) });
+          backlinks.push({ ...item, path: rel, snippet: snippetAt(cleanRedacted(match.line), match.at, limits.snippetChars) });
         }
       }
     }
