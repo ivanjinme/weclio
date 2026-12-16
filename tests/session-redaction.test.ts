@@ -88,7 +88,12 @@ for (const [name, parts, leaked] of [
 const bearerToken = "test.value_0123456789";
 const header = "Authorization: Bearer " + bearerToken;
 const repeated = "Repeated: " + bearerToken;
-for (const [name, parts] of [
+const splitHeaders = [".", ",", ")", "Finished"].flatMap(suffix =>
+  Array.from({ length: header.length - 1 }, (_, i) => {
+    const cut = i + 1;
+    return ["header cut " + cut + " before " + suffix, [header.slice(0, cut), header.slice(cut), repeated + suffix], suffix] as const;
+  }));
+for (const [name, parts, suffix] of [
   ["header at end", [header, repeated]],
   ["newline", [header + "\n", repeated]],
   ["other logs", ["Connecting\n" + header + "\nConnected", repeated]],
@@ -99,6 +104,9 @@ for (const [name, parts] of [
   ["trailing period", [header + "\n", repeated + "."]],
   ["attached prefix", [header + "\n", "prefix" + bearerToken.slice(0, -8), bearerToken.slice(-8) + "."]],
   ["split header", [header.slice(0, 16), header.slice(16), repeated]],
+  ["punctuated header", [header + "...\n", repeated + "Finished"], "Finished"],
+  ["punctuated header cut", [header.slice(0, -8), header.slice(-8) + "...", repeated + "Finished"], "Finished"],
+  ...splitHeaders,
 ] as const) test("foreground Bearer repeats stay local to a turn: " + name, async t => {
   const h = busySetup(t, "pi");
   await h.manager.prompt("1", "task");
@@ -111,7 +119,7 @@ for (const [name, parts] of [
       h.update(id, update);
       const event = h.events.at(-1)!;
       assert.ok(event.kind === "turn-update");
-      if (wire.includes(header)) for (const turn of [event.turn, h.manager.snapshot("1").turn!])
+      if (suffix || wire.includes(header)) for (const turn of [event.turn, h.manager.snapshot("1").turn!])
         views.push(rawTurnText(structuredClone(turn)), turnText(turn, true));
     }
   }
@@ -121,6 +129,7 @@ for (const [name, parts] of [
   const archived = scanHistory(h.manager.memoryOptions()).rows.find(row => row.role === "assistant")!;
   for (const text of [rawTurnText(end.turn), turnText(end.turn), archived.text]) {
     assert.equal(text.split(hidden).length, 3);
+    if (suffix) assert.ok(text.endsWith(hidden + suffix));
     if (name === "split repeat before text") assert.ok(text.endsWith("Repeated: " + hidden + "\n\nFinished"));
     if (name === "trailing period") assert.ok(text.endsWith("Repeated: " + hidden + "."));
     if (name === "attached prefix") assert.ok(text.endsWith("prefix" + hidden + "."));

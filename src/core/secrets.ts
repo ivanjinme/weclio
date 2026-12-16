@@ -69,15 +69,27 @@ export interface SecretStreamState {
   registeredPrefix?: { secret: string; length: number };
 }
 
+function addBearer(matches: Matches, value: string) {
+  const bearers = matches.bearers ??= new Set();
+  bearers.add(value);
+  const plain = value.replace(/(?<![.,;:!?])[.,;:!?]+$/, "");
+  if (plain.length >= 16 && plain !== value) bearers.add(plain);
+}
+
 function scan(text: string, streaming: boolean, matches: Matches, offset = 0, idle = false) {
+  let bearerRanges: Array<{ start: number; end: number }> | undefined;
   let tail = text.length, inPemBlock = false, registeredPrefix: SecretStreamState["registeredPrefix"];
   for (const match of text.matchAll(generic)) {
-    matches.ranges.push({ start: offset + match.index, end: offset + match.index + match[0].length });
-    if (match.index + match[0].length === text.length && !match[2]) {
+    const end = offset + match.index + match[0].length;
+    matches.ranges.push({ start: offset + match.index, end });
+    if (end === offset + text.length && !match[2]) {
       tail = match.index;
       inPemBlock = match[0].startsWith("-----BEGIN ");
     }
-    if (match[1]) (matches.bearers ??= new Set()).add(match[1]);
+    if (match[1]) {
+      (bearerRanges ??= []).push({ start: end - match[1].length, end });
+      addBearer(matches, match[1]);
+    }
   }
   if (registeredSecrets.size) {
     cachedPattern ??= new RegExp("(?=(" + [...registeredSecrets].sort((a, b) => b.length - a.length)
@@ -103,7 +115,7 @@ function scan(text: string, streaming: boolean, matches: Matches, offset = 0, id
     tail = Math.min(tail, start);
     if (start < text.length) matches.ranges.push({ start: offset + start, end: offset + text.length });
   }
-  return { tail, inPemBlock, registeredPrefix };
+  return { tail, inPemBlock, registeredPrefix, bearerRanges };
 }
 
 // A split header in separator-free text can capture the next paragraph's
@@ -187,12 +199,19 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
 export function redactTurnSegments(parts: readonly string[], streaming: boolean): string[] {
   if (parts.length < 2) return parts.map(part => redact(part, streaming).text);
   const joined = parts.join(""), matches: Matches = { ranges: [] };
-  scan(joined, streaming, matches);
+  const { bearerRanges } = scan(joined, streaming, matches);
   const joinedBearers = matches.bearers && [...matches.bearers].sort();
-  let offset = 0, vendorEnd = 0;
+  let offset = 0, vendorEnd = 0, bearerIndex = 0;
   const offsets = parts.map((part, i) => {
     const start = offset;
     offset += part.length;
+    // A split header can absorb the following paragraph. Walk both ordered
+    // lists once and retain each plausible value ending at a boundary.
+    if (bearerRanges) {
+      while (bearerIndex < bearerRanges.length && bearerRanges[bearerIndex]!.end < offset) bearerIndex++;
+      const range = bearerRanges[bearerIndex];
+      if (range && offset - range.start >= 16) addBearer(matches, joined.slice(range.start, offset));
+    }
     scan(part, streaming && i === parts.length - 1, matches, start);
     // A word before a segment can also hide the start of a key spanning
     // multiple later segments. Check only the anchored prefix, not the whole suffix.
@@ -209,7 +228,7 @@ export function redactTurnSegments(parts: readonly string[], streaming: boolean)
   if (joinedBearers) {
     // Recover shorter values from split headers before matching the known literals.
     for (const text of [joined, ...parts]) for (const match of text.matchAll(bareCandidate)) {
-      if (headerStartsWith(joinedBearers, match[0])) matches.bearers!.add(match[0]);
+      if (headerStartsWith(joinedBearers, match[0])) addBearer(matches, match[0]);
     }
   }
   repeats(joined, streaming, matches);
