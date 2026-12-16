@@ -87,8 +87,23 @@ test("state suffixes and descendants follow macOS case and Unicode aliases", t =
   assert.equal(readFileSync(stateFile, "utf8"), "private");
 });
 
-test("two processes editing the same baseline cannot both publish", t => {
-  const { cwd, path } = setup(t), policy = { allowedRoots: [cwd] };
+test("explicit lock directories must be private, owned directories rather than links", t => {
+  const { root, cwd } = setup(t), lockDir = resolve(root, "locks"), alias = resolve(root, "alias");
+  const policy = { allowedRoots: [cwd], lockDir };
+  sandboxedWrite("shared", "initial", policy);
+  const stat = fs.lstatSync(lockDir);
+  assert.equal(stat.mode & 0o777, 0o700);
+  assert.equal(stat.uid, process.getuid?.());
+  symlinkSync(lockDir, alias);
+  assert.throws(() => sandboxedWrite("shared", "linked", { ...policy, lockDir: alias }), blocked("denied_path"));
+  fs.chmodSync(lockDir, 0o750);
+  assert.throws(() => sandboxedWrite("shared", "public", policy), blocked("denied_path"));
+  assert.equal(readFileSync(resolve(cwd, "shared"), "utf8"), "initial");
+});
+
+for (const separateTemp of [false, true]) test(`two processes editing the same baseline cannot both publish (separate TMPDIR: ${separateTemp})`, t => {
+  const { cwd, root, path } = setup(t), policy = { allowedRoots: [cwd] };
+  const env = separateTemp ? { ...process.env, TMPDIR: root } : process.env;
   const target = writeNote(cwd, "shared", "one;two");
   const rename = fs.renameSync;
   let competitor = "";
@@ -98,7 +113,7 @@ test("two processes editing the same baseline cannot both publish", t => {
       import { sandboxedEdit } from "./src/core/sandboxed-fs.ts";
       try { sandboxedEdit("shared", { oldText: "two", newText: "B" }, JSON.parse(process.argv[1])); console.log("published"); }
       catch (error) { console.log(error.code); }
-    `, JSON.stringify(policy)], { timeout: 10000, encoding: "utf8" }).trim();
+    `, JSON.stringify(policy)], { env, timeout: 10000, encoding: "utf8" }).trim();
     rename(from, to);
   });
   sandboxedEdit("shared", { oldText: "one", newText: "A" }, policy);

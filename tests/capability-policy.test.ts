@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { AgyProviders } from "../src/backend/agy/providers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
 import { PiRpcClient } from "../src/backend/pi/rpc-client.js";
-import { capabilitiesFor } from "../src/backend/types.js";
+import { capabilitiesFor, type AgentBackend } from "../src/backend/types.js";
 import { loadConfig } from "../src/config.js";
 import { AGENT_BACKENDS, BACKEND_CAPABILITY_MATRIX, CapabilityPolicyError, SessionManager, StateStore,
   capabilityDenial, createSessionClient, deserializeCapabilityPolicy, loadCoreRuntimeConfig, normalizeCapabilityPolicy,
   requiredSecurityCapabilities, serializeCapabilityPolicy, validateCapabilityPolicy, type CapabilityPolicy } from "../src/core-runtime.js";
 import { acpCapabilityTool } from "../src/policy/permission-policy.js";
-import { knowledgeFixture } from "./fixture-helpers.js";
+import { busySetup } from "./busy-helpers.js";
+import { knowledgeFixture, until } from "./fixture-helpers.js";
 
 const shell = { disableShell: true };
 const filesystem = { enforceRoots: true, allowedRoots: ["/work"] };
@@ -219,6 +220,63 @@ test("manager requires a matching bound snapshot, including prebound wrappers an
     await assert.rejects(manager.ensureSession("1"), unsupported);
   } finally { await manager.dispose(); }
 });
+
+function driftSetup(t: TestContext) {
+  const h = busySetup(t, "pi");
+  let bound = normalizeCapabilityPolicy(shell);
+  const client: AgentBackend = { ...h.client, get capabilityPolicy() { return bound; } };
+  const manager = new SessionManager(client, h.store, { defaultCwd: h.cwd, allowedCwdRoots: [h.root],
+    stateFile: h.stateFile, cancelTimeoutMs: 10, quietNoticeMs: 0, capabilityPolicy: shell });
+  t.after(() => manager.dispose());
+  return { ...h, client, manager, drop: () => { bound = undefined; } };
+}
+
+for (const phase of ["newSession", "setConfigOption"]) test("isolated prompt rechecks policy after " + phase, async t => {
+  const h = driftSetup(t);
+  const open = h.client.newSession;
+  h.client.newSession = async (...args) => {
+    const session = await open(...args);
+    if (phase === "newSession") h.drop();
+    else session.configOptions[0]!.currentValue = "default";
+    return session;
+  };
+  h.client.setConfigOption = async () => {
+    h.drop();
+    return [{ id: "mode", name: "Mode", type: "select", currentValue: "plan", options: [{ value: "plan", name: "Plan" }] }];
+  };
+  const send = t.mock.method(h.client, "prompt", () => ({ rpcId: 1, promise: Promise.resolve({ stopReason: "end_turn" }) }));
+  await assert.rejects(h.manager.runIsolatedTask({ id: "task", name: "task", prompt: "inspect", cwd: h.cwd,
+    mode: "plan", source: "scheduled", timeoutSeconds: 5 }), unsupported);
+  assert.equal(h.client.capabilityPolicy, undefined);
+  assert.equal(send.mock.callCount(), 0);
+  assert.deepEqual(h.closed, ["s1"]);
+});
+
+test("active steer rechecks the binding after reconnect and before sending", async t => {
+  const h = driftSetup(t);
+  await h.manager.prompt("1", "first");
+  h.client.ensureConnected = async () => h.drop();
+  await assert.rejects(h.manager.prompt("1", "follow-up"), unsupported);
+  assert.deepEqual(h.steers, []);
+  assert.equal(h.prompts.length, 1);
+});
+
+for (const isolated of [false, true]) for (const steer of [false, true])
+  test(`policy drift blocks ${isolated ? "isolated" : "foreground"} loop hints via ${steer ? "steer" : "prompt"}`, async t => {
+    const h = driftSetup(t);
+    if (!steer) delete h.client.steer;
+    const done = isolated ? h.manager.runIsolatedTask({ id: "task", name: "task", prompt: "inspect", cwd: h.cwd,
+      mode: "plan", source: "scheduled", timeoutSeconds: 5 }) : await h.manager.prompt("1", "first");
+    await until(() => h.prompts.length);
+    h.drop();
+    const repeat = (toolCallId: string) => h.update(h.prompts[0]!.id, { sessionUpdate: "tool_call", toolCallId, name: "read", rawInput: {} });
+    repeat("1"); repeat("2");
+    assert.throws(() => repeat("3"), unsupported);
+    h.prompts[0]!.resolve({ stopReason: "end_turn" });
+    await done;
+    assert.deepEqual(h.steers, []);
+    assert.equal(h.prompts.length, 1);
+  });
 
 test("a saved fallback cannot claim enforcement without binding the manager policy", async t => {
   const { root, env, stateFile } = knowledgeFixture(t);

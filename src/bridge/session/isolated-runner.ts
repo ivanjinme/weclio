@@ -1,4 +1,5 @@
 import { truncateUtf8 } from "../../core/utf8.js";
+import { CapabilityPolicyError } from "../../policy/capability-policy.js";
 import type { ApprovalMode } from "../../policy/permission-policy.js";
 import { configureSession, planSessionOptions, OptionError, type IsolatedTaskOptions, type ModelProbe } from "./session-options.js";
 export type { IsolatedTaskOptions } from "./session-options.js";
@@ -120,6 +121,7 @@ export class IsolatedRunner {
     let aborted = false, timer: ReturnType<typeof setTimeout> | undefined;
     const failed = (error: unknown) => {
       if (aborted) return;
+      if (error instanceof CapabilityPolicyError) throw error;
       status = "error";
       errorKind = error instanceof BackendRpcError && error.authenticationRequired || error instanceof Error && error.message === "authentication_required"
         ? "authentication_required" : error instanceof BackendRpcError || error instanceof OptionError ? error.kind : "unknown";
@@ -133,6 +135,7 @@ export class IsolatedRunner {
       readOnly: side ? side.readOnly : approvalMode === "plan", approvalMode, guard: new ToolLoopGuard(), hint: action => {
       if (probing || !sessionId || !run.active || !caps.steer) return;
 
+      this.env.checkedClient(client);
       try {
         if (client.steer) void client.steer(sessionId, toolLoopHint(action), rpcOptions).then(result => {
           if (result.status !== "delivered") log("tool_loop_hint_skipped");
@@ -216,7 +219,7 @@ export class IsolatedRunner {
         check();
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         run.modeVerified = true;
-        const result = await client.prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, {
+        const result = await this.env.checkedClient(client).prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, {
           ...rpcOptions, onPermissionAbort: () => {
             if (!run.active || !side?.onPermissionAbort) return;
             side.onPermissionAbort();

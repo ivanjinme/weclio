@@ -3,7 +3,7 @@ import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
 import { DEFAULT_BACKEND, unwrapMcpTool, type AgentBackendKind } from "../../backend/types.js";
-import { getSecretRegistryRevision, redactSecrets, redactStreamingSecrets } from "../../core/secrets.js";
+import { getSecretRegistryRevision, redactSecrets, redactSettledSecrets, type SecretStreamState } from "../../core/secrets.js";
 import { UiError, UiErrorCode } from "../../i18n.js";
 import { randomUUID } from "node:crypto";
 import type { BackendErrorKind, RpcId, SessionUpdate } from "../../backend/types.js";
@@ -52,9 +52,27 @@ export function rawTurnText(turn: ActiveTurn): string {
 export function turnText(turn: ActiveTurn, streaming = false): string {
   return viewTurnText(turn, streaming);
 }
-export function viewTurnText(turn: Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean }, streaming = false): string {
-  const text = joinOutputSegments(turn);
-  return (streaming || turn.textTruncated ? redactStreamingSecrets(text) : redactSecrets(text)) +
+type TurnSegments = Parameters<typeof joinOutputSegments>[0] & { readonly textTruncated?: boolean };
+function safeTurnSegments(turn: TurnSegments, streaming: boolean) {
+  // Usage boundaries are for display only. Scan the wire text before inserting separators.
+  const state: SecretStreamState = { carryTail: "", inPemBlock: false };
+  const parts = [...turn.completedSegments];
+  if (turn.currentSegmentText) parts.push(turn.currentSegmentText);
+  const completedSegments: string[] = [];
+  let currentSegmentText = "";
+  for (const [i, part] of parts.entries()) {
+    const last = i === parts.length - 1, continuingPem = state.inPemBlock;
+    const safe = redactSettledSecrets(part, state, last && !streaming, !last);
+    if (!safe.trim()) continue;
+    // A separator inside a hidden PEM block must disappear with the block.
+    if (continuingPem && completedSegments.length) completedSegments[completedSegments.length - 1] += safe;
+    else if (last && turn.currentSegmentText) currentSegmentText = safe;
+    else completedSegments.push(safe);
+  }
+  return { completedSegments, currentSegmentText };
+}
+export function viewTurnText(turn: TurnSegments, streaming = false): string {
+  return joinOutputSegments(safeTurnSegments(turn, streaming || !!turn.textTruncated)) +
     (turn.textTruncated ? "\n\n[output truncated]" : "");
 }
 // A turn is live across callbacks. Keep the tracker's raw accumulator private
@@ -74,12 +92,7 @@ export function eventTurn(turn: ActiveTurn, outcome?: TurnOutcome): ActiveTurn {
     const revision = getSecretRegistryRevision(), streaming = state.streaming || !!turn.textTruncated;
     const count = turn.completedSegments.length, current = turn.currentSegmentText;
     if (!cache || cache.revision !== revision || cache.streaming !== streaming || cache.count !== count || cache.current !== current) {
-      const raw = joinOutputSegments(turn);
-      const safe = streaming ? redactStreamingSecrets(raw) : redactSecrets(raw);
-      // A PEM block can span paragraphs. Never hand out the mutable raw array.
-      cache = { revision, streaming, count, current,
-        completedSegments: safe === raw ? [...turn.completedSegments] : current ? [] : [safe],
-        currentSegmentText: safe === raw ? current : current ? safe : "" };
+      cache = { revision, streaming, count, current, ...safeTurnSegments(turn, streaming) };
     }
     return cache;
   }

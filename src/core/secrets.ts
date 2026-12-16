@@ -97,17 +97,17 @@ function scan(text: string, streaming: boolean, idle = false) {
   return { ranges, tail, inPemBlock, registeredPrefix };
 }
 
-function redact(text: string, streaming: boolean, preserveLines = false, state?: SecretStreamState) {
+function redact(text: string, streaming: boolean, preserveLines = false, state?: SecretStreamState, idle = false) {
   const saved = state?.registeredPrefix, continuingPem = state?.inPemBlock;
   const prefix = saved ? saved.secret.slice(0, saved.length) :
     (state?.inPemBlock ? "-----BEGIN PRIVATE KEY-----\n" : "") + (state?.carryTail ?? "");
   const input = prefix + text;
-  const found = scan(input, streaming, !!state);
+  const found = scan(input, streaming, idle);
   const { ranges } = found;
   if (prefix && !state?.inPemBlock) {
     // A previous suffix can also be unrelated to a new message. Do not let
     // it remove a word boundary needed to recognize a fresh vendor key.
-    const fresh = scan(text, streaming, true);
+    const fresh = scan(text, streaming, idle);
     for (const range of fresh.ranges) ranges.push({ start: prefix.length + range.start, end: prefix.length + range.end });
     if (fresh.tail + prefix.length < found.tail) {
       found.tail = fresh.tail + prefix.length;
@@ -158,9 +158,9 @@ export function redactStreamingSecrets(text: string): string {
   return redact(text, true).text;
 }
 
-/** Idle settlement is not a message boundary. Return only the new, safe portion. */
-export function redactSettledSecrets(text: string, state: SecretStreamState, final: boolean): string {
-  return redact(text, !final, false, state).text;
+/** Return only the new, safe portion. Live previews also withhold single-character prefixes. */
+export function redactSettledSecrets(text: string, state: SecretStreamState, final: boolean, idle = true): string {
+  return redact(text, !final, false, state, idle).text;
 }
 
 /** A size-limited buffer must not flush in the middle of a growing match. */

@@ -69,7 +69,9 @@ function file(stat: Stats) {
   if (stat.nlink !== 1) fail("hardlink");
 }
 
-const defaultLocks = resolve(tmpdir(), "wanda-fs-locks-" + process.getuid?.());
+// The host and minimal-environment MCP workers must share one lock namespace.
+const defaultLocks = resolve(process.platform === "win32" ? tmpdir() : canonicalPath("/tmp"),
+  "wanda-fs-locks-" + (process.getuid?.() ?? "user"));
 function writerLock(target: string, dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = optionalStat(dir);

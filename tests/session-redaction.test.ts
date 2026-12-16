@@ -3,7 +3,8 @@ import test from "node:test";
 import { busySetup } from "./busy-helpers.js";
 import { until } from "./fixture-helpers.js";
 import { registerSecret } from "../src/core/secrets.js";
-import { rawTurnText, turnText } from "../src/bridge/session/turn-tracker.js";
+import { scanHistory } from "../src/bridge/memory/history.js";
+import { rawTurnText, turnText, viewTurnText } from "../src/bridge/session/turn-tracker.js";
 
 const key = "sk-ant-" + "fixture_".repeat(4);
 const hidden = "[credential hidden]";
@@ -50,6 +51,44 @@ for (const kind of ["agy", "pi", "claude", "codex"] as const) {
     assert.equal(h.events.find(e => e.kind === "async-output")?.text, "async " + hidden);
   });
 }
+
+for (const [name, parts, leaked] of [
+  ["registered", ["regFront", "regTail"], /regFront|regTail/],
+  ["vendor", ["sk-ant-FIRST", "LAST".repeat(6) + "."], /sk-ant|FIRST|LAST/],
+  ["long vendor", ["sk-" + "FIRST".repeat(6), "LAST."], /sk-|FIRST|LAST/],
+  ["PEM", ["-----BEGIN PRI", "VATE KEY-----\nprivateBody", "\n-----END PRIVATE KEY-----"], /BEGIN|VATE KEY|privateBody|END PRIVATE/],
+] as const) test("foreground " + name + " credentials across usage boundaries stay out of views and history", async t => {
+  const h = busySetup(t, "pi");
+  if (name === "registered") registerSecret(parts.join(""));
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  const views: string[] = [];
+  for (const part of ["First paragraph", "Second paragraph", ...parts, "Finished"]) {
+    for (const update of [message(part), { sessionUpdate: "usage_update" }]) {
+      h.update(id, update);
+      const event = h.events.at(-1)!;
+      assert.ok(event.kind === "turn-update");
+      for (const turn of [event.turn, h.manager.snapshot("1").turn!]) {
+        views.push(rawTurnText(structuredClone(turn)), turnText(turn, true));
+      }
+    }
+  }
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+  await until(() => h.events.some(e => e.kind === "turn-end"));
+  const end = h.events.find(e => e.kind === "turn-end")!;
+  const archived = scanHistory(h.manager.memoryOptions()).rows.find(row => row.role === "assistant")!;
+  for (const text of [rawTurnText(end.turn), turnText(end.turn), archived.text]) {
+    assert.doesNotMatch(text, leaked);
+    assert.ok(text.startsWith("First paragraph\n\nSecond paragraph\n\n" + hidden));
+    assert.ok(text.endsWith("\n\nFinished"));
+  }
+  for (const view of views) assert.doesNotMatch(view, leaked);
+});
+
+test("truncated foreground text still hides a credential prefix across usage boundaries", () => {
+  assert.equal(viewTurnText({ completedSegments: ["sk-ant-FIRST"], currentSegmentText: "LAST", textTruncated: true })
+    .replaceAll(hidden, "").trim(), "[output truncated]");
+});
 
 test("turn views follow registry changes and withhold interrupted credentials without exposing errors", async t => {
   const h = busySetup(t);

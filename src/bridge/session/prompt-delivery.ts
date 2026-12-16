@@ -265,6 +265,7 @@ export class PromptDelivery {
     const gen = this.env.controls.generation(chatKey), epoch = r.sessionEpoch;
     const sessionId = r.state.activeSessionId!;
     let started: ActiveTurn | undefined;
+    this.env.checkedClient(client);
     const result = await client.steer(sessionId, content, { onPermissionAbort: () => {
       if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
     } });
