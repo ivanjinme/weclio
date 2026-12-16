@@ -16,7 +16,7 @@ import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environme
 import { brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { buildSandboxedFsMcp } from "../sandboxed-fs-mcp.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
-import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piPolicyArgs, piToolAllowed } from "./capabilities.js";
+import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piPolicyArgs, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
 import { approvedPiExtensions, approvedPiProfileFiles, copyPiProfileFiles, copyPiProviderFiles,
   piExtensionPath, type PiProfileFiles } from "./resources.js";
 import { INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
@@ -144,7 +144,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     try {
       // Global mcp.json takes precedence over extension registrations. Never
       // project host files into the user's normal profile.
-      if (this.piProfileFiles || policy?.disableUntrustedExtensions || policy?.allowedMcpServers || policy?.allowedTools || policy?.filesystem) {
+      if (this.piProfileFiles || requiresPiProfileIsolation(policy)) {
         agentDir = mkdtempSync(join(this.sessionDir, ".policy-"));
         copyPiProviderFiles(agentDir, this.options.env?.PI_CODING_AGENT_DIR);
         if (this.piProfileFiles) copyPiProfileFiles(agentDir, this.piProfileFiles, this.options.stateFile, policy);

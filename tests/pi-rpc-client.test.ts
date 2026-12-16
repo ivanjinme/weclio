@@ -11,7 +11,7 @@ import { registerSecret } from "../src/core/secrets.js";
 import { typedJsonl, MAX_FRAME_BYTES, type TypedFrame } from "../src/backend/jsonl.js";
 const { parse: parseSupportedPiVersion, checkVersion: checkPiVersion } = backendCli.pi;
 import { temp, until } from "./fixture-helpers.js";
-import { serializeCapabilityPolicy } from "../src/policy/capability-policy.js";
+import { serializeCapabilityPolicy, type CapabilityPolicy } from "../src/policy/capability-policy.js";
 import { idleClock } from "./hibernation-helpers.js";
 import { piExtensionPath } from "../src/backend/pi/resources.js";
 import { createSessionClient, loadCoreRuntimeConfig } from "../src/core-runtime.js";
@@ -67,6 +67,23 @@ test("Pi ignores linked profile files and never falls back to the home profile f
     const h = piSetup(t, { capabilityPolicy: { disableUntrustedExtensions: true }, env: { PI_CODING_AGENT_DIR } });
     await h.client.newSession(h.cwd);
     assert.deepEqual(readdirSync(h.launches[0]!.env.PI_CODING_AGENT_DIR!), PI_CODING_AGENT_DIR === undefined ? ["auth.json"] : []);
+  }
+});
+
+test("Pi disables project approval exactly once for each isolation policy, not for ordinary sessions", async t => {
+  const root = temp(t);
+  const cases: Array<[CapabilityPolicy | undefined, number]> = [
+    [undefined, 0], [{ disableShell: true }, 0], [{ allowedMcpServers: ["wanda-brain"] }, 1],
+    [{ allowedMcpServers: [] }, 1], [{ allowedTools: ["read"] }, 1], [{ filesystem: { enforceRoots: true, allowedRoots: [root] } }, 1],
+    [{ disableUntrustedExtensions: true }, 1], [restricted(root), 1],
+  ];
+  for (const [capabilityPolicy, count] of cases) {
+    const h = piSetup(t, { capabilityPolicy });
+    const { sessionId } = await h.client.newSession(h.cwd);
+    const { args } = h.launches[0]!;
+    assert.equal(args.filter(arg => arg === "--no-approve").length, count, JSON.stringify(capabilityPolicy));
+    assert.equal(args.includes("--no-extensions"), !!capabilityPolicy?.disableUntrustedExtensions);
+    await h.client.closeSession(sessionId);
   }
 });
 

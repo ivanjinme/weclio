@@ -8,6 +8,7 @@ import type { CapabilityPolicy } from "../../policy/capability-policy.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { isProtectedStatePath, protectedStatePaths } from "../../policy/state-paths.js";
 import { FilePolicyError, isMissing, optionalStat, readBoundedFile, writeFileAtomic } from "../../core/safe-fs.js";
+import { requiresPiProfileIsolation } from "./capabilities.js";
 
 export function approvedPiExtensions(paths: readonly string[] = []): readonly string[] {
   if (!Array.isArray(paths)) throw new Error("invalid_pi_extension");
@@ -29,7 +30,7 @@ export function approvedPiProfileFiles(files: PiProfileFiles | undefined, stateF
   if (!keys.length) return;
   if (keys.length > 32) invalidProfile();
   const snapshot: Record<string, string> = Object.create(null);
-  const taken = new Set(["mcp.json", "auth.json", "models.json"]);
+  const taken = new Set(["mcp.json", "mcp-auth.json", "auth.json", "oauth.json", "models.json", "models-store.json", "trust.json"]);
   const states = protectedStatePaths(stateFile);
   for (const name of keys) {
     if (typeof name !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}\.json$/i.test(name) ||
@@ -80,7 +81,9 @@ export function copyPiProfileFiles(destination: string, files: PiProfileFiles, s
         if (!isPlainObject(value)) throw disallowed;
         for (const field of Object.keys(value)) {
           const key = field.toLowerCase();
-          if ((policy?.disableUntrustedExtensions && discoverySettings.has(key)) ||
+          // Pi migrates legacy apiKeys into credential storage during startup.
+          if (key === "apikeys" || (key === "defaultprojecttrust" && requiresPiProfileIsolation(policy)) ||
+              (policy?.disableUntrustedExtensions && discoverySettings.has(key)) ||
               (policy?.allowedMcpServers !== undefined && key === "mcpservers")) throw disallowed;
         }
       }

@@ -1,5 +1,5 @@
 // Shared by the RPC launcher and the directly loaded extension.
-import { capabilityDenial, type CapabilityTool, type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
+import { capabilityDenial, type CapabilityPolicy, type CapabilityTool, type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
 import { isBrainTool } from "../../policy/brain-tools.js";
 import { isSandboxedFsTool, SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 
@@ -35,9 +35,16 @@ export function piToolAllowed(policy: NormalizedCapabilityPolicy, name: string) 
   return !!tool && !capabilityDenial(policy, tool);
 }
 
+export function requiresPiProfileIsolation(policy?: CapabilityPolicy): boolean {
+  return !!policy?.disableUntrustedExtensions || policy?.allowedMcpServers !== undefined ||
+    policy?.allowedTools !== undefined || !!policy?.filesystem;
+}
+
 export function piPolicyArgs(policy: NormalizedCapabilityPolicy, servers: string[]) {
   const args = policy.disableUntrustedExtensions
-    ? ["--no-extensions", "--no-approve", "--no-prompt-templates", "--no-context-files", "--no-skills"] : [];
+    ? ["--no-extensions", "--no-prompt-templates", "--no-context-files", "--no-skills"] : [];
+  // Project MCP configuration can override controlled registrations before the handshake.
+  if (requiresPiProfileIsolation(policy)) args.push("--no-approve");
   const excluded = [...(policy.disableShell ? shell : []), ...(policy.disableDynamicToolDiscovery ? dynamic : []),
     ...(policy.filesystem ? files : [])];
   if (excluded.length) args.push("--exclude-tools", excluded.join(","));

@@ -129,6 +129,34 @@ test("every new Pi process checks the latest settings against the bound policy",
   assert.deepEqual(readdirSync(h.client.sessionDir).filter(name => name.startsWith(".policy-")), []);
 });
 
+for (const name of ["oauth.json", "mcp-auth.json", "trust.json", "models-store.json"])
+  test("Pi reserves internal profile file " + name + " regardless of case", t => {
+    const root = temp(t), source = writeNote(root, "managed", "{}");
+    for (const target of [name, name.toUpperCase()])
+      assert.throws(() => approvedPiProfileFiles({ [target]: source }, resolve(root, "state.json")), invalid);
+  });
+
+test("Pi rejects projected apiKeys before credential migration even without a policy", async t => {
+  const root = temp(t), source = resolve(root, "managed");
+  for (const capabilityPolicy of [undefined, { disableShell: true }, strict]) {
+    for (const settings of [{ apiKeys: {} }, { APIKEYS: null }]) {
+      writeFileSync(source, JSON.stringify(settings));
+      await rejectsLaunch(piSetup(t, { piProfileFiles: { "Settings.json": source }, capabilityPolicy }, root), disallowed);
+    }
+  }
+});
+
+test("isolated Pi profiles cannot restore project trust through settings", async t => {
+  const root = temp(t), source = resolve(root, "managed");
+  for (const capabilityPolicy of [{ allowedMcpServers: ["wanda-brain"] }, { allowedMcpServers: [] },
+    strict, { allowedTools: ["read"] }, { filesystem: { enforceRoots: true, allowedRoots: [root] } }]) {
+    for (const settings of [{ defaultProjectTrust: "trusted" }, { DEFAULTprojectTRUST: false }]) {
+      writeFileSync(source, JSON.stringify(settings));
+      await rejectsLaunch(piSetup(t, { piProfileFiles: { "settings.json": source }, capabilityPolicy }, root), disallowed);
+    }
+  }
+});
+
 test("settings must be objects and cannot restore resource discovery or MCP when restricted", async t => {
   const root = temp(t), source = resolve(root, "settings-source");
   for (const settings of [null, true, 1, "text", [], { packages: [] }, { packages: ["test"] }, { Packages: ["test"] },

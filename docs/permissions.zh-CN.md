@@ -64,11 +64,11 @@
 
 ### 受限 Pi 会话
 
-仅禁用 Shell（`WANDA_DISABLE_SHELL=true`）时保留原有 Pi 配置与资源发现。配置工具或 MCP 白名单、文件访问限制或 `disableUntrustedExtensions` 后，会话使用独立的临时配置目录，默认只复制大小受限、无软链且仅有一个硬链接的普通文件 `auth.json` 和 `models.json`，不回写更改。将 `PI_CODING_AGENT_DIR` 显式设为空串可跳过这两个文件。
+仅禁用 Shell（`WANDA_DISABLE_SHELL=true`）时保留原有 Pi 配置与资源发现。配置工具或 MCP 白名单、文件访问限制或 `disableUntrustedExtensions` 后，会话使用独立的临时配置目录。以上任一限制生效时，Wanda 都会传入 `--no-approve`，并拒绝投影设置中的 `defaultProjectTrust`，防止工作区在握手前自动获得信任并覆盖 MCP 注册。临时目录默认只复制大小受限、无软链且仅有一个硬链接的普通文件 `auth.json` 和 `models.json`，不回写更改。将 `PI_CODING_AGENT_DIR` 显式设为空串可跳过这两个文件。
 
-宿主可向 `createSessionClient` 传入 `piProfileFiles`，将最多 32 个 JSON 文件名（忽略大小写后不得重复）映射到可信源文件的绝对路径，例如 `{ "settings.json": "/opt/agent/settings.json" }`。非空映射始终启用独立临时目录。每次启动都重新校验并以 `0600` 权限复制合法的 UTF-8 JSON 文件（每个不超过 1 MiB）。禁止软链、具有多个硬链接的文件、敏感路径、受保护的状态路径、目标子目录及保留文件名 `auth.json`、`models.json`、`mcp.json`。任何文件投影失败都会阻止启动。
+宿主可向 `createSessionClient` 传入 `piProfileFiles`，将最多 32 个 JSON 文件名（忽略大小写后不得重复）映射到可信源文件的绝对路径，例如 `{ "settings.json": "/opt/agent/settings.json" }`。非空映射始终启用独立临时目录。每次启动都重新校验并以 `0600` 权限复制合法的 UTF-8 JSON 文件（每个不超过 1 MiB）。禁止软链、具有多个硬链接的文件、敏感路径、受保护的状态路径、目标子目录及保留文件名 `mcp.json`、`mcp-auth.json`、`auth.json`、`oauth.json`、`models.json`、`models-store.json`、`trust.json`。任何文件投影失败都会阻止启动。
 
-`settings.json` 必须是对象。启用 `disableUntrustedExtensions` 时，禁止出现 `packages`、`extensions`、`mcpServers`、`skills`、`prompts`、`themes`，即使值为空也不允许，因为 Pi 即使带有 `--no-extensions` 仍可能安装包。只要配置了 `allowedMcpServers`，也会禁止 `mcpServers`。字段名检查不区分大小写。`compaction` 等合法设置和单独批准的扩展 JSON 文件会原样复制。
+投影的 `settings.json` 必须是对象。即使没有配置策略，Wanda 也一律拒绝 `apiKeys`，因为 Pi 会将该字段迁移到凭据存储。启用 `disableUntrustedExtensions` 时，禁止出现 `packages`、`extensions`、`mcpServers`、`skills`、`prompts`、`themes`，即使值为空也不允许，因为 Pi 即使带有 `--no-extensions` 仍可能安装包。只要配置了 `allowedMcpServers`，也会禁止 `mcpServers`。字段名检查不区分大小写。`compaction` 等合法设置和单独批准的扩展 JSON 文件会原样复制。
 
 `disableUntrustedExtensions` 关闭扩展、技能、模板和上下文文件的自动发现，并忽略项目配置。宿主仍可通过 `createSessionClient` 的 `piExtensions` 传入经审计的扩展绝对路径，扩展工具仍受能力策略约束。持久会话可加载显式指定的技能目录。Pi 会从原生工具集中移除禁用的 Shell 和文件工具；`disableDynamicToolDiscovery` 还会移除 `codemode` 和 `tool_search`。Wanda 在接纳会话前核验扩展、策略摘要、模式和实际工具清单，切换模式和压缩后再次核验。
 
