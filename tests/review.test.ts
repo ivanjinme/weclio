@@ -317,5 +317,5 @@ test("topic memory index appears only when memory/ has valid topics (strict 0 ex
   fs.writeFileSync(resolve(memDir, "wanda.md"), "# Wanda project\n- Context\n");
   const withTopics = buildSessionInstructions(f.options).text;
   assert.match(withTopics, /Topic Memory Index/);
-  assert.match(withTopics, /memory\/wanda.md — Wanda project/);
+  assert.match(withTopics, /memory\/wanda\.md \(\d{4}-\d{2}-\d{2}\) — Wanda project/);
 });

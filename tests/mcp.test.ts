@@ -23,7 +23,7 @@ function setup(t: TestContext) {
   const session = new McpSession(options), call = (frame: Frame) => session.handle(wire(frame)) as Frame | undefined;
   return { root, cwd, env, options, call };
 }
-test("MCP version negotiation, lifecycle, ping, three compact tools and structured errors", t => {
+test("MCP version negotiation, lifecycle, ping, four compact tools and structured errors", t => {
   const h = setup(t);
   assert.equal(h.call({ id: "early", method: "tools/list" })!.error.code, -32000);
   assert.deepEqual(h.call({ id: 0, method: "ping" })!.result, {});
@@ -31,7 +31,7 @@ test("MCP version negotiation, lifecycle, ping, three compact tools and structur
   assert.equal(h.call({ id: 2, method: "tools/list" })!.error.code, -32000);
   assert.equal(h.call(initialized), undefined);
   const tools = h.call({ id: 3, method: "tools/list" })!.result.tools;
-  assert.equal(tools.length, 3); assert.deepEqual(tools.map((t: Frame) => t.name), ["session_search", "memory_read", "memory_write"]); assert.equal(tools[0].name, "session_search"); assert.equal(tools[0].annotations.readOnlyHint, true);
+  assert.equal(tools.length, 4); assert.deepEqual(tools.map((t: Frame) => t.name), ["session_search", "memory_read", "memory_list", "memory_write"]); assert.equal(tools[0].name, "session_search"); assert.equal(tools[0].annotations.readOnlyHint, true);
   assert.equal(tools[0].inputSchema.additionalProperties, false); assert.equal(tools[0].inputSchema.properties.path, undefined);
   assert.deepEqual(tools[0].inputSchema.properties.view, { type: "string", enum: ["sessions", "messages"] });
   assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 3500);
@@ -131,7 +131,7 @@ for (const configured of [false, true]) test(`mounted entry cleans env, no PATH 
   const output = execFileSync(server.command, server.args, { env, cwd: h.root, input: frames.map(wire).join(""), encoding: "utf8", timeout: 10_000 });
   const replies = output.trim().split("\n").map(s => JSON.parse(s)); assert.equal(replies.length, 4);
   const tools = replies[2]!.result.tools;
-  assert.equal(tools.length, configured ? 8 : 3); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < (configured ? 6500 : 3500));
+  assert.equal(tools.length, configured ? 9 : 4); assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < (configured ? 6500 : 3500));
   const knowledge = JSON.parse(replies[3]!.result.content[0].text);
   if (configured) {
     assert.equal(knowledge.kind, "ok"); assert.equal(knowledge.results[0].path, "needle.md");

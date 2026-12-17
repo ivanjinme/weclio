@@ -147,7 +147,9 @@ test("steer, memory consolidation, native commands, compact, auth reset and sync
 
 test("exact backend tool identities and monotone risk, including overflow and unnamed updates", () => {
   const brain = { name: "call_mcp_tool", rawInput: { ServerName: "wanda-brain", ToolName: "knowledge_links" } };
-  for (const [kind, tool] of [["agy", brain], ["agy", { name: "view_file" }], ["pi", { name: "read" }],
+  for (const [kind, tool] of [["agy", brain], ["agy", { name: "call_mcp_tool", rawInput: { ServerName: "wanda-brain", ToolName: "memory_list" } }],
+    ["pi", { name: "mcp__wanda_brain__memory_list" }], ["claude", { name: "mcp__wanda-brain__memory_list" }],
+    ["agy", { name: "view_file" }], ["pi", { name: "read" }],
     ["pi", { name: "mcp__wanda_brain__memory_read" }], ["claude", { name: "Read" }],
     ["claude", { name: "mcp__wanda-brain__session_search" }], ["codex", { name: "webSearch" }]] as const)
     assert.equal(classifyReplayRisk(kind, tool), "readonly");

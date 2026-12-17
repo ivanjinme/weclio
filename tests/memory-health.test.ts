@@ -99,13 +99,17 @@ test("health and context stop at the same index and directory caps", t => {
   const { options, brain } = reviewFixture(t);
   const dir = resolve(brain, "memory");
   fs.mkdirSync(dir);
-  const put = (i: number, text = "") => fs.writeFileSync(resolve(dir, String(i).padStart(3, "0") + ".md"), text);
+  const put = (i: number, text = "") => {
+    const path = resolve(dir, String(i).padStart(3, "0") + ".md");
+    fs.writeFileSync(path, text);
+    fs.utimesSync(path, 1_750_000_000, 1_750_000_000);
+  };
   const check = (indexed: number, total: number, dirTruncated = false) => {
     const h = inspectMemoryHealth(options).topics;
     assert.deepEqual([h.indexed, h.omitted, h.total, h.dirTruncated], [indexed, total - indexed, total, dirTruncated]);
     assert.equal(buildTopicMemoryContext(options).index?.match(/^- memory/gm)?.length, indexed);
   };
-  const width = Buffer.byteLength("- memory/000.md — \n");
+  const width = Buffer.byteLength("- memory/000.md (2025-06-15) — \n");
   for (let i = 0; i < 20; i++) put(i, "a".repeat(100 - width));
   put(20); check(20, 21);
   put(19, "b".repeat(101 - width)); check(19, 21);

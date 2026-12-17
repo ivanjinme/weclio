@@ -226,6 +226,10 @@ test("Claude checks schemas, server and tool lists before auto and never restore
   assert.equal(check("Read", { file_path: "x" }, { filesystem, allowedTools: ["Read"] }), "deny");
   assert.equal(check("WebSearch", { query: "docs" }, restricted), "allow");
   assert.equal(check(fsRead, { path: "x" }), "deny");
+  const list = "mcp__wanda-brain__memory_list";
+  assert.equal(check(list, {}, undefined, "plan"), "allow");
+  assert.equal(check(list, { topic: "x" }), "deny");
+  assert.equal(check(list, {}, restricted), "deny");
   for (const [policy, fs, memory] of [
     [{ allowedTools: ["WebSearch"] }, "deny", "deny"],
     [{ allowedTools: [fsRead] }, "allow", "deny"],

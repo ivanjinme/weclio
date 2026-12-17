@@ -19,7 +19,7 @@ const denied = { block: true, reason: "Denied by user." };
 const planDenied = { block: true, reason: "Blocked in plan mode (read-only)." };
 const isolatedDenied = { block: true, reason: "Denied in unattended isolated task." };
 const readTools = ["read", "grep", "find", "ls", "codemode", "tool_search", "mcp__wanda_brain__memory_read",
-  "mcp__wanda_brain__session_search", "mcp__wanda_brain__knowledge_search"];
+  "mcp__wanda_brain__memory_list", "mcp__wanda_brain__session_search", "mcp__wanda_brain__knowledge_search"];
 const writeTools = ["write", "edit"];
 const shellTools = ["bash", "powershell"];
 const extensions = ["unknown", "web_search", "fetch_content", "get_search_content", "my_custom_tool"];

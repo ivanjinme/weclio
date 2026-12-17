@@ -1,7 +1,7 @@
 import { unwrapMcpTool, type AgentBackendKind } from "./types.js";
 
 export type ReplayRisk = "readonly" | "side_effect" | "unknown";
-const brainReads = new Set(["memory_read", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
+const brainReads = new Set(["memory_read", "memory_list", "session_search", "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health"]);
 const brainWrites = new Set(["memory_write", "knowledge_capture"]);
 const reads: Record<AgentBackendKind, Set<string>> = {
   agy: new Set(["read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "find_by_name", "grep_search", "search_web", "read_resource", "list_resources", "read_url_content", "view_content_chunk"]),

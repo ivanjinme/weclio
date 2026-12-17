@@ -2,13 +2,12 @@ import { ToolSession, runToolSession } from "./protocol.js";
 export { MCP_VERSIONS, MAX_MCP_FRAME_BYTES } from "./protocol.js";
 import { isPlainObject as object } from "../core/values.js";
 import { brainToolEnabled, isBrainTool } from "../policy/brain-tools.js";
-import { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../brain-tool-schemas.js";
-export { SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../brain-tool-schemas.js";
+import { BRAIN_TOOL_SCHEMAS } from "../brain-tool-schemas.js";
+export * from "../brain-tool-schemas.js";
 import type { Readable, Writable } from "node:stream";
 import { queryHistory } from "../bridge/memory/history-query.js";
 import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
+import { scanTopics } from "../bridge/memory/topics.js";
 import type { HistoryOptions } from "../bridge/memory/history.js";
 import { knowledgeSearch, type KnowledgeSearchOptions } from "../bridge/knowledge/search.js";
 import { knowledgeOverview } from "../bridge/knowledge/overview.js";
@@ -17,14 +16,12 @@ import { knowledgeHealth } from "../bridge/knowledge/health.js";
 import { knowledgeCapture } from "../bridge/knowledge/capture.js";
 
 export type McpOptions = HistoryOptions & KnowledgeSearchOptions & { mcpEnabled?: boolean };
-const tools = [SESSION_SEARCH_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_SEARCH_TOOL,
-  KNOWLEDGE_OVERVIEW_TOOL, KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL];
 export class McpSession extends ToolSession {
   protected readonly serverName = "wanda-brain";
   private writeFailures = 0;
   private captureFailures = 0;
   constructor(private options?: McpOptions) { super(); }
-  protected listTools() { return tools.filter(tool => brainToolEnabled(tool.name, this.options)); }
+  protected listTools() { return BRAIN_TOOL_SCHEMAS.filter(tool => brainToolEnabled(tool.name, this.options)); }
   protected callTool(name: unknown, args: unknown) {
     if (!isBrainTool(name)) return;
     const unavailable: MemoryFailure = { kind: "error", error: "unavailable", message: "Tool unavailable or disabled." };
@@ -43,6 +40,14 @@ export class McpSession extends ToolSession {
       else if (name === "knowledge_links") response = knowledgeLinks(this.options, args);
       else if (name === "knowledge_health") response = knowledgeHealth(this.options, args);
       else if (name === "knowledge_capture") response = knowledgeCapture(this.options, args);
+      else if (name === "memory_list") {
+        if (!object(args) || Object.keys(args).length) {
+          response = { kind: "error", error: "invalid_input", message: "memory_list accepts no arguments." };
+        } else {
+          const { topics, total, skipped, truncated, unavailable: failed } = scanTopics(this.options);
+          response = failed ? unavailable : { kind: "ok", topics, total, truncated, skipped };
+        }
+      }
       else if (name === "memory_read") {
         if (!object(args) || Object.keys(args).some(k => k !== "topic") || (args.topic !== undefined && typeof args.topic !== "string")) {
           response = { kind: "error", error: "invalid_input", message: "memory_read accepts only an optional lowercase topic slug." };

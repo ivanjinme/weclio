@@ -47,7 +47,7 @@ function approvalFor(h: ReturnType<typeof setup>, rpcId: string): PendingApprova
   return undefined;
 }
 
-test("wanda-brain three read-only tools auto-approve with allow_once without emitting approval cards", async t => {
+test("wanda-brain read-only tools auto-approve with allow_once without emitting approval cards", async t => {
   const h = setup(t, { knowledgeWorkspace: true });
   await h.manager.prompt("1", "hold");
   await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
@@ -58,6 +58,10 @@ test("wanda-brain three read-only tools auto-approve with allow_once without emi
   await until(() => replyFor(h, "perm-read-1"));
   assert.deepEqual(replyFor(h, "perm-read-1")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
   assert.equal(approvalFor(h, "perm-read-1"), undefined);
+
+  await sendPermission(h, sessionId, "perm-list", mcpToolCall("wanda-brain", "memory_list", {}));
+  await until(() => replyFor(h, "perm-list"));
+  assert.deepEqual(replyFor(h, "perm-list")!.result, { outcome: { outcome: "selected", optionId: "allow" } });
 
   // session_search with allow_always listed before allow_once: must still pick allow_once, never allow_always
   await sendPermission(

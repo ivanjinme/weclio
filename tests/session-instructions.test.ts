@@ -105,6 +105,7 @@ test("first-message topic selection changes only the suffix after skills and kno
     const plain = build("hello");
     const prefix = plain.slice(0, plain.lastIndexOf("\n[End "));
     assert.match(prefix, /Skill responsibilities:[\s\S]*Bot identity[\s\S]*Stable fact[\s\S]*Topic Memory Index[\s\S]*Bot Skills Index[\s\S]*Knowledge:/);
+    assert.match(prefix, /Topic Memory Index[^\n]*memory_list to check current topics mid-session/);
     for (const phrase of ["Knowledge: " + knowledgeRoot, "KNOWLEDGE_ROOT", "read its AGENTS.md", "knowledge_search",
       "knowledge_overview", "knowledge_links", "knowledge_health", "knowledge_capture", "Keep domain knowledge/outputs there, not in MEMORY.md"])
       assert.ok(prefix.includes(phrase), phrase);

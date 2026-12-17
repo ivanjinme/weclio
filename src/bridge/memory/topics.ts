@@ -2,6 +2,7 @@ import { accessSync, constants, readdirSync, realpathSync, type Stats } from "no
 import { dirname } from "node:path";
 import { getSecretRegistryRevision } from "../../core/secrets.js";
 import { optionalStat } from "../../core/safe-fs.js";
+import { redactHistory } from "../../core/text-redaction.js";
 import { truncateUtf8Lines } from "../../core/utf8.js";
 import { TOPIC_NAME_RE, cleanMemoryText, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES, memoryLocation, readMemoryFile, scanMemory, topicLocations,
   type MemoryOptions, type MemoryWarning } from "./memory.js";
@@ -10,7 +11,12 @@ export const MAX_TOPIC_INDEX_BYTES = 2048, MAX_AUTO_LOADED_TOPIC_BYTES = 8192;
 export function validTopicSlug(value: unknown): value is string {
   return typeof value === "string" && TOPIC_NAME_RE.test(value);
 }
-export interface TopicMemorySummary { topic: string; bytes: number; summary: string }
+
+// Persisted identifiers use syntax alone. At output boundaries omit credentials, not prose injection matches.
+function displayableTopic(topic: string) {
+  return validTopicSlug(topic) && redactHistory(topic) === topic;
+}
+export interface TopicMemorySummary { topic: string; bytes: number; summary: string; updatedAt: string }
 interface LoadedTopic { topic: string; bytes: number; limit: number; text: string; truncated: boolean; warnings?: MemoryWarning[] }
 
 type VisitTopic = (topic: string, text: string, bytes: number, warnings: MemoryWarning[]) => void;
@@ -25,12 +31,23 @@ function identity(stat: Stats) {
 function cachedSummary(path: string, scope: string) {
   const cached = summaries.get(path);
   if (cached?.scope !== scope) return;
+  // A topic can be replaced after ranking, e.g. while visiting another body.
   const stat = optionalStat(path);
-  // Match readMemoryFile's read-only hardlink policy. Never follow a replaced leaf or ancestor.
-  if (!stat?.isFile() || !(stat.mode & 0o444) || stat.size > MAX_MEMORY_FILE_BYTES ||
-      realpathSync(path) !== path || identity(stat) !== cached.identity) return;
+  if (!stat?.isFile() || identity(stat) !== cached.identity || realpathSync(path) !== path) return;
   accessSync(path, constants.R_OK);
-  return { summary: cached.summary, bytes: stat.size };
+  summaries.delete(path);
+  summaries.set(path, cached);
+  return { summary: cached.summary, bytes: stat.size, updatedAt: stat.mtime.toISOString() };
+}
+
+function topicSummary(text: string, warnings: MemoryWarning[]) {
+  const omitted = "[unsafe reference omitted]";
+  if (warnings.length) return omitted;
+  const first = cleanMemoryText(text.split(/\r\n|\r|\n/, 1)[0]!).replace(/^#+\s+/, "");
+  // Cleaning can join a split credential. Check before clipping and again if clipping changes the boundary.
+  if (scanMemory(first).length) return omitted;
+  const summary = Array.from(first).slice(0, 120).join("");
+  return summary !== first && scanMemory(summary).length ? omitted : summary;
 }
 
 function readTopic(options: MemoryOptions, topic: string, visit: VisitTopic) {
@@ -44,35 +61,59 @@ export function scanTopics(options: MemoryOptions, visit?: VisitTopic, needsBody
   try {
     locate = topicLocations(options);
     const dir = dirname(locate("index"));
-    files = optionalStat(dir) ? readdirSync(dir).filter(name => name.endsWith(".md")).sort() : [];
+    files = optionalStat(dir) ? readdirSync(dir) : [];
   } catch {
-    return { topics, skipped: true, truncated: false, unavailable: true, unreadable: 0 };
+    return { topics, total: 0, skipped: true, truncated: false, unavailable: true, unreadable: 0 };
   }
-  let unreadable = 0, skipped = false;
-  const scope = JSON.stringify([options.allowedRoots, options.stateFile, getSecretRegistryRevision()]);
-  for (const name of files.slice(0, MAX_TOPIC_FILES)) {
+
+  // File mtime approximates activity. Rank metadata before opening any bodies, even in large directories.
+  type Candidate = { topic: string; path: string; mtimeMs: number };
+  const candidates: Candidate[] = [];
+  const newest = (a: Candidate, b: Candidate) => b.mtimeMs - a.mtimeMs || (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
+  let unreadable = 0, total = 0;
+  for (const name of files) {
+    if (!name.endsWith(".md")) continue;
     const topic = name.slice(0, -3);
-    if (!validTopicSlug(topic)) { unreadable++; skipped = true; continue; }
+    if (!displayableTopic(topic)) { unreadable++; continue; }
     try {
-      const path = locate(topic);
+      const path = locate(topic), stat = optionalStat(path);
+      if (!stat) continue;
+      // Match readMemoryFile's read-only hardlink policy; reject invalid leaves before ranking.
+      if (!stat.isFile() || !(stat.mode & 0o444) || stat.size > MAX_MEMORY_FILE_BYTES) { unreadable++; continue; }
+      candidates.push({ topic, path, mtimeMs: stat.mtimeMs });
+      total++;
+      // Keep at most two batches of metadata while selecting the global top 256.
+      if (candidates.length === 2 * MAX_TOPIC_FILES) {
+        candidates.sort(newest);
+        candidates.length = MAX_TOPIC_FILES;
+      }
+    } catch { unreadable++; }
+  }
+  const selected = candidates.sort(newest).slice(0, MAX_TOPIC_FILES);
+  const truncated = total > selected.length;
+  const scope = JSON.stringify([options.allowedRoots, options.stateFile, getSecretRegistryRevision()]);
+  for (const { topic, path } of selected) {
+    try {
       const visitor = needsBody && !needsBody(topic) ? undefined : visit;
       const hit = !visitor && cachedSummary(path, scope);
       if (hit) { topics.push({ topic, ...hit }); continue; }
       const raw = readMemoryFile(path);
       if (!raw.exists || !raw.stat) continue;
       const warnings = scanMemory(raw.text);
-      const first = cleanMemoryText(raw.text.split(/\r?\n/, 1)[0]!).replace(/^#+\s+/, "");
-      const summary = warnings.length ? "[unsafe reference omitted]" : Array.from(first).slice(0, 120).join("");
+      const summary = topicSummary(raw.text, warnings);
       const bytes = raw.data.length;
       if (bytes === raw.stat.size) {
+        summaries.delete(path);
         summaries.set(path, Object.freeze({ scope, identity: identity(raw.stat), summary }));
-        if (summaries.size > MAX_TOPIC_FILES) summaries.delete(summaries.keys().next().value!);
       }
-      topics.push({ topic, bytes, summary });
+      topics.push({ topic, bytes, summary, updatedAt: raw.stat.mtime.toISOString() });
       visitor?.(topic, raw.text, bytes, warnings);
-    } catch { unreadable++; skipped = true; }
+    } catch { unreadable++; }
   }
-  return { topics, skipped, truncated: files.length > MAX_TOPIC_FILES, unavailable: false, unreadable, lastCandidate: files[MAX_TOPIC_FILES - 1] };
+  // Evict after visiting hits: one new leading topic must not displace every warm entry in turn.
+  while (summaries.size > MAX_TOPIC_FILES) summaries.delete(summaries.keys().next().value!);
+  return { topics, total, skipped: unreadable > 0, truncated, unavailable: false, unreadable,
+    scanned: truncated && needsBody ? new Set(selected.map(item => item.topic)) : undefined };
 }
 
 export function listTopicMemories(options: MemoryOptions) {
@@ -80,11 +121,14 @@ export function listTopicMemories(options: MemoryOptions) {
   return { topics, skipped, truncated };
 }
 
-export function fitTopicIndex(topics: TopicMemorySummary[]) {
+export function fitTopicIndex(topics: readonly { topic: string; summary: string; bytes?: number; updatedAt?: string }[]) {
   let index = "", count = 0;
-  for (const { topic, summary } of topics) {
-    const line = "- memory/" + topic + ".md" + (summary ? " — " + summary : "") + "\n";
-    if (count === 32 || Buffer.byteLength(index + line) > MAX_TOPIC_INDEX_BYTES - 48) break;
+  for (const { topic, summary, updatedAt } of topics) {
+    if (count === 32) break;
+    if (!displayableTopic(topic)) continue;
+    const date = updatedAt ? " (" + updatedAt.slice(0, 10) + ")" : "";
+    const line = "- memory/" + topic + ".md" + date + (summary ? " — " + summary : "") + "\n";
+    if (Buffer.byteLength(index + line) > MAX_TOPIC_INDEX_BYTES - 48) break;
     index += line; count++;
   }
   return { index, count, omitted: topics.length - count };
@@ -99,14 +143,18 @@ export function buildTopicMemoryContext(options: MemoryOptions & { firstUserText
     if (order.size === 32) break;
   }
   const loaded: LoadedTopic[] = [];
-  // Directory order may visit a lower-priority unsafe mention before both winners.
+  // Activity order may visit a lower-priority unsafe mention before both winners.
   const cutoff = () => loaded.length === 2 ? order.get(loaded[1]!.topic)! : order.size;
   let firstSkipped = Infinity;
   const load: VisitTopic = (topic, body, bytes, warnings) => {
     const rank = order.get(topic);
     if (rank === undefined || rank > cutoff()) return;
-    if (warnings.includes("credential_pattern")) { firstSkipped = Math.min(firstSkipped, rank); return; }
-    const text = cleanMemoryText(body), truncated = Buffer.byteLength(text) > MAX_AUTO_LOADED_TOPIC_BYTES;
+    const text = cleanMemoryText(body);
+    if (warnings.includes("credential_pattern") || (text !== body && scanMemory(text).includes("credential_pattern"))) {
+      firstSkipped = Math.min(firstSkipped, rank);
+      return;
+    }
+    const truncated = Buffer.byteLength(text) > MAX_AUTO_LOADED_TOPIC_BYTES;
     loaded.push({ topic, text: truncated ? truncateUtf8Lines(text, MAX_AUTO_LOADED_TOPIC_BYTES) : text,
       bytes, limit: MAX_MEMORY_BYTES, truncated, warnings });
     loaded.sort((a, b) => order.get(a.topic)! - order.get(b.topic)!);
@@ -114,10 +162,10 @@ export function buildTopicMemoryContext(options: MemoryOptions & { firstUserText
   };
   const listed = scanTopics(options, load, topic => (order.get(topic) ?? Infinity) <= cutoff());
   // Explicit references outside the directory scan cap are still addressable.
-  if (listed.truncated) {
+  if (listed.scanned) {
     for (const [topic, rank] of order) {
       if (rank > cutoff()) break;
-      if (topic + ".md" <= listed.lastCandidate!) continue;
+      if (listed.scanned.has(topic) || !displayableTopic(topic)) continue;
       try { readTopic(options, topic, load); } catch { firstSkipped = Math.min(firstSkipped, rank); }
     }
   }

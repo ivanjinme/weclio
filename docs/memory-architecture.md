@@ -28,7 +28,9 @@ On the first ordinary message of a new session (`/new` or a new ACP session), Wa
 
 ### L1: Minimal Topic Index
 
-The first turn lists up to 32 topic files in a 2 KiB index, showing each relative path and first-line summary, e.g. `memory/wanda.md — Wanda releases`. No topics means no index. Use `wanda memory topics` to browse separately (up to 256 files scanned).
+The first turn shows up to 32 topics in a frozen 2 KiB index, e.g. `memory/wanda.md (2026-01-02) — Wanda releases`. File modification time (mtime) approximates activity: newest first, then slug for ties. Dates are UTC. No topics means no index.
+
+To check for new topics or avoid duplicates mid-session, call the read-only `memory_list` tool with no arguments or run `wanda memory topics`. Both list up to 256 recent topics without bodies. The first line serves as the summary; flagged notes show `[unsafe reference omitted]`.
 
 ### L2: On-demand reading
 

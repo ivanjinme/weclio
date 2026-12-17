@@ -415,7 +415,7 @@ test("MCP session exposes all 5 knowledge tools when bound and isolates capture 
   call({ method: "notifications/initialized" });
   const tools = call({ id: 2, method: "tools/list" }).result.tools as Array<{ name: string }>;
   assert.deepEqual(tools.map(t => t.name), [
-    "session_search", "memory_read", "memory_write",
+    "session_search", "memory_read", "memory_list", "memory_write",
     "knowledge_search", "knowledge_overview", "knowledge_links", "knowledge_health", "knowledge_capture",
   ]);
   for (const name of ["toString", "__proto__", "constructor"]) {

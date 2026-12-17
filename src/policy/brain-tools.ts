@@ -2,6 +2,7 @@
 export const BRAIN_TOOLS = {
   session_search: { readOnly: true, requires: "history" },
   memory_read: { readOnly: true, requires: "memory" },
+  memory_list: { readOnly: true, requires: "memory" },
   memory_write: { readOnly: false, requires: "memory" },
   knowledge_search: { readOnly: true, requires: "knowledge" },
   knowledge_overview: { readOnly: true, requires: "knowledge" },

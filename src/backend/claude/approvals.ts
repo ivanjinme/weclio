@@ -3,8 +3,7 @@ import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
-import { MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, SESSION_SEARCH_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, KNOWLEDGE_CAPTURE_TOOL } from "../../brain-tool-schemas.js";
+import { BRAIN_TOOL_SCHEMAS } from "../../brain-tool-schemas.js";
 import { SANDBOXED_FS_TOOL_SCHEMAS } from "../../sandboxed-fs-tool-schemas.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
@@ -18,9 +17,7 @@ import type { ElicitationRequest, ElicitationResult } from "../types.js";
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
 export const readTools = ["Read", "Glob", "Grep"];
 export const tools = [...readTools, "Edit", "Write", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "AskUserQuestion"];
-const brainTools = [MEMORY_READ_TOOL, SESSION_SEARCH_TOOL, KNOWLEDGE_SEARCH_TOOL, KNOWLEDGE_OVERVIEW_TOOL,
-  KNOWLEDGE_LINKS_TOOL, KNOWLEDGE_HEALTH_TOOL, MEMORY_WRITE_TOOL, KNOWLEDGE_CAPTURE_TOOL];
-const mcpTools = [...brainTools, ...SANDBOXED_FS_TOOL_SCHEMAS].map(tool => {
+const mcpTools = [...BRAIN_TOOL_SCHEMAS, ...SANDBOXED_FS_TOOL_SCHEMAS].map(tool => {
   const server = isBrainTool(tool.name) ? "wanda-brain" : SANDBOXED_FS_MCP_SERVER_NAME;
   return { server, tool, name: `mcp__${server}__${tool.name}`,
     schema: z.fromJSONSchema(tool.inputSchema as z.core.JSONSchema.BaseSchema) };

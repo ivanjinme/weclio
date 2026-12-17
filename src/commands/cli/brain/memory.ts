@@ -81,7 +81,7 @@ export function formatMemoryResult(result: MemoryCliResult): string {
   if (result.kind === "error") return JSON.stringify(result); // Closed errors/candidates, never native error text.
   if ("topics" in result) {
     if (!result.topics.length) return result.skipped ? "No valid topic memories (some unsafe entries skipped)." : "No topic memories in memory/.";
-    return result.topics.map(t => `${t.topic} (${t.bytes}B) — ${t.summary}`).join("\n") +
+    return result.topics.map(t => `${t.topic} (${t.bytes}B, ${t.updatedAt.slice(0, 10)}) — ${t.summary}`).join("\n") +
       (result.truncated ? "\n[note] Topic scan reached the 256-file limit; additional entries were omitted." : "") +
       (result.skipped ? "\n[note] Some unsafe or malformed entries were skipped." : "");
   }
