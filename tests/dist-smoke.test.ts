@@ -165,7 +165,7 @@ assert.ok(!process.getActiveResourcesInfo().includes("Timeout"));`;
   backendCli, createSessionClient, formatUiError, knowledgeCapture, singleCardOptions,
   loadCoreRuntimeConfig, loadLongTermMemory, normalizeLaunchEnv,
   resolveRuntimeBotRouting, runGuardedRuntime, RestartGuard, queryHistory,
-  type CoreRuntimeConfig, type UploadDirName, type CreateSessionClientOptions, type PiProfileFiles,
+  type CoreRuntimeConfig, type UploadDirName, type CreateSessionClientOptions, type PiMcpServerConfig, type PiProfileFiles,
   BACKEND_CAPABILITY_MATRIX, normalizeCapabilityPolicy, requiredSecurityCapabilities, capabilityDenial,
   type CapabilityPolicy, type CapabilityFilesystemPolicy, type NormalizedCapabilityPolicy, type CapabilityTool,
   type BackendCapabilityMatrix, type BackendSecurityCapabilities, type CapabilityBackendKind, type CapabilityEnforcement,
@@ -238,7 +238,9 @@ async function boot(env: NodeJS.ProcessEnv, home: string): Promise<number> {
   const binary: string = backendCli[kind].binary(config);
   await backendCli[kind].checkVersion(binary);
   const piProfileFiles: PiProfileFiles = { "settings.json": home + "/managed.json" };
-  const options: CreateSessionClientOptions = { capabilityPolicy: { disableUntrustedExtensions: true }, piExtensions: [], piProfileFiles };
+  const server: PiMcpServerConfig = { name: "doc-tools", command: "node", args: ["docs.js"] };
+  const options: CreateSessionClientOptions = { capabilityPolicy: { disableUntrustedExtensions: true },
+    piMcpServers: [server], piExtensions: [], piProfileFiles };
   const client = createSessionClient(kind, config, routing, launch.env, options);
   const store = new StateStore(config.stateFile);
   const uploadDirName: UploadDirName = CORE_UPLOAD_DIR_NAME;

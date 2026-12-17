@@ -11,7 +11,7 @@ import { prepareOutboundFile, MAX_OUTBOUND_FILE_BYTES } from "../src/bridge/outb
 import { loadCustomBotInstructions, MAX_BOT_INSTRUCTIONS_BYTES } from "../src/bridge/session/instructions.js";
 import { loadLongTermMemory } from "../src/bridge/memory/memory.js";
 import { readBotSkill } from "../src/bridge/skills/skills.js";
-import { saveUpload } from "../src/bridge/uploads.js";
+import { sanitizeFilename, saveUpload } from "../src/bridge/uploads.js";
 import { redact } from "../src/logger.js";
 import { parseCronExpression, matchesCron } from "../src/bridge/cron/expr.js";
 
@@ -107,6 +107,26 @@ test("hardlinked BOT.md is valid user context", t => {
   fs.writeFileSync(source, "shared rule"); fs.linkSync(source, resolve(h.cwd, "BOT.md"));
   assert.deepEqual(loadCustomBotInstructions(h.options), { kind: "ok", text: "shared rule" });
 });
+test("upload names preserve valid suffixes and stay canonical for the sweeper", () => {
+  for (const [name, expected] of [
+    ["热情与利润-如何把销售做到极致-书籍版.pdf", "document.pdf"],
+    ["资料.pdf", "document.pdf"], ["资料-notes笔记.md", "notes__.md"],
+    ["x".repeat(200) + ".jpeg", "x".repeat(95) + ".jpeg"],
+    ["x".repeat(95) + ".more.pdf", "x".repeat(95) + "_.pdf"],
+    ["archive.tar.GZ", "archive.tar.GZ"], ["a..pdf", "a_.pdf"], ["...pdf", "document.pdf"],
+    [".env", "env"], [".gitignore", "gitignore"], ["资料", "document"], ["README", "README"],
+    ["报告．ＰＤＦ", "document.PDF"], ["报告.7", "document.7"],
+    ["资料.1234567890abcdef", "document.1234567890abcdef"],
+    ["资料.1234567890abcdefg", "1234567890abcdefg"], ["资料.a-b", "a-b"], ["a.bad!", "a.bad_"],
+    ["a".repeat(98) + ".12345678901234567", "a".repeat(98) + ".1"],
+  ] as const) {
+    const clean = sanitizeFilename(name);
+    assert.equal(clean, expected, name);
+    assert.match(clean, /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
+    assert.equal(sanitizeFilename(clean), clean);
+  }
+});
+
 test("upload cannot escape via a symlinked upload directory", t => {
   const h = fixture(t), outside = resolve(h.root, "outside");
   fs.mkdirSync(outside); fs.symlinkSync(outside, resolve(h.cwd, ".telegram-uploads"));
@@ -123,13 +143,15 @@ test("upload sweep removes 25-hour-old uploads, not edited files, links or subdi
     return path;
   };
   const expired = put(prefix + "old.md"), edited = put(prefix + "edited", false), unknown = put("other");
+  const preserved = ["文档.pdf", "a".repeat(200) + ".JPEG"].map(name => put(prefix + sanitizeFilename(name)));
   const recent = put(Date.now() + "-abcd1234-recent"), linked = put(prefix + "linked");
   fs.linkSync(linked, linked + ".alias");
   const symlink = resolve(dir, prefix + "symlink"); fs.symlinkSync(unknown, symlink);
   const nested = resolve(dir, prefix + "folder"); fs.mkdirSync(nested);
   const inner = put(prefix + "folder/" + prefix + "nested");
-  const fresh = saveUpload(h.cwd, "new.txt", Buffer.from("new"));
-  await until(() => !fs.existsSync(expired));
+  const fresh = saveUpload(h.cwd, "报告.pdf", Buffer.from("new"));
+  assert.match(fresh, /-document\.pdf$/);
+  await until(() => [expired, ...preserved].every(path => !fs.existsSync(path)));
   for (const path of [edited, recent, linked, unknown, inner]) assert.equal(fs.readFileSync(path, "utf8"), "keep");
   assert.ok(fs.lstatSync(symlink).isSymbolicLink());
   assert.equal(fs.readFileSync(fresh, "utf8"), "new");

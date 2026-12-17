@@ -12,9 +12,14 @@ export const ALLOWED_UPLOAD_DIR_NAMES = [DEFAULT_UPLOAD_DIR_NAME, CORE_UPLOAD_DI
 export type UploadDirName = typeof ALLOWED_UPLOAD_DIR_NAMES[number];
 const ALLOWED_UPLOAD_DIRS: ReadonlySet<string> = new Set(ALLOWED_UPLOAD_DIR_NAMES);
 export function sanitizeFilename(name: string): string {
-  const clean = name.normalize("NFKC").replace(/[^A-Za-z0-9._-]/g, "_").replace(/\.{2,}/g, "_")
-    .replace(/^[._-]+/, "").slice(0, 100);
-  return clean || "document";
+  const normalized = name.normalize("NFKC");
+  const dot = normalized.lastIndexOf(".");
+  const ext = dot > 0 && /^\.[A-Za-z0-9]{1,16}$/.test(normalized.slice(dot)) ? normalized.slice(dot) : "";
+  const stem = normalized.slice(0, normalized.length - ext.length)
+    .replace(/[^A-Za-z0-9._-]/g, "_").replace(/\.{2,}/g, "_").replace(/^[._-]+/, "")
+    .slice(0, 100 - ext.length) || "document";
+  // A dot left by splitting or truncation must not form ".." on reassembly.
+  return ext ? stem.replace(/\.$/, "_") + ext : stem;
 }
 
 const sweeping = new Set<string>();

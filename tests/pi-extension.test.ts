@@ -1,4 +1,7 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { INTERNAL_POLICY_COMMAND, POLICY_REPORT } from "../src/backend/pi/capabilities.js";
+import { serializeCapabilityPolicy } from "../src/policy/capability-policy.js";
 import assert from "node:assert/strict";
 import extension, {
   APPROVAL_PREFIX, INTERNAL_MODE_COMMAND, APPROVAL_MODES, type ApprovalMode,
@@ -33,7 +36,7 @@ const DEFAULT_BRAIN_MCP = JSON.stringify({
   args: ["brain.mjs"],
   env: { HISTORY_ARCHIVE_ENABLED: "true", KNOWLEDGE_ROOT: "/vault" },
 });
-function harness(env: Record<string, string | undefined> = {}) {
+function harness(env: Record<string, string | undefined> = {}, tools: string[] = []) {
   const effectiveEnv = "WANDA_PI_BRAIN_MCP" in env ? env : { WANDA_PI_BRAIN_MCP: DEFAULT_BRAIN_MCP, ...env };
   const handlers = new Map<string, ToolHandler | Handler>();
   const commands = new Map<string, Parameters<API["registerCommand"]>[1]>();
@@ -41,6 +44,8 @@ function harness(env: Record<string, string | undefined> = {}) {
   const prompts: { title: string; options: string[] }[] = [];
   let choice: Choice = "deny";
   const api: API = {
+    getActiveTools: () => tools.slice(0, 1),
+    getAllTools: () => tools.map(name => ({ name })),
     on(event: string, handler: ToolHandler | Handler) { handlers.set(event, handler); },
     registerCommand(name, command) { commands.set(name, command); },
     registerMcpServer(name, config) { servers.push({ name, config }); },
@@ -167,6 +172,89 @@ test("malformed policy or missing/malformed required stdio mount locks down Pi e
   const h = harness({ ...guardedEnv, WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ allowedMcpServers: [] }) });
   assert.equal(h.servers.length, 0);
   assert.equal((await h.call("mcp__wanda_brain__memory_read"))?.block, true);
+});
+
+test("Pi registers only approved stdio servers and reports the direct tool inventory with the policy digest", async () => {
+  const server = { name: "doc-tools", command: "node", args: ["docs.js"], env: { FORMAT: "text" }, description: "Document search" };
+  const extra = JSON.stringify([server, { name: "other", command: "other" }]);
+  const policy = { allowedMcpServers: [server.name, "missing"], disableUntrustedExtensions: true, failClosed: true, allowedTools: ["read"] };
+  const wire = serializeCapabilityPolicy(policy)!;
+  const search = "mcp__doc_tools__search", tools = ["read", search];
+  const h = harness({ WANDA_PI_CAPABILITY_POLICY: wire, WANDA_PI_EXTRA_MCP: extra }, tools);
+  const { name, ...stdio } = server;
+  assert.deepEqual(h.servers, [{ name, config: { ...stdio, exposure: "direct" } }]);
+  const command = h.commands.get(INTERNAL_POLICY_COMMAND)!;
+  const reports: string[] = [];
+  await command.handler("", { ui: { notify: message => reports.push(message) } });
+  assert.deepEqual(reports, [POLICY_REPORT + JSON.stringify({
+    digest: createHash("sha256").update(wire).digest("hex"), mode: "default", tools,
+  })]);
+  assert.equal(await h.call(search), undefined);
+  await h.mode("plan"); assert.deepEqual(await h.call(search), planDenied);
+  await h.mode("auto"); assert.equal(await h.call(search), undefined);
+  for (const blocked of ["mcp__other__search", "mcp__doc-tools__search", "mcp__missing__search", "mcp__doc_tools__search__fake",
+    "mcp__wanda_brain__memory_read", "mcp__wanda_fs__fs_read", "call_mcp_tool", "untrusted"])
+    assert.equal((await h.call(blocked))?.block, true, blocked);
+  assert.equal(h.prompts.length, 0);
+  const isolated = harness({ WANDA_PI_CAPABILITY_POLICY: wire, WANDA_PI_EXTRA_MCP: extra, WANDA_PI_ISOLATED: "1" });
+  assert.deepEqual(await isolated.call(search), isolatedDenied);
+});
+
+test("Pi binds trust to registrations even without a server list and never bypasses exact tool filters", async () => {
+  const extra = JSON.stringify([{ name: "doc-tools", command: "node" }]);
+  const search = "mcp__doc_tools__search";
+  for (const policy of [undefined, { disableUntrustedExtensions: true }, { allowedTools: [search, "mcp__unknown__search"] },
+    { allowedMcpServers: ["doc-tools"], allowedTools: [search] }]) {
+    const h = harness({ WANDA_PI_EXTRA_MCP: extra, WANDA_PI_BRAIN_MCP: undefined,
+      WANDA_PI_CAPABILITY_POLICY: JSON.stringify(policy), WANDA_PI_APPROVAL_MODE: "auto" });
+    assert.deepEqual(h.servers, [{ name: "doc-tools", config: { command: "node", exposure: "direct", description: "doc-tools" } }]);
+    assert.equal(await h.call(search), undefined);
+    assert.equal((await h.call("mcp__unknown__search"))?.block, true);
+    assert.equal((await h.call("mcp__doc_tools__edit"))?.block, policy?.allowedTools ? true : undefined);
+  }
+});
+
+test("Pi rejects ambiguous tool calls even if the exact name is allowlisted in auto mode", async () => {
+  const ambiguous = "mcp__doc__index__list", direct = "mcp__doc__index_list";
+  const h = harness({ WANDA_PI_EXTRA_MCP: JSON.stringify([{ name: "doc", command: "node" }]),
+    WANDA_PI_APPROVAL_MODE: "auto", WANDA_PI_CAPABILITY_POLICY: JSON.stringify({
+      disableUntrustedExtensions: true, allowedMcpServers: ["doc", "doc--index"], allowedTools: [ambiguous, direct],
+    }) });
+  assert.equal(await h.call(direct), undefined);
+  assert.deepEqual(await h.call(ambiguous), { block: true, reason: "Blocked by capability policy." });
+});
+
+test("Pi checks env literals on all stdio mounts without interpreting command or argument templates", async () => {
+  const config = { command: "/data/$bin", args: ["!literal", "$ARG"], env: { DEFAULT_CWD: "/data/!notes" } };
+  const h = harness({ WANDA_PI_EXTRA_MCP: JSON.stringify([{ name: "doc", ...config }]), WANDA_PI_BRAIN_MCP: undefined });
+  assert.deepEqual(h.servers, [{ name: "doc", config: { ...config, exposure: "direct", description: "doc" } }]);
+  for (const value of ["!invalid", "$VAR", "/data/${VAR}", "$$", "$!"]) {
+    const raw = JSON.stringify({ command: "node", env: { DEFAULT_CWD: value } });
+    assert.deepEqual(harness({ WANDA_PI_BRAIN_MCP: raw }).servers, []);
+    const fs = harness({ ...guardedEnv, WANDA_PI_SANDBOXED_FS_MCP: raw });
+    assert.deepEqual(fs.servers, []);
+    assert.deepEqual(await fs.call("web_search"), { block: true, reason: "Invalid capability policy." });
+  }
+});
+
+test("malformed extra stdio mounts are rejected atomically and lock fail-closed policy before registration", async () => {
+  const server = { name: "doc-tools", command: "node" };
+  for (const raw of ["", "{", "null", "{}", JSON.stringify(server), JSON.stringify([server, server]),
+    ...[{ name: "wanda-fs" }, { name: "doc--index" }, { name: "doc-" }, { command: " node" },
+      { env: { BAD: 1 } }, { env: { BAD: "!invalid" } }, { env: { BAD: "$VAR" } }, { env: { BAD: "prefix-${VAR}" } },
+      { args: ["bad\0"] },
+      { description: "x".repeat(513) }, { exposure: "direct" }, { url: "https://invalid" }]
+      .map(patch => JSON.stringify([server, { ...server, name: "second", ...patch }]))]) {
+    const h = harness({ ...guardedEnv, WANDA_PI_EXTRA_MCP: raw, WANDA_PI_APPROVAL_MODE: "auto" });
+    assert.deepEqual(h.servers, []);
+    assert.equal(h.commands.has(INTERNAL_POLICY_COMMAND), false);
+    assert.deepEqual(await h.call("web_search"), { block: true, reason: "Invalid capability policy." });
+  }
+  const h = harness({ WANDA_PI_EXTRA_MCP: "{", WANDA_PI_CAPABILITY_POLICY: JSON.stringify({ disableShell: true, failClosed: false }) });
+  assert.deepEqual(h.servers.map(s => s.name), ["wanda-brain"]);
+  assert.equal(h.commands.has(INTERNAL_POLICY_COMMAND), true);
+  assert.equal(await h.call("read"), undefined);
+  assert.equal((await h.call("mcp__doc_tools__search"))?.block, true);
 });
 
 test("client exports are stable", () => {

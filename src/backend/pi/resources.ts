@@ -65,7 +65,7 @@ function profileTarget(source: string): string {
 
 const discoverySettings = new Set(["packages", "extensions", "mcpservers", "skills", "prompts", "themes"]);
 
-export function copyPiProfileFiles(destination: string, files: PiProfileFiles, stateFile: string, policy?: CapabilityPolicy) {
+export function copyPiProfileFiles(destination: string, files: PiProfileFiles, stateFile: string, policy?: CapabilityPolicy, extraMcp = false) {
   const disallowed = new Error("pi_profile_settings_disallowed");
   try {
     const states = protectedStatePaths(stateFile);
@@ -82,9 +82,9 @@ export function copyPiProfileFiles(destination: string, files: PiProfileFiles, s
         for (const field of Object.keys(value)) {
           const key = field.toLowerCase();
           // Pi migrates legacy apiKeys into credential storage during startup.
-          if (key === "apikeys" || (key === "defaultprojecttrust" && requiresPiProfileIsolation(policy)) ||
+          if (key === "apikeys" || (key === "defaultprojecttrust" && (extraMcp || requiresPiProfileIsolation(policy))) ||
               (policy?.disableUntrustedExtensions && discoverySettings.has(key)) ||
-              (policy?.allowedMcpServers !== undefined && key === "mcpservers")) throw disallowed;
+              ((extraMcp || policy?.allowedMcpServers !== undefined) && key === "mcpservers")) throw disallowed;
         }
       }
       const result = writeFileAtomic(join(destination, name), data, { mode: 0o600, createOnly: true });

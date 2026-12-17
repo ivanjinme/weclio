@@ -1,9 +1,12 @@
 // Loaded directly by Pi as well as imported by the RPC client. Keep this module
 // dependency-free: importing the client/logger here would pull in app packages.
 import { isPlainObject as isRecord } from "../../core/values.js";
-import { capabilityDenial, deserializeCapabilityPolicy, serializeCapabilityPolicy, type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
+import { capabilityDenial, mcpServerAllowed, deserializeCapabilityPolicy, serializeCapabilityPolicy,
+  type NormalizedCapabilityPolicy } from "../../policy/capability-policy.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
-import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool, piToolAllowed } from "./capabilities.js";
+import { INTERNAL_POLICY_COMMAND, PI_TOOL_NAME, POLICY_REPORT, piCapabilityTool,
+  piMcpServerAllowed, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
+import { approvedPiMcpServers, stdioConfig, type PiMcpServerConfig, type StdioConfig } from "./mcp.js";
 export { PI_TOOL_NAME } from "./capabilities.js";
 import { BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
@@ -23,7 +26,6 @@ type Context = {
   ui: { select(title: string, options: string[]): Promise<string | undefined> };
 };
 type ToolHandler = (event: ToolCall, ctx: Context) => Promise<Block | undefined>;
-type BrainConfig = { command: string; args?: string[]; env?: Record<string, string> };
 
 // Structural subset of Pi 1.8's API; no dependency on its runtime or type packages.
 interface PiAPI {
@@ -35,7 +37,7 @@ interface PiAPI {
     description: string;
     handler: (args: string, ctx?: { ui: { notify(message: string): void } }) => Promise<void>;
   }): void;
-  registerMcpServer(name: string, config: BrainConfig & {
+  registerMcpServer(name: string, config: StdioConfig & {
     exposure: "direct";
     description: string;
   }): void;
@@ -114,26 +116,6 @@ function extensionRisk(toolName: string, input: unknown): ApprovalRiskReason | u
       } else if (isSensitiveWritePath(value)) return pathRisk(value);
     }
   }
-}
-
-function stdioConfig(raw: string | undefined, strict = false): BrainConfig | undefined {
-  if (!raw) return;
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!isRecord(value) || strict && Object.keys(value).some(key => !["command", "args", "env"].includes(key)) || typeof value.command !== "string" || !value.command.trim()
-      || value.command.includes("\0")) return;
-    if (value.args !== undefined && (!Array.isArray(value.args)
-      || !value.args.every(arg => typeof arg === "string" && !arg.includes("\0")))) return;
-    if (value.env !== undefined && (!isRecord(value.env)
-      || !Object.entries(value.env).every(([key, entry]) => key.length > 0
-        && !/[=\0]/.test(key) && typeof entry === "string" && !entry.includes("\0")))) return;
-    // Pick only the permitted stdio fields. Never forward URL/exposure overrides.
-    return {
-      command: value.command,
-      ...(value.args === undefined ? {} : { args: value.args as string[] }),
-      ...(value.env === undefined ? {} : { env: value.env as Record<string, string> }),
-    };
-  } catch { return; }
 }
 
 function stripUrlSecrets(value: string) {
@@ -227,11 +209,21 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   const isolated = env.WANDA_PI_ISOLATED === "1";
   let policy: NormalizedCapabilityPolicy | undefined;
   try { policy = deserializeCapabilityPolicy(env.WANDA_PI_CAPABILITY_POLICY); } catch { /* Lock down below. */ }
-  const allowServer = (name: string) => !policy?.allowedMcpServers || policy.allowedMcpServers.includes(name);
-  const config = allowServer("wanda-brain") ? stdioConfig(env.WANDA_PI_BRAIN_MCP) : undefined;
-  const wantsFs = policy?.filesystem && allowServer(SANDBOXED_FS_MCP_SERVER_NAME);
+  const config = mcpServerAllowed(policy, "wanda-brain") ? stdioConfig(env.WANDA_PI_BRAIN_MCP) : undefined;
+  const wantsFs = policy?.filesystem && mcpServerAllowed(policy, SANDBOXED_FS_MCP_SERVER_NAME);
   const fs = wantsFs ? stdioConfig(env.WANDA_PI_SANDBOXED_FS_MCP, true) : undefined;
-  const locked = env.WANDA_PI_CAPABILITY_POLICY !== undefined && !policy || !!(wantsFs && !fs && policy?.failClosed);
+  let locked = env.WANDA_PI_CAPABILITY_POLICY !== undefined && !policy || !!(wantsFs && !fs && policy?.failClosed);
+  let extra: PiMcpServerConfig[] = [];
+  const raw = env.WANDA_PI_EXTRA_MCP;
+  if (raw !== undefined) {
+    // Keep other servers and shell tools from inheriting the entire registration list.
+    if (env === process.env) delete env.WANDA_PI_EXTRA_MCP;
+    try { extra = approvedPiMcpServers(JSON.parse(raw)).filter(server => piMcpServerAllowed(policy, server.name)); }
+    catch { if (policy?.failClosed) locked = true; }
+  }
+  const servers = raw !== undefined || requiresPiProfileIsolation(policy) ? extra.map(server => server.name) : undefined;
+  if (config) servers?.push("wanda-brain");
+  if (fs) servers?.push(SANDBOXED_FS_MCP_SERVER_NAME);
   const fsTools = new Map<string, boolean>();
   if (fs) for (const [name, metadata] of Object.entries(SANDBOXED_FS_TOOLS)) fsTools.set("mcp__wanda_fs__" + name, metadata.readOnly);
   const brainReadTools = new Set<string>();
@@ -263,7 +255,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       handler: async (_, ctx) => {
         if (!ctx || !pi.getAllTools || !pi.getActiveTools) return;
         // Pi connects direct MCP servers asynchronously at session_start.
-        const expected = [...fsTools.keys(), ...brainReadTools, ...brainWriteTools].filter(name => piToolAllowed(snapshot, name));
+        const expected = [...fsTools.keys(), ...brainReadTools, ...brainWriteTools].filter(name => piToolAllowed(snapshot, name, servers));
         const deadline = Date.now() + 5000;
         let tools: Set<string>;
         do {
@@ -283,8 +275,8 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     const { toolName, input } = event;
     if (typeof toolName !== "string" || !PI_TOOL_NAME.test(toolName)) return { block: true, reason: "Invalid tool name." };
     if (locked) return { block: true, reason: "Invalid capability policy." };
-    if (policy) {
-      const tool = piCapabilityTool(toolName);
+    if (policy || servers) {
+      const tool = piCapabilityTool(toolName, servers);
       if (!tool || capabilityDenial(policy, tool) ||
           tool.mcpServer === "wanda-brain" && !brainReadTools.has(toolName) && !brainWriteTools.has(toolName) ||
           tool.mcpServer === SANDBOXED_FS_MCP_SERVER_NAME && !fsTools.has(toolName))
@@ -336,6 +328,9 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
   });
 
   if (locked) return;
+  for (const { name, description, ...stdio } of extra) pi.registerMcpServer(name, {
+    ...stdio, exposure: "direct", description: description ?? name,
+  });
   if (fs) pi.registerMcpServer(SANDBOXED_FS_MCP_SERVER_NAME, {
     ...fs, exposure: "direct", description: "Bounded text operations inside approved directories",
   });

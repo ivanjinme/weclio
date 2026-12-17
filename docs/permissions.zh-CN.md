@@ -76,6 +76,10 @@
 
 `disableUntrustedExtensions` 关闭扩展、技能、模板和上下文文件的自动发现，并忽略项目配置。宿主仍可通过 `createSessionClient` 的 `piExtensions` 传入经审计的扩展绝对路径，扩展工具仍受能力策略约束。持久会话可加载显式指定的技能目录。Pi 会从原生工具集中移除禁用的 Shell 和文件工具；`disableDynamicToolDiscovery` 还会移除 `codemode` 和 `tool_search`。Wanda 在接纳会话前核验扩展、策略摘要、模式和实际工具清单，切换模式和压缩后再次核验。
 
+宿主可通过 `createSessionClient("pi", …)` 的 `piMcpServers` 注册可信 stdio 程序，例如 `[{ name: "doc-tools", command: "node", args: ["/opt/docs.js"] }]`。每个 `PiMcpServerConfig` 还可包含值为字符串的 `env` 和最长 512 个字符的 `description`。为避免 Pi 解释环境变量值，Wanda 拒绝以 `!` 开头或包含 `$` 的 `env` 值。名称必须唯一，最长 48 个字符，符合 `^[a-z0-9]+(?:-[a-z0-9]+)*$`，且不能使用 `wanda-brain` 或 `wanda-fs`。Pi 直接暴露的工具名按 `__` 分隔后必须恰好有三段。`allowedMcpServers` 填写 `doc-tools`，精确工具白名单填写 Pi 直接暴露的名称（如 `mcp__doc_tools__search`）。仅配置白名单不会注册服务。
+
+启用额外服务的会话使用独立临时配置目录，禁用项目批准，并拒绝投影设置中的 `defaultProjectTrust` 和 `mcpServers`。这些会话仅允许已注册服务提供直接工具。宿主需单独审核可执行程序及其参数：Wanda 控制工具调用，无法约束程序内部行为。
+
 ### Pi 和 Claude 的受控文件工具
 
 启用 `filesystem.enforceRoots: true` 时，须在 `allowedRoots` 中指定至少一个绝对路径。文件策略关闭原生文件工具。允许独立的 `wanda-fs` 服务后，可通过 `fs_read`、`fs_list`、`fs_search` 限量读取 UTF-8 文本、列目录和按字面量搜索。`fs_write` 原子写入，`fs_edit` 精确替换；`plan` 和未获 `auto` 批准的无人值守任务不能写入。在 `default` 下，写入 `BOT.md`、`MEMORY.md`、`schedules.json`、`.agents/skills/*/SKILL.md` 等敏感目标须单次确认。禁用该服务不会恢复原生文件工具。

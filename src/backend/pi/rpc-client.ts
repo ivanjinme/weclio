@@ -16,7 +16,8 @@ import { buildBackendChildEnv, type RuntimeBotRouting } from "../child-environme
 import { brainMcpOptions, buildBrainMcp, type BrainMcpOptions } from "../brain-mcp.js";
 import { buildSandboxedFsMcp } from "../sandboxed-fs-mcp.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME, SANDBOXED_FS_TOOLS } from "../../policy/sandboxed-fs-tools.js";
-import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piPolicyArgs, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
+import { INTERNAL_POLICY_COMMAND, POLICY_REPORT, piMcpServerAllowed, piPolicyArgs, piToolAllowed, requiresPiProfileIsolation } from "./capabilities.js";
+import { approvedPiMcpServers, type PiMcpServerConfig } from "./mcp.js";
 import { approvedPiExtensions, approvedPiProfileFiles, copyPiProfileFiles, copyPiProviderFiles,
   piExtensionPath, type PiProfileFiles } from "./resources.js";
 import { INTERNAL_MODE_COMMAND, type ApprovalMode } from "./extension.js";
@@ -37,7 +38,7 @@ interface Turn {
 interface ProcessSession {
   proc: JsonlProcess<TypedFrame>; rpc: RpcChannel; sessionId?: string;
   alive: boolean; closing?: Promise<void>;
-  agentDir?: string; policyReport?: string; fsMcp: boolean;
+  agentDir?: string; policyReport?: string; servers?: readonly string[];
   compacting?: boolean; usageRevision: number; awaitingUsage?: boolean;
   state?: PiState; models: PiModel[]; levels: string[];
   turn?: Turn; tools: Map<string, PiToolCall>; brainMcp: boolean; approvalMode: ApprovalMode; isolated: boolean;
@@ -46,6 +47,8 @@ export interface PiRpcClientOptions {
   capabilityPolicy?: CapabilityPolicy;
   /** Host-approved extension entry points, never discovered from a workspace. */
   piExtensions?: readonly string[];
+  /** Host-approved stdio servers, further restricted by the session policy. */
+  piMcpServers?: readonly PiMcpServerConfig[];
   /** Explicit JSON snapshots for a private per-process agent directory. */
   piProfileFiles?: PiProfileFiles;
   resolveSkillPaths?: (brain: BrainMcpOptions) => string[];
@@ -66,6 +69,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   readonly pid = undefined; // A pool has no single authoritative process ID.
   readonly sessionDir: string;
   private readonly piExtensions: readonly string[];
+  private readonly piMcpServers: readonly PiMcpServerConfig[];
   private readonly piProfileFiles?: PiProfileFiles;
   private sessions = new Map<string, ProcessSession>();
   private processes = new Set<ProcessSession>();
@@ -80,6 +84,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     super("pi", options.capabilityPolicy);
     this.sessionDir = piSessionDirectory(options.stateFile);
     this.piExtensions = approvedPiExtensions(options.piExtensions);
+    this.piMcpServers = approvedPiMcpServers(options.piMcpServers);
     this.piProfileFiles = approvedPiProfileFiles(options.piProfileFiles, options.stateFile);
     if (!Number.isInteger(options.maxSessions ?? 32) || (options.maxSessions ?? 32) < 1 || (options.maxSessions ?? 32) > 32)
       throw new Error("invalid_pool_limit");
@@ -120,6 +125,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     delete env.WANDA_PI_BRAIN_MCP; delete env.WANDA_PI_ISOLATED; delete env.WANDA_PI_APPROVAL_MODE; delete env.WANDA_PI_PERMISSION_POLICY;
     env.WANDA_PI_APPROVAL_MODE = approvalMode;
     if (isolated) env.WANDA_PI_ISOLATED = "1";
+    delete env.WANDA_PI_EXTRA_MCP;
     delete env.WANDA_PI_CAPABILITY_POLICY; delete env.WANDA_PI_SANDBOXED_FS_MCP; delete env.WANDA_FS_POLICY;
     const policy = this.capabilityPolicy;
     if (policy && this.options.noTools) throw new Error("pi_capability_policy_mismatch");
@@ -135,6 +141,13 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
         command: server.command, args: server.args, env: Object.fromEntries(server.env.map(({ name, value }) => [name, value])),
       });
     }
+    const extra = this.options.noTools ? [] : this.piMcpServers.filter(server => piMcpServerAllowed(policy, server.name));
+    if (extra.length) {
+      env.WANDA_PI_EXTRA_MCP = JSON.stringify(extra);
+      servers.push(...extra.map(server => server.name));
+      if (!requiresPiProfileIsolation(policy)) args.push("--no-approve");
+    }
+    const controlled = extra.length > 0 || requiresPiProfileIsolation(policy);
     let agentDir: string | undefined;
     if (policy) {
       env.WANDA_PI_CAPABILITY_POLICY = serializeCapabilityPolicy(policy);
@@ -144,10 +157,10 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
     try {
       // Global mcp.json takes precedence over extension registrations. Never
       // project host files into the user's normal profile.
-      if (this.piProfileFiles || requiresPiProfileIsolation(policy)) {
+      if (this.piProfileFiles || controlled) {
         agentDir = mkdtempSync(join(this.sessionDir, ".policy-"));
         copyPiProviderFiles(agentDir, this.options.env?.PI_CODING_AGENT_DIR);
-        if (this.piProfileFiles) copyPiProfileFiles(agentDir, this.piProfileFiles, this.options.stateFile, policy);
+        if (this.piProfileFiles) copyPiProfileFiles(agentDir, this.piProfileFiles, this.options.stateFile, policy, extra.length > 0);
         env.PI_CODING_AGENT_DIR = agentDir;
         args.push("--agent-dir", agentDir);
       }
@@ -158,8 +171,8 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       throw error;
     }
     const rpc = new RpcChannel(reason => this.fail(p, reason));
-    const p: ProcessSession = { proc, rpc, sessionId, agentDir, fsMcp: !!fs, alive: true, usageRevision: 0, models: [], levels: [],
-      tools: new Map(), brainMcp: !!brain, approvalMode, isolated };
+    const p: ProcessSession = { proc, rpc, sessionId, agentDir, alive: true, usageRevision: 0, models: [], levels: [],
+      servers: controlled ? servers : undefined, tools: new Map(), brainMcp: !!brain, approvalMode, isolated };
     this.processes.add(p);
     return p;
   }
@@ -327,11 +340,11 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       if (record(ack).disposition !== "handled" || !p.policyReport) throw new Error();
       const report = policyReportSchema.parse(JSON.parse(p.policyReport));
       const digest = createHash("sha256").update(serializeCapabilityPolicy(policy)!).digest("hex");
-      if (report.digest !== digest || report.mode !== p.approvalMode || report.tools.some(name => !piToolAllowed(policy, name)))
+      if (report.digest !== digest || report.mode !== p.approvalMode || report.tools.some(name => !piToolAllowed(policy, name, p.servers)))
         throw new Error();
-      if (p.fsMcp) for (const tool of Object.keys(SANDBOXED_FS_TOOLS)) {
+      if (p.servers?.includes(SANDBOXED_FS_MCP_SERVER_NAME)) for (const tool of Object.keys(SANDBOXED_FS_TOOLS)) {
         const name = "mcp__wanda_fs__" + tool;
-        if (piToolAllowed(policy, name) && !report.tools.includes(name)) throw new Error();
+        if (piToolAllowed(policy, name, p.servers) && !report.tools.includes(name)) throw new Error();
       }
     } catch {
       this.fail(p, "pi_capability_policy_mismatch");
