@@ -123,20 +123,21 @@
           <article class="cl-entry" id="v2.9.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.1</a>
+                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.2</a>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-17">2026 年 12 月 17 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.1" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.2" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
-              <h2>可审计审批卡片、更安静的 Shell 护栏与按活跃度排序的主题记忆</h2>
-              <p class="cl-summary">大幅消除日常内联脚本与命令替换的权限误报，让四后端审批卡片清晰说明拦截原因与触发位置，补齐破坏性 Git 操作红线，修复 agy 拒绝授权后残留过期文案的问题，并为主题记忆补齐按最近更新排序与只读 <code>memory_list</code> 工具。</p>
+              <h2>可审计审批卡片、更安静的 Shell 护栏、活跃度主题记忆与受控 Pi MCP</h2>
+              <p class="cl-summary">大幅消除日常内联脚本与命令替换的权限误报，让四后端审批卡片清晰说明拦截原因与触发位置，补齐破坏性 Git 操作红线，修复 agy 拒绝授权后残留过期文案的问题，为主题记忆补齐按最近更新排序与只读 <code>memory_list</code> 工具，并为 Pi 新增受控 stdio MCP 注册与非 ASCII 上传扩展名保留。</p>
               <ul class="cl-highlights">
                 <li><span class="cl-item-title">清晰可审计的审批卡片：</span>agy、Pi、Claude 与 Codex 审批卡片顶部统一展示本地化风险原因、操作与触发行号，严格先脱敏后截断，并在更宽的按行上下文窗口中定位高危命令。</li>
                 <li><span class="cl-item-title">受控 Shell 解析与破坏性 Git 红线：</span>支持引号感知扫描、受控 <code>$(...)</code> 与单引号字面量 heredoc（如 <code>python3 - &lt;&lt;'PY'</code>、<code>node - &lt;&lt;'JS'</code>）大幅减少误报，同时在默认模式拦截强推／镜像 <code>git push</code>、<code>git reset --hard</code> 与非预览的 <code>git clean -f</code>。</li>
                 <li><span class="cl-item-title">agy 拒绝后清晰收尾：</span>前台对话与 <code>/bg</code> 后台任务在单次拒绝且无新答复时明确提示已停止，不再把过期的等待文案与旧文件／技能指令当成正常结果发出，同时保留真实限流与过载恢复。</li>
                 <li><span class="cl-item-title">主题记忆按活跃度排序与只读 <code>memory_list</code>（v2.9.1）：</span><code>[Topic Memory Index]</code> 与 <code>wanda memory topics</code> 现按最近修改时间倒序排列并附带 <code>YYYY-MM-DD</code> 日期；新增只读 <code>memory_list</code> 工具供长会话中途查询全部活跃主题（不返回正文），并加固输出边界的摘要与敏感主题名脱敏。</li>
+                <li><span class="cl-item-title">受控 Pi MCP 注册与上传文件名修复（v2.9.2）：</span>新增受 <code>CapabilityPolicy</code> 全链路管控的 <code>piMcpServers</code> stdio 注册能力（严守字面量环境变量与三段唯一工具归属），并修复纯中文等非 ASCII 上传文件名清洗时丢失扩展名点号的问题。</li>
               </ul>
             </div>
           </article>
