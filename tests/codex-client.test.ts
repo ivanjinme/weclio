@@ -124,6 +124,7 @@ for (const mode of ["default", "plan", "auto"] as const)
     const h = setup(t, "normal", { approvalMode: mode });
     const session = await h.client.newSession(h.cwd), cards: string[] = [];
     h.client.onPermissionRequest(r => {
+      assert.ok(r.risk && !("risk" in r.toolCall));
       cards.push(JSON.stringify(r.toolCall)); assert.deepEqual(r.options.map(o => o.kind), ["allow_once", "reject_once"]);
       void h.client.respondPermission(r.rpcId, { outcome: "selected", optionId: "allow" });
     });
@@ -282,7 +283,9 @@ test("patch metadata is turn scoped, bounded, single-use and checks every path i
   for (let n = 0; n < 2050; n++) index.observe({ ...item, id: String(n) }, false);
   assert.equal(index.take("2049").kind, "ok");
   const check = (itemId: string) => classify(patchMethod, { itemId }, index, h.cwd, "default");
-  assert.match(JSON.stringify(check("0")), /targets unverified/);
+  const evicted = check("0");
+  assert.ok(typeof evicted === "object" && evicted.risk.subreason === "evicted_patch");
+  assert.match(evicted.title, /targets unverified/);
   assert.equal(check("0"), "deny");
   const bytes = new PatchIndex();
   for (let n = 0; n < 70; n++) bytes.observe({ ...item, id: String(n),

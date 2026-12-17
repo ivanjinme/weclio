@@ -9,10 +9,10 @@ import { SANDBOXED_FS_TOOL_SCHEMAS } from "../../sandboxed-fs-tool-schemas.js";
 import { SANDBOXED_FS_MCP_SERVER_NAME } from "../../policy/sandboxed-fs-tools.js";
 import { capabilityDenial, mcpServerAllowed, type CapabilityPolicy } from "../../policy/capability-policy.js";
 import { brainToolEnabled, isBrainTool } from "../../policy/brain-tools.js";
-import { safePath, sensitiveShell } from "../approval-safety.js";
+import { assessPath, assessSensitiveShell } from "../approval-safety.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { within } from "../../core/paths.js";
-import { isSensitiveFsWritePath, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { isSensitiveFsWritePath, pathRisk, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
 import type { ElicitationRequest, ElicitationResult } from "../types.js";
 
 export const nativeMode = (mode: Mode) => mode === "plan" ? "plan" : "default";
@@ -75,7 +75,7 @@ const builtin = new Map<string, z.ZodType>(Object.entries({
   WebSearch: z.looseObject({ query: nonempty, allowed_domains: strings, blocked_domains: strings }),
 }));
 export type Input = Record<string, unknown>;
-type Verdict = "allow" | "deny" | { title: string; rawInput: Input };
+type Verdict = "allow" | "deny" | { title: string; risk: ApprovalRiskReason; commandLineCount?: number; rawInput: Input };
 export function classify(name: string, input: Input, mode: Mode, cwd: string, brain?: BrainMcpOptions, configDir?: string,
   policy?: CapabilityPolicy): Verdict {
   const checked = (builtin.get(name) ?? mcp.get(name)?.schema)?.safeParse(input);
@@ -87,30 +87,35 @@ export function classify(name: string, input: Input, mode: Mode, cwd: string, br
   const entry = mcp.get(name);
   if (entry?.server === SANDBOXED_FS_MCP_SERVER_NAME && !entry.tool.annotations.readOnlyHint) {
     const target = input.path as string;
-    if (isSensitiveFsWritePath(target, cwd)) return { title, rawInput: { path: redact(target) } };
+    if (isSensitiveFsWritePath(target, cwd)) return { title, risk: pathRisk(target, cwd), rawInput: { path: redact(target) } };
   }
   if (entry || name === "WebSearch" || name === "WebFetch") return "allow";
   const states = brain ? protectedStatePaths(brain.stateFile) : [];
   if (configDir) states.push(configDir);
   if (name === "Bash") {
     const command = input.command as string;
-    return !sensitiveShell(command, { cwd, states }) ? "allow" : { title, rawInput: { command: redact(command) } };
+    const result = assessSensitiveShell(command, { cwd, states });
+    return result.sensitive ? { title, risk: result.risk, commandLineCount: command.split("\n").length,
+      rawInput: { command: redact(command) } } : "allow";
   }
   const read = readTools.includes(name);
   const base = (name === "NotebookEdit" ? input.notebook_path :
     name === "Grep" || name === "Glob" ? input.path ?? cwd : input.file_path) as string;
   const glob = (name === "Glob" ? input.pattern : name === "Grep" ? input.glob : undefined) as string | undefined;
-  const safe = (value: string, root: string) => !value.startsWith("~") && safePath(value, root, read ? "read" : "write", states, brain);
-  if (safe(base, cwd)) {
+  const unknown: ApprovalRiskReason = { category: "unverified_target", subreason: "unverified_action" };
+  const check = (value: string, root: string) => value.startsWith("~") ? unknown : assessPath(value, root, read ? "read" : "write", states, brain);
+  let risk = check(base, cwd);
+  if (!risk) {
     if (!glob) return "allow";
     const absolute = resolve(cwd, base);
     try {
       const root = name === "Grep" && lstatSync(absolute, { throwIfNoEntry: false })?.isFile() ? dirname(absolute) : absolute;
-      if (within(resolve(root, glob), root) && safe(glob, root)) return "allow";
+      risk = within(resolve(root, glob), root) ? check(glob, root) : unknown;
+      if (!risk) return "allow";
     } catch { /* A changed or inaccessible base is not safe to auto-approve. */ }
   }
   if (mode === "plan") return "deny";
-  return { title, rawInput: { path: redact(glob ? `${base} · ${glob}` : base) } };
+  return { title, risk: risk ?? unknown, rawInput: { path: redact(glob ? `${base} · ${glob}` : base) } };
 }
 
 const question = z.looseObject({ question: nonempty, header: z.string().optional(), multiSelect: z.boolean(),

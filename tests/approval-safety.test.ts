@@ -4,7 +4,7 @@ import { chmodSync, linkSync, mkdirSync, symlinkSync, writeFileSync } from "node
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import test from "node:test";
-import { safePath, sensitiveShell } from "../src/backend/approval-safety.js";
+import { assessSensitiveShell, safePath, sensitiveShell } from "../src/backend/approval-safety.js";
 import { temp } from "./fixture-helpers.js";
 
 test("approval targets are resolved from the tool cwd without normalizing away links or protected paths", t => {
@@ -28,6 +28,30 @@ test("approval targets are resolved from the tool cwd without normalizing away l
     chmodSync(dir, 0);
     try { assert.ok(!check("dir/hidden")); } finally { chmodSync(dir, 0o700); }
   }
+});
+
+test("custom state protection follows shell directories and substitutions without leaking local cwd changes", () => {
+  const scope = { cwd: "/work", states: ["/work/private/runtime.db", "/work/local file.db"] };
+  for (const [command, line] of [
+    ["echo $(\ncat private/runtime.db)", 2], ["cd private\ncat runtime.db", 2],
+    ["pushd private && echo $(cat runtime.db)", 1], ["env -C private cat runtime.db", 1],
+    ["cd private; sh -c 'pwd\ncat runtime.db'", 2], ["env --chdir=private sh -c 'cat runtime.db'", 1],
+    ["sh -c 'cd private; echo $(cat runtime.db)'", 1], ["git -C private add runtime.db", 1],
+    ["cd private; cat < runtime.db", 1], ["echo x > private/runtime.db", 1],
+    ["env -C private echo $(cat private/runtime.db)", 1], ["env -C private cat < private/runtime.db", 1],
+    ["cd private\npython3 - <<'PY'\nprint('hello')\nopen('runtime.db')\nPY", 4],
+    ["cat <<'END'\nprivate/runtime.db\nEND", 2], ["node -e 'let x = 1;\nread(\"private/runtime.db\")'", 2],
+    ["python -c 'open(\"local file.db\")'", 1], ["node - <<'JS'\nread('private/runtime.db')\nJS", 2],
+  ] as const) {
+    const result = assessSensitiveShell(command, scope);
+    assert.ok(result.sensitive, command);
+    assert.equal(result.risk.category, "protected_state", command);
+    assert.equal(result.risk.line, line, command);
+  }
+  for (const command of ["env -C private ls; cat runtime.db", "git -C private log; cat runtime.db",
+    "echo $(cd private; pwd); cat runtime.db", "env -C private echo $(cat runtime.db)",
+    "env -C private cat < runtime.db", "python3 - <<'PY'\nopen('projects.json')\nPY"])
+    assert.equal(sensitiveShell(command, scope), false, command);
 });
 
 test("a symlinked cwd resolves .. against its physical parent before checking targets", t => {

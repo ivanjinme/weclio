@@ -5,7 +5,7 @@ import { parseAgentOutput } from "../bridge/agent-output.js";
 import { cardOptions } from "../bridge/session/interactions.js";
 import type { BridgeEventView as BridgeEvent, RetryOfferView as RetryOffer } from "../bridge/session/types.js";
 import type { QuotaProbe } from "../backend/registry.js";
-import { formatCardStatus, type MessageKey } from "../i18n.js";
+import { formatApprovalReason, formatCardStatus, t, type Locale, type MessageKey } from "../i18n.js";
 import { redact, redactSecrets } from "../logger.js";
 import type { createBusyUi } from "./busy-ui.js";
 import type { Delivery } from "./delivery.js";
@@ -20,6 +20,21 @@ import type { createReviewUi } from "./review-ui.js";
 import type { createSkillsUi } from "./skills-ui.js";
 import { isThreadNotFoundError } from "./topics.js";
 import { DeletedTopicError, type SkillFlight, type TelegramUiHost } from "./ui-host.js";
+
+export function formatApprovalCard(approval: Extract<BridgeEvent, { kind: "approval" }>["approval"], locale: Locale): string {
+  const [tool, ...lines] = approval.text.split("\n");
+  const result = [
+    t(locale, "approvalTool", { tool: redact(tool || "", locale) || t(locale, "approvalFallback") }),
+    formatApprovalReason(approval.risk ?? { category: "tool_approval" }, locale),
+  ];
+  if (approval.bgTaskId) result.unshift(t(locale, "bgApproval", { id: approval.bgTaskId }));
+  if (approval.omittedBefore) result.push(t(locale, "approvalOmitted", { count: approval.omittedBefore }));
+  if (lines.length) result.push(redact(lines.join("\n"), locale));
+  if (approval.omittedAfter) result.push(t(locale, "approvalOmitted", { count: approval.omittedAfter }));
+  if (approval.truncated) result.push(t(locale, "approvalTruncated"));
+  if (approval.status) result.push("", formatCardStatus(approval.status, "approval", locale));
+  return result.join("\n");
+}
 
 export interface BotEventsDeps {
   host: TelegramUiHost;
@@ -79,7 +94,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
     await telegramRetry(() => {
       assertTopicOpen(approval.chatId);
       return editMessage(approval.chatId, id,
-        (approval.bgTaskId ? tr(approval.chatId, "bgApproval", { id: approval.bgTaskId }) + "\n" : "") + (redact(approval.text, manager.locale(approval.chatId)).trim() || tr(approval.chatId, "approvalFallback")) + "\n\n" + formatCardStatus(approval.status, "approval", manager.locale(approval.chatId)), { reply_markup: { inline_keyboard: [] } });
+        formatApprovalCard(approval, manager.locale(approval.chatId)), { reply_markup: { inline_keyboard: [] } });
     });
     // A terminal event may also be queued behind the original send.
     approvalMessages.delete(approval);
@@ -254,8 +269,7 @@ export function createBotEventHandler(deps: BotEventsDeps): (e: BridgeEvent) => 
         const keyboard = new InlineKeyboard();
         for (const { option, index } of cardOptions(a.request.options))
           keyboard.text(redact(option.name, manager.locale(e.chatKey)).slice(0, 100), "p:" + a.token + ":" + index).row();
-        const message = await send(e.chatKey, (a.bgTaskId ? tr(e.chatKey, "bgApproval", { id: a.bgTaskId }) + "\n" : "") +
-          (redact(a.text, manager.locale(e.chatKey)).trim() || tr(e.chatKey, "approvalFallback")), keyboard);
+        const message = await send(e.chatKey, formatApprovalCard(a, manager.locale(e.chatKey)), keyboard);
         approvalMessages.set(a, message.message_id);
         // Cancellation can happen while Telegram sendMessage is in flight.
         if (a.status) await updateApproval(a);

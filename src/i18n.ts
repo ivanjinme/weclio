@@ -1,3 +1,4 @@
+import type { ApprovalRiskReason } from "./policy/permission-policy.js";
 import { DEFAULT_BACKEND, type AgentBackendKind } from "./backend/kind.js";
 import { localizeRedactions, t, type Locale, type LocalePreference, type MessageKey } from "./i18n/messages.js";
 
@@ -61,6 +62,14 @@ export function formatUiError(code: UiErrorCode | AttachmentErrorCode, locale: L
   const allowed = [...Object.values(UiErrorCode), "attachmentTooLarge", "attachmentDownloadFailed"];
   return t(locale, allowed.includes(code) ? code : backendMessageKeys(backend).genericError);
 }
+export function formatApprovalReason(risk: ApprovalRiskReason, locale: Locale): string {
+  const parts = [t(locale, `risk_${risk.category}`)];
+  if (risk.subreason) parts.push(t(locale, `risk_${risk.subreason}`));
+  if (risk.operation) parts.push(risk.operation);
+  if (risk.line) parts.push(t(locale, "approvalLine", { line: risk.line }));
+  return t(locale, "approvalReason", { reason: parts.join(" · ") });
+}
+
 export function formatCardStatus(status: CardStatus | undefined, kind: "approval" | "question", locale: Locale): string {
   if (!status) return t(locale, "operationExpired");
   if (status.code === "selected") return t(locale, "selected", { value: localizeRedactions(status.value, locale) });

@@ -16,6 +16,7 @@ export interface PendingApproval {
   /** @deprecated Message IDs belong to the frontend and are no longer populated. */
   messageId?: number;
   text: string; status?: CardStatus; bgTaskId?: string;
+  risk?: PermissionRequest["risk"]; omittedBefore?: number; omittedAfter?: number; truncated?: boolean;
   sessionEpoch?: number; modeRevision?: number; turnId?: string;
 }
 
@@ -27,6 +28,7 @@ export type OptionErrorKind = "unsupported_model" | "unsupported_effort" | "prov
 export interface IsolatedTaskResult {
   status: "ok" | "silent" | "timeout" | "cancelled" | "error"; text: string;
   sessionId?: string; cwd: string; durationMs: number;
+  terminationReason?: "permission_denied";
   errorKind?: "overloaded" | "rate_limited" | "timeout" | "preflight" | "unknown" | "tool_loop" | "authentication_required" | OptionErrorKind;
   errorCode?: number;
 }

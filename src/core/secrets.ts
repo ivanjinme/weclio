@@ -196,7 +196,7 @@ function redact(text: string, streaming: boolean, preserveLines = false, state?:
 }
 
 /** Usage boundaries are display hints, not credential or streaming boundaries. */
-export function redactTurnSegments(parts: readonly string[], streaming: boolean): string[] {
+export function redactTurnSegments(parts: readonly string[], streaming: boolean, firstVisible = 0): string[] {
   if (parts.length < 2) return parts.map(part => redact(part, streaming).text);
   const joined = parts.join(""), matches: Matches = { ranges: [] };
   const { bearerRanges } = scan(joined, streaming, matches);
@@ -241,7 +241,9 @@ export function redactTurnSegments(parts: readonly string[], streaming: boolean)
   let cursor = 0, next = 0, slot = 0;
   for (const [i, start] of offsets.entries()) {
     const end = start + parts[i]!.length;
-    if (cursor <= start) slot = i;
+    // A discarded prefix must not absorb visible text following a split secret.
+    // Keep cursor past the full mask even when switching output slots.
+    if (cursor <= start || i === firstVisible) slot = i;
     while (next < ranges.length && ranges[next]!.start < end) {
       const range = ranges[next++]!;
       if (range.start >= cursor) result[slot] += joined.slice(cursor, range.start) + hidden;

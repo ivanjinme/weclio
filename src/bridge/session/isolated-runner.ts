@@ -13,7 +13,7 @@ import { buildSessionInstructions } from "./instructions.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
 import { extractOutboundFiles } from "../agent-output.js";
 import { ToolLoopGuard, toolLoopHint, type ToolLoopAction } from "./tool-loop-guard.js";
-import { MAX_TURN_TEXT_CHARS } from "./turn-tracker.js";
+import { MAX_TURN_TEXT_CHARS, replyAfterDenial } from "./turn-tracker.js";
 import type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
 export type { BackgroundTaskInfo, IsolatedTaskResult } from "./types.js";
 
@@ -118,6 +118,7 @@ export class IsolatedRunner {
     const started = Date.now();
     let status: IsolatedTaskResult["status"] = "ok", sessionId: string | undefined, cwd = options.cwd;
     let errorKind: IsolatedTaskResult["errorKind"], errorCode: number | undefined;
+    let deniedAt: number | undefined, backendCancelled = false;
     let aborted = false, timer: ReturnType<typeof setTimeout> | undefined;
     const failed = (error: unknown) => {
       if (aborted) return;
@@ -220,14 +221,21 @@ export class IsolatedRunner {
         if (this.host.runtimes.cwd(cwd) !== cwd) throw new Error("isolated_cwd_changed");
         run.modeVerified = true;
         const result = await this.env.checkedClient(client).prompt(sessionId, instructions + "\n\n" + context + "\n\n" + options.prompt, {
-          ...rpcOptions, onPermissionAbort: () => {
+          ...rpcOptions,
+          onPermissionDenied: run.bgTaskId && caps.kind === "agy" ? () => {
+            if (run.active) deniedAt = run.text.length;
+          } : undefined,
+          onPermissionAbort: () => {
             if (!run.active || !side?.onPermissionAbort) return;
             side.onPermissionAbort();
             abort("cancelled");
           },
         }).promise;
         check();
-        if (result.stopReason === "cancelled") abort("cancelled");
+        if (result.stopReason === "cancelled") {
+          backendCancelled = true;
+          abort("cancelled");
+        }
 
       } catch (error) { failed(error); } // Also contain late failures after interruption wins the race; never expose their bodies.
     };
@@ -248,8 +256,19 @@ export class IsolatedRunner {
         }
         await bounded(release);
       }
-      const text = (run.textTruncated || status !== "ok" ? redactStreamingSecrets(run.text) : redactSecrets(run.text)) +
-        (run.textTruncated ? "\n\n[output truncated]" : "");
+      const streaming = run.textTruncated || status !== "ok";
+      let text: string;
+      if (deniedAt === undefined) text = streaming ? redactStreamingSecrets(run.text) : redactSecrets(run.text);
+      else {
+        const reply = replyAfterDenial([run.text.slice(0, deniedAt), run.text.slice(deniedAt)], 1, streaming);
+        // A native cancelled result can mean the model stopped at the denied
+        // action. External cancellation, deadlines and real failures win.
+        if (!reply && (status === "ok" || backendCancelled)) return {
+          status: "cancelled", terminationReason: "permission_denied", text: "", sessionId, cwd, durationMs: Date.now() - started,
+        };
+        text = reply?.text ?? "";
+      }
+      if (run.textTruncated) text += "\n\n[output truncated]";
       const extracted = extractOutboundFiles(text);
       if (!probing && !run.textTruncated && options.heartbeat && status === "ok" && !extracted.requests.length && !extracted.truncated && /^\[\[NO_NOTIFY\]\]$/i.test(extracted.text.trim())) status = "silent";
       return { status, text, sessionId, cwd, durationMs: Date.now() - started, errorKind, errorCode };

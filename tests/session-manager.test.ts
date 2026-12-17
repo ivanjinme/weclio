@@ -74,7 +74,7 @@ test("permission maps correct optionId; duplicate click and wrong chat are rejec
   assert.deepEqual(replies[0]!.result, { outcome: { outcome: "selected", optionId: "deny-once" } });
   await until(() => !h.manager.snapshot("1").turn);
 });
-test("native agy PascalCase approval parameters are shown, redacted and limited to 500 characters", async t => {
+test("native agy PascalCase approval parameters are shown, redacted and bounded", async t => {
   const h = setup(t, { mode: "native-permission" });
   await h.manager.prompt("1", "permission");
   await until(() => approval(h));
@@ -83,7 +83,7 @@ test("native agy PascalCase approval parameters are shown, redacted and limited 
     "FILE_PATH: /workspace/file.py", "FilePath: /workspace/other.txt", "CWD: /workspace", "URL: [URL hidden]"])
     assert.ok(text.includes(field), field);
   assert.ok(!text.includes("SHOULD_NOT_APPEAR")); assert.ok(!text.includes("Nested:"));
-  assert.equal(text.length, 500);
+  assert.ok(text.length > 500 && text.length <= 1561);
   await h.manager.cancel("1");
 });
 test("permission invalidates on cancel and on disconnect, with card update events", async t => {

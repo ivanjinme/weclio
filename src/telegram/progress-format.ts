@@ -100,12 +100,13 @@ export function formatProgress(turn: ActiveTurn, locale: Locale, elapsedMs: numb
 }
 
 export function formatFinalReply(turn: ActiveTurn, outcome: TurnOutcome, locale: Locale, footer?: string) {
-  const body = turnText(turn, outcome !== "completed");
+  const denied = turn.terminationReason === "permission_denied";
+  const body = denied ? "" : turnText(turn, outcome !== "completed");
   // Failed replies keep file directives as inert text. Never offer files or proposal cards.
   const { proposals, outbound } = outcome === "completed" ? parseAgentOutput(body)
     : { proposals: extractSkillProposalDirectives(body), outbound: undefined };
   const text = proposals.text;
-  const status = t(locale, turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
+  const status = t(locale, denied ? "permissionDeniedStop" : turn.terminationReason === "upstream_aborted" ? "upstreamAborted" :
     outcome === "failed" && turn.failureKind === "overloaded" ? "failedOverloaded" :
     outcome === "failed" && turn.failureKind === "rate_limited" ? "failedRateLimited" : outcome);
   const result = outbound ? (outbound.text.trim() ? outbound.text : outbound.requests.length

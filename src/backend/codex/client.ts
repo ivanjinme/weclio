@@ -317,7 +317,8 @@ export class CodexAppServerClient extends BackendEvents implements AgentBackend 
     if (verdict === "allow") return reply(true);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return reply(false);
     this.callbacks.set(rpcId, pending);
-    for (const fn of this.permissions) fn({ sessionId: s.id, rpcId, toolCall: verdict, options: [
+    const { risk, commandLineCount, ...toolCall } = verdict;
+    for (const fn of this.permissions) fn({ sessionId: s.id, rpcId, risk, commandLineCount, toolCall: toolCall, options: [
       { kind: "allow_once", optionId: "allow", name: "Allow once" }, { kind: "reject_once", optionId: "deny", name: "Deny" },
     ] });
   }

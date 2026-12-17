@@ -250,7 +250,7 @@ test("restart loads remembered locale for asynchronous notices and card invalida
   });
   t.after(async () => { await manager.dispose(); await ui.dispose(); });
   assert.equal(manager.locale("1"), "zh");
-  await manager.prompt("1", "permission"); await until(() => calls.some(s => s.startsWith("Run command")));
+  await manager.prompt("1", "permission"); await until(() => calls.some(s => s.startsWith("工具：Run command")));
   await client.forceReset("authentication_required");
   await until(() => calls.some(s => s.includes(text("zh", "approvalReset"))));
   assert.ok(calls.includes(text("zh", "authNotice")));

@@ -4,6 +4,7 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
+import { BackendRpcError } from "../src/backend/types.js";
 import { createTelegramBot } from "../src/telegram/bot.js";
 import { t as text } from "../src/i18n.js";
 import { registerSecret } from "../src/logger.js";
@@ -29,6 +30,66 @@ function uiSetup(t: TestContext, kind: "agy" | "pi") {
     from: { id: 1, is_bot: false, first_name: "test" }, message: { message_id: 1, date: 0, chat: { id: 1, type: "private" }, text: "card", message_thread_id: thread, is_topic_message: true } } } as Update);
   return { ...h, ui, calls, updateFor, message, callback };
 }
+async function deniedBackground(t: TestContext, suffix = "") {
+  const h = uiSetup(t, "agy");
+  writeFileSync(resolve(h.cwd, "old.txt"), "stale artifact");
+  await h.message("/bg task");
+  await until(() => h.prompts.length === 1);
+  const sessionId = h.prompts[0]!.id;
+  const say = (body: string) => h.update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: body } });
+  say("Waiting…\n[[send-file:old.txt]]\n[[skill-proposal:deadbeef]]\n" + suffix);
+  h.permission({ sessionId, rpcId: "p", toolCall: { title: "bash", kind: "execute", rawInput: { command: "sudo ls" } },
+    options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "Deny" }] });
+  const a = h.events.find(e => e.kind === "approval")!.approval;
+  await until(() => h.calls.some(c => String(c.payload.text).includes("Tool: bash")));
+  await h.callback("p:" + a.token + ":1");
+  assert.deepEqual(h.permissions, [{ id: "p", outcome: { outcome: "selected", optionId: "no" } }]);
+  const done = async () => {
+    await until(() => h.events.some(e => e.kind === "bg-done"));
+    return h.events.find(e => e.kind === "bg-done")!.result;
+  };
+  return { h, say, done, taskId: a.bgTaskId! };
+}
+
+for (const reason of ["end_turn", "cancelled"]) test(`agy: /bg rejection then ${reason} stops without stale delivery`, async t => {
+  const { h, say, done, taskId } = await deniedBackground(t);
+  say(" \n[[send-file:old.txt]]\n[[skill-proposal:abcdef12]]");
+  h.prompts[0]!.resolve({ stopReason: reason });
+  const result = await done();
+  assert.equal(result.status, "cancelled");
+  assert.equal(result.terminationReason, "permission_denied");
+  assert.equal(result.text, "");
+  await until(() => h.calls.some(c => String(c.payload.text).includes(text("en", "permissionDeniedStop"))));
+  assert.ok(h.calls.some(c => String(c.payload.text).includes(text("en", "bgCancelled", { id: taskId }))));
+  assert.doesNotMatch(JSON.stringify(h.calls), /Waiting|old\.txt|deadbeef|abcdef12|sendDocument/);
+});
+
+test("agy: /bg rejection delivers only the alternative and redacts across the click", async t => {
+  registerSecret("BG_SYNTHETIC_PREFIX_PRIVATE_SUFFIX");
+  const { h, say, done } = await deniedBackground(t, "BG_SYNTHETIC_PREFIX_");
+  say("PRIVATE_SUFFIX");
+  say("Alternative reply.");
+  h.prompts[0]!.resolve({ stopReason: "end_turn" });
+  const result = await done();
+  assert.equal(result.status, "ok");
+  assert.equal(result.text, "Alternative reply.");
+  await until(() => h.calls.some(c => String(c.payload.text).includes("Alternative reply.")));
+  assert.doesNotMatch(JSON.stringify(h.calls), /Waiting|old\.txt|deadbeef|sendDocument|PRIVATE_SUFFIX/);
+});
+
+for (const kind of ["rate_limited", "overloaded", "unknown", "cancelled"] as const) {
+  test(`agy: /bg ${kind} takes precedence over a preceding rejection`, async t => {
+    const { h, done, taskId } = await deniedBackground(t);
+    if (kind === "cancelled") assert.equal(h.manager.cancelBackgroundTask("1:7", taskId), 1);
+    else h.prompts[0]!.reject(kind === "unknown" ? new Error("failed") : new BackendRpcError(-32000, kind));
+    const result = await done();
+    assert.equal(result.status, kind === "cancelled" ? "cancelled" : "error");
+    assert.equal(result.errorKind, kind === "cancelled" ? undefined : kind);
+    assert.equal(result.terminationReason, undefined);
+    assert.doesNotMatch(result.text, /Waiting|old\.txt|deadbeef/);
+  });
+}
+
 for (const kind of ["agy", "pi"] as const) {
   test(`${kind}: bg confirms with cancel card, redacts and sends artifact from captured cwd to original topic`, async t => {
     const h = uiSetup(t, kind); registerSecret("BUSY_UI_SYNTHETIC_SECRET");
@@ -65,10 +126,11 @@ for (const kind of ["agy", "pi"] as const) {
     await until(() => h.prompts.length === 2);
     const task = h.manager.listBackgroundTasks("1:7")[0]!;
     h.permission({ sessionId: h.prompts[1]!.id, rpcId: 99, toolCall: { title: "bash", kind: "execute", rawInput: {} }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }] });
-    await until(() => h.calls.some(c => String(c.payload.text).includes(`[Background Task #${task.id}]\nbash`)));
+    const header = `[Background Task #${task.id}]\nTool: bash\nReason:`;
+    await until(() => h.calls.some(c => String(c.payload.text).includes(header)));
     await h.callback("bg:c:" + task.id);
     await until(() => h.manager.listBackgroundTasks("1:7").length === 0);
-    assert.ok(h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes(`[Background Task #${task.id}]\nbash`)));
+    assert.ok(h.calls.some(c => c.method === "editMessageText" && String(c.payload.text).includes(header)));
     assert.ok(h.manager.snapshot("1:7").turn); assert.deepEqual(h.cancelled, [h.prompts[1]!.id]);
   });
   test(`${kind}: /compact --skip-flush with instructions skips flush and forwards instructions`, async t => {

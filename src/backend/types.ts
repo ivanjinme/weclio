@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ApprovalRiskReason } from "../policy/permission-policy.js";
 import type { BrainWriteReceiptDraft } from "./brain-receipt.js";
 import { BACKEND_CAPABILITY_MATRIX, type BackendSecurityCapabilities, type CapabilityPolicy, type NormalizedCapabilityPolicy } from "../policy/capability-policy.js";
 import type { AgentBackendKind } from "./kind.js";
@@ -69,7 +70,11 @@ export const permissionSchema = z.object({
   toolCall: z.object({ title: z.string().nullish(), kind: z.string().nullish(), rawInput: z.unknown() }).passthrough(),
   options: z.array(z.object({ optionId: z.string(), name: z.string(), kind: z.string().nullish() })).max(1000),
 });
-export type PermissionRequest = z.infer<typeof permissionSchema> & { rpcId: RpcId; summary?: string };
+export type PermissionRequest = z.infer<typeof permissionSchema> & {
+  rpcId: RpcId; summary?: string; risk?: ApprovalRiskReason;
+  /** Original line count before a native adapter redacted the command. */
+  commandLineCount?: number;
+};
 export type PermissionOutcome = { outcome: "cancelled" } | { outcome: "selected"; optionId: string };
 
 /** Observation only: never normalize protocol frames used for permission checks. */
@@ -177,6 +182,8 @@ export interface AcpCallOptions {
   onLateResult?: (result: unknown) => void; onSent?: () => void;
   /** Local safety circuit: notify before responding/interrupting, even if the transport fails. */
   onPermissionAbort?: () => void;
+  /** ACP only: an explicit human rejection, before any further assistant output. */
+  onPermissionDenied?: () => void;
   /** Superseding input invalidates autonomous follow-ups, not the in-flight reply. */
   superseded?: AbortSignal;
 }

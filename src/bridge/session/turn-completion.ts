@@ -51,7 +51,9 @@ export class TurnCompletion {
     this.host.interactions.invalidateQuestions(chatKey, { code: "ended" });
 
     if (r.compactFlushPending?.turn === turn) r.compactFlushPending.outcome = outcome;
-    if (r.archiveTurn) this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial", parseAgentOutput(turnText(turn, outcome !== "completed")).outbound.text, turn.sessionId, origin);
+    if (r.archiveTurn && turn.terminationReason !== "permission_denied")
+      this.archive(chatKey, "assistant", outcome === "completed" ? "message" : "partial",
+        parseAgentOutput(turnText(turn, outcome !== "completed")).outbound.text, turn.sessionId, origin);
     this.env.emit({ kind: "turn-end", chatKey, turn, outcome, origin, retryOffer, rateLimitPending: fallback });
     if (fallback) this.env.emit({ kind: "rate-limit-detected", chatKey, hadToolCalls, revision, expiresAt, retryOffer });
     if (origin === "interactive") {

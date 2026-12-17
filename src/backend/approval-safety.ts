@@ -3,15 +3,15 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { canonicalPath, within } from "../core/paths.js";
 import { isProtectedStatePath } from "../policy/state-paths.js";
 import type { BrainMcpOptions } from "./brain-mcp.js";
-import { isSensitiveCommand, isSensitiveReadPath, isSensitiveWritePath } from "../policy/permission-policy.js";
-import { MAX_SHELL_PARSE_DEPTH, parseShellSegments, unwrapCommand } from "../policy/shell-lexer.js";
+import { assessShellCommand, isSensitiveReadPath, isSensitiveWritePath, pathRisk, type ApprovalRiskReason, type ShellAssessment } from "../policy/permission-policy.js";
 
 function inScope(path: string, cwd: string, brain?: BrainMcpOptions): boolean {
   return within(path, canonicalPath(cwd)) || !!brain?.knowledgeRoot && within(path, canonicalPath(brain.knowledgeRoot)) ||
     !!brain?.allowedCwdRoots.some(root => within(path, canonicalPath(root)));
 }
 
-export function safePath(path: string, base: string, kind: "read" | "write" | "cwd", states: string[], brain?: BrainMcpOptions): boolean {
+export function assessPath(path: string, base: string, kind: "read" | "write" | "cwd", states: string[], brain?: BrainMcpOptions): ApprovalRiskReason | undefined {
+  const unknown: ApprovalRiskReason = { category: "unverified_target", subreason: kind === "cwd" ? "unverified_cwd" : "unverified_action" };
   try {
     // resolve() would silently collapse a link/.. pair before the filesystem sees it.
     const parts = path.split("/");
@@ -22,7 +22,7 @@ export function safePath(path: string, base: string, kind: "read" | "write" | "c
     for (let i = 0; i < last; i++) {
       prefix = resolve(prefix, parts[i]!);
       const stat = lstatSync(prefix, { throwIfNoEntry: false });
-      if (stat && !stat.isDirectory()) return false;
+      if (stat && !stat.isDirectory()) return unknown;
     }
     const absolute = resolve(origin, path);
     let canonical: string;
@@ -33,33 +33,34 @@ export function safePath(path: string, base: string, kind: "read" | "write" | "c
         const real = realpathSync.native(node);
         const stat = statSync(real);
         if (node !== absolute || kind === "cwd") {
-          if (!stat.isDirectory()) return false;
-        } else if (!stat.isFile() && !(kind === "read" && stat.isDirectory())) return false;
+          if (!stat.isDirectory()) return unknown;
+        } else if (!stat.isFile() && !(kind === "read" && stat.isDirectory())) return unknown;
         canonical = resolve(real, relative(node, absolute));
         break;
       } catch (error) {
         if (kind === "cwd" || (error as NodeJS.ErrnoException).code !== "ENOENT" ||
-            node === dirname(node) || lstatSync(node, { throwIfNoEntry: false })) return false;
+            node === dirname(node) || lstatSync(node, { throwIfNoEntry: false })) return unknown;
       }
     }
+    if (isProtectedStatePath(absolute, states) || isProtectedStatePath(canonical, states)) return { category: "protected_state" };
     const sensitive = kind === "read" ? isSensitiveReadPath : isSensitiveWritePath;
-    if (sensitive(path) || sensitive(absolute) || sensitive(canonical) ||
-        isProtectedStatePath(absolute, states) || isProtectedStatePath(canonical, states)) return false;
-    return kind === "read" || inScope(canonical, base, brain);
-  } catch { return false; }
+    const hit = [path, absolute, canonical].find(sensitive);
+    if (hit !== undefined) return pathRisk(hit);
+    if (kind !== "read" && !inScope(canonical, base, brain)) return unknown;
+  } catch { return unknown; }
 }
 
-// app-server sends e.g. /bin/zsh -lc 'cat readme.txt'. The quoted script is
-// one argument to the outer shell; check state paths in those arguments too.
-export function sensitiveShell(command: string, scope?: { cwd: string; states: string[] }, depth = 0): boolean {
-  if (depth > MAX_SHELL_PARSE_DEPTH || !depth && isSensitiveCommand(command)) return true;
-  if (!scope || !scope.states.length) return false;
-  return parseShellSegments(command).some(({ words, inputRedirects, outputRedirects }) => {
-    if ([...words, ...inputRedirects, ...outputRedirects].some(arg =>
-      isProtectedStatePath(resolve(scope.cwd, arg.replace(/^[^=]+=/, "")), scope.states))) return true;
-    const exec = unwrapCommand(words);
-    if (!exec || !/^(?:sh|bash|zsh|dash|ksh|fish)$/.test(exec.cmd)) return false;
-    const flag = exec.args.findIndex(arg => /^-[a-z]*c[a-z]*$/i.test(arg));
-    return flag >= 0 && sensitiveShell(exec.args[flag + 1] ?? "", scope, depth + 1);
+export function safePath(...args: Parameters<typeof assessPath>): boolean {
+  return !assessPath(...args);
+}
+
+export function assessSensitiveShell(command: string, scope?: { cwd: string; states: string[] }, depth = 0): ShellAssessment {
+  return assessShellCommand(command, {
+    depth, cwd: scope?.cwd,
+    isExtraProtectedPath: scope?.states.length ? (path, cwd) => isProtectedStatePath(resolve(cwd, path), scope.states) : undefined,
   });
+}
+
+export function sensitiveShell(...args: Parameters<typeof assessSensitiveShell>): boolean {
+  return assessSensitiveShell(...args).sensitive;
 }

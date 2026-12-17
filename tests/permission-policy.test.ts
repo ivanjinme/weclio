@@ -164,8 +164,8 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
   assert.equal(isSensitiveWritePath("/work/src/index.ts"), false);
   assert.equal(isSensitiveWritePath("/work/.env.example"), false);
   assert.equal(isSensitiveCommand("git push origin main"), false);
-  assert.equal(isSensitiveCommand("git push --force origin feature"), false);
-  assert.equal(isSensitiveCommand("git reset --hard HEAD~1 && rg foo src/ | head -n 20"), false);
+  assert.equal(isSensitiveCommand('echo "$(git rev-parse --short HEAD)"'), false);
+  assert.equal(isSensitiveCommand("echo '$(literal)'"), false);
   assert.equal(isSensitiveCommand("curl -X POST https://example.com -d '{}' && ssh host ls"), false);
   assert.equal(isSensitiveCommand("cat BOT.md && ls *.ts"), false);
   assert.equal(isSensitiveCommand("cat /etc/hosts"), false);
@@ -205,7 +205,8 @@ test("redline helpers keep git/dev/example files smooth and gate deletes, creden
   }
   // Destructive / privilege / credential / core-file-modifying commands
   for (const c of [
-    'echo "$(git rev-parse --short HEAD)"', "echo '$(literal)'", "echo `pwd`", "cat <(echo hello)", "echo x >(cat)",
+    "git push --force origin feature", "git reset --hard HEAD~1 && rg foo src/ | head -n 20",
+    "echo `pwd`", "cat <(echo hello)", "echo x >(cat)",
     "eval 'echo hello'", "command eval echo", "env -S 'echo safe'", "env --split-string=ls", "echo 'unfinished",
     'echo "unfinished', "echo " + "x".repeat(65536), "dd of=file", "mkfs_ext", "nice -n 5 sudo ls",
     "sh -c 'rm -rf a'", "security find-other-password", "env -i command time rm -rf x", "echo x | nohup /bin/zsh",
@@ -466,15 +467,41 @@ test("Telegram UI shows only one-shot options and reports the initial mode in /s
   await until(() => cardMessageId(h, approvalFor(h, "tg-redline")));
   const redlineCard = approvalFor(h, "tg-redline")!;
   const redlineMarkup = JSON.stringify(h.calls.find(c => c.method === "sendMessage" && String(c.payload.text).includes("rm -rf"))?.payload.reply_markup);
+  const initial = h.calls.find(c => c.resultId === cardMessageId(h, redlineCard))!.payload.text;
+  assert.match(String(initial), /^工具：Run command\n审批原因：.*rm · 第 1 行/);
   assert.doesNotMatch(redlineMarkup, /Always Allow/);
   assert.doesNotMatch(redlineMarkup, /本会话放行同类/);
   await h.callback("p:" + redlineCard.token + ":1", cardMessageId(h, redlineCard)!);
   await until(() => replyFor(h, "tg-redline"));
+  await until(() => h.calls.some(c => c.method === "editMessageText" && c.payload.message_id === cardMessageId(h, redlineCard) &&
+    String(c.payload.text).startsWith(initial + "\n\n已选择：")));
 
   await sendPermission(h, sessionId, "tg-ordinary-2", { name: "run_command", kind: "execute", title: "Run command", rawInput: { CommandLine: "ls" } });
   await until(() => replyFor(h, "tg-ordinary-2"));
   assert.equal(approvalFor(h, "tg-ordinary-2"), undefined);
   await h.manager.cancel("1");
+});
+
+test("Telegram: a single agy denial followed by end_turn replaces the preview with a stopped notice", async t => {
+  const h = mockTelegram(t, {}, "normal", { languageCode: "zh-CN" });
+  await h.message("hold");
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText);
+  const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+  const send = (id: string, method: string, update?: object) =>
+    h.transports[0]!.send({ jsonrpc: "2.0", id, method, params: { sessionId, update } });
+  await send("waiting", "test/update", { sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Waiting for permission...\n[[send-file:old.txt]]\n[[skill-proposal:deadbeef]]" } });
+  await send("usage", "test/update", { sessionUpdate: "usage_update" });
+  await sendPermission(h, sessionId, "once", { name: "bash", rawInput: { command: "sudo ls" } });
+  await until(() => cardMessageId(h, approvalFor(h, "once")));
+  const a = approvalFor(h, "once")!;
+  await h.callback("p:" + a.token + ":2", cardMessageId(h, a)!);
+  await until(() => replyFor(h, "once"));
+  await send("finish", "test/finish");
+  await until(() => h.calls.some(c => String(c.payload.text).includes(text("zh", "permissionDeniedStop"))));
+  assert.equal(h.events.find(e => e.kind === "turn-end")!.outcome, "cancelled");
+  assert.equal(h.calls.some(c => c.method === "sendDocument"), false);
+  assert.doesNotMatch(String(h.calls.findLast(c => c.payload.text)?.payload.text), /Waiting|old.txt|deadbeef/);
 });
 
 test("redline with no usable allow_once is cancelled without a deny-only card", async t => {

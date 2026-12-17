@@ -2,6 +2,7 @@ import type { ElicitationRequest, ElicitationResult, PermissionRequest } from ".
 import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { redact } from "../../logger.js";
 import { APPROVAL_PREFIX, PI_TOOL_NAME, SUMMARY_FIELDS } from "./extension.js";
+import { APPROVAL_RISK_CATEGORIES, APPROVAL_RISK_SUBREASONS, isApprovalOperation, type ApprovalRiskReason } from "../../policy/permission-policy.js";
 import type { TypedFrame } from "../jsonl.js";
 
 export type PiDialog =
@@ -13,6 +14,15 @@ const clean = (value: string, max = 1000) => redact(value).replace(/[\p{Cc}\p{Cf
 const strings = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length <= 96 &&
   value.every(v => typeof v === "string" && v.length <= 1000) && new Set(value).size === value.length;
 
+function validRisk(value: unknown): value is ApprovalRiskReason {
+  const risk = object(value);
+  return !!risk && Object.keys(risk).every(k => ["category", "subreason", "line", "operation"].includes(k)) &&
+    APPROVAL_RISK_CATEGORIES.some(c => c === risk.category) &&
+    (risk.subreason === undefined || APPROVAL_RISK_SUBREASONS.some(s => s === risk.subreason)) &&
+    (risk.line === undefined || typeof risk.line === "number" && Number.isInteger(risk.line) && risk.line >= 1 && risk.line <= 100000) &&
+    (risk.operation === undefined || typeof risk.operation === "string" && /^[a-z0-9._-]{1,32}$/i.test(risk.operation));
+}
+
 /** Untrusted extension messages are bounded and converted to the bridge's small form dialect. */
 export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog | undefined {
   if (typeof frame.id !== "string" || !frame.id || frame.id.length > 200 ||
@@ -22,18 +32,23 @@ export function decodePiDialog(frame: TypedFrame, sessionId: string): PiDialog |
       frame.options.length !== 2 || frame.options[0] !== "allow_once" || frame.options[1] !== "deny") return;
     let data: Record<string, unknown> | undefined;
     try { data = object(JSON.parse(frame.title.slice(APPROVAL_PREFIX.length))); } catch { return; }
-    if (!data || Object.keys(data).some(k => !["toolName", "summary"].includes(k)) ||
+    if (!data || Object.keys(data).some(k => !["toolName", "summary", "risk"].includes(k)) ||
+      data.risk !== undefined && !validRisk(data.risk) ||
       typeof data.toolName !== "string" || !PI_TOOL_NAME.test(data.toolName)) return;
+    // A valid identifier is not necessarily a known operation. Never forward
+    // arbitrary extension strings as structured audit metadata.
+    const risk = data.risk;
+    if (risk?.operation && !isApprovalOperation(risk.operation)) delete risk.operation;
     const summary = object(data.summary);
     const capture = data.toolName === "mcp__wanda_brain__knowledge_capture";
     const allowedSummaryKeys: readonly string[] = capture
       ? [...SUMMARY_FIELDS, "mode", "title", "contentLength"]
       : SUMMARY_FIELDS;
-    if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > 500)) return;
+    if (!summary || Object.entries(summary).some(([k, v]) => !allowedSummaryKeys.includes(k) || typeof v !== "string" || v.length > (k === "command" ? 1000 : 500))) return;
     const rawInput = Object.fromEntries(Object.entries(summary).map(([k, v]) => [k,
-      k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : 300)]));
+      k === "title" && containsHighRiskSecret(String(v)) ? "[REDACTED]" : clean(String(v), k === "title" ? 80 : k === "command" ? 1000 : 500)]));
     const kind = ["bash", "powershell"].includes(data.toolName) ? "execute" : ["write", "edit"].includes(data.toolName) ? "edit" : "other";
-    return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId,
+    return { kind: "permission", choices: frame.options, request: { rpcId: frame.id, sessionId, risk,
       ...(capture ? { summary: Object.entries(rawInput).map(([key, value]) => key + ": " + value).join("\n") } : {}),
       toolCall: { name: data.toolName, title: data.toolName, kind, rawInput }, options: frame.options.map(optionId => ({ optionId,
         name: optionId === "allow_once" ? "Allow once" : "Deny",

@@ -1,4 +1,4 @@
-import { joinOutputSegments } from "../agent-output.js";
+import { joinOutputSegments, parseAgentOutput } from "../agent-output.js";
 import { SKILL_NAME_PATTERN } from "../skills/skills.js";
 import { brainWriteCall, type BrainWriteReceipt, type BrainWriteReceiptDraft } from "../../backend/brain-receipt.js";
 import { classifyReplayRisk } from "../../backend/replay-risk.js";
@@ -30,7 +30,7 @@ function isAgentTool(update: SessionUpdate): boolean {
 }
 export type CancelSource = "user" | "loop" | "permission" | "lifecycle";
 export interface ActiveTurn {
-  cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required";
+  cancelSource?: CancelSource; terminationReason?: "upstream_aborted" | "authentication_required" | "permission_denied";
   replayRisk: boolean; hadToolCalls: boolean;
   turnId: string; sessionId: string; inFlightPrompts: Set<RpcId>; steerCount: number; canceling: boolean;
   loopAborted?: boolean; loopToolName?: string;
@@ -46,6 +46,16 @@ export interface ActiveTurn {
   pendingApprovals: Set<string>; pendingQuestions: Set<string>; startedAt: number; lastActivityAt: number;
 }
 export type TurnOutcome = "completed" | "cancelled" | "failed";
+/** Redact across the denial boundary before dropping earlier output. Control
+ * directives and invisible characters alone are not an alternative reply. */
+export function replyAfterDenial(parts: readonly string[], boundary: number, streaming: boolean) {
+  const completedSegments = redactTurnSegments(parts, streaming, boundary).slice(boundary);
+  const currentSegmentText = completedSegments.pop() ?? "";
+  const text = joinOutputSegments({ completedSegments, currentSegmentText });
+  if (/[^\s\p{Cf}\p{Cc}]/u.test(parseAgentOutput(text).outbound.text))
+    return { completedSegments, currentSegmentText, text };
+}
+
 export function rawTurnText(turn: ActiveTurn): string {
   return joinOutputSegments(turn);
 }
@@ -99,6 +109,7 @@ export class TurnTracker {
   private resolveDone?: () => void;
   done: Promise<void> = Promise.resolve();
   private failed = false;
+  private denialBoundary?: number;
   private finishedToolIds = new Set<string>();
   // Retain settled IDs as tombstones for the entire turn, independently of tool UI eviction.
   private readonly brainWrites = new Map<string, PendingWrite | null>();
@@ -142,6 +153,15 @@ export class TurnTracker {
         if (explicit && turn.explicitSkills.size < 64) turn.explicitSkills.add(name);
       }
     }
+  }
+  permissionDenied(): void {
+    const t = this.activeTurn;
+    if (!t || t.canceling) return;
+    // Make the click a segment boundary even without an intervening usage update.
+    // Keep both sides together until final redaction (a credential can straddle it).
+    if (t.currentSegmentText) t.completedSegments.push(t.currentSegmentText);
+    t.currentSegmentText = "";
+    this.denialBoundary = t.completedSegments.length;
   }
   approvedTool(tool: Readonly<Record<string, unknown>>): void {
     const turn = this.activeTurn;
@@ -264,6 +284,24 @@ export class TurnTracker {
   abort(): void { if (this.activeTurn) { this.activeTurn.inFlightPrompts.clear(); this.finish("failed"); } }
   private finish(outcome: TurnOutcome): void {
     const t = this.activeTurn!;
+    const boundary = this.denialBoundary;
+    this.denialBoundary = undefined;
+    // Interrupted RPCs can carry the generic lifecycle marker. Preserve classified
+    // backend failures for recovery, explicit cancellations and circuit breakers.
+    if (boundary !== undefined && (!t.cancelSource || t.cancelSource === "lifecycle") &&
+        !t.loopAborted && !t.terminationReason && !t.failureKind) {
+      const reply = replyAfterDenial([...t.completedSegments, t.currentSegmentText], boundary, outcome !== "completed" || !!t.textTruncated);
+      t.currentSegmentText = reply?.currentSegmentText ?? "";
+      t.completedSegments = reply?.completedSegments ?? [];
+      t.textChars = reply?.text.length ?? 0;
+      if (!reply) {
+        t.terminationReason = "permission_denied";
+        t.cancelSource = "permission";
+        t.canceling = true;
+        t.textTruncated = false;
+        outcome = "cancelled";
+      }
+    }
     if (t.cancelConfirmed && !t.cancelSource && !t.loopAborted && !t.terminationReason) t.terminationReason = "upstream_aborted";
     for (const pending of this.brainWrites.values()) {
       if (pending) this.appendWrite(t, { ...pending, outcome: "cancelled" });

@@ -5,10 +5,11 @@ import { BackgroundTasks } from "./background-tasks.js";
 import { executorFailure, isRelayedToolUpdate } from "./quirks.js";
 import { Recovery, type RecoveryOptions } from "./recovery.js";
 
+const MAX_EXECUTOR_TEXT = 512 * 1024;
 interface Turn {
   id: string; text: string; count: number; failed?: boolean; cancelled?: "user" | "internal";
   active: Set<string>; overflow?: boolean; recovery?: Recovery;
-  denies: DenyCircuitBreaker; abort?: () => void;
+  denies: DenyCircuitBreaker; abort?: () => void; denied?: () => void; deniedAt?: number;
 }
 type Prompt = AgentBackend["prompt"];
 
@@ -42,8 +43,15 @@ export class AgySessions {
     turn?.recovery?.touch();
     if (update.sessionUpdate === "agent_message_chunk" && turn) {
       const content = update.content as { text?: unknown; type?: unknown } | undefined;
-      if (content?.type === "text" && typeof content.text === "string")
-        turn.text += content.text.slice(0, 512 * 1024 - turn.text.length);
+      if (content?.type === "text" && typeof content.text === "string") {
+        // Keep the diagnostic buffer bounded without letting an earlier preview
+        // crowd out a standalone executor warning after a rejection.
+        if (turn.deniedAt && turn.text.length + content.text.length > MAX_EXECUTOR_TEXT) {
+          turn.text = turn.text.slice(turn.deniedAt);
+          turn.deniedAt = 0;
+        }
+        turn.text += content.text.slice(0, MAX_EXECUTOR_TEXT - turn.text.length);
+      }
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       this.tasks.get(id)?.update(update, turn?.id);
@@ -74,7 +82,10 @@ export class AgySessions {
     if (option?.kind === "allow_once") {
       if (!p.automatic) turn.denies.reset();
       this.tasks.get(id)?.update(request.toolCall, turn.id);
-    } else if (option?.kind === "reject_once" && turn.denies.deny()) {
+    } else if (!p.automatic && option?.kind === "reject_once") {
+      turn.deniedAt = turn.text.length;
+      turn.denied?.();
+      if (!turn.denies.deny()) return;
       turn.abort?.();
       return () => {
         if (this.turns.get(id) === turn && !turn.cancelled)
@@ -91,7 +102,9 @@ export class AgySessions {
     const turn: Turn = this.turns.get(id) ?? { id: String(first.rpcId), text: "", count: 0,
       active: new Set(), denies: new DenyCircuitBreaker() };
     turn.abort = options?.onPermissionAbort ?? turn.abort;
-    if (turn.count) this.modeChanged(id);
+    turn.denied = options?.onPermissionDenied ?? turn.denied;
+    // Follow-ups reset the streak but do not revoke this turn's pending cards.
+    if (turn.count) turn.denies.reset();
     const tasks = this.tasks.get(id) ?? new BackgroundTasks();
     if (!turn.count++) { this.turns.set(id, turn); this.tasks.set(id, tasks); tasks.startTurn(turn.id); }
     else turn.recovery?.stop();
@@ -109,7 +122,8 @@ export class AgySessions {
         .finally(() => input?.removeEventListener("abort", recovery.stop));
     }
     const promise = pending.then(result => {
-      const failure = result.stopReason === "end_turn" && executorFailure(turn.text);
+      const failure = result.stopReason === "end_turn" && (executorFailure(turn.text) ??
+        (turn.deniedAt ? executorFailure(turn.text.slice(turn.deniedAt)) : undefined));
       if (failure) throw new BackendRpcError(-32000, failure === "authentication_required" ? "unknown" : failure, failure === "authentication_required");
       if (result.interrupted || (turn.cancelled ? turn.cancelled !== "user" || result.stopReason !== "cancelled" : result.stopReason !== "end_turn"))
         turn.failed = true;

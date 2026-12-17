@@ -180,7 +180,11 @@ test("Claude rejects unexpected MCP server before any approval", async t => {
 for (const mode of modes) test(`Claude permissions ${mode}`, async t => {
   const h = setup(t, "normal", { approvalMode: mode }), { sessionId } = await h.client.newSession(h.cwd);
   const cards: string[] = [];
-  h.client.onPermissionRequest(r => { cards.push(r.toolCall.title!); void h.client.respondPermission(r.rpcId, { outcome: "selected", optionId: "allow" }); });
+  h.client.onPermissionRequest(r => {
+    assert.ok(r.risk && !("risk" in r.toolCall));
+    cards.push(r.toolCall.title!);
+    void h.client.respondPermission(r.rpcId, { outcome: "selected", optionId: "allow" });
+  });
   await h.client.prompt(sessionId, "permissions").promise;
   const plan = mode === "plan", auto = mode === "auto";
   assert.deepEqual(h.replies().map(r => r.behavior), [!plan, !plan, false, false, true, !plan, true, !plan].map(ok => ok ? "allow" : "deny"));

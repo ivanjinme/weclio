@@ -3,21 +3,18 @@ import {
   type AgentBackend,
   type ElicitationRequest, type ElicitationResult, type PermissionRequest,
 } from "../../backend/types.js";
-import { isPlainObject as isRecord } from "../../core/values.js";
+import { approvalDisplay, approvalLabel } from "./approval-display.js";
 import { brainToolEnabled } from "../../policy/brain-tools.js";
 import { capabilityDenial } from "../../policy/capability-policy.js";
 import { acpCapabilityTool, classifyAcpPermissionToolCall, isApprovalMode } from "../../policy/permission-policy.js";
 import type { CardStatus } from "../../i18n.js";
 import { redact, redactSecrets } from "../../logger.js";
-import { containsHighRiskSecret } from "../../core/text-redaction.js";
 import { parseQuestionForm, questionTextTarget, type PendingQuestion, type QuestionForm } from "./questions.js";
 import type { SessionEnvironment, SessionRuntimes } from "./runtime.js";
 import type { PendingApproval } from "./types.js";
 import type { Watch } from "./watch.js";
 import type { IsolatedRun } from "./isolated-runner.js";
 export type { PendingApproval } from "./types.js";
-
-const BRAIN_MCP_SERVER_NAME = "wanda-brain";
 
 /** Preserve wire indices; even a hidden option can make an id ambiguous. */
 export function singleCardOptions(req: PermissionRequest) {
@@ -205,8 +202,10 @@ export class InteractionCoordinator {
           new Set(req.options.map(o => o.optionId)).size !== req.options.length || capabilityDenial(policy, tool)) return reply();
     }
     const option = this.singleAllowOnceOption(req);
+    let classification: ReturnType<typeof classifyAcpPermissionToolCall> | undefined;
+    const classify = () => classification ??= classifyAcpPermissionToolCall(req.toolCall);
     const allowed = (plan: boolean) => {
-      const rule = classifyAcpPermissionToolCall(req.toolCall);
+      const rule = classify();
       return !rule.sensitive && (plan ? rule.allowInPlan : rule.allowInDefault) &&
         (!rule.brainTool || brainToolEnabled(rule.brainTool, this.env.config));
     };
@@ -225,7 +224,8 @@ export class InteractionCoordinator {
       if (r) this.host.watch.activity(req.sessionId, this.host.runtimes.busy(r));
       return;
     }
-    if (mode === "plan" || !singleCardOptions(req).length) return reply();
+    const choices = singleCardOptions(req);
+    if (mode === "plan" || !choices.length) return reply();
     if (isolated?.bgTaskId) {
       const pending = [...this.approvals.values()].filter(a => a.bgTaskId === isolated.bgTaskId);
       if (pending.some(a => a.request.rpcId === req.rpcId)) return;
@@ -234,10 +234,20 @@ export class InteractionCoordinator {
     client.trackAcpPermission?.(req, false);
     let token: string;
     do { token = randomBytes(4).toString("hex"); } while (this.approvals.has(token));
+    // Keep raw targets, hidden fields and wire identifiers private. Preserve indices
+    // and only expose choices already proven unique across the original request.
+    const acp = client.trackAcpPermission || client.capabilities.kind === "agy";
+    const risk = (acp ? classify().risk : req.risk) ?? { category: "tool_approval" };
+    const display = approvalDisplay(req, client.capabilities.kind === "pi" ? undefined : risk.line);
+    const options = req.options.map(() => ({ optionId: "", name: "", kind: "" }));
+    for (const { option, index } of choices) options[index] = {
+      optionId: String(index), name: approvalLabel(option.name, 100), kind: option.kind!,
+    };
+    const request = { sessionId: req.sessionId, rpcId: req.rpcId, options, risk,
+      toolCall: { title: display.text.split("\n", 1)[0], rawInput: {} } };
     const approval: PendingApproval = {
-      token, request: cardData(req), sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
+      token, request, risk, ...display, sessionId: req.sessionId, chatId: chatKey, bgTaskId: isolated?.bgTaskId,
       ...(r ? { sessionEpoch: r.sessionEpoch, modeRevision: r.modeRevision, turnId: r.tracker.activeTurn?.turnId } : {}),
-      text: formatApprovalText(req),
     };
     this.approvalOwners.set(approval, { client, request: req });
     this.approvals.set(token, approval);
@@ -264,7 +274,7 @@ export class InteractionCoordinator {
     if (approval.bgTaskId && (!isolated?.active || isolated.bgTaskId !== approval.bgTaskId)) return false;
     this.approvals.delete(token); // Delete before first await: duplicate callbacks cannot reenter.
     if (r) r.tracker.activeTurn?.pendingApprovals.delete(token);
-    approval.status = { code: "selected", value: redact(option.name).slice(0, 100) };
+    approval.status = { code: "selected", value: approvalLabel(option.name, 100) };
     if (r && option.kind === "allow_once") r.tracker.approvedTool(request.toolCall);
     this.env.emit({ kind: "approval-end", chatKey, approval });
     const sent = client.respondPermission(request.rpcId, { outcome: "selected", optionId: option.optionId });
@@ -283,30 +293,4 @@ export class InteractionCoordinator {
       this.env.emit({ kind: "approval-end", chatKey, approval });
     }
   }
-}
-
-function formatApprovalText({ toolCall, summary: prepared }: PermissionRequest): string {
-  // Only show selected, useful fields. Unknown/nested values may contain credentials.
-  const input = toolCall.rawInput;
-  const allowedSummaryKeys = ["command", "commandline", "cmd", "path", "file_path", "filepath", "cwd", "url", "query"];
-  let summary = prepared !== undefined ? redact(prepared) : (input && typeof input === "object" ? Object.entries(input)
-    .filter(([key, value]) => allowedSummaryKeys.includes(key.toLowerCase()) && typeof value === "string")
-    .map(([key, value]) => key + ": " + redact(String(value))).join("\n") : "");
-  if (!summary && isRecord(input) && input.ServerName === BRAIN_MCP_SERVER_NAME && input.ToolName === "knowledge_capture" && isRecord(input.Arguments)) {
-    const capArgs = input.Arguments;
-    const lines: string[] = [];
-    lines.push("mode: " + (capArgs.mode === "append" ? "append" : "note"));
-    if (typeof capArgs.title === "string" && capArgs.title.trim()) {
-      const cleanTitle = capArgs.title.replace(/[\r\n]+/g, " ").trim();
-      lines.push("title: " + (containsHighRiskSecret(cleanTitle) ? "[REDACTED]" : redact(cleanTitle).slice(0, 80)));
-    }
-    if (typeof capArgs.content === "string") {
-      lines.push(`contentLength: ${Buffer.byteLength(capArgs.content)} bytes`);
-    }
-    if (Array.isArray(capArgs.tags) && capArgs.tags.length) {
-      lines.push(`tags: ${capArgs.tags.length}`);
-    }
-    summary = lines.join("\n");
-  }
-  return (redact(toolCall.title ?? toolCall.kind ?? "") + "\n" + summary).slice(0, 500);
 }

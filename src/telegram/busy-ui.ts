@@ -112,7 +112,8 @@ export function createBusyUi(host: TelegramUiHost) {
               result.status === "timeout" ? "bgTimeout" : result.errorKind === "tool_loop" ? "bgToolLoop" : "bgError", { id: task.id, seconds: Math.round(result.durationMs / 1000) });
             const { text, requests, truncated } = extractOutboundFiles(redactSecrets(result.text));
             const reason = result.errorKind && result.errorKind !== "tool_loop" ? " (" + result.errorKind + ")" : "";
-            await formatted(e.chatKey, header + reason + (text.trim() ? "\n\n" + text : ""));
+            const body = result.terminationReason === "permission_denied" ? host.tr(e.chatKey, "permissionDeniedStop") : text;
+            await formatted(e.chatKey, header + reason + (body.trim() ? "\n\n" + body : ""));
             if (!flight.invalidated && result.status === "ok" && (requests.length || truncated)) {
               const paths = host.manager.memoryOptions();
               if (validateCwd(task.cwd, paths.allowedRoots, paths.stateFile) !== task.cwd) throw new UiError(UiErrorCode.CwdNotAllowed);

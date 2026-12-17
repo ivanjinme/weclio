@@ -196,7 +196,9 @@ export class PromptDelivery {
     let started: ActiveTurn | undefined;
     try {
       r.input = new AbortController();
-      request = this.env.checkedClient().prompt(sessionId, prepared, { superseded: r.input.signal, onPermissionAbort: () => {
+      request = this.env.checkedClient().prompt(sessionId, prepared, { superseded: r.input.signal, onPermissionDenied: () => {
+        if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) r.tracker.permissionDenied();
+      }, onPermissionAbort: () => {
         // Multiple ACP prompts may share a turn and settle in any order.
         if (started && r.tracker.activeTurn === started && r.sessionEpoch === epoch) this.permissionAbort(chatKey, r, sessionId);
       }, onSent: () => {

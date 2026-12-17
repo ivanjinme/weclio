@@ -312,6 +312,25 @@ test("Pi approval decoder rejects raw lists, malformed summary fields and invali
   assert.deepEqual(good.request.toolCall.rawInput, { query: "a b [sensitive field hidden]" });
 });
 
+test("Pi approval risk accepts only the bounded schema and never becomes a policy grant", () => {
+  const decode = (risk: unknown, extra = {}) => decodePiDialog({ ...approval(), type: "extension_ui_request",
+    title: "[WANDA_APPROVAL] " + JSON.stringify({ toolName: "bash", summary: { command: "sudo ls" }, risk, ...extra }) }, "session");
+  const good = { category: "credential_access", operation: "cat", line: 100000, subreason: "sensitive_path" };
+  const valid = decode(good);
+  assert.ok(valid?.kind === "permission");
+  assert.deepEqual(valid.request.risk, good);
+  assert.equal(decode({ category: "tool_approval" })?.kind, "permission");
+  for (const risk of [null, [], "bad", {}, { category: "other" }, { ...good, extra: true }, { ...good, subreason: "secret" },
+    ...[0, -1, 1.2, 100001, "1", null].map(line => ({ ...good, line })),
+    ...["", "/bin/sh", "cmd args", "cmd\n", "x".repeat(33), null, 7].map(operation => ({ ...good, operation }))]) {
+    assert.equal(decode(risk), undefined);
+  }
+  assert.equal(decode(good, { allow: true }), undefined);
+  assert.equal(decode(good, { summary: { command: "x".repeat(1001) } }), undefined);
+  const unknown = decode({ ...good, operation: "not-a-static-command" });
+  assert.ok(unknown?.kind === "permission" && !unknown.request.risk?.operation);
+});
+
 test("Pi decoder never treats a malformed approval prefix as an ordinary question", () => {
   assert.equal(decodePiDialog({ type: "extension_ui_request", id: "uuid", method: "select", title: "[WANDA_APPROVAL] bad", options: ["allow_once", "deny"] }, "session"), undefined);
 });

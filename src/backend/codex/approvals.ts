@@ -4,8 +4,8 @@ import { protectedStatePaths } from "../../policy/state-paths.js";
 import { redact } from "../../logger.js";
 import type { BrainMcpOptions } from "../brain-mcp.js";
 import { capabilityDenial, type CapabilityPolicy } from "../../policy/capability-policy.js";
-import { mcpCapabilityTool, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
-import { safePath, sensitiveShell } from "../approval-safety.js";
+import { mcpCapabilityTool, type ApprovalRiskReason, type ApprovalMode as Mode } from "../../policy/permission-policy.js";
+import { assessPath, assessSensitiveShell } from "../approval-safety.js";
 import { isPlainObject as object } from "../../core/values.js";
 import { validId, type Fields } from "./transport.js";
 
@@ -25,7 +25,7 @@ export function decision(method: string, allow: boolean) {
   return method === mcpMethod ? { action: allow ? "accept" : "decline", content: allow ? {} : null, _meta: null }
     : { decision: allow ? "accept" : "decline" };
 }
-type Verdict = "allow" | "deny" | { title: string; rawInput: Fields };
+type Verdict = "allow" | "deny" | { title: string; risk: ApprovalRiskReason; commandLineCount?: number; rawInput: Fields };
 const pathSchema = (path: unknown): path is string => typeof path === "string" && !!path.trim() && path.length <= 4096 &&
   path === path.trim() && !/[\p{Cc}\p{Cf}]/u.test(path) && path.isWellFormed();
 
@@ -89,17 +89,20 @@ export class PatchIndex {
 }
 
 // An unknown command is ordinary shell work, never evidence of a pure read.
-function commandAccess(actions: unknown, cwd: string, states: string[]): "read" | "ordinary" | "unsafe" {
+function commandAccess(actions: unknown, cwd: string, states: string[]): "read" | "ordinary" | ApprovalRiskReason {
+  const unknown: ApprovalRiskReason = { category: "unverified_target", subreason: "unverified_action" };
   if (actions == null) return "ordinary";
-  if (!Array.isArray(actions)) return "unsafe";
+  if (!Array.isArray(actions)) return unknown;
   let pure = actions.length > 0;
   for (const action of actions) {
-    if (!object(action)) return "unsafe";
+    if (!object(action)) return unknown;
     if (action.type === "unknown") { pure = false; continue; }
-    if (action.type !== "read" && action.type !== "listFiles" && action.type !== "search") return "unsafe";
+    if (action.type !== "read" && action.type !== "listFiles" && action.type !== "search") return unknown;
     // Codex reports null for list/search in the current directory, never for a file read.
     if (action.path === null && action.type !== "read") continue;
-    if (!pathSchema(action.path) || !safePath(action.path, cwd, "read", states)) return "unsafe";
+    if (!pathSchema(action.path)) return unknown;
+    const risk = assessPath(action.path, cwd, "read", states);
+    if (risk) return risk;
   }
   return pure ? "read" : "ordinary";
 }
@@ -122,7 +125,7 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
     if (name === "wanda-brain" && brain && isBrainTool(tool) && brainToolEnabled(tool, brain) &&
         (BRAIN_TOOLS[tool].readOnly || mode === "default")) return "allow";
     if (mode === "plan") return "deny";
-    return { title: redact(`MCP: ${name}.${tool}`).slice(0, 160), rawInput: {} };
+    return { title: redact(`MCP: ${name}.${tool}`).slice(0, 160), risk: { category: "tool_approval", subreason: "unknown_tool" }, rawInput: {} };
   }
   if (!validId(p.itemId)) return "deny";
   const states = brain ? protectedStatePaths(brain.stateFile) : [];
@@ -133,21 +136,34 @@ export function classify(method: string, p: Fields, patches: PatchIndex, cwd: st
     if (capabilityDenial(constraints, { name: "commandExecution", shell: true })) return "deny";
     if (mode === "auto") return "allow";
     const directory = p.cwd ?? cwd;
-    if (safePath(directory, cwd, "cwd", states, brain) && !sensitiveShell(p.command, { cwd: directory, states })) {
-      const access = commandAccess(p.commandActions, directory, states);
-      if (mode === "default" ? access !== "unsafe" : access === "read" && !p.command.includes(">")) return "allow";
+    let risk = assessPath(directory, cwd, "cwd", states, brain);
+    if (!risk) {
+      const shell = assessSensitiveShell(p.command, { cwd: directory, states });
+      if (shell.sensitive) risk = shell.risk;
+      else {
+        const access = commandAccess(p.commandActions, directory, states);
+        if (typeof access === "string") return mode === "default" || access === "read" && !p.command.includes(">") ? "allow" : "deny";
+        risk = access;
+      }
     }
     if (mode === "plan") return "deny";
-    return { title: "Codex: shell", rawInput: { command: redact(p.command), cwd: typeof p.cwd === "string" ? redact(p.cwd) : cwd } };
+    return { title: "Codex: shell", risk, commandLineCount: p.command.split("\n").length,
+      rawInput: { command: redact(p.command), cwd: redact(directory) } };
   }
   if (method !== patchMethod || capabilityDenial(constraints, { name: "fileChange", nativeFile: true }) || mode === "plan") return "deny";
   if (mode === "auto") return "allow";
   const taken = patches.take(p.itemId);
   if (taken.kind === "invalid") return "deny";
-  if (taken.kind === "evicted") return { title: "Codex: patch (targets unverified)", rawInput: {} };
+  if (taken.kind === "evicted") return { title: "Codex: patch (targets unverified)",
+    risk: { category: "unverified_target", subreason: "evicted_patch" }, rawInput: {} };
   const { paths, hasDelete } = taken;
-  const sensitive = new Set(paths.filter(path => !safePath(path, cwd, "write", states, brain)));
-  if (!hasDelete && !sensitive.size) return "allow";
+  const sensitive = new Set<string>();
+  let risk: ApprovalRiskReason | undefined = hasDelete ? { category: "destructive_delete", subreason: "delete_tool" } : undefined;
+  for (const path of paths) {
+    const hit = assessPath(path, cwd, "write", states, brain);
+    if (hit) { sensitive.add(path); risk ??= hit; }
+  }
+  if (!risk) return "allow";
   const summary = [...sensitive, ...paths.filter(path => !sensitive.has(path))].join("\n");
-  return { title: `Codex: patch (${hasDelete ? "delete, " : ""}${paths.length} paths)`, rawInput: { path: redact(summary).slice(0, 1800) } };
+  return { title: `Codex: patch (${hasDelete ? "delete, " : ""}${paths.length} paths)`, risk, rawInput: { path: redact(summary).slice(0, 1800) } };
 }

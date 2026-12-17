@@ -284,7 +284,8 @@ export class ClaudeCodeClient extends BackendEvents implements AgentBackend {
     if (verdict === "allow") return this.reply(proc, id, input);
     if (verdict === "deny" || s.unattended || !this.permissions.size) return deny();
     const rpcId = ++this.sequence; this.callbacks.set(rpcId, cb);
-    for (const fn of this.permissions) fn({ rpcId, sessionId: s.id, toolCall: { ...verdict, name }, options: [
+    const { risk, commandLineCount, ...toolCall } = verdict;
+    for (const fn of this.permissions) fn({ sessionId: s.id, rpcId, risk, commandLineCount, toolCall: { ...toolCall, name }, options: [
       { kind: "allow_once", optionId: "allow", name: "Allow once" }, { kind: "reject_once", optionId: "deny", name: "Deny" },
     ] });
   }

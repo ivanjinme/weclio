@@ -6,7 +6,8 @@ import { busySetup } from "./busy-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 import { until } from "./fixture-helpers.js";
 import { AgyBackend } from "../src/backend/agy/client.js";
-import type { PermissionRequest, SessionUpdate } from "../src/backend/types.js";
+import { BackendRpcError, type PermissionRequest, type SessionUpdate } from "../src/backend/types.js";
+import { formatFinalReply } from "../src/telegram/progress-format.js";
 import { turnText } from "../src/bridge/session/turn-tracker.js";
 
 const relay = "01234567-89ab-cdef-0123-456789abcdef:call";
@@ -62,6 +63,161 @@ for (const kind of ["agy", "pi"] as const) for (const source of ["cron", "bg", "
     assert.deepEqual(h.closed, [id]); assert.equal(h.agy.tasks.size, 0);
   });
 }
+test("agy: a follow-up keeps the original permission card attached to both prompts", async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  h.update(id, text("Waiting…\n[[send-file:old.txt]]"));
+  h.permission(permission(id));
+  const a = h.events.find(e => e.kind === "approval")!.approval;
+  await h.manager.prompt("1", "follow up");
+  assert.equal(h.prompts[1]!.id, id);
+  assert.ok(await h.manager.approve("1", a.token, 1));
+  await settle(h, 1);
+  assert.ok(h.manager.snapshot("1").turn);
+  await settle(h, 0);
+  const ended = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(ended.turn.turnId, a.turnId);
+  assert.equal(ended.outcome, "cancelled");
+  assert.equal(ended.turn.terminationReason, "permission_denied");
+  assert.equal(turnText(ended.turn), "");
+  assert.equal(formatFinalReply(ended.turn, ended.outcome, "en").outbound, undefined);
+});
+
+for (const [fault, kind] of [
+  ["⚠ Individual quota reached. Resets in 1h.", "rate_limited"],
+  ["⚠ agent executor error: 503 unavailable", "overloaded"],
+] as const) {
+  test(`agy: standalone ${kind} warning after rejection needs no preceding newline`, async t => {
+    const h = busySetup(t);
+    await h.manager.prompt("1", "task");
+    const id = h.prompts[0]!.id;
+    h.update(id, text("Waiting…"));
+    h.permission(permission(id));
+    const a = h.events.find(e => e.kind === "approval")!.approval;
+    assert.ok(await h.manager.approve("1", a.token, 1));
+    h.update(id, text(fault));
+    await settle(h);
+    const ended = h.events.find(e => e.kind === "turn-end")!;
+    assert.equal(ended.outcome, "failed");
+    assert.equal(ended.turn.failureKind, kind);
+    assert.equal(ended.retryOffer?.reason, kind);
+    assert.equal(ended.turn.terminationReason, undefined);
+  });
+}
+
+test("agy: the latest denial retains room for executor diagnostics at the text cap", async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  for (const [i, before] of ["x".repeat(512 * 1024), "Waiting again…"].entries()) {
+    h.update(id, text(before));
+    h.permission(permission(id, "card-" + i));
+    const a = h.events.findLast(e => e.kind === "approval")!.approval;
+    assert.ok(await h.manager.approve("1", a.token, 1));
+  }
+  h.update(id, text("⚠ agent executor error: "));
+  h.update(id, text("503 unavailable"));
+  assert.ok(h.agy.turns.get(id)!.text.length <= 512 * 1024);
+  await settle(h);
+  const ended = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(ended.outcome, "failed");
+  assert.equal(ended.turn.failureKind, "overloaded");
+  assert.equal(ended.retryOffer?.reason, "overloaded");
+});
+
+async function deniedTurn(t: Parameters<typeof busySetup>[0]) {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  h.update(id, text("Waiting for permission…\n[[send-file:old.txt]]"));
+  h.update(id, { sessionUpdate: "usage_update" });
+  h.update(id, text("[[skill-proposal:12345678]]"));
+  h.permission(permission(id));
+  const a = h.events.find(e => e.kind === "approval")!.approval;
+  assert.ok(await h.manager.approve("1", a.token, 1));
+  assert.equal(h.cancelled.length, 0);
+  return { h, id };
+}
+
+for (const reason of ["end_turn", "cancelled", "max_tokens", "error", "interrupted"]) test(`agy: single rejection then ${reason} retires stale output without delivery or retry`, async t => {
+  const { h, id } = await deniedTurn(t);
+  h.update(id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "retry?" } });
+  h.update(id, tool("done"));
+  h.update(id, text(" \n\u200b\n[[send-file:after.txt]]\n[[skill-proposal:abcdef12]]"));
+  if (reason === "error" || reason === "interrupted") {
+    if (reason === "error") h.prompts[0]!.reject(new Error("aborted"));
+    else h.prompts[0]!.resolve({ stopReason: "end_turn", interrupted: true });
+    await until(() => h.events.some(e => e.kind === "turn-end"));
+  } else await settle(h, 0, reason);
+  const ended = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(ended.outcome, "cancelled");
+  assert.equal(ended.turn.terminationReason, "permission_denied");
+  assert.equal(ended.turn.cancelSource, "permission");
+  assert.equal(ended.retryOffer, undefined);
+  assert.equal(turnText(ended.turn), "");
+  for (const locale of ["en", "zh"] as const) {
+    const reply = formatFinalReply(ended.turn, ended.outcome, locale);
+    assert.equal(reply.outbound, undefined);
+    assert.deepEqual(reply.proposals.proposalIds, []);
+    assert.match(reply.single!.plain, locale === "zh" ? /已拒绝.*停止.*不会自动撤销/ : /denied.*stopped.*not automatically undone/);
+    assert.doesNotMatch(reply.single!.plain, /Waiting|send-file|skill-proposal/);
+  }
+  await h.manager.prompt("1", "new task");
+  h.update(id, text("Fresh")); await settle(h, 1);
+  assert.equal(h.events.filter(e => e.kind === "turn-end").at(-1)?.outcome, "completed");
+});
+
+for (const [code, kind] of [[429, "rate_limited"], [503, "overloaded"]] as const) {
+  test(`agy: a ${code} after a single rejection preserves the backend failure and retry offer`, async t => {
+    const { h } = await deniedTurn(t);
+    h.prompts[0]!.reject(new BackendRpcError(code, kind));
+    await until(() => h.events.some(e => e.kind === "turn-end"));
+    const ended = h.events.find(e => e.kind === "turn-end")!;
+    assert.equal(ended.outcome, "failed");
+    assert.equal(ended.turn.failureKind, kind);
+    assert.notEqual(ended.turn.terminationReason, "permission_denied");
+    assert.equal(ended.retryOffer?.reason, kind);
+  });
+}
+
+test("agy: a new answer after rejection completes without replaying earlier directives", async t => {
+  const { h, id } = await deniedTurn(t);
+  h.update(id, text("I skipped the write."));
+  h.update(id, { sessionUpdate: "usage_update" });
+  h.update(id, text("Nothing else changed."));
+  await settle(h);
+  const ended = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(ended.outcome, "completed");
+  assert.equal(ended.turn.terminationReason, undefined);
+  const reply = formatFinalReply(ended.turn, ended.outcome, "en");
+  assert.equal(reply.single?.plain, "I skipped the write.\n\nNothing else changed.");
+  assert.deepEqual(reply.outbound?.requests, []);
+  assert.deepEqual(reply.proposals.proposalIds, []);
+});
+
+test("agy: explicit cancellation after one rejection retains user cancellation semantics", async t => {
+  const { h } = await deniedTurn(t);
+  await h.manager.cancel("1");
+  await until(() => h.events.some(e => e.kind === "turn-end"));
+  const ended = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(ended.outcome, "cancelled");
+  assert.equal(ended.turn.cancelSource, "user");
+  assert.equal(ended.turn.terminationReason, undefined);
+});
+
+test("agy: a withdrawn request cannot mark a later completion as denied", async t => {
+  const h = busySetup(t);
+  await h.manager.prompt("1", "task");
+  const id = h.prompts[0]!.id;
+  h.permission(permission(id));
+  const a = h.events.find(e => e.kind === "approval")!.approval;
+  h.manager["interactions"].withdraw(id, a.request.rpcId, h.client);
+  assert.equal(await h.manager.approve("1", a.token, 1), false);
+  await settle(h);
+  assert.equal(h.events.find(e => e.kind === "turn-end")!.outcome, "completed");
+});
+
 test("non-end_turn and quoted non-limit executor text remain successful", async t => {
   const h = busySetup(t);
   for (const [fault, reason] of [["⚠ agent executor error: broken", "max_tokens"], ["Example: ⚠ agent executor error: broken", "end_turn"], ["```\n⚠ agent executor error: broken\n```", "end_turn"]]) {
@@ -114,7 +270,12 @@ test("MCP observers preserve fail-closed permission checks and exact request dat
     assert.deepEqual(call, snapshot);
     const card = h.events.find(e => e.kind === "approval" && e.approval.request.rpcId === req.rpcId);
     assert.equal(!!card, conflicting);
-    if (card?.kind === "approval") { assert.equal(card.approval.request, req); await h.manager.approve("1", card.approval.token, 1); }
+    if (card?.kind === "approval") {
+      assert.equal(card.approval.risk?.subreason, "conflicting_input");
+      assert.deepEqual(card.approval.request.toolCall.rawInput, {});
+      assert.deepEqual(req.toolCall, snapshot);
+      await h.manager.approve("1", card.approval.token, 1);
+    }
   }
   assert.deepEqual(h.permissions, [{ id: "false", outcome: { outcome: "selected", optionId: "yes" } }, { id: "true", outcome: { outcome: "selected", optionId: "no" } }]);
 });

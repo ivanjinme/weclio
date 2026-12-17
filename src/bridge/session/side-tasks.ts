@@ -77,7 +77,7 @@ export class SideTasks {
         values: { id, count: CONSECUTIVE_DENY_LIMIT } }) : undefined,
     }).then(result => {
       if (!this.env.isStopping() && this.env.controls.generation(chatKey) === gen && kind === "bg") {
-        archive("assistant", `[bg #${id}] ${result.status}${result.errorKind ? " (" + result.errorKind + ")" : ""}\n` + extractOutboundFiles(result.text).text, result);
+        archive("assistant", `[bg #${id}] ${result.terminationReason ?? result.status}${result.errorKind ? " (" + result.errorKind + ")" : ""}\n` + extractOutboundFiles(result.text).text, result);
         this.env.emit({ kind: "bg-done", chatKey, task: { ...info }, result });
       }
       return result;

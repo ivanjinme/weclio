@@ -446,7 +446,7 @@ test("cancel while approval card send is delayed still removes its eventual keyb
   let unblock!: () => void, waiting = false;
   const gate = new Promise<void>(resolve => { unblock = resolve; });
   h.ui.bot.api.config.use(async (prev, method, payload, signal) => {
-    if (method === "sendMessage" && String((payload as { text?: string }).text).startsWith("Run command")) {
+    if (method === "sendMessage" && String((payload as { text?: string }).text).startsWith("工具：Run command")) {
       waiting = true; await gate;
     }
     return prev(method, payload, signal);

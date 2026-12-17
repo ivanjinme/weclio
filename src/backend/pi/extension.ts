@@ -8,7 +8,7 @@ export { PI_TOOL_NAME } from "./capabilities.js";
 import { BRAIN_TOOLS, brainToolEnabled, type BrainToolName } from "../../policy/brain-tools.js";
 import {
   APPROVAL_MODES, type ApprovalMode, isApprovalMode, migrateApprovalMode,
-  isSensitiveCommand, isSensitiveFsWritePath, isSensitiveReadPath, isSensitiveWritePath,
+  assessShellCommand, type ApprovalRiskReason, pathRisk, isSensitiveFsWritePath, isSensitiveReadPath, isSensitiveWritePath,
 } from "../../policy/permission-policy.js";
 
 export const APPROVAL_PREFIX = "[WANDA_APPROVAL] ";
@@ -88,26 +88,32 @@ function stringValues(value: unknown): string[] | undefined {
   return items;
 }
 
-function ordinaryExtension(toolName: string, input: unknown): boolean {
-  if (RESERVED_TOOLS.has(toolName.toLowerCase()) || /^(?:mcp__|knowledge_)/i.test(toolName) ||
-      /(?:^|_)(?:delete|remove|unlink)(?:_|$)/i.test(toolName)) return false;
-  if (input === undefined) return true;
-  if (!isRecord(input)) return false;
+function extensionRisk(toolName: string, input: unknown): ApprovalRiskReason | undefined {
+  const malformed: ApprovalRiskReason = { category: "malformed_request" };
+  if (/(?:^|_)(?:delete|remove|unlink)(?:_|$)/i.test(toolName))
+    return { category: "destructive_delete", subreason: "delete_tool" };
+  if (RESERVED_TOOLS.has(toolName.toLowerCase()) || /^(?:mcp__|knowledge_)/i.test(toolName))
+    return { category: "tool_approval", subreason: "unknown_tool" };
+  if (input === undefined) return;
+  if (!isRecord(input)) return malformed;
   const keys = Object.getOwnPropertyNames(input);
-  if (keys.length > MAX_INPUT_KEYS) return false;
+  if (keys.length > MAX_INPUT_KEYS) return malformed;
   let remaining = MAX_FIELD_CHARS;
   for (const key of keys) {
-    if (key === "ServerName" || key === "ToolName" || key.length > 256) return false;
+    if (key === "ServerName" || key === "ToolName" || key.length > 256) return malformed;
     const command = /^(?:command|commandline|cmd|commands)$/i.test(key);
     if (!command && !/path|dir|file|^(?:destination|dest|source|src|from|to|cwd)$/i.test(key)) continue;
     const values = stringValues(ownValue(input, key));
-    if (!values) return false;
+    if (!values) return malformed;
     for (const value of values) {
       remaining -= value.length;
-      if (remaining < 0 || (command ? isSensitiveCommand(value) : isSensitiveWritePath(value))) return false;
+      if (remaining < 0) return { category: "unverified_target", subreason: "parse_budget" };
+      if (command) {
+        const result = assessShellCommand(value);
+        if (result.sensitive) return result.risk;
+      } else if (isSensitiveWritePath(value)) return pathRisk(value);
     }
   }
-  return true;
 }
 
 function stdioConfig(raw: string | undefined, strict = false): BrainConfig | undefined {
@@ -177,7 +183,8 @@ function summarizeField(value: string, field: string): string {
   const safe = stripUrlSecrets(inspected);
   if (/(?:api[-_ ]?key|token|secret|passw(?:or)?d(?! \[REDACTED\])|authorization|bearer|cookie|credential|private[-_ ]?key|\bsk[-_]|\bgh[pousr]_|github_pat_|\bAIza|\bAKIA|\bASIA|\beyJ|\b\d{6,}:[a-z\d_-]+)/i.test(safe)
     || /(?:^|[\s=:"'])(?=[\w+/-]*\d)[\w+-]{32,}={0,2}(?=[\s:"']|$)/.test(safe)) return REDACTED;
-  return safe.length > 500 ? safe.slice(0, 499) + "…" : safe;
+  const limit = field === "command" ? 1000 : field === "title" ? 80 : 500;
+  return safe.length > limit ? safe.slice(0, limit - 1) + "…" : safe;
 }
 
 function summary(input: unknown, toolName?: string): Record<string, string> {
@@ -200,6 +207,18 @@ function summary(input: unknown, toolName?: string): Record<string, string> {
     if (contentVal !== undefined) fields.contentLength = `${Buffer.byteLength(contentVal)} bytes`;
   }
   return fields;
+}
+
+// Account for JSON escaping, including lone surrogates. Only shorten already masked fields.
+function approvalFrame(toolName: string, summary: Record<string, string>, risk: ApprovalRiskReason): string {
+  const encode = () => APPROVAL_PREFIX + JSON.stringify({ toolName, summary, risk });
+  let frame = encode();
+  for (const key of Object.keys(summary).reverse()) {
+    if (frame.length <= 4096) break;
+    summary[key] = "…";
+    frame = encode();
+  }
+  return frame;
 }
 
 /** Pi extension factory; env injection is optional and intended for tests. */
@@ -275,21 +294,34 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
     if (fsTools.get(toolName)) return;
     const target = () => ownString(input, "path") ?? ownString(input, "file_path");
     const read = BASE_READ_ONLY_TOOLS.has(toolName) || brainReadTools.has(toolName);
+    let risk: ApprovalRiskReason = { category: "malformed_request" };
     if (read) try {
-      if (!isSensitiveReadPath(target())) return;
+      const path = target();
+      if (!isSensitiveReadPath(path)) return;
+      risk = pathRisk(path);
     } catch { /* Uninspectable reads require approval too. */ }
     if (isolated) return { block: true, reason: "Denied in unattended isolated task." };
     if (mode === "plan") return { block: true, reason: "Blocked in plan mode (read-only)." };
     // A gated write must never be reconsidered as an ordinary extension or external MCP.
     if (!read) try {
       if (fsTools.has(toolName)) {
-        if (!isSensitiveFsWritePath(ownString(input, "path"), fs?.env?.DEFAULT_CWD)) return;
+        const path = ownString(input, "path"), cwd = fs?.env?.DEFAULT_CWD;
+        if (!isSensitiveFsWritePath(path, cwd)) return;
+        risk = pathRisk(path, cwd);
       } else if (WRITE_TOOLS.has(toolName)) {
-        if (!isSensitiveWritePath(target())) return;
+        const path = target();
+        if (!isSensitiveWritePath(path)) return;
+        risk = pathRisk(path);
       } else if (SHELL_TOOLS.has(toolName)) {
-        if (!isSensitiveCommand(ownString(input, "command"))) return;
+        const result = assessShellCommand(ownString(input, "command"));
+        if (!result.sensitive) return;
+        risk = result.risk;
       } else if (brainWriteTools.has(toolName) || EXTERNAL_MCP_TOOL_PATTERN.test(toolName)) return;
-      else if (!policy?.disableUntrustedExtensions && !policy?.allowedTools && ordinaryExtension(toolName, input)) return;
+      else if (!policy?.disableUntrustedExtensions && !policy?.allowedTools) {
+        const hit = extensionRisk(toolName, input);
+        if (!hit) return;
+        risk = hit;
+      } else risk = { category: "tool_approval" };
     } catch { /* Inspection failed: ask instead of granting access. */ }
 
     const requestedRevision = revision;
@@ -297,7 +329,7 @@ export default function wandaPiExtension(pi: PiAPI, env: Environment = process.e
       let fields: Record<string, string> = {};
       try { fields = summary(input, toolName); } catch { /* Never serialize uninspectable input. */ }
       const choice = await ctx.ui.select(
-        APPROVAL_PREFIX + JSON.stringify({ toolName, summary: fields }), ["allow_once", "deny"]);
+        approvalFrame(toolName, fields, risk), ["allow_once", "deny"]);
       if (revision === requestedRevision && choice === "allow_once") return;
     } catch { /* A failed dialog never grants access. */ }
     return { block: true, reason: "Denied by user." };

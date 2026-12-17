@@ -14,6 +14,10 @@ Use `/mode` to switch and `/status` to check the effective mode, even before a s
 
 The table applies to tools the backend exposes. Protocol and identity checks still apply in `auto`. Use `default` for everyday work; you do not need full access to edit code. Switching modes expires outstanding approvals. Approval cards offer only one-time decisions, not persistent grants.
 
+Cards show why the tool needs approval and, when known, the operation and command line number. Long summaries are redacted before truncation. When line numbers still match, the card shows the lines around the flagged command. If the arguments conflict or the summary omits details you need, deny the request and ask for a clearer command.
+
+On agy, denying one action lets the model continue with an alternative, including in an interactive `/bg` task. Only the new reply and its file requests are delivered. If the task ends without a new reply, Wanda reports that it stopped. Earlier steps are not automatically undone.
+
 ## Capability limits come before approval
 
 `CapabilityPolicy` sets the outer limit on what a session can do. `ApprovalMode` decides which calls inside that limit need confirmation. For example, with `WANDA_DISABLE_SHELL=true`, switching to `auto` cannot restore Bash. Without a policy, the normal local defaults are unchanged. Hosts can pass a structured `capabilityPolicy` to `createSessionClient` or `SessionManager` from `wanda/core`.
@@ -126,9 +130,16 @@ Codex checks patch sources, move destinations and shell working directories. Del
 - `sudo`, `doas`, `su`, `launchctl`, `systemctl`, `service`, `shutdown`, `reboot`, `halt`, `poweroff`
 - Commands piped (`|`, `|&`, including across newlines/comments) into `sh`, `bash`, `zsh`, `dash`, `ksh`, or `eval`
 
-### 5. Ambiguous requests
+### 5. Destructive Git operations
 
-Conflicting MCP identities, missing file targets or commands, complex shell syntax and over-budget parsing are not silently approved. Wanda also checks nested shell scripts passed with `-c` or `-lc`. Malformed requests may be rejected outright. Ordinary Git, build and test commands, normal pipes and globs do not require confirmation by themselves.
+Wanda asks before `git push` with `-f`, `--force`, `--mirror`, a forced refspec such as `+main`, `--force-with-lease` or `--force-if-includes`, as well as `git reset --hard` and `git clean -f` (including `-fd` and `-fx`). A clean dry run (`-n` or `--dry-run`) is exempt. Ordinary commits and non-forced pushes do not need approval by themselves.
+
+### 6. Shell syntax and ambiguous requests
+
+- Wanda checks `$(...)` and nested `sh -c` scripts up to three levels deep, sharing a budget of 512 segments and 65,536 characters, counting nested scripts again. A benign substitution can supply a value, but not the executable, working directory or a write destination.
+- One literal heredoc per command line is supported with a single-quoted delimiter, such as `python3 - <<'PY'` or `node - <<'JS'`. The closing delimiter must stand alone; `<<-` also permits leading tabs. Redirections are still checked. Feeding a heredoc to a shell or registering a `trap` action requires approval. Temporary directories are not exempt from deletion checks.
+- Literal heredoc bodies, Python `-c` and JavaScript `-e`/`--eval` or `-p`/`--print` are checked for direct credential, protected state and core file paths. This guardrail is not a language static analyzer or OS sandbox; it cannot reliably recognize dynamically constructed paths.
+- Backticks, process substitutions, subshells, arithmetic expansion, unsupported heredocs and over-budget commands require approval. Single-quoted shell text stays literal unless passed for execution. Conflicting MCP identities and missing commands or file targets are not silently approved; malformed requests may be rejected outright.
 
 ## Credential redaction
 
