@@ -238,3 +238,5 @@
 - [x] 非 ASCII 上传文件名扩展名保留与受控 Pi MCP 注册（v2.9.2）
   - [x] 修复 `src/bridge/uploads.ts` 中 `sanitizeFilename` 对纯非 ASCII 文件名抹去扩展名点号的问题：保留末尾合法扩展名（1–16 位字母数字，排除隐藏点文件），主文件名为空时回退 `document`，防止截断拼接形成 `..`，保持幂等性与 `sweepUploads` 过期清理兼容。
   - [x] 为 `PiRpcClient`、`createSessionClient` 与 `wanda/core` 新增通用受控 stdio MCP Server 注册能力（`PiMcpServerConfig`、`piMcpServers`，覆盖 `src/backend/pi/{mcp,capabilities,extension,resources,rpc-client}.ts`、`src/session-client.ts`、`src/core-runtime.ts`）：统一校验服务器名（`^[a-z0-9]+(?:-[a-z0-9]+)*$`，禁连续与尾随连字符）、拒绝 `env` 中 `!` 开头或 `$` 模板防止 Pi 启动前命令执行与变量展开、在 `piCapabilityTool` 强制三段唯一归属并全链路纳入 `CapabilityPolicy`／`allowedMcpServers`／`failClosed` 握手与拦截，同步双语权限文档与回归测试（3,754/3,754 主仓测试全绿）。
+- [x] 隔离 Pi Review 新增 `piModelsFile` 支持（v2.9.3）
+  - [x] 为 `ReviewPromptOptions`（`src/backend/review.ts`、`src/backend/pi/resources.ts`，由 `wanda/core` 导出）新增可选 `piModelsFile`：隔离 Pi Review 支持消费私有受控 `models.json` 且不继承宿主 `auth.json` 等其他文件；强制初始化路径校验与自动隔离（拒绝 `isolatedPiAgentDir: false`），通过 `readBoundedFile(noFollow: "all", singleLink: true)` 校验属主与 `0600` 权限，拦截 `providers`／`models`／`modelOverrides` 中 `!command` 凭据与请求头语法，原子写入 `0600` 并清零内存缓冲，失败一律 Fail-Closed 并补齐回归测试（3,759/3,759 主仓测试全绿）。

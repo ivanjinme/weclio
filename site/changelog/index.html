@@ -123,11 +123,11 @@
           <article class="cl-entry" id="v2.9.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.2</a>
+                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.3</a>
                 <span class="cl-badge cl-badge-latest">Latest</span>
               </div>
-              <time class="cl-date" datetime="2026-12-17">December 17, 2026</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.2" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <time class="cl-date" datetime="2026-12-18">December 18, 2026</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.3" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
               <h2>Auditable Approval Cards, Quieter Shell Guardrails, Recency-Sorted Topic Memory &amp; Controlled Pi MCP</h2>
@@ -138,6 +138,7 @@
                 <li><span class="cl-item-title">Clean stop behavior on agy denials:</span> Denying an action in foreground chats or <code>/bg</code> tasks now cleanly reports that the task stopped when no new reply follows, retiring stale pre-denial waiting text and directives while preserving real rate-limit and overload recovery.</li>
                 <li><span class="cl-item-title">Recency-sorted topic index &amp; read-only <code>memory_list</code> (v2.9.1):</span> Sorted <code>[Topic Memory Index]</code> and <code>wanda memory topics</code> by newest update time with <code>YYYY-MM-DD</code> dates, added the read-only <code>memory_list</code> brain tool for mid-session topic discovery without exposing bodies, and hardened summary and slug redaction on output boundaries.</li>
                 <li><span class="cl-item-title">Controlled Pi MCP servers &amp; upload extension fix (v2.9.2):</span> Added host-approved <code>piMcpServers</code> stdio registration under full <code>CapabilityPolicy</code> enforcement (literal-only env checks and unambiguous 3-segment tool attribution), and preserved valid file extensions when sanitizing non-ASCII upload filenames.</li>
+                <li><span class="cl-item-title">Isolated Pi review <code>piModelsFile</code> (v2.9.3):</span> Added an optional private <code>models.json</code> input to isolated Pi reviews with strict canonical-path, ownership, permission, and <code>!command</code>-free JSON validation, atomic <code>0600</code> staging without copying <code>auth.json</code>, and fail-closed errors.</li>
               </ul>
             </div>
           </article>

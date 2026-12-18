@@ -123,11 +123,11 @@
           <article class="cl-entry" id="v2.9.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.2</a>
+                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.3</a>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
-              <time class="cl-date" datetime="2026-12-17">2026 年 12 月 17 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.2" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <time class="cl-date" datetime="2026-12-18">2026 年 12 月 18 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.3" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
               <h2>可审计审批卡片、更安静的 Shell 护栏、活跃度主题记忆与受控 Pi MCP</h2>
@@ -138,6 +138,7 @@
                 <li><span class="cl-item-title">agy 拒绝后清晰收尾：</span>前台对话与 <code>/bg</code> 后台任务在单次拒绝且无新答复时明确提示已停止，不再把过期的等待文案与旧文件／技能指令当成正常结果发出，同时保留真实限流与过载恢复。</li>
                 <li><span class="cl-item-title">主题记忆按活跃度排序与只读 <code>memory_list</code>（v2.9.1）：</span><code>[Topic Memory Index]</code> 与 <code>wanda memory topics</code> 现按最近修改时间倒序排列并附带 <code>YYYY-MM-DD</code> 日期；新增只读 <code>memory_list</code> 工具供长会话中途查询全部活跃主题（不返回正文），并加固输出边界的摘要与敏感主题名脱敏。</li>
                 <li><span class="cl-item-title">受控 Pi MCP 注册与上传文件名修复（v2.9.2）：</span>新增受 <code>CapabilityPolicy</code> 全链路管控的 <code>piMcpServers</code> stdio 注册能力（严守字面量环境变量与三段唯一工具归属），并修复纯中文等非 ASCII 上传文件名清洗时丢失扩展名点号的问题。</li>
+                <li><span class="cl-item-title">隔离 Pi Review 支持 <code>piModelsFile</code>（v2.9.3）：</span>允许隔离 Pi Review 消费私有受控 <code>models.json</code>，严格校验规范路径、属主权限与无 <code>!command</code> JSON，原子写入 <code>0600</code> 且不复制 <code>auth.json</code>，异常一律 Fail-Closed。</li>
               </ul>
             </div>
           </article>
