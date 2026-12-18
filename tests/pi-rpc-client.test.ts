@@ -21,7 +21,8 @@ import { piSetup } from "./pi-helpers.js";
 const restricted = (root: string) => ({
   disableShell: true, disableDynamicToolDiscovery: true, disableUntrustedExtensions: true,
   allowedTools: ["web_search", "fetch_content", "bash", "read", "tool_search"],
-  allowedMcpServers: ["wanda-brain", "wanda-fs"], filesystem: { enforceRoots: true, allowedRoots: [root] },
+  allowedMcpServers: ["wanda-brain", "wanda-fs"], filesystem: { enforceRoots: true, allowedRoots: [root],
+    preWriteSnapshot: { dir: resolve(root, ".history"), relativeTo: root, lockPath: resolve(root, "history.lock"), includePaths: [root] } },
 });
 
 test("Pi copies only bounded private auth and model files into a disposable restricted profile", async t => {
@@ -148,6 +149,7 @@ test("Pi restricts native discovery, enforces both MCP mounts and re-verifies af
     assert.ok(env.WANDA_PI_BRAIN_MCP); assert.ok(!args.includes("--no-mcp"));
     const fs = JSON.parse(env.WANDA_PI_SANDBOXED_FS_MCP!);
     assert.deepEqual(JSON.parse(fs.env.WANDA_FS_POLICY).allowedRoots, [root]);
+    assert.deepEqual(JSON.parse(fs.env.WANDA_FS_POLICY).preWriteSnapshot, JSON.parse(wire!).filesystem.preWriteSnapshot);
     assert.equal(fs.env.STATE_FILE, h.stateFile);
     assert.equal(env.PI_CODING_AGENT_DIR, args[args.indexOf("--agent-dir") + 1]);
     assert.notEqual(env.PI_CODING_AGENT_DIR, "inherited");

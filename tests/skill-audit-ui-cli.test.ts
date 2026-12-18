@@ -60,6 +60,16 @@ for (const flag of ["--stale-days", "--unused-days"]) for (const value of ["-1",
 for (const args of [["proposals", "--quiet-if-clean"], ["history", "--stale-days", "2"], ["audit", "--all"], ["audit", "extra"], ["audit", "--quiet-if-clean", "--quiet-if-clean"], ["audit", "--unused-days", "1", "--unused-days", "2"], ["audit", "--stale-days"], ["audit", "--stale-days", "2", "--stale-days", "3"]])
   test("audit rejects unsupported/repeated flags " + args.join(" "), () => assert.throws(() => parseSkillsArgs(args)));
 
+for (const [locale, header, empty] of [["zh-TW", "技能健檢", "目前沒有待審技能提案"], ["zh-CN", "技能体检", "当前没有待审技能提案"], ["en", "Skill audit", "No pending skill proposals"]] as const)
+  test("CLI audit and empty proposals: " + locale, async t => {
+    const h = workspaceFixture(t), env = { ...brainEnv(h), BOT_LOCALE: locale };
+    put(h.cwd, "demo");
+    for (const [action, expected] of [["audit", header], ["proposals", empty]] as const) {
+      const result = await captureCli(h.root, ["skills", action], { env });
+      assert.equal(result.code, 0); assert.ok(result.out.includes(expected), result.out);
+    }
+  });
+
 test("CLI audit complete JSON, bilingual text, clean sentinel, read-only and independent flags", async t => {
   const { root, cwd, stateFile: state } = workspaceFixture(t);
   put(cwd, "skill-manager", BUILTIN_SKILL_MANAGER_MD);
@@ -92,7 +102,7 @@ test("CLI multi-file propose -> show -> approve -> history -> rollback", async t
   const entry = (await run(["history", "demo"])).entries[0]; assert.equal(Object.keys(entry.after.files).length, 3);
   await run(["rollback", entry.entryId]); assert.equal(existsSync(resolve(cwd, ".agents/skills/demo")), false);
 });
-for (const locale of ["en", "zh"] as const) test("Telegram multi-file proposal/details/approval/history/rollback stays local: " + locale, async t => {
+for (const locale of ["en", "zh", "zh-TW"] as const) test("Telegram multi-file proposal/details/approval/history/rollback stays local: " + locale, async t => {
   const h = mockTelegram(t, {}, "normal", { languageCode: locale });
   const service = new SkillProposalService(h.manager.memoryOptions());
   const result = service.propose({ name: "demo", action: "create", rationale: "Verified checks", content: "---\nname: demo\ndescription: Demo\n---\nRun scripts/check.sh.", files: [
@@ -104,6 +114,7 @@ for (const locale of ["en", "zh"] as const) test("Telegram multi-file proposal/d
   await h.message("/skills proposals"); await h.callback(buttons()[0]!, h.lastId());
   const details = h.calls.filter(c => c.method === "sendMessage").map(c => String(c.payload.text)).join("\n");
   assert.match(details, /scripts\/check.sh/); assert.match(details, /references\/check.md/); assert.match(details, /0700/);
+  if (locale === "zh-TW") assert.match(details, /建立 · demo/);
   await h.callback(buttons()[0]!, h.lastId());
   assert.equal(statSync(resolve(h.cwd, ".agents/skills/demo/scripts/check.sh")).mode & 0o777, 0o700);
   await h.message("/skills history demo"); await h.callback(buttons()[0]!, h.lastId());
@@ -112,7 +123,7 @@ for (const locale of ["en", "zh"] as const) test("Telegram multi-file proposal/d
   assert.equal(h.launches(), 0); assert.equal(existsSync(h.stateFile), false);
 });
 
-for (const locale of ["en", "zh"] as const) test("draft documents supporting-file limits/modes: " + locale, () => {
+for (const locale of ["en", "zh", "zh-TW"] as const) test("draft documents supporting-file limits/modes: " + locale, () => {
   const prompt = skillDraftPrompt(locale, "/workspace/.agents/skills");
   for (const phrase of ["files", "scripts/", "references/", "8", "32 KiB", "0600", "executable true", "0700"]) assert.ok(prompt.includes(phrase), phrase);
 });

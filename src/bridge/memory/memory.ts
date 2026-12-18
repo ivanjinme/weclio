@@ -33,14 +33,15 @@ export function truncateMemory(text: string): string {
 }
 
 export const TOPIC_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-function memoryDirectory(options: MemoryOptions, topics: boolean) {
+function memoryDirectory(options: MemoryOptions, topics: boolean, dormant = false) {
   const raw = resolve(options.defaultCwd), cwd = realpathSync(raw);
-  const dir = topics ? resolve(cwd, "memory") : cwd;
+  const active = topics ? resolve(cwd, "memory") : cwd;
+  const dir = dormant ? resolve(active, ".dormant") : active;
   const states = protectedStatePaths(options.stateFile);
   const blocked = (path: string) => isSensitivePath(path) || isProtectedStatePath(path, states);
   if (!lstatSync(raw).isDirectory() || !options.allowedRoots.some(root => within(cwd, canonicalPath(root))) ||
-      (topics && (canonicalPath(dir) !== dir || optionalStat(dir)?.isDirectory() === false)) ||
-      [raw, cwd, dir].some(blocked)) throw new Error("memory_unavailable");
+      (topics && (dormant ? [active, dir] : [active]).some(p => canonicalPath(p) !== p || optionalStat(p)?.isDirectory() === false)) ||
+      [raw, cwd, active, dir].some(blocked)) throw new Error("memory_unavailable");
   return (filename: string) => {
     const path = resolve(dir, filename);
     if (blocked(path)) throw new Error("memory_unavailable");
@@ -49,8 +50,8 @@ function memoryDirectory(options: MemoryOptions, topics: boolean) {
 }
 
 /** Resolve policy once per synchronous topic traversal, never across reads or writes. */
-export function topicLocations(options: MemoryOptions) {
-  const locate = memoryDirectory(options, true);
+export function topicLocations(options: MemoryOptions, dormant = false) {
+  const locate = memoryDirectory(options, true, dormant);
   return (topic: string) => {
     if (!TOPIC_NAME_RE.test(topic)) throw new Error("invalid_topic");
     return locate(topic + ".md");

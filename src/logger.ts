@@ -74,7 +74,7 @@ function startupFailureHint(locale: Locale): string {
     if (requirements.length && requirements.every(([kind, value]) =>
       isAgentBackendKind(kind) && typeof value === "string" && /^>=\d+\.\d+\.\d+$/.test(value))) {
       const entries = requirements.map(([kind, value]) => kind + " " + value);
-      versions = locale === "zh" ? "（" + entries.join("、") + "）" : " (" + entries.join(", ") + ")";
+      versions = locale !== "en" ? "（" + entries.join("、") + "）" : " (" + entries.join(", ") + ")";
     }
   } catch { /* The manifest itself may be the reason startup failed. */ }
   return t(locale, "startupFailureHint", { versions });
@@ -89,7 +89,7 @@ export function log(event: LogEvent, fields: { pid?: number; count?: number; att
   let hint: string | undefined;
   if (event === "deprecated_permission_policy_strict" || event === "startup_failed") {
     const readLocale = read("locale");
-    const locale = readLocale === "en" || readLocale === "zh" ? readLocale : systemLocale();
+    const locale = readLocale === "en" || readLocale === "zh" || readLocale === "zh-TW" ? readLocale : systemLocale();
     hint = event === "startup_failed" ? startupFailureHint(locale) : t(locale, "deprecatedPermissionPolicyStrictHint");
   }
   const line = JSON.stringify({ time: new Date().toISOString(), event, hint,

@@ -1,4 +1,6 @@
 // Portable policy shared with directly loaded extensions. No filesystem or backend imports.
+import { normalizeSnapshotPolicy, type PreWriteSnapshotPolicy } from "../core/snapshot-policy.js";
+
 export type CapabilityEnforcement = "enforced" | "bestEffort" | "unsupported";
 export type CapabilityBackendKind = "pi" | "claude" | "codex" | "agy";
 export interface CapabilityFilesystemPolicy {
@@ -6,6 +8,7 @@ export interface CapabilityFilesystemPolicy {
   allowedRoots: readonly string[];
   readOnlyPaths?: readonly string[];
   deniedPaths?: readonly string[];
+  preWriteSnapshot?: PreWriteSnapshotPolicy;
 }
 export interface CapabilityPolicy {
   disableShell?: boolean;
@@ -85,14 +88,20 @@ export function normalizeCapabilityPolicy(policy?: CapabilityPolicy): Normalized
   if (policy.allowedMcpServers !== undefined) result.allowedMcpServers = strings(policy.allowedMcpServers);
   const fs = policy.filesystem;
   if (fs !== undefined) {
-    fields(fs, ["enforceRoots", "allowedRoots", "readOnlyPaths", "deniedPaths"]);
+    fields(fs, ["enforceRoots", "allowedRoots", "readOnlyPaths", "deniedPaths", "preWriteSnapshot"]);
     if (typeof fs.enforceRoots !== "boolean") invalid();
     const allowedRoots = strings(fs.allowedRoots, true);
     if (fs.enforceRoots && !allowedRoots.length) invalid();
     const readOnlyPaths = fs.readOnlyPaths === undefined ? undefined : strings(fs.readOnlyPaths, true);
     const deniedPaths = fs.deniedPaths === undefined ? undefined : strings(fs.deniedPaths, true);
-    if (fs.enforceRoots || readOnlyPaths?.length || deniedPaths?.length)
-      result.filesystem = Object.freeze({ enforceRoots: fs.enforceRoots, allowedRoots, readOnlyPaths, deniedPaths });
+    let preWriteSnapshot;
+    if (fs.preWriteSnapshot !== undefined) {
+      if (!allowedRoots.length) invalid();
+      try { preWriteSnapshot = normalizeSnapshotPolicy(fs.preWriteSnapshot); } catch { invalid(); }
+    }
+    if (fs.enforceRoots || readOnlyPaths?.length || deniedPaths?.length || preWriteSnapshot)
+      result.filesystem = Object.freeze({ enforceRoots: fs.enforceRoots, allowedRoots, readOnlyPaths, deniedPaths,
+        ...(preWriteSnapshot ? { preWriteSnapshot } : {}) });
   }
   if (!Object.keys(result).length) return;
   const snapshot = Object.freeze({ ...result, failClosed: policy.failClosed !== false });

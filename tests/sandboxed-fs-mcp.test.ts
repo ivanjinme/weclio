@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { SandboxedFsMcpSession } from "../src/mcp/sandboxed-fs-server.js";
@@ -74,7 +75,9 @@ test("wanda-fs protects the configured state file through aliases on disk", t =>
 
 test("isolated stdio entry has a minimal environment, rejects malformed policy and sends protocol-only output", t => {
   const { cwd, stateFile } = workspaceFixture(t);
-  const server = buildSandboxedFsMcp({ enforceRoots: true, allowedRoots: [cwd] }, { stateFile, defaultCwd: cwd })!;
+  const dir = resolve(cwd, ".history"); writeNote(cwd, "relative", "before");
+  const server = buildSandboxedFsMcp({ enforceRoots: true, allowedRoots: [cwd],
+    preWriteSnapshot: { dir, relativeTo: cwd, lockPath: resolve(cwd, "history.lock"), includePaths: [cwd] } }, { stateFile, defaultCwd: cwd })!;
   assert.equal(server.name, "wanda-fs");
   const env = Object.fromEntries(server.env.map(e => [e.name, e.value]));
   assert.deepEqual(sandboxedFsEnvironment({ ...env, OTHER: "ignored", PATH: "/untrusted", WANDA_PI_BRAIN_MCP: "ignored" }), env);
@@ -84,5 +87,6 @@ test("isolated stdio entry has a minimal environment, rejects malformed policy a
   assert.equal(good.status, 0, good.stderr); assert.equal(good.stderr, "");
   const replies = good.stdout.trim().split("\n").map(line => JSON.parse(line));
   assert.equal(replies.length, 3); assert.equal(JSON.parse(replies[2].result.content[0].text).content, "ok");
+  assert.equal(readFileSync(resolve(dir, readdirSync(dir)[0]!, "content.bin"), "utf8"), "before");
   const bad = run("not-a-policy"); assert.equal(bad.status, 1); assert.equal(bad.stdout, ""); assert.equal(bad.stderr, "wanda_fs_failed\n");
 });

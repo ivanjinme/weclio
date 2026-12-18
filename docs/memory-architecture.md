@@ -32,6 +32,10 @@ The first turn shows up to 32 topics in a frozen 2 KiB index, e.g. `memory/wanda
 
 To check for new topics or avoid duplicates mid-session, call the read-only `memory_list` tool with no arguments or run `wanda memory topics`. Both list up to 256 recent topics without bodies. The first line serves as the summary; flagged notes show `[unsafe reference omitted]`.
 
+Sleeping topics in `memory/.dormant/` are excluded from the index, automatic loading and Review. Discover them with `memory_list({includeDormant:true})` and read with `memory_read({topic:"wanda",dormant:true})`. A sleeping slug is reserved: active reads, writes and restores return `topic_dormant`. Native backups remain inspectable. If both locations exist, resolve the conflict manually.
+
+For explicit owner actions, `wanda/core` exposes `listDormantTopics`, `memorySleepTopic` and `memoryWakeTopic` (moves require the current version). `memoryMergeTopics` validates both active versions under one lock, backs up each nonempty original and publishes the reviewed text before deleting or sleeping the source. This is not a two-file transaction: on `partial: true`, inspect both files and the returned `targetVersion` and backup IDs before recovery. Never retry automatically on `stopRetry`.
+
 ### L2: On-demand reading
 
 Mention `memory/wanda.md` explicitly in the first message to preload the body (up to two files, 8 KiB each). Later, call `memory_read` with `topic: "wanda"` for the latest version. A directory, forum thread or keyword alone never triggers preloading.

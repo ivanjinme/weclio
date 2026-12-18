@@ -1,3 +1,4 @@
+import { systemLocale } from "../../i18n.js";
 import { loadBrainConfig } from "../../config.js";
 import { canonicalPath, expandPath } from "../../core/paths.js";
 import { redactProfileOutput, rememberSensitive } from "../../profiles.js";
@@ -183,13 +184,13 @@ export async function runSkillsCommand(args: string[], ctx: CliContext, help: bo
     if (parsed.action === "audit") {
       const { auditBotSkills, formatSkillAuditReport } = await import("../../bridge/skills/audit.js");
       const report = auditBotSkills(options, parsed);
-      ctx.stdout(parsed.json ? JSON.stringify(report) : formatSkillAuditReport(report, env.BOT_LOCALE === "zh" ? "zh" : "en", parsed));
+      ctx.stdout(parsed.json ? JSON.stringify(report) : formatSkillAuditReport(report, systemLocale(env), parsed));
       return 0;
     }
     const { SkillProposalService } = await import("../../bridge/skills/store.js");
     const service = new SkillProposalService(options);
     const result = executeSkillsArgs(service, parsed);
-    ctx.stdout(parsed.json ? JSON.stringify(result) : formatSkillsCliResult(result, env.BOT_LOCALE === "zh" ? "zh" : "en"));
+    ctx.stdout(parsed.json ? JSON.stringify(result) : formatSkillsCliResult(result, systemLocale(env)));
     return result.kind === "error" ? 1 : 0;
   } catch { ctx.stderr("Skills configuration/read/write failed (details omitted)."); return 1; }
 }

@@ -202,7 +202,10 @@ test("memoryReplace and memoryRemove respect the existing memory lock", t => {
   fs.writeFileSync(h.lock, owner);
   for (const result of [core.memoryReplace(h.options, { topic, expectedVersion, text: "new" }), core.memoryRemove(h.options, { topic, expectedVersion })])
     assert.partialDeepStrictEqual(result, { kind: "error", error: "lock_timeout", target: "memory/note.md" });
-  assert.equal(fs.readFileSync(h.lock, "utf8"), owner); assert.partialDeepStrictEqual(memoryRead(h.options, topic), { text: "base" });
+  assert.equal(fs.readFileSync(h.lock, "utf8"), owner);
+  assert.partialDeepStrictEqual(memoryRead(h.options, topic), { error: "lock_timeout" });
+  fs.unlinkSync(h.lock);
+  assert.partialDeepStrictEqual(memoryRead(h.options, topic), { text: "base" });
 });
 
 for (const phase of ["inode", "edit", "missing", "lock", "backup"]) test("memoryRemove fails closed during backup: " + phase, t => {

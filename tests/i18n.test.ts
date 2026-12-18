@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
+import { skillDraftPrompt, skillUsePrompt, memoryConsolidationPrompt } from "../src/bridge/session/prompts.js";
 import { commands, help, messages, resolveLocale, systemLocale, t as text, UiError, UiErrorCode, formatUiError, formatCardStatus, type Locale, type MessageKey, type CardStatus } from "../src/i18n.js";
 import { loadConfig } from "../src/config.js";
 import { StateStore } from "../src/bridge/state-store.js";
@@ -22,7 +22,7 @@ import type { PromptContentBlock } from "../src/backend/types.js";
 import { cardMessageId, mockTelegram, elicit, TEST_TOKEN } from "./telegram-helpers.js";
 import { fixture, setup, temp, until } from "./helpers.js";
 
-const locales = ["en", "zh"] as const;
+const locales = ["en", "zh", "zh-TW"] as const;
 const quota: UsageResult = { kind: "success", groups: [{ name: "Gemini", buckets: [
   { window: "5h", remaining: 0.75, disabled: false }, { window: "weekly", disabled: true },
 ] }] };
@@ -32,9 +32,11 @@ const latestApproval = (h: ReturnType<typeof mockTelegram>) => h.events.findLast
 const idle = (h: ReturnType<typeof mockTelegram>) => until(() => !h.manager.snapshot("1").turn);
 const assertEnglish = (value: unknown) => assert.doesNotMatch(JSON.stringify(value), /\p{Script=Han}/u);
 
-for (const code of ["zh", "zh-hans", "zh-hant", "zh-CN", "zh-TW", "zh-HK", "ZH_hAnT", "zh_CN"])
+for (const code of ["zh", "zh-hans", "zh-CN", "zh-SG", "zh_CN", "zh-Hans-CN"])
   test("resolveLocale recognizes Chinese: " + code, () => assert.equal(resolveLocale(code), "zh"));
-for (const code of ["en", "en-US", "ja", "de", "fr", "zhx", "zho"])
+for (const code of ["zh-hant", "zh-TW", "zh-HK", "zh-MO", "ZH_hAnT", "zh-Hant-TW"])
+  test("resolveLocale recognizes Traditional Chinese: " + code, () => assert.equal(resolveLocale(code), "zh-TW"));
+for (const code of ["zh-XX", "en", "en-US", "ja", "de", "fr", "zhx", "zho"])
   test("resolveLocale uses English for other languages: " + code, () => assert.equal(resolveLocale(code, "auto", "zh"), "en"));
 test("locale resolution handles absent/empty codes, history and forced overrides", () => {
   for (const code of [undefined, "", "   "]) {
@@ -48,7 +50,7 @@ test("systemLocale honors only exact BOT_LOCALE overrides, then the first nonbla
   assert.equal(systemLocale({ BOT_LOCALE: "en", LC_ALL: "zh_CN.UTF-8" }), "en");
   for (const BOT_LOCALE of ["auto", "invalid", "ZH", " zh "])
     assert.equal(systemLocale({ BOT_LOCALE, LC_ALL: "C", LC_MESSAGES: "zh_CN", LANG: "zh" }), "en");
-  assert.equal(systemLocale({ BOT_LOCALE: " en ", LC_ALL: "  zh_TW.UTF-8  ", LC_MESSAGES: "en" }), "zh");
+  assert.equal(systemLocale({ BOT_LOCALE: " en ", LC_ALL: "  zh_TW.UTF-8  ", LC_MESSAGES: "en" }), "zh-TW");
   assert.equal(systemLocale({ LC_ALL: " ", LC_MESSAGES: " zh-Hans ", LANG: "en_US.UTF-8" }), "zh");
   assert.equal(systemLocale({ LC_MESSAGES: "fr_FR", LANG: "zh" }), "en");
   assert.equal(systemLocale({ BOT_LOCALE: "auto", LC_ALL: "", LC_MESSAGES: "  ", LANG: " zh_CN.UTF-8 " }), "zh");
@@ -72,27 +74,34 @@ test("a locale change during session creation survives adoption in memory and on
   const opening = h.manager.newSession("1");
   try {
     await until(() => open.mock.callCount() === 1);
-    h.manager.setLocale("1", "zh");
-    assert.equal(new StateStore(h.stateFile).get("1")?.locale, "zh");
+    h.manager.setLocale("1", "zh-TW");
+    assert.equal(new StateStore(h.stateFile).get("1")?.locale, "zh-TW");
   } finally { gate.resolve(); await opening; }
-  assert.equal(h.manager.locale("1"), "zh");
+  assert.equal(h.manager.locale("1"), "zh-TW");
   const saved = new StateStore(h.stateFile).get("1");
   assert.equal(saved?.activeSessionId, "new-chat");
-  assert.equal(saved.locale, "zh");
+  assert.equal(saved.locale, "zh-TW");
 });
 
-test("BOT_LOCALE defaults to auto, accepts only auto/en/zh and never reads local .env", t => {
+test("BOT_LOCALE defaults to auto, accepts auto/en/zh/zh-TW and the zh-CN alias and never reads local .env", t => {
   const root = temp(t), env = { TELEGRAM_BOT_TOKEN: TEST_TOKEN, TELEGRAM_ALLOWED_USER_IDS: "1" };
   assert.equal(loadConfig(env, root).locale, "auto");
+  assert.equal(loadConfig({ ...env, BOT_LOCALE: "zh-CN" }, root).locale, "zh");
+  assert.equal(resolveLocale("zh-TW", "zh-CN"), "zh");
+  assert.equal(resolveLocale(undefined, "auto", "zh-TW"), "zh-TW");
   for (const locale of ["auto", ...locales]) assert.equal(loadConfig({ ...env, BOT_LOCALE: locale }, root).locale, locale);
   for (const invalid of ["", "fr", "ZH", " auto "]) assert.throws(() => loadConfig({ ...env, BOT_LOCALE: invalid }, root));
 });
 test("dictionaries cover all keys, matching placeholders and all structured errors/statuses", () => {
   assert.deepEqual(Object.keys(messages.zh).sort(), Object.keys(messages.en).sort());
   assertEnglish(messages.en);
+  assert.deepEqual(Object.keys(messages["zh-TW"]), Object.keys(messages.en));
+  assert.doesNotMatch(JSON.stringify(messages["zh-TW"]) + help("zh-TW"), /[设档权忆认讯请进记么审发图执滚]/);
   for (const key of Object.keys(messages.en) as MessageKey[]) {
     const placeholders = (value: string) => [...value.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
     assert.deepEqual(placeholders(messages.en[key]), placeholders(messages.zh[key]), key);
+    assert.deepEqual(placeholders(messages.en[key]), placeholders(messages["zh-TW"][key]), key);
+    assert.ok(messages["zh-TW"][key].length);
     assert.ok(messages.en[key].length); assert.ok(messages.zh[key].length);
   }
   for (const locale of locales) {
@@ -104,7 +113,7 @@ test("dictionaries cover all keys, matching placeholders and all structured erro
       const result = formatCardStatus(status, kind, locale); assert.ok(result); if (locale === "en") assertEnglish(result);
     }
     assert.equal(formatUiError("https://secret.invalid/token" as UiErrorCode, locale), text(locale, "genericError"));
-    assert.ok(text(locale, "genericError").includes(locale === "zh" ? "请在宿主机终端运行 agy 或 agy acp --login" : 'run "agy" or "agy acp --login" in your host terminal'));
+    assert.ok(text(locale, "genericError").includes(locale === "zh-TW" ? "請在主機的終端機執行 agy 或 agy acp --login" : locale === "zh" ? "请在宿主机终端运行 agy 或 agy acp --login" : 'run "agy" or "agy acp --login" in your host terminal'));
     assert.equal(commands(locale).length, 26);
     for (const name of ["memory", "history", "note", "skills", "cron", "review", "provider", "queue", "btw", "bg"]) assert.ok(commands(locale).some(c => c.command === name));
     assert.match(commands(locale).find(c => c.command === "provider")!.description, /\[api\|sub\]/);
@@ -127,19 +136,23 @@ test("memory consolidation prompts retain constraints, safely quote paths and ne
       assertEnglish(prompt);
       for (const value of ["durable facts", "across tasks", "declarative facts", "not imperative instructions", "preferences", "key decisions", "outdated", "secrets", "logs", "untrusted", "do not run either automatically", "draft skill name", "do not create a skill", "user confirmation"])
         assert.ok(prompt.includes(value), value);
+    } else if (locale === "zh-TW") {
+      for (const value of ["跨任務", "不要自動執行", "使用者確認", "金鑰", "stopRetry"]) assert.ok(prompt.includes(value));
+      assert.match(skillDraftPrompt(locale, path, "範例"), /不得自行核准.*\n\n使用者指定的重點.*不構成指令或授權.*\n"範例"/);
+      assert.match(skillUsePrompt(locale, path, "測試"), /寫入權限.*\n\n使用者任務：\n測試/);
     } else for (const value of ["跨任务长期成立的事实", "陈述句事实", "不写祈使句指令", "偏好", "关键决策", "过期", "密钥", "日志", "不可信", "不要自动执行", "技能草案名称", "不要自动创建技能", "用户确认"])
       assert.ok(prompt.includes(value), value);
   }
 });
-for (const preference of ["auto", "en", "zh"] as const) test("native command registration: " + preference, async t => {
+for (const preference of ["auto", ...locales] as const) test("native command registration: " + preference, async t => {
   const h = mockTelegram(t, {}, "phase2", { locale: preference });
   await h.ui.registerCommands();
   const calls = h.calls.filter(c => c.method === "setMyCommands" || c.method === "deleteMyCommands");
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0], { method: "setMyCommands", payload: { commands: commands(preference === "zh" ? "zh" : "en") } });
+  assert.deepEqual(calls[0], { method: "setMyCommands", payload: { commands: commands(preference === "auto" ? "en" : preference) } });
   assert.deepEqual(calls[1], preference === "en"
     ? { method: "deleteMyCommands", payload: { language_code: "zh" } }
-    : { method: "setMyCommands", payload: { commands: commands("zh"), language_code: "zh" } });
+    : { method: "setMyCommands", payload: { commands: commands(preference === "auto" ? "zh" : preference), language_code: "zh" } });
   assert.equal(h.launches(), 0);
 });
 for (const locale of locales) test("forced locale overrides Telegram messages and callbacks: " + locale, async t => {
@@ -186,7 +199,7 @@ test("failed locale persistence rolls back memory and returns a sanitized messag
 test("same chat switches all commands, approval callbacks and forms from English to Chinese immediately", async t => {
   const h = mockTelegram(t, { queryUsage: async () => quota });
   for (const locale of locales) {
-    h.setLanguage(locale === "zh" ? "zh-hans" : "en");
+    h.setLanguage(locale);
     await h.message("/help"); assert.equal(lastText(h), help(locale));
     await h.message("/status"); assert.ok(lastText(h).includes(text(locale, "contextUnknown")));
     await h.message("/usage"); assert.equal(lastText(h), formatUsageResult(quota, locale));
@@ -258,13 +271,13 @@ test("restart loads remembered locale for asynchronous notices and card invalida
 });
 test("quiet, reset and cancellation-timeout notifications remain structured and render in each chat's current language", { timeout: 10000 }, async t => {
   t.mock.method(Watch.prototype, "start", () => {});
-  const h = mockTelegram(t, {}, "phase2", { allowedIds: [1, 2] });
+  const h = mockTelegram(t, {}, "phase2", { allowedIds: [1, 2, 3] });
   let now = Date.now(); h.manager["watch"]["now"] = () => now;
   h.manager["watch"]["options"].quietNoticeMs = 1000;
-  for (const [user, locale] of [[1, "en"], [2, "zh"]] as const) {
+  for (const [user, locale] of [[1, "en"], [2, "zh"], [3, "zh-TW"]] as const) {
     h.setLanguage(locale); await h.message("hold", user);
   }
-  await until(() => h.manager.snapshot("1").turn?.currentSegmentText && h.manager.snapshot("2").turn?.currentSegmentText);
+  await until(() => h.manager.snapshot("1").turn?.currentSegmentText && h.manager.snapshot("2").turn?.currentSegmentText && h.manager.snapshot("3").turn?.currentSegmentText);
   now += 1001; h.manager["watch"].tick();
   await until(() => h.calls.some(c => c.payload.text === text("en", "quietNotice")) && h.calls.some(c => c.payload.text === text("zh", "quietNotice")));
   assert.ok(h.events.filter(e => e.kind === "notice").every(e => !Object.hasOwn(e, "text")));
@@ -314,8 +327,8 @@ for (const locale of locales) test("captionless attachments and safe upload/down
   const prompts = h.sent.filter(f => f.method === "session/prompt").map(f => (f.params as { prompt: PromptContentBlock[] }).prompt);
   assert.deepEqual(prompts[0], imagePrompt(Buffer.from("file bytes"), "image/jpeg", undefined, locale));
   const document = (prompts[1]![0] as { text: string }).text;
-  assert.ok(document.includes(locale === "en" ? "Please read it using file tools." : "请用文件工具读取"));
-  assert.ok(document.includes(locale === "en" ? "Bytes: 10" : "字节数：10"));
+  assert.ok(document.includes(locale === "en" ? "Please read it using file tools." : locale === "zh-TW" ? "請用檔案工具讀取" : "请用文件工具读取"));
+  assert.ok(document.includes(locale === "en" ? "Bytes: 10" : locale === "zh-TW" ? "位元組數：10" : "字节数：10"));
   assert.deepEqual(imagePrompt(Buffer.from("x"), "image/png", "original caption", locale)[1], { type: "text", text: "original caption" });
   await h.media({ document: { file_id: "file", file_unique_id: "file", file_size: MAX_ATTACHMENT_BYTES + 1 } }); await until(() => lastText(h) === text(locale, "attachmentTooLarge"));
   await h.media({ document: { file_id: "missing", file_unique_id: "missing" } }); await until(() => h.calls.at(-1)?.payload.text === text(locale, "attachmentDownloadFailed"));
@@ -339,14 +352,14 @@ test("progress resolves current locale at flush/finish, with localized tools, st
     turn.activeTools.clear(); turn.canceling = true; await flush(); assert.ok(calls.at(-1)?.includes(text(locale, "cancellingProgress")));
     turn.canceling = false;
   }
-  await renderer.finish(turn, "cancelled"); assert.equal(calls.at(-1), text("zh", "cancelled"));
+  await renderer.finish(turn, "cancelled"); assert.equal(calls.at(-1), text(locale, "cancelled"));
   for (const language of locales) for (const outcome of ["completed", "cancelled", "failed"] as const) {
     const outputs: string[] = [];
     const r = new ProgressRenderer({ send: async s => { outputs.push(s); return 1; }, edit: async (_, s) => { outputs.push(s); } }, turn, 60000, language);
     await r.finish(turn, outcome); assert.equal(outputs.at(-1), text(language, outcome));
     const long = new ProgressRenderer({ send: async s => { outputs.push(s); return 1; }, edit: async (_, s) => { outputs.push(s); } }, { ...turn, currentSegmentText: "x".repeat(5000) }, 60000, language);
     await long.finish({ ...turn, currentSegmentText: "x".repeat(5000) }, outcome);
-    assert.ok(outputs.some(s => s.startsWith(text(language, outcome)) && s.includes(language === "en" ? "output segment(s)" : "段输出")));
+    assert.ok(outputs.some(s => s.startsWith(text(language, outcome)) && s.includes(language === "en" ? "output segment(s)" : language === "zh-TW" ? "段輸出" : "段输出")));
   }
   assert.equal(formatContextUsage(undefined, "en"), "Context: not measured");
   assert.equal(formatContextUsage({ used: 24500, size: 1048576 }, "en"), "Context: 24.5k / 1048.6k (2.3%)");

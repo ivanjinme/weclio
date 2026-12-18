@@ -41,7 +41,7 @@ for (const batch of [false, true]) test(`MCP memory_write requires text and reje
 
 test("memory_list refreshes redacted summaries without creating a directory or disclosing paths and bodies", t => {
   const h = fixture(t), s = session(h.options), dir = resolve(h.cwd, "memory");
-  assert.deepEqual(MEMORY_LIST_TOOL.inputSchema, { type: "object", properties: {}, additionalProperties: false });
+  assert.deepEqual(MEMORY_LIST_TOOL.inputSchema, { type: "object", properties: { includeDormant: { type: "boolean" } }, additionalProperties: false });
   assert.deepEqual(MEMORY_LIST_TOOL.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
   const empty = { kind: "ok", topics: [], total: 0, skipped: false, truncated: false };
   assert.deepEqual(s.call("memory_list"), empty);

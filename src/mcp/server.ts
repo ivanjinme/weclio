@@ -6,8 +6,7 @@ import { BRAIN_TOOL_SCHEMAS } from "../brain-tool-schemas.js";
 export * from "../brain-tool-schemas.js";
 import type { Readable, Writable } from "node:stream";
 import { queryHistory } from "../bridge/memory/history-query.js";
-import { memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
-import { scanTopics } from "../bridge/memory/topics.js";
+import { memoryList, memoryRead, memoryWrite, type MemoryFailure } from "../bridge/memory/store.js";
 import type { HistoryOptions } from "../bridge/memory/history.js";
 import { knowledgeSearch, type KnowledgeSearchOptions } from "../bridge/knowledge/search.js";
 import { knowledgeOverview } from "../bridge/knowledge/overview.js";
@@ -41,18 +40,19 @@ export class McpSession extends ToolSession {
       else if (name === "knowledge_health") response = knowledgeHealth(this.options, args);
       else if (name === "knowledge_capture") response = knowledgeCapture(this.options, args);
       else if (name === "memory_list") {
-        if (!object(args) || Object.keys(args).length) {
-          response = { kind: "error", error: "invalid_input", message: "memory_list accepts no arguments." };
+        if (!object(args) || Object.keys(args).some(k => k !== "includeDormant") ||
+            (args.includeDormant !== undefined && typeof args.includeDormant !== "boolean")) {
+          response = { kind: "error", error: "invalid_input", message: "memory_list accepts only an optional includeDormant boolean." };
         } else {
-          const { topics, total, skipped, truncated, unavailable: failed } = scanTopics(this.options);
-          response = failed ? unavailable : { kind: "ok", topics, total, truncated, skipped };
+          response = memoryList(this.options, args.includeDormant);
         }
       }
       else if (name === "memory_read") {
-        if (!object(args) || Object.keys(args).some(k => k !== "topic") || (args.topic !== undefined && typeof args.topic !== "string")) {
-          response = { kind: "error", error: "invalid_input", message: "memory_read accepts only an optional lowercase topic slug." };
+        if (!object(args) || Object.keys(args).some(k => k !== "topic" && k !== "dormant") ||
+            (args.dormant !== undefined && typeof args.dormant !== "boolean") || (args.topic !== undefined && typeof args.topic !== "string")) {
+          response = { kind: "error", error: "invalid_input", message: "memory_read accepts an optional topic slug and dormant boolean." };
         } else {
-          response = memoryRead(this.options, args.topic);
+          response = memoryRead(this.options, args.topic, { dormant: args.dormant });
         }
       }
       else if (name === "memory_write") response = memoryWrite(this.options, args);
