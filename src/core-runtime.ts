@@ -65,9 +65,13 @@ export { type InstructionsOptions, type ChannelInstructions } from "./bridge/ses
 export { seedSkillManager } from "./bridge/skills/skills.js";
 export { DEFAULT_MEMORY_SOFT_LIMIT_BYTES, MAX_MEMORY_FILE_BYTES, classifyMemoryBudget, type MemoryBudgetState } from "./core/memory-budget.js";
 export { inspectMemoryHealth, type MemoryHealthOptions, type MemoryHealthSummary, type MemoryFileHealthStatus } from "./bridge/memory/health.js";
-export { loadLongTermMemory, MAX_MEMORY_BYTES, type MemoryWarning, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
+export { loadLongTermMemory, MAX_MEMORY_BYTES, TOPIC_NAME_RE, type MemoryWarning, type MemoryOptions, type LongTermMemory } from "./bridge/memory/memory.js";
 export { listMemoryBackups, type BackupEntry } from "./bridge/memory/backups.js";
-export { inspectMemoryBackup, type MemoryBackupInspectResult, type MemoryBackupBlockedReason } from "./bridge/memory/store.js";
+export {
+  memoryRead, memoryWrite, memoryReplace, memoryRemove, memoryRestore, inspectMemoryBackup,
+  type MemoryReadResult, type MemoryWriteInput, type MemoryWriteResult, type MemoryRemoveResult, type MemoryRestoreResult,
+  type MemoryFailure, type MemoryBackupInspectResult, type MemoryBackupBlockedReason,
+} from "./bridge/memory/store.js";
 export { queryHistory, type HistoryOptions, type HistoryOrigin } from "./bridge/memory/history.js";
 export type { HistoryQuery, HistoryQueryResult, QueryMessage, QuerySession, QueryError } from "./bridge/memory/history-query.js";
 export {
