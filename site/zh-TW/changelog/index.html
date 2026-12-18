@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-L73LSS6JJ1"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-L73LSS6JJ1', {
+      linker: { domains: ['wandabot.app', 'fankai.me', 'fankaishuo.ai', 'aitimeline.news', 'topwriters.me', 'projects.fankai.me'] }
+    });
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>更新紀錄 — Wanda</title>
+  <meta name="description" content="Wanda 歷次版本更新紀錄，涵蓋 Agent 後端、長期記憶、知識庫、安全防護與架構調整。">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="../../favicon.svg?v=20261212" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../../apple-touch-icon.png?v=20261212">
+  <link rel="canonical" href="https://wandabot.app/zh-TW/changelog/">
+  <link rel="alternate" hreflang="en" href="https://wandabot.app/changelog/">
+  <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/changelog/">
+  <link rel="alternate" hreflang="zh-Hant" href="https://wandabot.app/zh-TW/changelog/">
+  <link rel="alternate" hreflang="x-default" href="https://wandabot.app/changelog/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wanda">
+  <meta property="og:url" content="https://wandabot.app/zh-TW/changelog/">
+  <meta property="og:locale" content="zh_TW">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:title" content="更新紀錄 — Wanda">
+  <meta property="og:description" content="瀏覽 Wanda 歷次發行的版本與重要變更。">
+  <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@fankaishuoai">
+  <meta name="twitter:title" content="更新紀錄 — Wanda">
+  <meta name="twitter:description" content="Wanda 各版本的更新紀錄。">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <script>
+    (function(){
+      var saved=null;
+      try{saved=localStorage.getItem("wanda-theme");}catch(e){}
+      var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+      document.documentElement.dataset.theme=theme;
+      document.documentElement.style.colorScheme=theme;
+      var m=document.querySelector('meta[name="theme-color"]');
+      if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
+    })();
+  </script>
+  <link rel="stylesheet" href="../../styles.css?v=20261218">
+  <script src="../../app.js?v=20261212" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" aria-label="Wanda" href="/zh-TW/">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
+        <span>Wanda</span>
+      </a>
+      <nav class="nav-links" aria-label="主選單">
+        <a href="/zh-TW/#highlights">三大特色</a>
+        <a href="/zh-TW/#architecture">三層架構</a>
+        <a href="/zh-TW/#features">核心功能</a>
+        <a href="/zh-TW/#philosophy">設計理念</a>
+        <a href="/zh-TW/#quickstart">快速上手</a>
+        <a href="/zh-TW/#faq">常見問題</a>
+        <a href="/zh-TW/changelog/" aria-current="page">更新紀錄</a>
+      </nav>
+      <div class="nav-actions">
+        <nav class="pill-btn lang" aria-label="語言">
+          <a href="/changelog/" lang="en">EN</a>
+          <a href="/zh-CN/changelog/" lang="zh-CN">简体</a>
+          <a href="/zh-TW/changelog/" lang="zh-Hant" aria-current="page">繁體</a>
+        </nav>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切換深色或淺色主題" title="切換淺色／深色模式">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="pill-btn github" aria-label="GitHub" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="cl-hero">
+      <div class="container">
+        <div class="cl-hero-inner">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>版本沿革 · 歷次更新一覽</div>
+          <h1>更新紀錄</h1>
+          <p class="cl-hero-sub">從新支援的 Agent CLI 到分層記憶、知識庫、安全防護與架構調整，在這裡查看 Wanda 每個版本的變化。</p>
+          <div class="cl-hero-bar">
+            <div class="install-cmd">
+              <span class="prompt">$</span>
+              <code>wanda update</code>
+              <button class="copy-btn" type="button" data-copy="wanda update" data-label="複製" data-done="已複製">複製</button>
+            </div>
+            <a class="pill-btn" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+          </div>
+          <div class="cl-jump" aria-label="跳至指定版本">
+            <a href="#v3.0.0">v3.0.0</a>
+            <a href="#v2.9.0">v2.9.0</a>
+            <a href="#v2.8.0">v2.8.x</a>
+            <a href="#v2.7.0">v2.7.0</a>
+            <a href="#v2.6.0">v2.6.0</a>
+            <a href="#v2.5.0">v2.5.x</a>
+            <a href="#v2.4.0">v2.4.0</a>
+            <a href="#v2.3.0">v2.3.0</a>
+            <a href="#v2.2.0">v2.2.x</a>
+            <a href="#v2.1.0">v2.1.0</a>
+            <a href="#v2.0.0">v2.0.0</a>
+            <a href="#v1.4.0">v1.4.0</a>
+            <a href="#v1.3.0">v1.3.0</a>
+            <a href="#v1.2.0">v1.2.0</a>
+            <a href="#v1.1.0">v1.1.x</a>
+            <a href="#v1.0.0">v1.0.0</a>
+            <a href="#v0.x">v0.x</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cl-main">
+      <div class="container">
+        <div class="cl-list">
+
+          <article class="cl-entry" id="v3.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v3.0.0"><span class="cl-hash">#</span>v3.0.0</a>
+                <span class="cl-badge">重大更新</span>
+                <span class="cl-badge cl-badge-latest">最新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-18">2026 年 12 月 18 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>三種語言、四層記憶與寫入前快照</h2>
+              <p class="cl-summary">專案暫停時，可以讓相關記憶休眠。日後要接著做，隨時都能查閱或喚醒。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">全程支援三種語言：</span>從指令、核准提示、通知到本機診斷，都能選用英文、簡體中文或繁體中文。</li>
+                <li><span class="cl-item-title">四層記憶：</span>主題記憶可休眠、喚醒，也能在同一道鎖的保護下合併。透過 MCP 就能列出並查閱休眠中的主題，無須先喚醒。</li>
+                <li><span class="cl-item-title">寫入前保護：</span>啟用兩階段快照後，<code>wanda-fs</code> 會先保存原文，等寫入成功才清理舊快照。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.9.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.7</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-18">2026 年 12 月 18 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.7" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>核准卡片標示風險、減少 Shell 誤判、依更新時間排列主題記憶，並支援受管控的 Pi MCP</h2>
+              <p class="cl-summary">四種後端都會在核准卡片說明原因和觸發位置。常用的指令碼與命令替換較少被誤判，具破壞性的 Git 操作則會要求確認。另修正 agy 在拒絕授權後仍顯示舊訊息的問題，新增唯讀的 <code>memory_list</code>、Pi stdio MCP 設定與上傳檔名修正。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">核准卡片方便查核：</span>agy、Pi、Claude 與 Codex 都會在卡片頂端以所選語言列出風險原因、操作和行號。內容先遮蔽敏感資訊再截短，並顯示更多前後文。</li>
+                <li><span class="cl-item-title">減少 Shell 誤判，確認高風險 Git 操作：</span>解析時會辨識引號、在限定範圍內檢查 <code>$(...)</code>，並辨識以單引號標示的 heredoc（如 <code>python3 - &lt;&lt;'PY'</code>、<code>node - &lt;&lt;'JS'</code>）。預設模式下，強制或鏡像 <code>git push</code>、<code>git reset --hard</code> 與未預覽的 <code>git clean -f</code> 都要先確認。</li>
+                <li><span class="cl-item-title">拒絕 agy 操作後明確告知結果：</span>不論是目前的對話或 <code>/bg</code> 背景工作，拒絕後若沒有新回覆，就會顯示工作已停止，不再送出過時的等待訊息或先前的檔案與技能指令。遇到流量限制或服務過載時仍可復原。</li>
+                <li><span class="cl-item-title">主題排序與唯讀 <code>memory_list</code>（v2.9.1）：</span><code>[Topic Memory Index]</code> 和 <code>wanda memory topics</code> 會先列出最近修改的主題，並以 <code>YYYY-MM-DD</code> 顯示日期。對話中可用 <code>memory_list</code> 查詢所有使用中的主題，不含內文。輸出時也會遮蔽摘要與主題名稱中的敏感資訊。</li>
+                <li><span class="cl-item-title">Pi MCP 管理與上傳檔名修正（v2.9.2）：</span>透過 <code>piMcpServers</code> 註冊的 stdio 服務受 <code>CapabilityPolicy</code> 管理。環境變數只接受常值，並以三段式名稱確認工具來源。上傳中文等非 ASCII 檔名時，副檔名前的句點不再消失。</li>
+                <li><span class="cl-item-title">獨立環境的 Pi Review 支援 <code>piModelsFile</code>（v2.9.3）：</span>可指定私有的 <code>models.json</code>，系統會檢查實際路徑、擁有者、權限及 JSON 內容，拒絕 <code>!command</code>。檔案以 <code>0600</code> 權限原子寫入，不複製 <code>auth.json</code>。檢查失敗就停止。</li>
+                <li><span class="cl-item-title">修正 Pi 空白對話無法恢復的問題（v2.9.4）：</span>使用 <code>/new</code> 後，即使還沒傳送訊息就休眠或重新啟動，也能恢復對話並保留模型與思考強度（#11）。<code>/sessions</code> 會略過確認為空白的對話。紀錄遺失或損毀時，提示會說明處理方式，不再誤報為驗證失敗。</li>
+                <li><span class="cl-item-title">獨立環境的 Pi Review 支援 <code>piDisableRetries</code>（v2.9.5）：</span>啟用 <code>piDisableRetries</code> 會以 <code>0600</code> 權限原子寫入 <code>settings.json</code>，停用自動重試和閒置時的快取預熱。可與 <code>piModelsFile</code> 搭配使用。</li>
+                <li><span class="cl-item-title"><code>wanda/core</code> 提供記憶讀寫與移除介面（v2.9.6）：</span>新增 <code>memoryReplace</code> 和 <code>memoryRemove</code>，沿用 <code>state/memory.lock</code>、安全掃描、16 KiB 容量限制與原生備份，並透過 <code>wanda/core</code> 匯出記憶管理介面。</li>
+                <li><span class="cl-item-title">首輪分級載入 <code>[Knowledge Index]</code>（v2.9.7）：</span>對話開頭會依最近修改時間（UTC）加入知識庫索引，最多 15 筆、合計不超過 1.5 KiB。外部摘錄與附件資料夾只列檔案數量。筆記開頭和索引會一併檢查，防止驗證資訊外洩與間接提示注入。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.8.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.8.0"><span class="cl-hash">#</span>v2.8.0 – v2.8.2</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-16">2026 年 12 月 16 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.8.2" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>改善中文對話與筆記搜尋，支援依時間回顧，減少不必要的 <code>/review</code> 提案</h2>
+              <p class="cl-summary">不必使用向量資料庫，就能找出更多符合中文或中英混合查詢的對話與筆記。現在也能直接按時間範圍瀏覽訊息，並減少重複的記憶整理建議。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">改善中文搜尋（v2.8.0、v2.8.2）：</span>搜尋不含空格的中文或中英混合詞組時，如果完全比對沒有結果，會改依詞元與相鄰雙字的涵蓋率排序。適用於 <code>session_search</code>（含 Telegram <code>/history</code> 的醒目標示）和 <code>knowledge_search</code>（共用搜尋額度、複查遮蔽後的可見文字，並標記 <code>relaxed: true</code>）。以空格分隔的多個詞仍須全部符合。</li>
+                <li><span class="cl-item-title">依時間回顧對話：</span><code>session_search</code> 新增 <code>view: "messages"</code>，另提供 <code>wanda history messages</code>，可用 <code>after</code>、<code>before</code> 或月份指定範圍，從最新的訊息往回看，並查看前後文。</li>
+                <li><span class="cl-item-title">減少不必要的 <code>/review</code> 提案：</span>自動檢視記憶的預設門檻為 10 筆互動事件、4 則使用者訊息，最長間隔 3 天。沒有新事實時預設不提案，並過濾與既有記憶重複的單行內容。</li>
+                <li><span class="cl-item-title">雙語啟動診斷與 CI 品質檢查（v2.8.0–v2.8.1）：</span>CI 和發行流程都會檢查測試涵蓋率。開發計畫聚焦於核心引擎，啟動錯誤與本機診斷紀錄則依 <code>BOT_LOCALE</code> 和系統語言顯示，預設為英文。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.7.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.7.0"><span class="cl-hash">#</span>v2.7.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-16">2026 年 12 月 16 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.7.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>共用安全機制、獨立的能力限制與受管控的檔案 MCP</h2>
+              <p class="cl-summary">能力限制獨立於核准模式，無法確認安全性時就拒絕操作。各後端加強遮蔽驗證資訊並阻擋整批列出環境變數的操作。以 <code>safe-fs</code> 為基礎的 <code>wanda-fs</code> MCP 服務可嚴格隔離目錄。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">各後端共用的安全機制：</span>辨識 <code>/proc/*/environ</code> 及單獨執行的 <code>env</code>、<code>printenv</code>、<code>export -p</code>、<code>declare -x</code>。廠商金鑰、Bearer 授權標頭和 PEM 私鑰即使分散在不同串流片段也會遮蔽。各通訊管道都會附上防範間接提示注入的規則。</li>
+                <li><span class="cl-item-title"><code>CapabilityPolicy</code> 與四種後端的能力表：</span>維持 <code>default</code>、<code>auto</code>、<code>plan</code> 的核准方式，另可優先限制任意 Shell 指令、動態工具探索與未核准的擴充功能，並設定工具及 MCP 允許清單、檔案系統根目錄與 <code>failClosed</code>。各後端會標明實際支援程度。</li>
+                <li><span class="cl-item-title">Pi 與 Claude 的能力限制：</span>Pi 支援受限的啟動參數、明確指定的 <code>piExtensions</code>，以及檢查失敗就停用的 <code>piProfileFiles</code>，避免間接覆寫設定與使用 <code>settings.json</code> 中的危險欄位。Claude 可限制原生工具集並嚴格驗證 MCP。</li>
+                <li><span class="cl-item-title"><code>wanda-fs</code> 與 <code>wanda/core</code> 的檔案介面：</span>透過 <code>O_NOFOLLOW</code>、單一硬連結限制與 inode 驗證，提供讀取、寫入、編輯、列出目錄和搜尋功能。可用 <code>allowedRoots</code>、<code>readOnlyPaths</code> 和 <code>deniedPaths</code> 分別指定存取權限。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.6.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.6.0"><span class="cl-hash">#</span>v2.6.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-16">2026 年 12 月 16 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.6.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>加快常用操作，降低閒置耗電</h2>
+              <p class="cl-summary">減少 Cron、對話與 Telegram 介面的閒置計時器。歷史搜尋在資料不變時可直接讀取 WAL，並加快 FTS5 評分、大型知識庫掃描、技能和主題整理。第一輪內建指令精簡超過 21%。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">需要時才喚醒：</span>Cron 不再每 15 秒輪詢，改在下一項排程到期時喚醒並執行事前檢查，取消紀錄也會對應到個別執行時段。對話休眠與 Telegram 介面清理計時器在閒置時自動停止，空排程的喚醒次數減少 97%。</li>
+                <li><span class="cl-item-title">加快對話紀錄搜尋：</span>資料未變更時直接讀取 WAL 唯讀快照，不必取得寫入鎖。其他程序持有寫入鎖時，查詢時間從約 2.2 秒降至約 6.5 毫秒。FTS5 評分子查詢只需計算一次，依相關性搜尋的速度提高逾 79%。長訊息也改在取得寫入鎖前斷詞。</li>
+                <li><span class="cl-item-title">加快大型知識庫搜尋與檢查：</span><code>knowledge_health</code> 只在發現失效連結時才遮蔽全文中的敏感資訊，並加強連結片段檢查。<code>knowledge_search</code> 減少重複遮蔽與記憶體配置，讀取全文和開頭片段也共用安全檢查。</li>
+                <li><span class="cl-item-title">精簡首輪指令，加快技能與主題索引：</span>內建提示詞縮短 21%–22%，並維持穩定的快取前綴。重用私有技能的掃描結果後，處理 50 項技能的速度提升逾 71%。主題摘要快取會偵測金鑰變更，已有快取時掃描速度提升 91%。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.5.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.5.0"><span class="cl-hash">#</span>v2.5.0 – v2.5.7</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-15">2026 年 12 月 15 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.5.7" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>消除核心循環相依、管理記憶，並支援外部 ACP 代理程式</h2>
+              <p class="cl-summary">核心各層只允許單向相依，統一透過 <code>wanda/core</code> 提供介面。新增記憶健康檢查、備份預覽及 <code>wanda acp-proxy --exec</code>，並改善 Telegram 連線、Paseo 既有設定與跨版本更新的可靠性。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">核心分層與 <code>wanda/core</code> SDK：</span>消除循環相依，依職責拆分 <code>SessionManager</code> 和 Telegram 模組，以 AST 測試檢查架構。補齊 TypeScript 型別匯出與雙語通訊管道整合指南（<code>docs/channels.zh-CN.md</code>）。</li>
+                <li><span class="cl-item-title">記憶健康檢查、備份預覽與寫入紀錄：</span>新增唯讀檢查、CLI 備份預覽與寫入結果紀錄。預覽會遮蔽敏感資訊，超過容量限制的檔案也有更明確的寫入限制。</li>
+                <li><span class="cl-item-title">外部 stdio ACP 代理程式（<code>--exec</code>）：</span>透過 <code>wanda -p &lt;name&gt; acp-proxy --exec &lt;adapter&gt;</code> 將 Bot 連結到信任的 ACP 轉接程式，例如 <code>claude-agent-acp</code> 或 <code>codex-acp</code>。外部子程序會使用獨立環境，執行指令前也須經過核准檢查。</li>
+                <li><span class="cl-item-title">可靠性與互動速度（v2.5.3–v2.5.7）：</span>Happy Eyeballs 逾時下限提高到 2000 毫秒，避免重複建立 Paseo 提供者，並加強筆記寫入與 <code>wanda init</code> 驗證。Pi 的 <code>default</code> 模式允許 <code>web_search</code>、<code>fetch_content</code> 等一般工具直接執行，高風險操作仍須確認。Telegram 恢復三行工具進度，遮蔽 <code>curl</code> 和 <code>wget</code> 的敏感資訊後顯示公開網域。閒置對話收到訊息會立即回覆「處理中…」，不再等待輸入狀態或合併輪詢。透過 <code>warmupSession</code>，恢復對話時可同步等待後續訊息或下載附件。一般文字回覆也不再夾帶多餘的 <code>[[send-file]]</code> 說明。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.4.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.4.0"><span class="cl-hash">#</span>v2.4.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-14">2026 年 12 月 14 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>三種權限模式、加快 Telegram 回覆與閒置後切換對話</h2>
+              <p class="cl-summary">權限設定簡化為三種模式，搭配單次核准。Telegram 回覆與串流預覽更流暢，還能選擇在閒置後自動切換對話、交接重點。另開放 <code>wanda/core</code> 執行介面。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">三種模式與單次核准：</span>統一採用 <code>plan</code>、<code>default</code>、<code>full</code> 三種模式和單次確認卡片，並加強唯讀 ACP 驗證。</li>
+                <li><span class="cl-item-title">Telegram 回覆與預覽更流暢：</span>閒置對話會先確認收到訊息，串流進度更新更平順，<code>/cron</code> 和 <code>/review</code> 的操作也更清楚。</li>
+                <li><span class="cl-item-title">閒置後自動切換對話與 Pi 壓縮同步：</span>新增 <code>SESSION_AUTO_RESET_IDLE_MINUTES</code>（預設停用），可從 SQLite 交接 12 筆紀錄，不必呼叫模型。另支援 Pi 1.10+ 原生壓縮與上下文用量同步。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.3.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.3.0"><span class="cl-hash">#</span>v2.3.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>專注個人 Bot，正式環境程式碼減少 36.9%</h2>
+              <p class="cl-summary">以簡潔、快速、好上手為目標，正式環境的程式碼淨減 36.9%，整套測試提速 2.6 倍，仍完整支援四種後端、共用記憶、知識庫與自動化。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">短 ID 與單鍵確認：</span>技能、記憶檢視和排程都改用 8 碼短 ID，並可在 Telegram 直接點選確認。新增各 Bot 的 <code>/cron model</code> 設定，主題記憶改用純 Markdown 搭配首輪索引。</li>
+                <li><span class="cl-item-title">直接寫入 SQLite WAL，四種後端共用傳輸機制：</span>移除背景工作執行緒和整張資料表的記憶體複本，按月寫入純文字 JSONL 並同步到 SQLite WAL。各後端共用程序與 RPC 傳輸機制，正式環境只需 <code>grammy</code> 和 <code>zod</code>。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.2.0"><span class="cl-hash">#</span>v2.2.0 &amp; v2.2.1</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.2.1" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>加強執行隔離、預設顯示回覆資訊列與雙平台 CI</h2>
+              <p class="cl-summary">改善模組分工、後端執行權管理、檔案寫入可靠性與 Telegram 日常操作，並在 Linux 和 macOS 上持續整合測試。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">執行權與儲存可靠性：</span>透過參照計數管理用戶端租約，統一 Cron 定義格式，為 <code>StateStore</code> 加入讀寫限制與明確的提交狀態，並以靜態檢查控管冷啟動時的相依項目。</li>
+                <li><span class="cl-item-title">Telegram 操作與雙平台 CI（v2.2.1）：</span>預設開啟精簡的 <code>/footer</code> 回覆資訊列，修正 <code>/Users/...</code> 路徑被誤判為指令的問題，搜尋知識庫時略過暫存上傳目錄，並在 Ubuntu 與 macOS 上使用 Node 24 執行 CI。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.1.0"><span class="cl-hash">#</span>v2.1.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-13">2026 年 12 月 13 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.1.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>改善 Telegram 手機操作，加強 Bot 之間的隔離</h2>
+              <p class="cl-summary">改善手機聊天體驗，修正多個 Bot 之間的路由傳遞、工作區範圍檢查與關閉對話逾時的問題，並補上更新說明。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">多張圖片自動合成相簿：</span>Agent 連續傳送的圖片會合併成 Telegram 原生 Media Group 相簿，避免訊息佔滿畫面。</li>
+                <li><span class="cl-item-title">選用的 <code>/footer</code> 與 <code>/cwd</code> 書籤按鈕：</span>每個對話都能各自切換回覆資訊列，並可在手機上輕點按鈕，切換到常用的工作目錄。</li>
+                <li><span class="cl-item-title">失敗後重試與手機版技能卡片：</span>可一鍵重試失敗的操作，並檢查重複執行的風險。<code>/skills</code> 提案與歷史卡片也更方便單手瀏覽。</li>
+                <li><span class="cl-item-title">改善多 Bot 執行環境：</span>修正跨程序的 Bot 路由，縮短名單時保留 <code>(current)</code>。<code>wanda doctor --all</code> 會檢查不同 Bot 的 <code>STATE_FILE</code> 路徑是否彼此包含，並隔離 <code>/new</code> 和 <code>/resume</code> 關閉對話時的逾時問題。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v2.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v2.0.0"><span class="cl-hash">#</span>v2.0.0</a>
+                <span class="cl-badge">重大更新</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">2026 年 12 月 12 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.0.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>四種原生 Agent CLI，共用同一個本機大腦</h2>
+              <p class="cl-summary">串接 <code>agy</code>、<code>pi</code>、<code>codex</code>（實驗性）和 <code>claude</code>（實驗性）四種本機 Agent，供 Telegram 與 Paseo 共用，不必安裝 LLM SDK。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">原生 Claude Code 後端（<code>AGENT_BACKEND=claude</code>）：</span>各對話可使用獨立的 stream-json 程序集區，支援 <code>permissions.ask</code> 核准流程、stdio <code>wanda-brain</code> MCP、停用工具的獨立記憶檢視與 Paseo 掛鉤。</li>
+                <li><span class="cl-item-title">分身自由搭配：</span>每個 Bot 都能選用 agy / pi / codex / claude，並共用 <code>USER.md</code>、技能與本機知識庫。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.4.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.4.0"><span class="cl-hash">#</span>v1.4.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">2026 年 12 月 12 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.4.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>OpenAI Codex 後端與私有 SQLite FTS5 對話搜尋</h2>
+              <p class="cl-summary">新增原生 Codex CLI 支援、可從純文字 JSONL 重建的私有 SQLite FTS5 搜尋快取，以及統一的 <code>versions.json</code> 版本清單。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">原生 Codex CLI 後端（<code>AGENT_BACKEND=codex</code>）：</span>直接連結 <code>codex app-server --stdio</code>，支援操作核准、帳號額度查詢、獨立檢視記憶與共用個人資料。</li>
+                <li><span class="cl-item-title">可重建的私有 SQLite FTS5 快取：</span>按月封存的純文字 JSONL 仍是唯一的對話原始紀錄。背景維護的 FTS5 快取可在數毫秒內找到對話，並在 Telegram 的 <code>/history</code> 顯示精簡問答卡片。</li>
+                <li><span class="cl-item-title"><code>versions.json</code> 版本清單：</span>CLI、<code>wanda doctor</code>、Telegram 的 <code>/status</code> 與執行紀錄都會顯示版本和 CLI 最低版本需求。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.3.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.3.0"><span class="cl-hash">#</span>v1.3.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-12">2026 年 12 月 12 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.3.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>一道指令就能將多個 Bot 同步到 Paseo 桌面環境</h2>
+              <p class="cl-summary">新增 <code>wanda paseo</code> 同步指令與不限定引擎的 <code>paseo-wanda-brain</code> 外掛，讓電腦和手機共用同一份記憶。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title"><code>wanda paseo status|sync|unlink</code>：</span>自動找出所有 Bot 分身，比對設定差異，不必手動編輯 JSON 就能同步到 Paseo。</li>
+                <li><span class="cl-item-title"><code>paseo-wanda-brain</code> 外掛：</span>桌面對話會自動載入角色設定、分層記憶、技能與 <code>wanda-brain</code> MCP 工具，封存對話前也會遮蔽敏感資訊。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.2.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.2.0"><span class="cl-hash">#</span>v1.2.0</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">2026 年 12 月 11 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.2.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>整合安全 I/O 操作，加強檔案防護</h2>
+              <p class="cl-summary">統一檔案安全檢查、記憶的原子提交流程、卡片按鈕權杖的儲存與對話生命週期管理。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">統一檔案安全檢查與原子提交：</span>整合目錄路徑逐層驗證、限制讀取量，並加強防止鎖定檔遭替換的測試。</li>
+                <li><span class="cl-item-title">整理對話與 Telegram 卡片：</span>將工作佇列與生命週期管理移到獨立模組，統一管理和清除卡片按鈕的權杖。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.1.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.1.0"><span class="cl-hash">#</span>v1.1.0 &amp; v1.1.1</a>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">2026 年 12 月 11 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.1.1" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>L0 / L1 / L2 分層載入長期記憶</h2>
+              <p class="cl-summary">長期記憶以純文字儲存，分三個階段載入，無須向量資料庫。搭配 <code>/review</code> 依主題整理記憶，並在變更前自動備份。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">L0 / L1 / L2 依需要載入：</span>L0 固定載入 <code>shared/USER.md</code>、<code>BOT.md</code> 與 16 KiB 的 <code>MEMORY.md</code>，以重用提示詞快取。L1 提供精簡主題索引，L2 再依目錄與話題讀取 <code>memory/&lt;topic&gt;.md</code>。</li>
+                <li><span class="cl-item-title"><code>/review</code> 管理主題記憶（v1.1.1）：</span>新增、修改與刪除主題記憶檔案都須先經核准。變更前會保留純文字備份，並嚴格限制允許的操作。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v1.0.0">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v1.0.0"><span class="cl-hash">#</span>v1.0.0</a>
+                <span class="cl-badge">里程碑</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-11">2026 年 12 月 11 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v1.0.0" target="_blank" rel="noopener">GitHub Release ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>1.0 正式版與五項內建知識庫工具</h2>
+              <p class="cl-summary">Wanda 首次推出正式版，支援 <code>agy</code> 和 <code>pi</code> 兩種後端，無須 LLM SDK。Telegram 與 Paseo 共用記憶，各分身以獨立程序執行，並提供完整的個人知識庫工具。</p>
+              <ul class="cl-highlights">
+                <li><span class="cl-item-title">五項本機知識庫 MCP 工具：</span>設定 <code>KNOWLEDGE_ROOT</code> 後即可使用 <code>knowledge_search</code>（透過 rg 快速搜尋）、<code>knowledge_overview</code>、<code>knowledge_links</code>、<code>knowledge_health</code> 與 <code>knowledge_capture</code>。</li>
+                <li><span class="cl-item-title">不耗用 Token 的 <code>/note</code> 速記與入門技能範本：</span>不用呼叫模型，就能把筆記直接寫進收件匣。另提供適用於不同情境的技能範本。</li>
+              </ul>
+            </div>
+          </article>
+
+          <article class="cl-entry" id="v0.x">
+            <div class="cl-meta">
+              <div class="cl-ver-row">
+                <a class="cl-ver" href="#v0.x"><span class="cl-hash">#</span>v0.2 – v0.7</a>
+                <span class="cl-badge">早期版本</span>
+              </div>
+              <time class="cl-date" datetime="2026-12-05">2026 年 12 月 5 日 – 9 日</time>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">查看所有版本 ↗</a>
+            </div>
+            <div class="cl-body">
+              <h2>奠定基礎：獨立安裝、Bot 分身與 Pi 後端</h2>
+              <p class="cl-summary">早期版本建立了獨立安裝程式與多 Bot 程序隔離架構，將 Cron 排程與訊息傳送分開，並支援替換後端。</p>
+              <div class="cl-archive-grid">
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.7.3" target="_blank" rel="noopener">v0.7.0 – v0.7.3</a><span>12 月 9 日</span></div>
+                  <p>新增可替換的 <code>AgentBackend</code> 介面、原生 Pi RPC 執行環境與 MCP 核准擴充功能。工具進度會遮蔽敏感資訊，Telegram 介面也改為模組化設計。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a><span>12 月 9 日</span></div>
+                  <p>各分身以獨立程序執行（<code>~/.wanda/bots/&lt;name&gt;</code>），可各自載入部分 <code>KNOWLEDGE_SKILLS</code>，並加強服務管理。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a><span>12 月 9 日</span></div>
+                  <p>Telegram 前景對話可改用備援的 Gemini API，支援透過 <code>/provider</code> 即時切換，並能檢查每週剩餘額度。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.4.0" target="_blank" rel="noopener">v0.4.0</a><span>12 月 8 日</span></div>
+                  <p>在 Telegram 輸入 <code>/&lt;技能名稱&gt;</code> 就能直接使用 Bot 或知識庫技能，預設工作區和知識庫仍分開存放。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.3.0" target="_blank" rel="noopener">v0.3.0</a><span>12 月 6 日</span></div>
+                  <p>Cron 執行與 Telegram 傳送分開處理，支援有限次數的重送。對話中新增 <code>/skills draft</code>、<code>/skills use</code> 和技能變更提示。</p>
+                </div>
+                <div class="cl-archive-card">
+                  <div class="cl-archive-head"><a href="https://github.com/robbin/wanda/releases/tag/v0.2.0" target="_blank" rel="noopener">v0.2.0</a><span>12 月 5 日</span></div>
+                  <p>正式更名為 Wanda，推出 <code>~/.wanda</code> 獨立安裝程式、<code>wanda</code> CLI 和供 Paseo 共用記憶的 <code>acp-proxy</code>。</p>
+                </div>
+              </div>
+            </div>
+          </article>
+
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/zh-TW/">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-ftr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-ftr)"/></svg></span>
+            <span>Wanda</span>
+          </a>
+          <p>輕巧、快速、好上手的個人 AI 助理。擁有自己的 AI 大腦，把個人資料留在自己手上。</p>
+        </div>
+        <div class="footer-col">
+          <h4>網站導覽</h4>
+          <ul class="footer-links">
+            <li><a href="/zh-TW/#highlights">三大特色</a></li>
+            <li><a href="/zh-TW/#architecture">三層架構</a></li>
+            <li><a href="/zh-TW/#features">核心功能</a></li>
+            <li><a href="/zh-TW/#philosophy">設計理念</a></li>
+            <li><a href="/zh-TW/#quickstart">快速上手</a></li>
+            <li><a href="/zh-TW/#faq">常見問題</a></li>
+            <li><a href="/zh-TW/changelog/">更新紀錄</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>文件與資源</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub 儲存庫</a></li>
+            <li><a href="https://github.com/robbin/wanda/releases" target="_blank" rel="noopener">所有版本</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">產品設計理念</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/paseo.zh-CN.md" target="_blank" rel="noopener">Paseo 設定指南</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.zh-CN.md" target="_blank" rel="noopener">完整參考手冊</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT 授權條款</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>更多專案</h4>
+          <ul class="footer-links">
+            <li><a href="https://aitimeline.news/" target="_blank" rel="noopener">AI Timeline</a></li>
+            <li><a href="https://topwriters.me/" target="_blank" rel="noopener">TopWriters</a></li>
+            <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">AI 教學</a></li>
+            <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">專案集</a></li>
+            <li><a href="https://fankai.me/" target="_blank" rel="noopener">個人網站</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>追蹤與訂閱</h4>
+          <ul class="footer-links">
+            <li><a href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener">訂閱電子報</a></li>
+            <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
+            <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
+            <li><a href="/changelog/" lang="en">English</a></li>
+            <li><a href="/zh-CN/changelog/" lang="zh-CN">簡體中文</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>wandabot.app · <a href="https://fankai.me/" target="_blank" rel="noopener">范凱說AI</a> 出品 · MIT 授權條款</span>
+        <div class="social-icons">
+          <a class="social-icon" href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener" title="免費訂閱范凱的文章" aria-label="訂閱電子報">
+            <svg viewBox="0 0 24 24"><path d="M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z"/></svg>
+          </a>
+          <a class="social-icon" href="https://x.com/fankaishuoai" target="_blank" rel="noopener" title="X (@fankaishuoai)" aria-label="X">
+            <svg viewBox="0 0 448 512"><path d="M357.2 48h70.6L273.6 224.2 455 464H313L201.7 318.6 74.5 464H3.8l164.9-188.5L-5.2 48h145.6l100.5 132.9zm-24.8 373.8h39.1L119.1 88h-42z"/></svg>
+          </a>
+          <a class="social-icon" href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener" title="YouTube (@fankaishuoai)" aria-label="YouTube">
+            <svg viewBox="0 0 576 512"><path d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+          </a>
+          <a class="social-icon" href="https://github.com/robbin/wanda" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+            <svg viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

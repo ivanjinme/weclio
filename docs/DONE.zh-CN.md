@@ -249,3 +249,8 @@
   - [x] 在 `src/bridge/memory/store.ts` 新增通用的 `memoryReplace` 与 `memoryRemove`，复用 `state/memory.lock`、版本冲突校验、`scanMemory()`、16 KiB 与历史超预算严格缩小规则、原生写前备份及 `uncertain` 刷盘语义；通过 `wanda/core`（`src/core-runtime.ts`）统一导出 `memoryRead`、`memoryWrite`、`memoryReplace`、`memoryRemove`、`memoryRestore` 与 `TOPIC_NAME_RE`，补齐完整单测（3,797/3,797 主仓测试全绿）。
 - [x] 分级 `[Knowledge Index]` 知识库首轮渐进加载（v2.9.7）
   - [x] 新增 `buildKnowledgeIndexContext`（`src/bridge/knowledge/index-context.ts`）并接入 `buildSessionInstructions` 稳定前缀区（紧接 `Knowledge:` 行之后）：复用安全文件读取（`O_NOFOLLOW`、单硬链接、深度 ≤ 2、≤ 256 文件），按最近 UTC `mtime` 倒序输出最多 15 条、总预算 ≤ 1.5 KiB 的活跃笔记标题导航；将 `inbox`/`bookmarks`/`assets`/`attachments`/`archive`/`clips`/`clippings` 折叠为纯目录计数；仅读 2 KiB UTF-8 码点安全头部取标题，并对笔记前缀与候选行做联合脱敏校验，阻断凭据泄漏与间接注入（3,809/3,809 主仓测试全绿）。
+- [x] 三语界面、四层记忆生命周期与两阶段文件快照（v3.0.0）
+  - [x] 在 `en` 和 `zh`（别名 `zh-CN`）基础上新增 `zh-TW`，覆盖 Telegram 命令、审批、进度、异步通知和本机诊断。自动模式识别繁体中文语言及地区标记，按聊天保存语言偏好，本机诊断跟随系统语言。官网与更新日志新增繁中页面、三语互链和站点地图条目。
+  - [x] 在共享资料、核心记忆、主题记忆、知识库四层中补齐主题管理。`wanda/core` 导出 `memorySleepTopic`、`memoryWakeTopic` 和 `listDormantTopics`。移动前校验版本，休眠主题在 `memory/.dormant/` 保留原名，不参与自动加载或复盘。MCP 可通过 `memory_list({includeDormant:true})` 和 `memory_read({topic, dormant:true})` 显式列出和读取休眠主题。
+  - [x] `memoryMergeTopics` 在同一把锁下校验两个活跃主题的版本，备份非空原文，写入已审核的目标内容后再删除或休眠源主题。两个文件并非原子事务，部分成功时返回恢复所需信息，遇到 `stopRetry` 禁止自动重试。
+  - [x] `wanda-fs` 新增可选的 `preWriteSnapshot`。修改符合条件的文件时，先取写锁再取快照锁，将原有 UTF-8 字节及 SHA-256 元数据保存在沙箱不可访问的位置，写入成功后才清理旧快照。写入失败只回滚本次快照，持久化结果不确定时保留快照。默认原文件上限 1 MiB，每个路径保留 10 份，总内容预算 20 MiB，保护各路径最新一份及写入中的快照。
