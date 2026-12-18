@@ -123,11 +123,11 @@
           <article class="cl-entry" id="v2.9.0">
             <div class="cl-meta">
               <div class="cl-ver-row">
-                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.5</a>
+                <a class="cl-ver" href="#v2.9.0"><span class="cl-hash">#</span>v2.9.0 – v2.9.6</a>
                 <span class="cl-badge cl-badge-latest">最新</span>
               </div>
               <time class="cl-date" datetime="2026-12-18">2026 年 12 月 18 日</time>
-              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.5" target="_blank" rel="noopener">GitHub Release ↗</a>
+              <a class="cl-gh-link" href="https://github.com/robbin/wanda/releases/tag/v2.9.6" target="_blank" rel="noopener">GitHub Release ↗</a>
             </div>
             <div class="cl-body">
               <h2>可审计审批卡片、更安静的 Shell 护栏、活跃度主题记忆与受控 Pi MCP</h2>
@@ -141,6 +141,7 @@
                 <li><span class="cl-item-title">隔离 Pi Review 支持 <code>piModelsFile</code>（v2.9.3）：</span>允许隔离 Pi Review 消费私有受控 <code>models.json</code>，严格校验规范路径、属主权限与无 <code>!command</code> JSON，原子写入 <code>0600</code> 且不复制 <code>auth.json</code>，异常一律 Fail-Closed。</li>
                 <li><span class="cl-item-title">修复 Pi 空 <code>/new</code> 会话休眠／重启后无法恢复（v2.9.4）：</span>修复 Pi 后端在 <code>/new</code> 后尚未发消息就休眠或重启时因缺少会话文件而报错卡死的问题（#11），空会话恢复时保住原模型与思考档位、在 <code>/sessions</code> 中隐藏确认无消息的空会话，并将缺失或损坏会话记录的报错改为明确引导而非凭据提示。</li>
                 <li><span class="cl-item-title">隔离 Pi Review 支持 <code>piDisableRetries</code>（v2.9.5）：</span>新增可选 <code>piDisableRetries</code> 开关，在隔离 Pi Review 目录以 <code>0600</code> 原子写入 <code>settings.json</code> 关闭自动重试与空闲缓存预热，与 <code>piModelsFile</code> 兼容。</li>
+                <li><span class="cl-item-title"><code>wanda/core</code> 导出无头记忆读写与移除接口（v2.9.6）：</span>新增通用的 <code>memoryReplace</code> 与 <code>memoryRemove</code>，复用 <code>state/memory.lock</code>、安全扫描、16 KiB 预算与原生备份，并经 <code>wanda/core</code> 统一导出无头记忆接口。</li>
               </ul>
             </div>
           </article>

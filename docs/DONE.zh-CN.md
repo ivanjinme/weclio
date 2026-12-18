@@ -245,3 +245,5 @@
   - [x] `listPiSessions`（`/sessions`）过滤确认无消息的空会话；保持 `pi_session_not_found` 错误契约向下兼容 headless 与 Wanda Cloud，并在 Telegram 命令、普通消息与记忆回调展示层（`src/i18n.ts`、`src/i18n/messages.ts`、`src/telegram/{delivery,inbound,bot-callbacks}.ts`）精准映射为双语 `sessionUnavailable` 提示，同步更新 `docs/reference*.md`、`tests/fixture-pi.mjs` 与全量回归测试（3,778/3,778 主仓测试全绿）。
 - [x] 隔离 Pi Review 新增 `piDisableRetries` 选项（v2.9.5）
   - [x] 为 `ReviewPromptOptions`（`src/backend/review.ts`，由 `wanda/core` 导出）新增可选 `piDisableRetries`：启用时自动隔离 Pi 配置目录并以 `0600` 原子写入 `settings.json` 关闭自动重试与空闲缓存预热（拒绝 `isolatedPiAgentDir: false`），与 `piModelsFile` 兼容并补齐回归测试（3,782/3,782 主仓测试全绿）。
+- [x] `wanda/core` 导出无头记忆读写与移除接口（v2.9.6）
+  - [x] 在 `src/bridge/memory/store.ts` 新增通用的 `memoryReplace` 与 `memoryRemove`，复用 `state/memory.lock`、版本冲突校验、`scanMemory()`、16 KiB 与历史超预算严格缩小规则、原生写前备份及 `uncertain` 刷盘语义；通过 `wanda/core`（`src/core-runtime.ts`）统一导出 `memoryRead`、`memoryWrite`、`memoryReplace`、`memoryRemove`、`memoryRestore` 与 `TOPIC_NAME_RE`，补齐完整单测（3,797/3,797 主仓测试全绿）。
