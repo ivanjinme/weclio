@@ -11,7 +11,7 @@ import { APPROVAL_MODES, INTERNAL_MODE_COMMAND, type ApprovalMode } from "./exte
 
 const number = z.number().finite().nonnegative();
 const modelSchema = z.object({ provider: z.string().min(1), id: z.string().min(1), name: z.string(), contextWindow: number.optional() });
-export const stateSchema = z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), model: modelSchema.optional(), thinkingLevel: z.string() });
+export const stateSchema = z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), model: modelSchema.optional(), thinkingLevel: z.string(), messageCount: number.optional() });
 export const levelsSchema = z.object({ levels: z.array(z.string()).max(32) });
 export const statsSchema = z.object({ sessionFile: z.string().optional(), sessionId: z.string(),
   userMessages: number, assistantMessages: number, toolCalls: number, toolResults: number, totalMessages: number,

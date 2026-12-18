@@ -1,7 +1,10 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, unlinkSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Bot } from "grammy";
 import type { Update } from "grammy/types";
+import { findPiSessionFile } from "../src/backend/pi/sessions.js";
 import { PI_CAPABILITIES, type AgentBackend, type SessionUsageStats } from "../src/backend/types.js";
 import type { AcpConfigOption, ElicitationRequest, PermissionRequest, PromptResult, RpcId, SessionUpdate } from "../src/backend/types.js";
 import { SessionManager, type IsolatedTaskOptions } from "../src/bridge/session/manager.js";
@@ -119,7 +122,68 @@ function setup(t: TestContext, locale: Locale = "en", services?: BotServices) {
   return { ...b, ...ui, manager, store, cwd };
 }
 
+for (const custom of [false, true]) test(`Pi /new${custom ? " <path> with preferences" : ""} wakes on the first Telegram message`, async t => {
+  const h = piSetup(t), ui = telegram(t, h.manager, "en"), idle = idleClock(h.manager);
+  const cwd = custom ? resolve(h.root, "another project") : h.cwd;
+  if (custom) mkdirSync(cwd);
+  await ui.message(custom ? "/new " + cwd : "/new");
+  const id = h.manager.snapshot("1").state.activeSessionId!;
+  assert.ok(id);
+  if (custom) {
+    await ui.message("/model provider-b/two");
+    await ui.message("/effort high");
+    await ui.message("/mode plan");
+  }
+  assert.deepEqual(await h.manager.listSessions("1", true), []);
+  await idle();
+  assert.equal(h.manager.snapshot("1").sessionStatus, "hibernated");
+  await ui.message("first");
+  await until(() => h.events.some(e => e.kind === "turn-end"));
+  const snapshot = h.manager.snapshot("1");
+  assert.equal(snapshot.state.activeSessionId, id);
+  assert.equal(snapshot.state.activeSessionCwd, cwd);
+  assert.deepEqual(h.launches.map(l => l.cwd), [cwd, cwd]);
+  assert.ok(h.updates.some(e => e.id === id && (e.update.content as { text?: string })?.text === "reply:first"));
+  assert.deepEqual((await h.manager.listSessions("1", true)).map(s => s.sessionId), [id]);
+  if (custom) assert.deepEqual(snapshot.options.map(o => [o.id, o.currentValue]),
+    [["model", "provider-b/two"], ["thought_level", "high"], ["mode", "plan"]]);
+});
+
 for (const locale of ["en", "zh"] as const) {
+  test(`Pi Telegram explains a missing session on commands, callbacks and inbound messages (${locale})`, async t => {
+    const h = piSetup(t), ui = telegram(t, h.manager, locale), idle = idleClock(h.manager);
+    await ui.message("/new");
+    const sessionId = h.manager.snapshot("1").state.activeSessionId!;
+    h.manager["emit"]({ kind: "context-warning", chatKey: "1", sessionId, tier: 1, usage: { used: 80, size: 100, percent: 80 } });
+    await until(() => ui.calls.some(c => c.payload.reply_markup) && ui.ui.outputQueueStats().pending === 0);
+    const memory = ui.buttons()[0]!.callback_data, card = ui.lastId();
+    await idle();
+    unlinkSync(findPiSessionFile(h.client.sessionDir, sessionId)!);
+    const expected = text(locale, "sessionUnavailable");
+    assert.doesNotMatch(expected, /credentials|凭据/);
+    await ui.callback(memory, card);
+    assert.equal(ui.lastText(), expected);
+    assert.ok(String(ui.calls.findLast(c => c.method === "editMessageText")?.payload.text).endsWith(expected));
+    await ui.message("/model");
+    assert.equal(ui.lastText(), expected);
+    const before = ui.calls.length;
+    await ui.message("first");
+    await until(() => ui.calls.slice(before).some(c => c.payload.text === expected));
+    assert.equal(h.launches.length, 1);
+    assert.equal(h.manager.snapshot("1").state.activeSessionId, sessionId);
+  });
+  test(`Pi Telegram keeps other resume failures generic (${locale})`, async t => {
+    const h = setup(t, locale);
+    h.store.set("1", { defaultCwd: h.cwd, activeSessionId: "saved", activeSessionBackend: "pi", updatedAt: new Date().toISOString() });
+    let reason = "pi_resume_failed";
+    t.mock.method(h.client, "resumeSession", async () => { throw new Error(reason); });
+    await h.message("first");
+    await until(() => h.calls.some(c => c.payload.text === text(locale, "piGenericError")));
+    for (reason of ["pi_resume_failed", "pi_pool_full", "pi_capability_policy_mismatch", "rpc_timeout", "authentication_required", "pi_session_not_found: detail"]) {
+      await h.message("/model");
+      assert.equal(h.lastText(), text(locale, "piGenericError"), reason);
+    }
+  });
   test(`Pi /status and /usage remain read-only before/after hibernation (${locale})`, async t => {
     const h = setup(t, locale), idle = idleClock(h.manager);
     await h.message("/status"); assert.ok(h.lastText().includes(text(locale, "notLoaded")));

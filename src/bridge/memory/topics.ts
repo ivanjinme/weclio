@@ -1,5 +1,5 @@
 import { accessSync, constants, readdirSync, realpathSync, type Stats } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { getSecretRegistryRevision } from "../../core/secrets.js";
 import { optionalStat } from "../../core/safe-fs.js";
 import { redactHistory } from "../../core/text-redaction.js";
@@ -24,7 +24,7 @@ type VisitTopic = (topic: string, text: string, bytes: number, warnings: MemoryW
 // One bounded inventory across profiles. Never retain bodies, raw headings with warnings,
 // or objects returned to callers. A body visitor always gets a fresh read and warning scan.
 const MAX_TOPIC_FILES = 256;
-const summaries = new Map<string, Readonly<{ scope: string; identity: string; summary: string }>>();
+const summaries = new Map<string, Readonly<{ scope: string; identity: string; summary: string; version: string }>>();
 function identity(stat: Stats) {
   return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.mode, stat.nlink].join(":");
 }
@@ -37,7 +37,7 @@ function cachedSummary(path: string, scope: string) {
   accessSync(path, constants.R_OK);
   summaries.delete(path);
   summaries.set(path, cached);
-  return { summary: cached.summary, bytes: stat.size, updatedAt: stat.mtime.toISOString() };
+  return { summary: cached.summary, bytes: stat.size, updatedAt: stat.mtime.toISOString(), version: cached.version };
 }
 
 function topicSummary(text: string, warnings: MemoryWarning[]) {
@@ -51,19 +51,36 @@ function topicSummary(text: string, warnings: MemoryWarning[]) {
 }
 
 function readTopic(options: MemoryOptions, topic: string, visit: VisitTopic) {
+  if (optionalStat(topicLocations(options, true)(topic))) return;
   const raw = readMemoryFile(memoryLocation(options, topic));
   if (raw.exists) visit(topic, raw.text, raw.data.length, scanMemory(raw.text));
 }
 
+export interface DormantTopicSummary extends TopicMemorySummary { slug: string; title: string; version: string }
+
 export function scanTopics(options: MemoryOptions, visit?: VisitTopic, needsBody?: (topic: string) => boolean) {
-  const topics: TopicMemorySummary[] = [];
+  return inventory(options, false, item => item, visit, needsBody);
+}
+
+export function scanDormantTopics(options: MemoryOptions) {
+  return inventory(options, true, (item, version): DormantTopicSummary => ({
+    ...item, slug: item.topic, title: item.summary || item.topic, version,
+  }));
+}
+
+function inventory<T extends TopicMemorySummary>(options: MemoryOptions, dormant: boolean,
+  project: (item: TopicMemorySummary, version: string) => T, visit?: VisitTopic, needsBody?: (topic: string) => boolean) {
+  const topics: T[] = [];
+  let conflict = false, opposite: string | undefined;
   let files: string[], locate: ReturnType<typeof topicLocations>;
   try {
-    locate = topicLocations(options);
+    locate = topicLocations(options, dormant);
     const dir = dirname(locate("index"));
     files = optionalStat(dir) ? readdirSync(dir) : [];
+    const other = dormant ? dirname(dir) : resolve(dir, ".dormant");
+    if (optionalStat(other)?.isDirectory()) opposite = other;
   } catch {
-    return { topics, total: 0, skipped: true, truncated: false, unavailable: true, unreadable: 0 };
+    return { topics, total: 0, skipped: true, truncated: false, unavailable: true, unreadable: 0, conflict };
   }
 
   // File mtime approximates activity. Rank metadata before opening any bodies, even in large directories.
@@ -78,6 +95,7 @@ export function scanTopics(options: MemoryOptions, visit?: VisitTopic, needsBody
     try {
       const path = locate(topic), stat = optionalStat(path);
       if (!stat) continue;
+      if (opposite && optionalStat(resolve(opposite, name))) { conflict = true; continue; }
       // Match readMemoryFile's read-only hardlink policy; reject invalid leaves before ranking.
       if (!stat.isFile() || !(stat.mode & 0o444) || stat.size > MAX_MEMORY_FILE_BYTES) { unreadable++; continue; }
       candidates.push({ topic, path, mtimeMs: stat.mtimeMs });
@@ -95,24 +113,29 @@ export function scanTopics(options: MemoryOptions, visit?: VisitTopic, needsBody
   for (const { topic, path } of selected) {
     try {
       const visitor = needsBody && !needsBody(topic) ? undefined : visit;
-      const hit = !visitor && cachedSummary(path, scope);
-      if (hit) { topics.push({ topic, ...hit }); continue; }
-      const raw = readMemoryFile(path);
+      const hit = !dormant && !visitor && cachedSummary(path, scope);
+      if (hit) {
+        const { version, ...summary } = hit;
+        topics.push(project({ topic, ...summary }, version));
+        continue;
+      }
+      const raw = readMemoryFile(path, dormant);
       if (!raw.exists || !raw.stat) continue;
       const warnings = scanMemory(raw.text);
       const summary = topicSummary(raw.text, warnings);
       const bytes = raw.data.length;
-      if (bytes === raw.stat.size) {
+      if (!dormant && bytes === raw.stat.size) {
         summaries.delete(path);
-        summaries.set(path, Object.freeze({ scope, identity: identity(raw.stat), summary }));
+        summaries.set(path, Object.freeze({ scope, identity: identity(raw.stat), summary, version: raw.version }));
       }
-      topics.push({ topic, bytes, summary, updatedAt: raw.stat.mtime.toISOString() });
+      const item = { topic, bytes, summary, updatedAt: raw.stat.mtime.toISOString() };
+      topics.push(project(item, raw.version));
       visitor?.(topic, raw.text, bytes, warnings);
     } catch { unreadable++; }
   }
   // Evict after visiting hits: one new leading topic must not displace every warm entry in turn.
   while (summaries.size > MAX_TOPIC_FILES) summaries.delete(summaries.keys().next().value!);
-  return { topics, total, skipped: unreadable > 0, truncated, unavailable: false, unreadable,
+  return { topics, total, conflict, skipped: conflict || unreadable > 0, truncated, unavailable: false, unreadable,
     scanned: truncated && needsBody ? new Set(selected.map(item => item.topic)) : undefined };
 }
 

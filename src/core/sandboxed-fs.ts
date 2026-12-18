@@ -3,6 +3,8 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
+import { normalizeSnapshotPolicy, type PreWriteSnapshotPolicy, type SnapshotPolicy } from "./snapshot-policy.js";
+import { writeWithSnapshot } from "./pre-write-snapshot.js";
 import { acquireLock, LockError } from "./file-lock.js";
 import { redactSecretsPreserveLines } from "./secrets.js";
 import { canonicalPath, pathRuleKey, within } from "./paths.js";
@@ -16,6 +18,7 @@ export interface SandboxedFsPolicy extends Partial<typeof defaults> {
   allowedRoots: readonly string[];
   defaultCwd?: string;
   lockDir?: string;
+  preWriteSnapshot?: PreWriteSnapshotPolicy;
   readOnlyPaths?: readonly string[];
   deniedPaths?: readonly string[];
   isSensitivePath?: (path: string) => boolean;
@@ -84,6 +87,7 @@ class Sandbox {
   readonly roots: string[];
   private readonly names: string[];
   private readonly denied: string[];
+  readonly snapshot?: SnapshotPolicy;
   private readonly readOnly: string[];
   constructor(private policy: SandboxedFsPolicy) {
     if (!Array.isArray(policy.allowedRoots) || !policy.allowedRoots.length) fail("outside_roots");
@@ -95,7 +99,9 @@ class Sandbox {
       if (!stat.isDirectory()) fail("not_directory");
       return realpathSync(root);
     });
-    this.denied = rules([...(policy.deniedPaths ?? []), policy.lockDir ?? defaultLocks]);
+    if (policy.preWriteSnapshot !== undefined) this.snapshot = normalizeSnapshotPolicy(policy.preWriteSnapshot);
+    this.denied = rules([...(policy.deniedPaths ?? []), policy.lockDir ?? defaultLocks,
+      ...(this.snapshot ? [this.snapshot.dir, this.snapshot.lockPath] : [])]);
     this.readOnly = rules(policy.readOnlyPaths);
   }
   private check(path: string, write: boolean) {
@@ -189,14 +195,15 @@ export function sandboxedWrite(path: string, content: string, policy: SandboxedF
     const lock = writerLock(entry.path, policy.lockDir ?? defaultLocks);
     try {
       verify(sandbox.inspect(entry.path, true).stat);
-      const result = writeFileAtomic(entry.path, content, { mode: 0o600, maxBytes, expectedStat, createOnly: expectedStat === null,
-        beforePublish(temp, created) {
-          lock.verify();
-          const current = sandbox.inspect(entry.path, true), staged = optionalStat(temp);
-          if (!current.parent || !entry.parent || !sameNode(entry.parent, current.parent) ||
-              !staged || staged.nlink !== 1 || !sameNode(created, staged)) fail("edit_conflict");
-          verify(current.stat);
-        } });
+      const result = writeWithSnapshot(sandbox.snapshot, entry.path, expectedStat, content, verify, () =>
+        writeFileAtomic(entry.path, content, { mode: 0o600, maxBytes, expectedStat, createOnly: expectedStat === null,
+          beforePublish(temp, created) {
+            lock.verify();
+            const current = sandbox.inspect(entry.path, true), staged = optionalStat(temp);
+            if (!current.parent || !entry.parent || !sameNode(entry.parent, current.parent) ||
+                !staged || staged.nlink !== 1 || !sameNode(created, staged)) fail("edit_conflict");
+            verify(current.stat);
+          } }));
       const published = optionalStat(entry.path);
       if (!published || !sameNode(published, result.stat)) fail("edit_conflict");
       return { stat: published, uncertain: result.uncertain };

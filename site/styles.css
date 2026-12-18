@@ -76,6 +76,14 @@ html[data-theme="dark"] {
   --footer-bg: #07070B;
 }
 
+html[lang="zh-Hant"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+
+html[lang="zh-Hant"]:not([data-theme="dark"]) {
+  --heading-font: "Georgia", "Songti TC", "Noto Serif TC", "Times New Roman", serif;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -156,7 +164,7 @@ a {
 
 .nav-links {
   display: flex;
-  gap: 28px;
+  gap: clamp(12px, 10vw - 84px, 28px);
   align-items: center;
 }
 
@@ -223,9 +231,27 @@ a {
 }
 
 .pill-btn.lang {
+  gap: 0;
+  padding: 0 4px;
+  cursor: default;
   color: var(--accent);
   border-color: var(--accent-border);
   background: var(--accent-soft);
+}
+
+.lang a {
+  padding: 0 6px;
+  line-height: 32px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.lang a:not([aria-current]):not(:hover) {
+  color: var(--muted);
+}
+
+.lang a[aria-current] {
+  font-weight: 700;
 }
 
 html[data-theme="dark"] .pill-btn.lang {
@@ -295,12 +321,12 @@ h1 {
   color: var(--h1-color);
 }
 
-html[lang="zh-CN"] h1 {
+html:lang(zh) h1 {
   line-height: 1.22;
   letter-spacing: -0.015em;
 }
 
-html[lang="zh-CN"] h1 em {
+html:lang(zh) h1 em {
   font-style: normal;
 }
 
@@ -1382,9 +1408,12 @@ details.faq-item p {
 }
 
 /* Responsive */
-@media (max-width: 960px) {
+@media (max-width: 1024px) {
   .nav-links { display: none; }
   .pill-btn.mobile-changelog { display: inline-flex; }
+}
+
+@media (max-width: 960px) {
   .showcase { grid-template-columns: 1fr; }
   .grid-3 { grid-template-columns: repeat(2, 1fr); }
   .footer-top { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px 24px; }
@@ -1405,4 +1434,21 @@ details.faq-item p {
   .footer-top { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 20px; }
   .install-cmd { width: 100%; justify-content: space-between; }
   .footer-bottom { flex-direction: column; align-items: flex-start; }
+}
+
+@media (max-width: 520px) {
+  .nav-inner { gap: 6px; padding: 0 12px; }
+  .nav-actions { gap: 4px; }
+  .pill-btn.github { width: 34px; padding: 0; }
+  .github span { display: none; }
+  .pill-btn.mobile-changelog { padding: 0 8px; }
+  .lang a { padding: 0 4px; }
+}
+
+@media (max-width: 440px) {
+  .nav-inner .brand span:not(.brand-mark) { display: none; }
+}
+
+@media (max-width: 360px) {
+  .nav-actions .github { display: none; }
 }

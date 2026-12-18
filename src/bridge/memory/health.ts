@@ -2,7 +2,7 @@ import { classifyMemoryBudget, DEFAULT_MEMORY_SOFT_LIMIT_BYTES, MAX_MEMORY_BYTES
 import { listMemoryBackups } from "./backups.js";
 import { cleanMemoryText, type MemoryOptions, type MemoryWarning } from "./memory.js";
 import { memoryRead } from "./store.js";
-import { fitTopicIndex, MAX_AUTO_LOADED_TOPIC_BYTES, scanTopics } from "./topics.js";
+import { fitTopicIndex, MAX_AUTO_LOADED_TOPIC_BYTES, scanDormantTopics, scanTopics } from "./topics.js";
 
 export interface MemoryHealthOptions { softLimitBytes?: number }
 export type MemoryFileHealthStatus = "unreadable" | "missing" | "unsafe" | "oversized" | "soft_warn" | "ok";
@@ -15,6 +15,7 @@ export interface MemoryHealthSummary {
     unavailable: boolean; total: number; indexed: number; omitted: number; dirTruncated: boolean;
     softWarn: number; oversized: number; wouldAutoLoadTruncate: number; unsafe: number; unreadable: number; totalBytes: number;
   };
+  dormant: { total: number; totalBytes: number; unavailable: boolean; unreadable: number; dirTruncated: boolean };
   backups: { total: number; oversized: number; unavailable: boolean };
 }
 
@@ -44,11 +45,13 @@ export function inspectMemoryHealth(options: MemoryOptions,
       wouldAutoLoadTruncate++;
   });
   const { count, omitted } = fitTopicIndex(scan.topics);
-  const backups = listMemoryBackups(options);
+  const backups = listMemoryBackups(options), dormant = scanDormantTopics(options);
   return {
     softLimitBytes, hardLimitBytes: MAX_MEMORY_BYTES, maxFileBytes: MAX_MEMORY_FILE_BYTES, core,
     topics: { unavailable: scan.unavailable, total: scan.topics.length, indexed: count, omitted,
       dirTruncated: scan.truncated, softWarn, oversized, wouldAutoLoadTruncate, unsafe, unreadable: scan.unreadable, totalBytes },
+    dormant: { total: dormant.topics.length, totalBytes: dormant.topics.reduce((sum, row) => sum + row.bytes, 0),
+      unavailable: dormant.unavailable || dormant.conflict, unreadable: dormant.unreadable, dirTruncated: dormant.truncated },
     backups: backups.kind === "error" ? { unavailable: true, total: 0, oversized: 0 } :
       { unavailable: false, total: backups.backups.length, oversized: backups.backups.filter(b => b.bytes > MAX_MEMORY_BYTES).length },
   };

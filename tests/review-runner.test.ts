@@ -1,11 +1,12 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, chmodSync, mkdirSync, renameSync, symlinkSync } from "node:fs";
+import fs, { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, chmodSync, mkdirSync, renameSync, symlinkSync, realpathSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, dirname } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { reviewPrompt, reviewChildEnvironment, reviewSourceEnvironment } from "../src/backend/review.js";
+import type { ReviewPromptOptions } from "../src/core-runtime.js";
 import { temp } from "./fixture-helpers.js";
 function fixture(t: TestContext, mode: string) {
   const root = mkdtempSync(resolve(tmpdir(), "wanda-review-fixture-")), binary = resolve(root, "agy-" + mode + ".mjs");
@@ -68,6 +69,179 @@ await import(${JSON.stringify(script)});`, { mode: 0o700 });
   assert.equal(trace().mode, 0o700);
   await reviewPrompt(config, env)("env", AbortSignal.timeout(5000));
   assert.deepEqual(trace(), { home: root });
+});
+
+function piReviewFixture(t: TestContext) {
+  const root = realpathSync(temp(t)), source = resolve(root, "source"), trace = resolve(root, "trace");
+  mkdirSync(source, { mode: 0o700 });
+  const piModelsFile = resolve(source, "models.json"), piBinary = resolve(root, "pi.mjs");
+  const prepare = (options: ReviewPromptOptions) => reviewPrompt({ agentBackend: "pi", piBinary },
+    { HOME: root, PI_CODING_AGENT_DIR: source }, options);
+  writeFileSync(piBinary, `#!${process.execPath}
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+const trace = ${JSON.stringify(trace)};
+writeFileSync(trace, "started");
+const dir = process.env.PI_CODING_AGENT_DIR;
+const files = Object.fromEntries(readdirSync(dir).map(name => {
+  const file = resolve(dir, name);
+  return [name, { mode: statSync(file).mode & 0o777, content: readFileSync(file, "utf8") }];
+}));
+writeFileSync(trace, JSON.stringify({ home: process.env.HOME, dir, mode: statSync(dir).mode & 0o777, files }));
+process.env.PI_FIXTURE_MODE = "missing-extension";
+await import(${JSON.stringify(pathToFileURL(resolve("tests/fixture-pi.mjs")).href)});`, { mode: 0o700 });
+  const reject = async (path: string, message = "pi_models_file_unavailable") => {
+    await assert.rejects(prepare({ piModelsFile: path })("env", AbortSignal.timeout(5000)), { message });
+    assert.equal(existsSync(trace), false);
+  };
+  return { root, source, piModelsFile, trace, prepare, reject };
+}
+
+test("a review models file alone isolates Pi and publishes only a fresh private models.json", async t => {
+  const { root, source, piModelsFile, trace, prepare } = piReviewFixture(t);
+  for (const name of ["auth.json", "settings.json", "mcp.json", "other.json"]) writeFileSync(resolve(source, name), "{}");
+  const options = { piModelsFile }, run = prepare(options);
+  options.piModelsFile = resolve(source, "auth.json");
+  const publish = t.mock.method(fs, "linkSync");
+  const config = { providers: { example: { apiKey: "$EXAMPLE_API_KEY", headers: { Example: "static" },
+    models: [{ id: "sample", name: "!display", headers: { Example: "a!b" } }], modelOverrides: { sample: { headers: {} } } } } };
+  for (const content of [JSON.stringify(config, null, 2) + "\n", "{}".padEnd(1024 * 1024)]) {
+    writeFileSync(piModelsFile, content, { mode: 0o600 });
+    await run("env", AbortSignal.timeout(5000));
+    const result = JSON.parse(readFileSync(trace, "utf8"));
+    assert.notEqual(result.home, root);
+    assert.equal(result.dir, resolve(result.home, "pi-agent"));
+    assert.equal(result.mode, 0o700);
+    assert.deepEqual(result.files, { "models.json": { mode: 0o600, content } });
+    assert.ok(publish.mock.calls.some(call => call.arguments[1] === resolve(result.dir, "models.json")));
+    assert.equal(existsSync(result.home), false);
+    assert.equal(readFileSync(piModelsFile, "utf8"), content);
+  }
+});
+
+test("disabling Pi review retries isolates settings with or without a models file", async t => {
+  const { root, source, piModelsFile, trace, prepare } = piReviewFixture(t);
+  for (const name of ["auth.json", "settings.json", "mcp.json"]) writeFileSync(resolve(source, name), "{}");
+  writeFileSync(piModelsFile, "{}", { mode: 0o600 });
+  for (const withModels of [false, true]) {
+    const options = { piDisableRetries: true, piModelsFile: withModels ? piModelsFile : undefined };
+    const run = prepare(options);
+    options.piDisableRetries = false;
+    await run("env", AbortSignal.timeout(5000));
+    const { home, dir, mode, files } = JSON.parse(readFileSync(trace, "utf8"));
+    assert.notEqual(home, root);
+    assert.equal(dir, resolve(home, "pi-agent"));
+    assert.equal(mode, 0o700);
+    assert.deepEqual(Object.keys(files).sort(), withModels ? ["models.json", "settings.json"] : ["settings.json"]);
+    if (withModels) assert.deepEqual(files["models.json"], { mode: 0o600, content: "{}" });
+    assert.equal(files["settings.json"].mode, 0o600);
+    assert.deepEqual(JSON.parse(files["settings.json"].content), {
+      retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0, maxRetryDelayMs: 0 } },
+      cacheWarming: "off",
+    });
+    assert.equal(existsSync(home), false);
+  }
+});
+
+test("isolated Pi reviews leave settings absent unless retries are explicitly disabled", async t => {
+  const { trace, prepare } = piReviewFixture(t);
+  for (const options of [{}, { piDisableRetries: false }]) {
+    await prepare({ isolatedPiAgentDir: true, ...options })("env", AbortSignal.timeout(5000));
+    assert.deepEqual(JSON.parse(readFileSync(trace, "utf8")).files, {});
+  }
+});
+
+test("review rejects invalid Pi retry options before starting Pi", t => {
+  const { trace, prepare } = piReviewFixture(t);
+  const invalid = { message: "invalid_review_pi_retries" };
+  for (const value of [null, 0, 1, "false", {}])
+    assert.throws(() => prepare({ piDisableRetries: value as boolean }), invalid);
+  assert.throws(() => prepare({ piDisableRetries: true, isolatedPiAgentDir: false }), invalid);
+  assert.equal(existsSync(trace), false);
+});
+
+test("review rejects invalid models paths and disabled isolation at initialization", t => {
+  const { root, piModelsFile, trace, prepare } = piReviewFixture(t);
+  const invalid = { message: "invalid_review_pi_models_file" };
+  for (const path of [false, null, 1, "", "models.json", root + "/../models.json", root + "/a\\..\\models.json",
+    root + "/auth.json", root + "/.ssh/models.json", root + "/auth.json/", piModelsFile + "\ud800",
+    piModelsFile + "\0", piModelsFile + "\u202e", piModelsFile + "\u2028", piModelsFile + "\u2029"])
+    assert.throws(() => prepare({ piModelsFile: path as string }), invalid);
+  assert.throws(() => prepare({ piModelsFile, isolatedPiAgentDir: false }), invalid);
+  assert.equal(existsSync(trace), false);
+});
+
+test("review rejects missing, linked or non-private models files before starting Pi", async t => {
+  const { root, source, piModelsFile, reject } = piReviewFixture(t);
+  await reject(piModelsFile);
+  await reject(source);
+  writeFileSync(piModelsFile, "{}", { mode: 0o600 });
+  symlinkSync(piModelsFile, resolve(root, "leaf"));
+  symlinkSync(source, resolve(root, "parent"));
+  await reject(resolve(root, "leaf"));
+  await reject(resolve(root, "parent/models.json"));
+  chmodSync(piModelsFile, 0o644);
+  await reject(piModelsFile, "unsafe_pi_models_file");
+  chmodSync(piModelsFile, 0o600);
+  const uid = fs.statSync(piModelsFile).uid;
+  const owner = t.mock.method(process as { getuid(): number }, "getuid", () => uid + 1);
+  await reject(piModelsFile, "unsafe_pi_models_file");
+  owner.mock.restore();
+  linkSync(piModelsFile, resolve(root, "hard"));
+  await reject(piModelsFile);
+});
+
+test("review rejects invalid models data and command credentials or headers before starting Pi", async t => {
+  const { piModelsFile, reject } = piReviewFixture(t);
+  for (const data of ["{}".padEnd(1024 * 1024 + 1), "{}\0", '{"private":invalid}',
+    Buffer.concat([Buffer.from('{"name":"'), Buffer.from([0xff]), Buffer.from('"}')])]) {
+    writeFileSync(piModelsFile, data, { mode: 0o600 });
+    await reject(piModelsFile);
+  }
+  const headers = { First: "ok", Second: "!command" };
+  for (const value of [null, [], "text", { providers: [] }, { providers: null },
+    ...[null, { apiKey: "!command" }, { headers }, { models: [{}, { headers }] }, { modelOverrides: { sample: { headers } } },
+      { headers: [] }, { models: {} }, { modelOverrides: [] }].map(example => ({ providers: { first: {}, example } }))]) {
+    writeFileSync(piModelsFile, JSON.stringify(value));
+    await reject(piModelsFile, "unsafe_pi_models_file");
+  }
+});
+
+function failDirectorySync(t: TestContext) {
+  const sync = fs.fsyncSync;
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (fs.fstatSync(fd).isDirectory()) throw new Error("private diagnostic");
+    sync(fd);
+  });
+}
+
+test("review aborts before starting Pi if settings publication is uncertain", async t => {
+  const { trace, prepare } = piReviewFixture(t);
+  const publish = t.mock.method(fs, "linkSync");
+  failDirectorySync(t);
+  await assert.rejects(prepare({ piDisableRetries: true })("env", AbortSignal.timeout(5000)), { message: "directory_sync_failed" });
+  assert.equal(existsSync(trace), false);
+  assert.equal(publish.mock.callCount(), 1);
+  const [call] = publish.mock.calls;
+  assert.ok(call);
+  const file = String(call.arguments[1]);
+  assert.equal(file, resolve(dirname(file), "settings.json"));
+  assert.equal(existsSync(dirname(dirname(file))), false);
+});
+
+test("review aborts on failed or uncertain models publication and clears the private copy", async t => {
+  const { piModelsFile, reject } = piReviewFixture(t);
+  writeFileSync(piModelsFile, "{}", { mode: 0o600 });
+  const writes = t.mock.method(fs, "writeFileSync");
+  const publish = t.mock.method(fs, "linkSync");
+  publish.mock.mockImplementationOnce(() => { throw new Error("private diagnostic"); });
+  await reject(piModelsFile);
+  failDirectorySync(t);
+  await reject(piModelsFile);
+  assert.equal(publish.mock.callCount(), 2);
+  for (const call of publish.mock.calls) assert.equal(existsSync(dirname(dirname(String(call.arguments[1])))), false);
+  assert.equal(writes.mock.callCount(), 2);
+  for (const call of writes.mock.calls) assert.deepEqual(call.arguments[1], Buffer.alloc(2));
 });
 
 test("Agy requires plan, uses a private sandbox and omits fallback credentials", async t => {

@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeCodeClient } from "../src/backend/claude/client.js";
 import { CodexAppServerClient } from "../src/backend/codex/client.js";
+import { findPiSessionFile } from "../src/backend/pi/sessions.js";
 import { classifyReplayRisk } from "../src/backend/replay-risk.js";
 import { AGENT_BACKENDS, BackendRpcError, type AcpConfigOption } from "../src/backend/types.js";
 import { StateStore } from "../src/bridge/state-store.js";
@@ -237,7 +238,7 @@ test("same-session model change validates candidates, claims once and cannot con
 test("detached Pi session missing on disk: no blank session, no second prompt", async t => {
   const h = piSetup(t); await h.manager.prompt("1", "503"); await until(() => ends(h).length);
   const id = last(h).turn.sessionId; await h.client.forceReset("test");
-  unlinkSync(resolve(h.client.sessionDir, id + ".jsonl"));
+  unlinkSync(findPiSessionFile(h.client.sessionDir, id)!);
   assert.equal(await h.manager.retryFailed("1", last(h).turn.turnId), "expired");
   assert.equal(h.launches.length, 1); assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
 });

@@ -83,7 +83,7 @@ const coreRuntimeEnvSchema = z.object({
   CONTEXT_WARN_PERCENT: z.string().regex(/^\d+$/).transform(Number)
     .pipe(z.number().int().refine(value => value === 0 || (value >= 50 && value <= 95))).default(75),
   REPLY_FOOTER_ENABLED: z.enum(["true", "false"]).default("true"),
-  BOT_LOCALE: z.enum(["auto", "en", "zh"]).default("auto"),
+  BOT_LOCALE: z.enum(["auto", "en", "zh", "zh-CN", "zh-TW"]).default("auto").transform(value => value === "zh-CN" ? "zh" : value),
   CWD_BOOKMARKS: z.string().trim().default(""),
   DEFAULT_CWD: z.string().default("~/.wanda/workspace"),
   KNOWLEDGE_ROOT: z.string().trim().default(""),

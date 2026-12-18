@@ -21,12 +21,14 @@
   <link rel="canonical" href="https://wandabot.app/">
   <link rel="alternate" hreflang="en" href="https://wandabot.app/">
   <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/">
+  <link rel="alternate" hreflang="zh-Hant" href="https://wandabot.app/zh-TW/">
   <link rel="alternate" hreflang="x-default" href="https://wandabot.app/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Wanda">
   <meta property="og:url" content="https://wandabot.app/">
   <meta property="og:locale" content="en_US">
   <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:locale:alternate" content="zh_TW">
   <meta property="og:title" content="Wanda — Own your AI brain. Keep your data assets forever.">
   <meta property="og:description" content="Radically simple, blazing fast, effortlessly intuitive local-first Personal AI Bot hub for compounding your AI-era personal data assets.">
   <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261212">
@@ -52,13 +54,13 @@
       if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=20261213">
+  <link rel="stylesheet" href="/styles.css?v=20261218">
   <script src="/app.js?v=20261212" defer></script>
 </head>
 <body>
   <header class="site-header">
     <div class="container nav-inner">
-      <a class="brand" href="/">
+      <a class="brand" aria-label="Wanda" href="/">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
         <span>Wanda</span>
       </a>
@@ -73,12 +75,16 @@
       </nav>
       <div class="nav-actions">
         <a class="pill-btn mobile-changelog" href="/changelog/">Changelog</a>
-        <a class="pill-btn lang" href="/zh-CN/" lang="zh-CN">中文</a>
+        <nav class="pill-btn lang" aria-label="Language">
+          <a href="/" lang="en" aria-current="page">EN</a>
+          <a href="/zh-CN/" lang="zh-CN">简体</a>
+          <a href="/zh-TW/" lang="zh-Hant">繁體</a>
+        </nav>
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Switch light / dark theme">
           <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
           <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
-        <a class="pill-btn" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+        <a class="pill-btn github" aria-label="GitHub" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
           <span>GitHub</span>
         </a>
@@ -179,7 +185,7 @@
           <article class="card pillar-card-simple">
             <span class="card-tag">03 · Effortlessly Intuitive</span>
             <h3>Fits your intuition. Just talk naturally and get things done.</h3>
-            <p>Message on Telegram when you are on the go, or switch to Paseo on desktop for deep work—both share the same brain. Long-term memory grows quietly as you chat and surfaces automatically when needed.</p>
+            <p>Chat on Telegram when you’re out, then pick up in Paseo at your desk. Both share the same memory. Commands, approvals, and notifications are available in English, Simplified Chinese, and Traditional Chinese.</p>
           </article>
         </div>
       </div>
@@ -241,8 +247,8 @@
           </div>
           <div class="card">
             <div class="card-num">02</div>
-            <h3>Maintenance-Free Layered Memory</h3>
-            <p>Core preferences stay active while project and topic notes surface automatically when relevant—paired with <span class="inline-code">/review</span> cleanup and automatic pre-write backups.</p>
+            <h3>Four-Layer Memory</h3>
+            <p>Your shared profile, core preferences, topic notes, and knowledge base each have a place. Put topics to sleep, wake them, or merge them. MCP can look up sleeping topics without waking them.</p>
           </div>
           <div class="card">
             <div class="card-num">03</div>
@@ -393,7 +399,7 @@
           </details>
           <details class="faq-item">
             <summary>How does Wanda protect my files, secrets, and brain integrity?<span class="faq-plus">+</span></summary>
-            <p>Secrets live in <span class="inline-code">~/.wanda/.env</span> (<span class="inline-code">0600</span>) isolated from the workspace. Risky actions prompt for confirmation; offline reviews, skill edits, and unattended cron definitions show clear changes and require explicit approval via confirmation cards or short-ID commands; and every memory overwrite saves a plain-text backup first. We also clearly document that Wanda is defense-in-depth, not an OS container sandbox.</p>
+            <p>Secrets stay outside the workspace in <span class="inline-code">~/.wanda/.env</span> (<span class="inline-code">0600</span>). Risky actions, review proposals, skill edits, and unattended schedules require your approval. Memory changes get a backup. With optional two-phase snapshots, <span class="inline-code">wanda-fs</span> saves the original text before writing and prunes history only after success. These safeguards are not an OS sandbox.</p>
           </details>
           <details class="faq-item">
             <summary>How is Wanda different from all-in-one agent platforms or hosted bots?<span class="faq-plus">+</span></summary>
@@ -468,6 +474,7 @@
             <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
             <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
             <li><a href="/zh-CN/" lang="zh-CN">简体中文</a></li>
+            <li><a href="/zh-TW/" lang="zh-Hant">繁體中文</a></li>
           </ul>
         </div>
       </div>

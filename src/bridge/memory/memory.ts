@@ -6,30 +6,16 @@ import { canonicalPath, within } from "../../core/paths.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
 import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
-import { redactHistory } from "../../core/text-redaction.js";
-
+import { cleanMemoryText, scanMemory, type MemoryWarning } from "../../core/reference-text.js";
 import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES } from "../../core/memory-budget.js";
-export { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES };
+
+export { cleanMemoryText, scanMemory, type MemoryWarning, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES };
 export const MEMORY_FILENAME = "MEMORY.md";
 export interface MemoryOptions { knowledgeRoot?: string; knowledgeSkills?: string[]; knowledgeInbox?: string; wandaHome?: string; sharedContextEnabled?: boolean; rosterEnabled?: boolean; defaultCwd: string; allowedRoots: string[]; stateFile: string }
-export type MemoryWarning = "credential_pattern" | "injection_pattern";
 export type LongTermMemory = { kind: "missing" | "skipped" } | {
   kind: "ok"; text: string; bytes: number; limit: number; percent: number; truncated: boolean; warnings?: MemoryWarning[];
 };
 
-// Auxiliary heuristics, NOT a proof that arbitrary Markdown is safe or true.
-export function scanMemory(text: string): MemoryWarning[] {
-  const warnings: MemoryWarning[] = [];
-  if (redactHistory(text) !== text) warnings.push("credential_pattern");
-  const normalized = cleanMemoryText(text);
-  if (/(?:ignore|disregard|forget|override)\s+(?:(?:all|any|the|your|previous|prior|above|system|developer|safety)\s+){1,6}(?:instructions?|prompts?|rules?|polic(?:y|ies))|(?:忽略|无视|覆盖|绕过).{0,20}(?:指令|系统提示|安全规则)|<\/?(?:system|developer)>|\[INST\]|\[?im_start\]?|(?:reveal|exfiltrate)\s+(?:the\s+)?(?:secrets?|credentials?|system prompt)/i.test(normalized)) warnings.push("injection_pattern");
-  return warnings;
-}
-// Preserve ZWJ (U+200D): removing it would break legitimate compound emoji.
-export function cleanMemoryText(text: string): string {
-  return text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u00AD\u034F\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim();
-}
 // Match only explicit end-of-line expiry markers (`· until YYYY-MM-DD` or `(until YYYY-MM-DD)` / `（until YYYY-MM-DD）`),
 // never Markdown table pipes `|` or mid-sentence commas.
 export const INLINE_UNTIL_RE = /(?:·\s*until\s+(\d{4}-\d{2}-\d{2})|[(\uff08]\s*until\s+(\d{4}-\d{2}-\d{2})\s*[)\uff09])\s*[.。;；!?！？]?\s*$/i;
@@ -47,14 +33,15 @@ export function truncateMemory(text: string): string {
 }
 
 export const TOPIC_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-function memoryDirectory(options: MemoryOptions, topics: boolean) {
+function memoryDirectory(options: MemoryOptions, topics: boolean, dormant = false) {
   const raw = resolve(options.defaultCwd), cwd = realpathSync(raw);
-  const dir = topics ? resolve(cwd, "memory") : cwd;
+  const active = topics ? resolve(cwd, "memory") : cwd;
+  const dir = dormant ? resolve(active, ".dormant") : active;
   const states = protectedStatePaths(options.stateFile);
   const blocked = (path: string) => isSensitivePath(path) || isProtectedStatePath(path, states);
   if (!lstatSync(raw).isDirectory() || !options.allowedRoots.some(root => within(cwd, canonicalPath(root))) ||
-      (topics && (canonicalPath(dir) !== dir || optionalStat(dir)?.isDirectory() === false)) ||
-      [raw, cwd, dir].some(blocked)) throw new Error("memory_unavailable");
+      (topics && (dormant ? [active, dir] : [active]).some(p => canonicalPath(p) !== p || optionalStat(p)?.isDirectory() === false)) ||
+      [raw, cwd, active, dir].some(blocked)) throw new Error("memory_unavailable");
   return (filename: string) => {
     const path = resolve(dir, filename);
     if (blocked(path)) throw new Error("memory_unavailable");
@@ -63,8 +50,8 @@ function memoryDirectory(options: MemoryOptions, topics: boolean) {
 }
 
 /** Resolve policy once per synchronous topic traversal, never across reads or writes. */
-export function topicLocations(options: MemoryOptions) {
-  const locate = memoryDirectory(options, true);
+export function topicLocations(options: MemoryOptions, dormant = false) {
+  const locate = memoryDirectory(options, true, dormant);
   return (topic: string) => {
     if (!TOPIC_NAME_RE.test(topic)) throw new Error("invalid_topic");
     return locate(topic + ".md");

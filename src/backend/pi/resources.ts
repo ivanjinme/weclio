@@ -20,6 +20,12 @@ export function approvedPiExtensions(paths: readonly string[] = []): readonly st
 
 export type PiProfileFiles = Readonly<Record<string, string>>;
 
+export function isPiFileSource(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.isWellFormed() && isAbsolute(value) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && !value.split(/[\\/]/).includes("..") &&
+    !isSensitivePath(value) && !isSensitivePath(resolve(value));
+}
+
 function invalidProfile(): never { throw new Error("invalid_pi_profile_file"); }
 
 /** Snapshot only explicit data properties. Never invoke host accessors while validating. */
@@ -38,9 +44,7 @@ export function approvedPiProfileFiles(files: PiProfileFiles | undefined, stateF
     const descriptor = Object.getOwnPropertyDescriptor(files, name);
     if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) invalidProfile();
     const source: unknown = descriptor.value;
-    if (typeof source !== "string" || !source.isWellFormed() || !isAbsolute(source) ||
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(source) || source.split(/[\\/]/).includes("..") ||
-      isSensitivePath(source) || isSensitivePath(resolve(source)) || isProtectedStatePath(source, states)) invalidProfile();
+    if (!isPiFileSource(source) || isProtectedStatePath(source, states)) invalidProfile();
     taken.add(name.toLowerCase());
     snapshot[name] = source;
   }
@@ -94,6 +98,50 @@ export function copyPiProfileFiles(destination: string, files: PiProfileFiles, s
     // Parser and filesystem errors can contain private configuration or host paths.
     if (error === disallowed) throw error;
     throw new Error("pi_profile_file_unavailable");
+  }
+}
+
+// Pi can execute leading ! commands in credentials and request headers.
+function staticValue(value: unknown): boolean {
+  return typeof value === "string" && !value.startsWith("!");
+}
+
+function staticHeaders(entry: unknown): entry is Record<string, unknown> {
+  return isPlainObject(entry) && (entry.headers === undefined ||
+    (isPlainObject(entry.headers) && Object.values(entry.headers).every(staticValue)));
+}
+
+function safeReviewModels(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (value.providers === undefined) return true;
+  if (!isPlainObject(value.providers)) return false;
+  for (const provider of Object.values(value.providers)) {
+    if (!staticHeaders(provider) || (provider.apiKey !== undefined && !staticValue(provider.apiKey))) return false;
+    const { models, modelOverrides } = provider;
+    if (models !== undefined && (!Array.isArray(models) || !models.every(staticHeaders))) return false;
+    if (modelOverrides !== undefined && (!isPlainObject(modelOverrides) || !Object.values(modelOverrides).every(staticHeaders))) return false;
+  }
+  return true;
+}
+
+export function copyPiReviewModelsFile(source: string, destination: string) {
+  const unsafe = new Error("unsafe_pi_models_file");
+  try {
+    const { data } = readBoundedFile(source, 1024 * 1024, {
+      noFollow: "all", singleLink: true, rejectBinary: true, isSensitivePath,
+      checkOpened(_path, stat) {
+        if ((stat.mode & 0o077) !== 0 || (process.getuid !== undefined && stat.uid !== process.getuid())) throw unsafe;
+      },
+    });
+    try {
+      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
+      if (!safeReviewModels(value)) throw unsafe;
+      const result = writeFileAtomic(resolve(destination, "models.json"), data, { mode: 0o600, createOnly: true });
+      if (result.uncertain) throw new Error("directory_sync_failed");
+    } finally { data.fill(0); }
+  } catch (error) {
+    if (error === unsafe) throw error;
+    throw new Error("pi_models_file_unavailable");
   }
 }
 

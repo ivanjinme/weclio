@@ -21,12 +21,14 @@
   <link rel="canonical" href="https://wandabot.app/zh-CN/">
   <link rel="alternate" hreflang="en" href="https://wandabot.app/">
   <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/">
+  <link rel="alternate" hreflang="zh-Hant" href="https://wandabot.app/zh-TW/">
   <link rel="alternate" hreflang="x-default" href="https://wandabot.app/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Wanda">
   <meta property="og:url" content="https://wandabot.app/zh-CN/">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="zh_TW">
   <meta property="og:title" content="Wanda — 把 AI 时代的个人数据资产，牢牢握在自己手里">
   <meta property="og:description" content="极致简洁、极快速度、极其易用的本地优先 Personal AI Bot 中枢，让你的个人数据资产持续产生复利。">
   <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261212">
@@ -52,13 +54,13 @@
       if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
     })();
   </script>
-  <link rel="stylesheet" href="/styles.css?v=20261213">
+  <link rel="stylesheet" href="/styles.css?v=20261218">
   <script src="/app.js?v=20261212" defer></script>
 </head>
 <body>
   <header class="site-header">
     <div class="container nav-inner">
-      <a class="brand" href="/zh-CN/">
+      <a class="brand" aria-label="Wanda" href="/zh-CN/">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
         <span>Wanda</span>
       </a>
@@ -73,12 +75,16 @@
       </nav>
       <div class="nav-actions">
         <a class="pill-btn mobile-changelog" href="/zh-CN/changelog/">更新日志</a>
-        <a class="pill-btn lang" href="/" lang="en">EN</a>
+        <nav class="pill-btn lang" aria-label="语言">
+          <a href="/" lang="en">EN</a>
+          <a href="/zh-CN/" lang="zh-CN" aria-current="page">简体</a>
+          <a href="/zh-TW/" lang="zh-Hant">繁體</a>
+        </nav>
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换深浅色主题" title="切换白天 / 黑夜模式">
           <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
           <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
         </button>
-        <a class="pill-btn" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+        <a class="pill-btn github" aria-label="GitHub" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
           <span>GitHub</span>
         </a>
@@ -179,7 +185,7 @@
           <article class="card pillar-card-simple">
             <span class="card-tag">03 · 极其易用</span>
             <h3>符合你的直觉，用最自然的方式对话</h3>
-            <p>手机碎片时间用 Telegram 随时交代任务，电脑前深度工作切到 Paseo 接着干，两边共享同一颗大脑。长期记忆会在聊天中自然沉淀、按需浮现，不用专门学习，也不用费心打理。</p>
+            <p>出门用 Telegram 交代任务，回到电脑前用 Paseo 接着做，两边共享同一颗大脑。命令、审批和通知都支持英文、简体中文和繁体中文。</p>
           </article>
         </div>
       </div>
@@ -241,8 +247,8 @@
           </div>
           <div class="card">
             <div class="card-num">02</div>
-            <h3>免维护的分层长期记忆</h3>
-            <p>核心偏好常驻生效，具体项目与主题记忆按聊到的内容自动浮现；配合 <span class="inline-code">/review</span> 定期提炼清理与改前自动备份，越用越懂你。</p>
+            <h3>四层长期记忆</h3>
+            <p>共享资料、核心偏好、主题记忆和知识库各有分工。项目搁置时可让主题休眠，需要时再唤醒或合并；通过 MCP 也能直接查阅休眠主题。</p>
           </div>
           <div class="card">
             <div class="card-num">03</div>
@@ -393,7 +399,7 @@
           </details>
           <details class="faq-item">
             <summary>安全吗？Bot 会不会乱改我电脑上的文件或擅自修改大脑？<span class="faq-plus">+</span></summary>
-            <p>凭据保存在工作区外权限为 <span class="inline-code">0600</span> 的 <span class="inline-code">.env</span>；高危操作弹出单次确认，离线复盘、技能修订与无人值守定时任务均须展示清晰变更并经人工确认卡片（或短 ID 命令）批准才会生效，且写入记忆前自动留存纯文本快照。同时我们诚实说明：Wanda 提供的是纵深防护，并非操作系统级容器沙箱。</p>
+            <p>凭据保存在工作区外的 <span class="inline-code">~/.wanda/.env</span>（权限 <span class="inline-code">0600</span>）。高风险操作、复盘提案、技能修订和无人值守定时任务须经你确认，改写记忆前会自动备份。启用两阶段快照后，<span class="inline-code">wanda-fs</span> 会在写入前保存原文，成功后才清理旧快照。这些防护不等同于操作系统级沙箱。</p>
           </details>
           <details class="faq-item">
             <summary>和重型全栈平台或封闭托管 Bot 有什么区别？<span class="faq-plus">+</span></summary>
@@ -468,6 +474,7 @@
             <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
             <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
             <li><a href="/" lang="en">English</a></li>
+            <li><a href="/zh-TW/" lang="zh-Hant">繁體中文</a></li>
           </ul>
         </div>
       </div>

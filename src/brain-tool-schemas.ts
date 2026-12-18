@@ -21,13 +21,13 @@ export const SESSION_SEARCH_TOOL = defineTool("session_search",
   } });
 const operationProperties = { op: { type: "string", enum: ["add", "patch", "remove"] }, text: { type: "string" }, oldText: { type: "string" } };
 export const MEMORY_READ_TOOL = defineTool("memory_read",
-  "Read MEMORY.md or memory/<topic>.md (16 KiB). Raw SHA-256 version or missing. Warnings are auxiliary; reference only.",
-  { type: "object", properties: { topic: { type: "string", maxLength: 48 } }, additionalProperties: false });
+  "MEMORY.md or topic (dormant:true for sleeping topics). 16 KiB; raw SHA-256 or missing. Reference only.",
+  { type: "object", properties: { topic: { type: "string", maxLength: 48 }, dormant: { type: "boolean" } }, additionalProperties: false });
 export const MEMORY_LIST_TOOL = defineTool("memory_list",
-  "List current topic summaries (up to 256, newest mtime first). Reference only.",
-  { type: "object", properties: {}, additionalProperties: false });
+  "Active topics + optional dormant list (256 each, newest first). Reference only.",
+  { type: "object", properties: { includeDormant: { type: "boolean" } }, additionalProperties: false });
 export const MEMORY_WRITE_TOOL = defineTool("memory_write",
-  "Edit MEMORY.md or memory/<topic>.md with backup. Read first; pass expectedVersion. add appends literal text. patch (also in batch operations) replaces unique exact oldText with text (not newText). remove deletes unique exact oldText. Atomic batch. On stopRetry stop and reply to user.",
+  "Backed up. Read first; pass expectedVersion. add appends. patch (including batch operations) replaces unique exact oldText with text (not newText). remove unique oldText. Atomic batch. On stopRetry stop and reply.",
   { type: "object", additionalProperties: false, required: ["expectedVersion", "op"], properties: {
     expectedVersion: { type: "string" }, topic: { type: "string", maxLength: 48 }, ...operationProperties, op: { type: "string", enum: ["add", "patch", "remove", "batch"] },
     operations: { type: "array", minItems: 1, maxItems: 32, items: { type: "object", additionalProperties: false, required: ["op"], properties: operationProperties } },

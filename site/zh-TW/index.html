@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-L73LSS6JJ1"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-L73LSS6JJ1', {
+      linker: { domains: ['wandabot.app', 'fankai.me', 'fankaishuo.ai', 'aitimeline.news', 'topwriters.me', 'projects.fankai.me'] }
+    });
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Wanda — 掌握自己的 AI 大腦，讓個人資料永遠留在手上</title>
+  <meta name="description" content="Wanda 是以本機為主的個人 AI 助理，串接 Telegram、Paseo 與電腦上的 Agent CLI（agy / claude / codex / pi）。記憶、技能、對話紀錄與知識庫都以純文字檔保存在自己的電腦上。">
+  <meta name="theme-color" content="#FAF8F5">
+  <link rel="icon" href="../favicon.svg?v=20261212" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="../apple-touch-icon.png?v=20261212">
+  <link rel="canonical" href="https://wandabot.app/zh-TW/">
+  <link rel="alternate" hreflang="en" href="https://wandabot.app/">
+  <link rel="alternate" hreflang="zh-CN" href="https://wandabot.app/zh-CN/">
+  <link rel="alternate" hreflang="zh-Hant" href="https://wandabot.app/zh-TW/">
+  <link rel="alternate" hreflang="x-default" href="https://wandabot.app/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wanda">
+  <meta property="og:url" content="https://wandabot.app/zh-TW/">
+  <meta property="og:locale" content="zh_TW">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:title" content="Wanda — 掌握自己的 AI 大腦，讓個人資料永遠留在手上">
+  <meta property="og:description" content="輕巧、快速、好上手的個人 AI 助理。用得越久，留在自己電腦上的記憶、技能與知識就越豐富。">
+  <meta property="og:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wanda — 掌握自己的 AI 大腦，讓個人資料永遠留在手上">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@fankaishuoai">
+  <meta name="twitter:creator" content="@fankaishuoai">
+  <meta name="twitter:title" content="Wanda — 掌握自己的 AI 大腦，讓個人資料永遠留在手上">
+  <meta name="twitter:description" content="輕巧、快速、好上手的個人 AI 助理。用得越久，留在自己電腦上的記憶、技能與知識就越豐富。">
+  <meta name="twitter:image" content="https://wandabot.app/og-image.png?v=20261212">
+  <meta name="twitter:image:alt" content="Wanda — 掌握自己的 AI 大腦，讓個人資料永遠留在手上">
+  <script>
+    (function(){
+      var saved=null;
+      try{saved=localStorage.getItem("wanda-theme");}catch(e){}
+      var theme=saved==="dark"||saved==="light"?saved:(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+      document.documentElement.dataset.theme=theme;
+      document.documentElement.style.colorScheme=theme;
+      var m=document.querySelector('meta[name="theme-color"]');
+      if(m)m.setAttribute("content",theme==="dark"?"#0A0A0F":"#FAF8F5");
+    })();
+  </script>
+  <link rel="stylesheet" href="../styles.css?v=20261218">
+  <script src="../app.js?v=20261212" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" aria-label="Wanda" href="/zh-TW/">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hdr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hdr)"/></svg></span>
+        <span>Wanda</span>
+      </a>
+      <nav class="nav-links" aria-label="主選單">
+        <a href="#highlights">三大特色</a>
+        <a href="#architecture">三層架構</a>
+        <a href="#features">核心功能</a>
+        <a href="#philosophy">設計理念</a>
+        <a href="#quickstart">快速上手</a>
+        <a href="#faq">常見問題</a>
+        <a href="/zh-TW/changelog/">更新紀錄</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="pill-btn mobile-changelog" href="/zh-TW/changelog/">更新紀錄</a>
+        <nav class="pill-btn lang" aria-label="語言">
+          <a href="/" lang="en">EN</a>
+          <a href="/zh-CN/" lang="zh-CN">简体</a>
+          <a href="/zh-TW/" lang="zh-Hant" aria-current="page">繁體</a>
+        </nav>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切換深色或淺色主題" title="切換淺色／深色模式">
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+        <a class="pill-btn github" aria-label="GitHub" href="https://github.com/robbin/wanda" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="container">
+        <div class="hero-top">
+          <div class="eyebrow"><span class="eyebrow-dot"></span>開放原始碼 · 本機優先 · 自己的資料自己保管</div>
+          <h1>擁有自己的 AI 大腦。<br>把<em>個人資料</em>留在自己手上。</h1>
+          <p class="hero-sub">模型和應用程式每隔幾個月就會推陳出新，你累積的經驗卻能一直帶著走。Wanda 串接 Telegram、Paseo 和電腦上的 Agent CLI，把記憶、技能、對話紀錄與知識庫都存成純文字檔，留在自己的硬碟裡。</p>
+          <div class="hero-cta">
+            <a class="btn-primary" href="#quickstart">三分鐘快速上手</a>
+            <a class="btn-secondary" href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">閱讀設計理念</a>
+          </div>
+          <div class="install-cmd">
+            <span class="prompt">$</span>
+            <code>curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash</code>
+            <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash" data-label="複製" data-done="已複製">複製</button>
+          </div>
+        </div>
+
+        <div class="showcase">
+          <div class="panel">
+            <div>
+              <div class="panel-label"><span>你的本機大腦</span><span>~/.wanda/</span></div>
+              <div class="file-tree">
+                <div><span class="dir">shared/</span>USER.md · <span class="dir">skills/</span> <span class="comment">· 各 Bot 共用的資料</span></div>
+                <div><span class="dir">workspace/</span></div>
+                <div>├── BOT.md · MEMORY.md <span class="comment">· 角色設定與核心記憶</span></div>
+                <div>├── <span class="dir">memory/</span>&lt;topic&gt;.md <span class="comment">· 需要時才載入的主題記憶</span></div>
+                <div>├── <span class="dir">history/</span> <span class="comment">· 隨時可查的對話紀錄</span></div>
+                <div>└── <span class="dir">.agents/skills/</span> <span class="comment">· 越用越順手的技能</span></div>
+                <div><span class="dir">bots/</span>&lt;name&gt;/ · <span class="dir">KNOWLEDGE_ROOT/</span> <span class="comment">· 分身與知識庫</span></div>
+              </div>
+            </div>
+            <div class="panel-note">全部以純文字儲存，隨時都能檢視、編輯或帶走。</div>
+          </div>
+
+          <div class="hub-center">
+            <div class="hub-emblem" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-hub"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-hub)"/></svg></div>
+            <div class="hub-title">Wanda 核心</div>
+            <div class="hub-meta">輕巧 · 不必租雲端伺服器<br>資料留在自己的電腦上</div>
+            <div class="hub-badges">
+              <span class="hub-badge">agy</span>
+              <span class="hub-badge">claude</span>
+              <span class="hub-badge">codex</span>
+              <span class="hub-badge">pi</span>
+              <span class="hub-badge">多個分身</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div>
+              <div class="panel-label"><span>Telegram · 日常對話</span><span>即時搜尋</span></div>
+              <div class="chat-msg user">
+                <div class="who">你</div>
+                幫我找一下上個月討論專案方向的對話，順便看看知識庫裡有哪些相關筆記。
+              </div>
+              <div class="chat-msg">
+                <div class="who">Wanda</div>
+                找到 3 段對話和 2 篇筆記。我整理了重點，還有 1 項建議可以存進長期記憶。
+                <div class="chat-btns">
+                  <span class="chat-btn">核准寫入記憶</span>
+                  <span class="chat-btn muted">查看過去的問答</span>
+                </div>
+              </div>
+            </div>
+            <div class="panel-note">回到電腦前，用 Paseo 接著做，共用同一份記憶。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <section id="highlights">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">三大特色</div>
+          <h2>簡潔、快速、好上手。</h2>
+        </div>
+
+        <div class="grid-3">
+          <article class="card highlight pillar-card-simple">
+            <span class="card-tag">01 · 簡潔</span>
+            <h3>只留下真正需要的功能</h3>
+            <p>不必另學一套操作介面，也不用租伺服器或處理繁瑣的設定。Wanda 就在你的電腦上執行，用熟悉的 Telegram 和 Paseo 就能交代工作。</p>
+          </article>
+
+          <article class="card pillar-card-simple">
+            <span class="card-tag">02 · 快速</span>
+            <h3>筆記再多，也能很快找到</h3>
+            <p>想找幾個月前的對話，或從幾百篇筆記裡翻出某個決定？直接問 Wanda 就好，不必另外維護資料庫，也不用擔心兩邊的資料不同步。</p>
+          </article>
+
+          <article class="card pillar-card-simple">
+            <span class="card-tag">03 · 好上手</span>
+            <h3>像平常聊天一樣交代事情</h3>
+            <p>出門在外用 Telegram 交代工作，回到電腦前用 Paseo 繼續，兩邊共用同一份記憶。指令、核准提示與通知都支援英文、簡體中文和繁體中文。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">三層架構</div>
+          <h2>讓經驗留在中間這一層。</h2>
+          <p class="section-desc">聊天軟體和 AI 引擎都可以換。Wanda 負責保管你一路累積的記憶、技能和筆記，讓你換了工具也能接著用。</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="card-tag">底層 · 本機 AI 引擎</span>
+            <h3>串接本機 Agent CLI（agy / claude / codex / pi）</h3>
+            <p>直接使用電腦上已登入的 <span class="inline-code">agy</span>、<span class="inline-code">claude</span>、<span class="inline-code">codex</span> 或 <span class="inline-code">pi</span>，沿用現有訂閱。每個分身都能各自選擇後端。</p>
+          </div>
+          <div class="card highlight">
+            <span class="card-tag">中間層 · Wanda 核心</span>
+            <h3>完全屬於你的本機大腦</h3>
+            <p>長期記憶、對話搜尋、個人技能、排程提醒、分身與操作確認，都由 Wanda 管理，資料集中在 <span class="inline-code">~/.wanda</span> 資料夾。</p>
+          </div>
+          <div class="card">
+            <span class="card-tag">上層 · 聊天與桌面工具</span>
+            <h3>Telegram + Paseo</h3>
+            <p>手機上用內建的 Telegram 聊天、接收通知（Bot 模式），電腦上用 Paseo 專心工作（Agent 模式）。其他通訊平台與用戶端則能透過 <span class="inline-code">wanda/core</span> 或標準 ACP 代理程式串接。</p>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top: 20px;">
+          <div class="card">
+            <span class="card-tag">第一類資料 · 日常累積</span>
+            <h3>Bot 的記憶與使用習慣</h3>
+            <p>你的個人資料、分身的角色設定、核心記憶、各主題的背景、對話紀錄與專屬技能，都在日常使用中逐漸累積，不必費心整理。</p>
+          </div>
+          <div class="card">
+            <span class="card-tag">第二類資料 · 一起整理</span>
+            <h3>個人知識庫</h3>
+            <p>連結既有的筆記資料夾（例如 Obsidian 筆記庫），就能快速搜尋、把靈感記到收件匣，還能定期檢查失效連結，不會打亂原本的資料夾結構。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">核心功能</div>
+          <h2>專為一個人設計的 AI 助理。</h2>
+          <p class="section-desc">從隨手記下靈感到安排每天的工作，常用功能一應俱全，不必另外維護複雜的系統。</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-num">01</div>
+            <h3>內建知識庫助理</h3>
+            <p>連結筆記資料夾後，在手機上就能搜尋舊筆記、查看相關連結，或用 <span class="inline-code">/note</span> 隨手記下想法。每週還能自動檢查失效連結與格式問題。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">02</div>
+            <h3>四層長期記憶</h3>
+            <p>共用個人資料、核心偏好、主題記憶和知識庫各有分工。專案暫停時可讓主題休眠，日後再喚醒或合併。透過 MCP 也能直接查閱休眠中的主題。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">03</div>
+            <h3>快速找回過去的對話</h3>
+            <p>對話按月封存為純文字檔。輸入 <span class="inline-code">/history</span> 或直接提問，就能從問答卡片中看到當時討論的來龍去脈。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">04</div>
+            <h3>手機和電腦接力完成工作</h3>
+            <p>Telegram 支援串流回覆、隨時插話、多個話題同時進行、快速提問、背景工作及 50 MB 檔案傳輸。電腦上只要一道指令就能同步到 Paseo。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">05</div>
+            <h3>由你決定要保留哪些技能</h3>
+            <p>用 <span class="inline-code">/skills draft</span> 把常用的工作流程整理成專屬技能。你看過並核准後才會儲存，日後也能還原舊版或移除不再用的技能。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">06</div>
+            <h3>讓分身各司其職，定時提醒</h3>
+            <p>寫作、生活、研究都能交給不同的分身。各自獨立執行，也能共用你的基本資料。安排晨間摘要或定期檢查時，重要變更都會先請你確認。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="philosophy">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">設計理念與取捨</div>
+          <h2>五項原則，以及我們選擇不做的事。</h2>
+          <p class="section-desc">五年後，即使模型和聊天工具都換了，硬碟上的純文字檔仍然完整地留在你手上。</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-num">原則 01</div>
+            <h3>輕巧的核心</h3>
+            <p>只採用必要的相依套件，沿用現成的 AI 引擎。Wanda 因此能輕快執行，日後更新也省事。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">原則 02</div>
+            <h3>重要變更先確認</h3>
+            <p>離線檢視記憶、修改技能或設定自動執行的排程時，Wanda 都會先列出變更，等你核准後才套用。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">原則 03</div>
+            <h3>分身彼此獨立</h3>
+            <p>每個分身都是獨立的程序，各有自己的驗證資訊、記憶和狀態。即使其中一個出問題，也不會連帶影響其他分身。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">原則 04</div>
+            <h3>資料存成純文字檔</h3>
+            <p><span class="inline-code">~/.wanda</span> 裡的記憶和筆記，用一般文字編輯器就能開啟。想備份或換工具，直接複製檔案就好。</p>
+          </div>
+          <div class="card">
+            <div class="card-num">原則 05</div>
+            <h3>不必對外開放連接埠</h3>
+            <p>直接在自己的 Mac 或 Linux 電腦上執行，不必租用伺服器或開放對外連接埠，私人檔案就留在本機。</p>
+          </div>
+          <div class="card highlight">
+            <div class="card-num">設計取捨</div>
+            <h3>我們不做的事</h3>
+            <p>不另做網頁或桌面介面，不內建複雜的模型路由、語音轉錄或向量資料庫，也不經營技能市集、開發大型外掛框架或團隊協作看板。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">快速上手</div>
+          <h2>四個步驟，啟用你的個人 AI 助理。</h2>
+          <p class="section-desc">先準備一台保持開機的 Mac 或 Linux 電腦、Node.js &ge; 24、已在本機登入的 <span class="inline-code">agy</span>、<span class="inline-code">claude</span>、<span class="inline-code">codex</span> 或 <span class="inline-code">pi</span> CLI，以及一個 Telegram 帳號。</p>
+        </div>
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">1</span><h3>建立 Telegram Bot</h3></div>
+            <p>在 Telegram 向 <span class="inline-code">@BotFather</span> 傳送 <span class="inline-code">/newbot</span> 取得 Bot Token，再向 <span class="inline-code">@userinfobot</span> 查詢你的數字使用者 ID。</p>
+            <div class="code-block">
+              <code>@BotFather → /newbot · @userinfobot → User ID</code>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">2</span><h3>一道指令安裝到 ~/.wanda</h3></div>
+            <p>執行安裝指令碼，安裝獨立的執行環境，並在 <span class="inline-code">~/.local/bin</span> 建立指向 <span class="inline-code">wanda</span> 指令的符號連結。</p>
+            <div class="code-block">
+              <code>curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash</code>
+              <button class="copy-btn" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/robbin/wanda/main/install.sh | bash" data-label="複製" data-done="已複製">複製</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">3</span><h3>設定並檢查連線</h3></div>
+            <p>依照提示輸入 Bot Token 和允許使用的使用者 ID。設定會儲存在 <span class="inline-code">~/.wanda/.env</span>，檔案權限為 <span class="inline-code">0600</span>。</p>
+            <div class="code-block">
+              <code>wanda init &amp;&amp; wanda doctor</code>
+              <button class="copy-btn" type="button" data-copy="wanda init && wanda doctor" data-label="複製" data-done="已複製">複製</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <div class="step-top"><span class="step-badge">4</span><h3>啟動背景服務</h3></div>
+            <p>安裝 macOS 的 launchd 或 Linux 的 systemd 服務，再到 Telegram 傳送 <span class="inline-code">/status</span> 給你的 Bot，確認服務已啟動。</p>
+            <div class="code-block">
+              <code>wanda install &amp;&amp; wanda status</code>
+              <button class="copy-btn" type="button" data-copy="wanda install && wanda status" data-label="複製" data-done="已複製">複製</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="quickstart-extra">
+          <div class="quickstart-extra-copy">
+            <h3>選用：連結電腦上的 Paseo（Agent 模式）</h3>
+            <p>一道指令就能將本機的 <span class="inline-code">agy</span>、<span class="inline-code">claude</span>、<span class="inline-code">codex</span> 和 <span class="inline-code">pi</span> 分身同步到 Paseo，並安裝 <span class="inline-code">paseo-wanda-brain</span> 外掛。也可以在 Paseo 外掛市集搜尋 <span class="inline-code">robbin/wanda-brain</span>。</p>
+          </div>
+          <div class="code-block">
+            <code>wanda paseo sync --all --install-plugin --reload</code>
+            <button class="copy-btn" type="button" data-copy="wanda paseo sync --all --install-plugin --reload" data-label="複製" data-done="已複製">複製</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">常見問題</div>
+          <h2>你可能也想知道。</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>資料越存越多，搜尋和載入記憶會變慢嗎？<span class="faq-plus">+</span></summary>
+            <p>Wanda 會分層載入記憶，平時只保留核心偏好，需要時才讀取專案細節。知識庫和對話紀錄都能在本機快速搜尋，原始檔案仍是可以隨時帶走的純文字檔。</p>
+          </details>
+          <details class="faq-item">
+            <summary>需要另租雲端伺服器或申請網域名稱嗎？<span class="faq-plus">+</span></summary>
+            <p>不需要。Wanda 直接在你自己的 Mac 或 Linux 電腦上執行，透過長輪詢向 Telegram 收發訊息。不需要公用 IP 位址或反向代理伺服器，檔案也能留在本機。</p>
+          </details>
+          <details class="faq-item">
+            <summary>Wanda 支援哪些 Agent？<span class="faq-plus">+</span></summary>
+            <p>目前原生支援四種本機 Agent CLI：Claude Code（<span class="inline-code">claude</span>）、Codex CLI（<span class="inline-code">codex</span>）、Google Antigravity CLI（<span class="inline-code">agy</span>）與 Pi Agent（<span class="inline-code">pi</span>）。每個 Bot 分身都能獨立選擇後端。</p>
+          </details>
+          <details class="faq-item">
+            <summary>可以用微信、飛書、釘釘或 Zed 這類桌面用戶端嗎？<span class="faq-plus">+</span></summary>
+            <p>Wanda 只內建 Telegram，不內建微信、飛書、釘釘、企業微信或 Discord 的轉接程式。開發者可以透過 <span class="inline-code">wanda/core</span> 沿用對話、記憶、歷史紀錄、知識庫與安全機制，在獨立專案中串接其他平台。微信已有實際案例。桌面環境除了原生支援的 Paseo，也能透過標準 stdio ACP 代理程式（<span class="inline-code">wanda acp-proxy</span>）連結 Zed 等支援自訂 ACP 指令的用戶端。詳見<a href="https://github.com/robbin/wanda/blob/main/docs/channels.zh-CN.md" target="_blank" rel="noopener">通訊管道與用戶端整合指南</a>。</p>
+          </details>
+          <details class="faq-item">
+            <summary>需要另外購買模型的 API 金鑰嗎？<span class="faq-plus">+</span></summary>
+            <p>Wanda 不內建模型 SDK，會直接呼叫本機已登入的 Google Antigravity CLI（<span class="inline-code">agy</span>）、Claude Code（<span class="inline-code">claude</span>）、Codex CLI（<span class="inline-code">codex</span>）或 Pi Agent（<span class="inline-code">pi</span>），沿用你現有的模型訂閱與設定。</p>
+          </details>
+          <details class="faq-item">
+            <summary>Bot 會擅自修改電腦上的檔案或記憶嗎？<span class="faq-plus">+</span></summary>
+            <p>驗證資訊存放在工作區外的 <span class="inline-code">~/.wanda/.env</span>（權限 <span class="inline-code">0600</span>）。高風險操作、記憶整理提案、技能修改與自動排程都要先經你核准。改寫記憶前會自動備份。啟用兩階段快照後，<span class="inline-code">wanda-fs</span> 會先保存原文，等寫入成功才清理舊快照。這些防護措施不等同於作業系統層級的沙箱。</p>
+          </details>
+          <details class="faq-item">
+            <summary>和整合式平台或代管的 Bot 有什麼不同？<span class="faq-plus">+</span></summary>
+            <p>整合式平台把介面、模型路由與各種通訊工具放在一起，更新和排除問題都較費工。代管的 Bot 雖然方便，對話紀錄卻留在雲端，也不易直接使用本機檔案。Wanda 只負責串接你習慣的工具，資料由你自己保管。</p>
+          </details>
+          <details class="faq-item">
+            <summary>如何更新 Wanda？會影響現有的記憶和設定嗎？<span class="faq-plus">+</span></summary>
+            <p>執行 <span class="inline-code">wanda update</span> 就會更新 <span class="inline-code">~/.wanda/app</span> 裡的共用執行環境，並逐一重新啟動更新前正在執行的 Bot。<span class="inline-code">.env</span>、記憶、對話紀錄、技能和各個分身的資料夾都會保留。更新後建議執行 <span class="inline-code">wanda doctor</span>（有多個 Bot 時加上 <span class="inline-code">--all</span>）。只有服務定義或本機 Node.js 路徑變動時，才需要重新執行 <span class="inline-code">wanda install</span>。</p>
+          </details>
+          <details class="faq-item">
+            <summary>如果五年後不再使用 Wanda，資料怎麼辦？<span class="faq-plus">+</span></summary>
+            <p>重要資料都保存在 <span class="inline-code">shared/USER.md</span>、<span class="inline-code">BOT.md</span>、<span class="inline-code">MEMORY.md</span>、<span class="inline-code">memory/</span>、<span class="inline-code">.agents/skills/</span>、<span class="inline-code">schedules.json</span> 和 <span class="inline-code">history/</span>。這些都是標準的純文字檔，複製整個資料夾就能帶走。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="/zh-TW/">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="90 40 332 410" fill="none"><defs><clipPath id="wm-ftr"><rect x="0" y="210" width="512" height="232"/></clipPath></defs><path d="M 100 176 L 100 74 L 178.0 140 L 256.0 46 L 334.0 140 L 412 74 L 412 176 Z" fill="currentColor"/><path d="M 94.74 184.16 L 158.68 446.33 L 197.38 449.51 L 274.02 270.00 L 237.98 270.00 L 314.62 449.51 L 353.32 446.33 L 417.26 184.16 L 366.74 171.84 L 310.68 401.67 L 349.38 398.49 L 274.02 222.00 L 237.98 222.00 L 162.62 398.49 L 201.32 401.67 L 145.26 171.84 Z" fill="currentColor" clip-path="url(#wm-ftr)"/></svg></span>
+            <span>Wanda</span>
+          </a>
+          <p>輕巧、快速、好上手的個人 AI 助理。記憶、技能和筆記都留在自己的電腦上。</p>
+        </div>
+        <div class="footer-col">
+          <h4>產品導覽</h4>
+          <ul class="footer-links">
+            <li><a href="#highlights">三大特色</a></li>
+            <li><a href="#architecture">三層架構</a></li>
+            <li><a href="#features">核心功能</a></li>
+            <li><a href="#philosophy">設計理念</a></li>
+            <li><a href="#quickstart">快速上手</a></li>
+            <li><a href="#faq">常見問題</a></li>
+            <li><a href="/zh-TW/changelog/">更新紀錄</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>說明文件</h4>
+          <ul class="footer-links">
+            <li><a href="https://github.com/robbin/wanda" target="_blank" rel="noopener">GitHub 儲存庫</a></li>
+            <li><a href="https://fankai.me/p/why-i-built-wanda-bot" target="_blank" rel="noopener">為什麼開發 Wanda</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/PHILOSOPHY.zh-CN.md" target="_blank" rel="noopener">設計理念</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/multi-bot-philosophy.zh-CN.md" target="_blank" rel="noopener">多 Bot 設計理念</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/channels.zh-CN.md" target="_blank" rel="noopener">通訊管道與用戶端整合</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/paseo.zh-CN.md" target="_blank" rel="noopener">Paseo 設定指南</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/memory-architecture.zh-CN.md" target="_blank" rel="noopener">記憶架構指南</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/usage-guide.zh-CN.md" target="_blank" rel="noopener">日常使用指南</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/permissions.zh-CN.md" target="_blank" rel="noopener">權限設定指南</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/TODO.zh-CN.md" target="_blank" rel="noopener">開發計畫</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/docs/reference.zh-CN.md" target="_blank" rel="noopener">參考手冊</a></li>
+            <li><a href="https://github.com/robbin/wanda/blob/main/LICENSE" target="_blank" rel="noopener">MIT 授權條款</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>更多作品</h4>
+          <ul class="footer-links">
+            <li><a href="https://aitimeline.news/" target="_blank" rel="noopener">AI Timeline</a></li>
+            <li><a href="https://topwriters.me/" target="_blank" rel="noopener">TopWriters</a></li>
+            <li><a href="https://fankaishuo.ai/" target="_blank" rel="noopener">AI 教學</a></li>
+            <li><a href="https://projects.fankai.me/" target="_blank" rel="noopener">專案集</a></li>
+            <li><a href="https://fankai.me/" target="_blank" rel="noopener">個人網站</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h4>追蹤與訂閱</h4>
+          <ul class="footer-links">
+            <li><a href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener">訂閱電子報</a></li>
+            <li><a href="https://x.com/fankaishuoai" target="_blank" rel="noopener">X (@fankaishuoai)</a></li>
+            <li><a href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener">YouTube</a></li>
+            <li><a href="/" lang="en">English</a></li>
+            <li><a href="/zh-CN/" lang="zh-CN">簡體中文</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>wandabot.app · <a href="https://fankai.me/" target="_blank" rel="noopener">范凱說AI</a> 出品 · MIT 授權條款</span>
+        <div class="social-icons">
+          <a class="social-icon" href="https://fankai.me/subscribe?utm_source=wandabot.app&amp;utm_medium=website&amp;utm_campaign=personal_articles&amp;utm_content=site_footer" target="_blank" rel="noopener" title="免費訂閱范凱的文章" aria-label="訂閱電子報">
+            <svg viewBox="0 0 24 24"><path d="M22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0-8 5-8-5zm0 12H4V8l8 5 8-5z"/></svg>
+          </a>
+          <a class="social-icon" href="https://x.com/fankaishuoai" target="_blank" rel="noopener" title="X (@fankaishuoai)" aria-label="X">
+            <svg viewBox="0 0 448 512"><path d="M357.2 48h70.6L273.6 224.2 455 464H313L201.7 318.6 74.5 464H3.8l164.9-188.5L-5.2 48h145.6l100.5 132.9zm-24.8 373.8h39.1L119.1 88h-42z"/></svg>
+          </a>
+          <a class="social-icon" href="https://www.youtube.com/@fankaishuoai" target="_blank" rel="noopener" title="YouTube (@fankaishuoai)" aria-label="YouTube">
+            <svg viewBox="0 0 576 512"><path d="M549.7 124.1c-6.2-23.7-24.8-42.3-48.3-48.6C458.9 64 288.1 64 288.1 64S117.3 64 74.7 75.5c-23.5 6.3-42 24.9-48.3 48.6C15 167 15 256.4 15 256.4s0 89.4 11.4 132.3c6.3 23.6 24.8 41.5 48.3 47.8C117.3 448 288.1 448 288.1 448s170.8 0 213.4-11.5c23.5-6.3 42-24.2 48.3-47.8 11.4-42.9 11.4-132.3 11.4-132.3s0-89.4-11.4-132.3zM232.2 337.6V175.2l142.7 81.2z"/></svg>
+          </a>
+          <a class="social-icon" href="https://github.com/robbin/wanda" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub">
+            <svg viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, lstatSync, realpathSync, opendirSync, type Stats } from "node:fs";
+import { accessSync, constants, lstatSync, realpathSync, opendirSync, type Dirent, type Stats } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { z } from "zod";
 import { BinaryFileError, FileReadLimitError, readBoundedFile } from "../../core/safe-fs.js";
@@ -88,7 +88,7 @@ export function rgExecutable(injected: string | null | undefined): string | unde
 }
 
 
-export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: readonly string[] = KNOWLEDGE_TOOL_EXCLUDED, includeArchive = false) {
+export function openKnowledgeContext(options: KnowledgeBaseOptions & { singleLink?: boolean }, excluded: readonly string[] = KNOWLEDGE_TOOL_EXCLUDED, includeArchive = false) {
   if (!options.knowledgeRoot) knowledgeUnsafe();
   const root = validateKnowledgeRoot(options.knowledgeRoot, options.allowedRoots, options.stateFile);
   if (root !== resolve(options.knowledgeRoot)) knowledgeUnsafe();
@@ -103,7 +103,7 @@ export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: re
     authorize(path, directory);
     if (realpathSync(path) !== path) knowledgeUnsafe();
     const stat = lstatSync(path);
-    if (directory ? !stat.isDirectory() : !stat.isFile()) knowledgeUnsafe();
+    if (directory ? !stat.isDirectory() : !stat.isFile() || (options.singleLink && stat.nlink !== 1)) knowledgeUnsafe();
     return stat;
   }
   check(root, true);
@@ -111,7 +111,10 @@ export function openKnowledgeContext(options: KnowledgeBaseOptions, excluded: re
 }
 export type KnowledgeContext = ReturnType<typeof openKnowledgeContext>;
 
-type WalkLimits = { files: number; entries: number; depth: number; milliseconds: number; deadline?: number; rgBytes: number };
+type WalkLimits = {
+  files: number; entries: number; depth: number; milliseconds: number; deadline?: number; rgBytes: number;
+  visibleOnly?: boolean; deferRootDirs?: ReadonlySet<string>;
+};
 /** rg supplies candidates only. Both engines use the same root, budgets and final reader. */
 export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimits, filter?: { anyOf?: readonly string[]; links?: readonly string[] }) {
   const end = limits.deadline ?? performance.now() + limits.milliseconds, expired = () => performance.now() >= end;
@@ -119,7 +122,7 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
   verify();
   const files: string[] = [], dirs: string[] = [], stats = new Map<string, Stats>();
   let entries = 0, budgetReached = false;
-  const binary = rgExecutable(ctx.options.rgBinary);
+  const binary = limits.visibleOnly || limits.deferRootDirs ? undefined : rgExecutable(ctx.options.rgBinary);
   const rg = (flags: string[], globs = ctx.globs) => {
     if (!binary || expired()) return;
     verify();
@@ -154,6 +157,7 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
     if (clean(rel, rel.length) !== rel) return;
     try { stats.set(rel, ctx.check(abs)); files.push(rel); } catch { /* unsafe or removed */ }
   };
+  let inspected = 0;
   function walk(dir: string, depth: number) {
     if (depth > limits.depth || expired() || entries >= limits.entries) { budgetReached = true; return; }
     ctx.check(dir, true);
@@ -161,13 +165,15 @@ export function walkVault(ctx: KnowledgeContext, scope: string, limits: WalkLimi
     try {
       for (let item; (item = handle.readSync());) {
         if (++entries > limits.entries || expired()) { budgetReached = true; break; }
-        children.push(item);
+        if (!limits.visibleOnly || !item.name.startsWith(".")) children.push(item);
       }
     } finally { handle.closeSync(); }
-    for (const item of children.sort((a, b) => a.name < b.name ? -1 : 1)) {
-      if (expired() || files.length >= limits.files) { budgetReached = true; break; }
+    const deferred = (item: Dirent) =>
+      depth === 0 && limits.deferRootDirs && item.isDirectory() && limits.deferRootDirs.has(item.name.toLowerCase()) ? 1 : 0;
+    for (const item of children.sort((a, b) => deferred(a) - deferred(b) || (a.name < b.name ? -1 : 1))) {
+      if (expired() || (limits.visibleOnly ? inspected : files.length) >= limits.files) { budgetReached = true; break; }
       const path = resolve(dir, item.name);
-      if (item.isFile()) add(relative(scope, path), depth);
+      if (item.isFile()) { inspected++; add(relative(scope, path), depth); }
       else if (item.isDirectory() && !ctx.excludedDirectory(item.name) && !ctx.blocked(path)) {
         dirs.push(relative(ctx.root, path));
         try { walk(path, depth + 1); } catch { budgetReached = true; }
@@ -196,7 +202,7 @@ export function readNote(ctx: KnowledgeContext, path: string, maxBytes: number, 
       if (listed.size > remaining) return { kind: "budget" };
     } else ctx.authorize(path);
     const { data, stat } = readBoundedFile(path, Math.min(maxBytes, remaining), {
-      noFollow: "all", rejectBinary: true, head,
+      noFollow: "all", singleLink: ctx.options.singleLink, rejectBinary: true, head,
       checkOpened(canonical, opened) {
         ctx.authorize(canonical);
         if (opened.size > remaining && (head || opened.size <= maxBytes)) throw overBudget;
@@ -244,21 +250,31 @@ export function dateKeyFrom(text: string): number {
   return latest;
 }
 
+const frontmatter = /^---\r?\n([\s\S]{0,16384}?)\r?\n---(?:\r?\n|$)/;
+const scalar = (s: string) => s.trim().replace(/^(["'])([\s\S]*)\1$/, "$2");
+
+/** Untrusted, unclipped title. Check for secrets in context before rendering. */
+export function extractNoteTitle(text: string, header = frontmatter.exec(text)) {
+  const value = scalar(header?.[1]?.match(/^title:[ \t]*(.*)$/m)?.[1] ?? "");
+  if (value && !/^[|>][-+0-9]*$/.test(value)) return value;
+  const body = text.slice(header?.[0].length ?? 0);
+  return body.match(/^# +(.+?)[ \t]*#*$/m)?.[1]?.trim();
+}
+
 export function extractNoteMetadata(
   text: string,
   redacted: string,
   relPath: string,
 ): { title?: string; tags?: string[]; dateKey: number } {
-  const front = /^---\r?\n([\s\S]{0,16384}?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
-  const scalar = (s: string) => s.trim().replace(/^(["'])([\s\S]*)\1$/, "$2");
-  const rawTitle = front?.match(/^title:[ \t]*(.+)$/m)?.[1] ?? text.match(/^# +(.+?)\s*#*$/m)?.[1];
+  const header = frontmatter.exec(text), front = header?.[1];
+  const rawTitle = extractNoteTitle(text, header);
   // Parse structure before redaction: credential masking may consume YAML quotes or
   // brackets. Only retain values also surviving whole-document secret redaction.
   const surviving = (value: string, limit: number) => {
     const safe = redactHistory(value);
     return redacted.includes(safe) ? cleanRedacted(safe, limit) : undefined;
   };
-  const title = rawTitle && surviving(scalar(rawTitle), 120);
+  const title = rawTitle && surviving(rawTitle, 120);
   let values: string[] = [];
   const rawTags = front?.match(/^tags:[ \t]*(.*)$/m)?.[1]?.trim();
   if (rawTags) values = rawTags.replace(/^\[|\]$/g, "").split(",");

@@ -5,15 +5,17 @@ import { localizeRedactions, t, type Locale, type LocalePreference, type Message
 export * from "./i18n/messages.js";
 export * from "./i18n/commands.js";
 
-export function resolveLocale(languageCode?: string, preference: LocalePreference = "auto", fallback: Locale = "en"): Locale {
-  if (preference !== "auto") return preference;
+export function resolveLocale(languageCode?: string, preference: LocalePreference | "zh-CN" = "auto", fallback: Locale = "en"): Locale {
+  if (preference !== "auto") return preference === "zh-CN" ? "zh" : preference;
   if (!languageCode?.trim()) return fallback;
-  return /^zh(?=$|[-_])/i.test(languageCode) ? "zh" : "en";
+  const tag = languageCode.trim().split(/[.@]/, 1)[0]!.replaceAll("_", "-");
+  if (/^zh-(tw|hk|mo|hant)(-|$)/i.test(tag)) return "zh-TW";
+  return /^zh(?:-(cn|sg|hans)(-|$)|$)/i.test(tag) ? "zh" : "en";
 }
 
 export function systemLocale(env: NodeJS.ProcessEnv = process.env): Locale {
   const preference = env.BOT_LOCALE;
-  if (preference === "zh" || preference === "en") return preference;
+  if (preference === "zh" || preference === "zh-TW" || preference === "zh-CN" || preference === "en") return resolveLocale(undefined, preference);
   const lang = env.LC_ALL?.trim() || env.LC_MESSAGES?.trim() || env.LANG?.trim();
   return resolveLocale(lang, "auto", "en");
 }
@@ -25,7 +27,7 @@ export enum UiErrorCode {
   CwdNotDirectory = "cwdNotDirectory", CwdNotAllowed = "cwdNotAllowed", CwdContainsState = "cwdContainsState",
   TaskRunning = "taskRunning", ResumeWhileRunning = "resumeWhileRunning", Canceling = "cancelingError",
   InvalidApprovalMode = "invalidApprovalMode", UnsupportedOption = "unsupportedOption", SessionsRequired = "sessionsRequired", SessionNotUnique = "sessionNotUnique",
-  SessionInUse = "sessionInUse", UploadFailed = "uploadFailed", Stopping = "stopping",
+  SessionInUse = "sessionInUse", SessionUnavailable = "sessionUnavailable", UploadFailed = "uploadFailed", Stopping = "stopping",
 }
 export class UiError extends Error {
   constructor(readonly code: UiErrorCode) { super(code); this.name = "UiError"; }

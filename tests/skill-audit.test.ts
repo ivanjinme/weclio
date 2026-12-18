@@ -22,8 +22,9 @@ test("audit is read-only, clean reports can be silent, and skill-manager never g
   assert.equal(formatSkillAuditReport(report, "zh", { quietIfClean: true }), "[[NO_NOTIFY]]");
   assert.equal(report.skills.length, 2); assert.equal(lstatSync(p).ino, stat.ino);
   assert.deepEqual(readdirSync(f.state), []);
-  for (const locale of ["en", "zh"] as const) {
-    const text = formatSkillAuditReport(report, locale); assert.match(text, /demo/); assert.match(text, locale === "en" ? /Activity/ : /活跃度/);
+  for (const locale of ["en", "zh", "zh-TW"] as const) {
+    const text = formatSkillAuditReport(report, locale); assert.match(text, /demo/);
+    assert.match(text, locale === "en" ? /Activity/ : locale === "zh-TW" ? /活躍度/ : /活跃度/);
   }
 });
 test("builtin v4 normalized SHA is recognized as outdated, v5 current, links unsafe", t => {
@@ -108,9 +109,9 @@ for (const source of ["usage", "ledger", "skills"]) test("audit degrades read-on
   const before = readdirSync(f.state).map(p => [p, readFileSync(resolve(f.state, p), "utf8")]);
   const report = auditBotSkills(f.options, { now }); assert.equal(report.degraded, true);
   assert.ok(report.degradedSources.includes(source as "usage" | "ledger" | "skills"));
-  for (const locale of ["en", "zh"] as const) {
+  for (const locale of ["en", "zh", "zh-TW"] as const) {
     const out = formatSkillAuditReport(report, locale, { quietIfClean: true }); assert.notEqual(out, "[[NO_NOTIFY]]");
-    assert.match(out, locale === "en" ? /incomplete.*No state/ : /不完整.*未修改/);
+    assert.match(out, locale === "en" ? /incomplete.*No state/ : locale === "zh-TW" ? /報告不完整.*未變更/ : /不完整.*未修改/);
   }
   assert.deepEqual(readdirSync(f.state).map(p => [p, readFileSync(resolve(f.state, p), "utf8")]), before);
 });

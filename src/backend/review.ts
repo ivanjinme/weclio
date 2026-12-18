@@ -3,18 +3,23 @@ import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { registerSecret } from "../core/secrets.js";
 import type { BrainConfig } from "../config.js";
-import { readBoundedFile } from "../core/safe-fs.js";
+import { readBoundedFile, writeFileAtomic } from "../core/safe-fs.js";
 import type { AgentBackend } from "./types.js";
 import { AgyBackend } from "./agy/client.js";
 import { StdioTransport } from "./agy/transport.js";
 import { ClaudeCodeClient } from "./claude/client.js";
 import { CLAUDE_AUTH_KEYS, claudeAuthEnvironment } from "./claude/environment.js";
 import { CodexAppServerClient } from "./codex/client.js";
+import { copyPiReviewModelsFile, isPiFileSource } from "./pi/resources.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
 
 export interface ReviewPromptOptions {
   extraEnv?: Record<string, string>;
   isolatedPiAgentDir?: boolean;
+  /** Private models.json source, read into a fresh isolated Pi profile for each review. */
+  piModelsFile?: string;
+  /** Disable automatic retries and idle cache warming in a fresh isolated Pi profile. */
+  piDisableRetries?: boolean;
   thinking?: string;
   effort?: string;
 }
@@ -62,10 +67,18 @@ function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: s
   const env = { ...reviewChildEnvironment(source, root), ...options.extraEnv };
   switch (config.agentBackend) {
     case "pi": {
-      if (options.isolatedPiAgentDir ?? (options.extraEnv !== undefined)) {
+      if (options.isolatedPiAgentDir ?? (options.extraEnv !== undefined || options.piModelsFile !== undefined || options.piDisableRetries === true)) {
         env.HOME = root;
         env.PI_CODING_AGENT_DIR = resolve(root, "pi-agent");
         mkdirSync(env.PI_CODING_AGENT_DIR, { mode: 0o700 });
+        if (options.piModelsFile !== undefined) copyPiReviewModelsFile(options.piModelsFile, env.PI_CODING_AGENT_DIR);
+        if (options.piDisableRetries === true) {
+          const result = writeFileAtomic(resolve(env.PI_CODING_AGENT_DIR, "settings.json"), JSON.stringify({
+            retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0, maxRetryDelayMs: 0 } },
+            cacheWarming: "off",
+          }), { mode: 0o600, createOnly: true });
+          if (result.uncertain) throw new Error("directory_sync_failed");
+        }
       }
       return new PiRpcClient({ env, binary: config.piBinary, stateFile: resolve(root, "state.json"),
         geminiApiKey: options.extraEnv?.GEMINI_API_KEY, model: config.piModel, thinking: options.thinking ?? config.piThinking, noTools: true });
@@ -113,13 +126,21 @@ apps = false
 }
 
 export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, options: ReviewPromptOptions = {}) {
-  if (options.thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(options.thinking))
+  const { piModelsFile, piDisableRetries, isolatedPiAgentDir, extraEnv, thinking, effort } = options;
+  if ((piDisableRetries !== undefined && typeof piDisableRetries !== "boolean") ||
+      (piDisableRetries === true && isolatedPiAgentDir === false))
+    throw new Error("invalid_review_pi_retries");
+  if (piModelsFile !== undefined && (!isPiFileSource(piModelsFile) ||
+      (isolatedPiAgentDir !== undefined && isolatedPiAgentDir !== true)))
+    throw new Error("invalid_review_pi_models_file");
+  if (thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(thinking))
     throw new Error("invalid_review_thinking");
   const { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
     codexBinary, codexModel, codexEffort } = config;
   const backendOptions = { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
     codexBinary, codexModel, codexEffort };
-  const settings = { ...options, extraEnv: options.extraEnv === undefined ? undefined : credentials(options.extraEnv) };
+  const settings = { piModelsFile, piDisableRetries, isolatedPiAgentDir, thinking, effort,
+    extraEnv: extraEnv === undefined ? undefined : credentials(extraEnv) };
   return async (prompt: string, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (Buffer.byteLength(prompt) > 128 * 1024) throw new Error("review_input_too_large");

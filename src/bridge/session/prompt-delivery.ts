@@ -54,7 +54,7 @@ function cleanMime(mime: string): string {
 function promptArchive(content: string | PromptContentBlock[], options?: { archive?: boolean; archiveText?: string }) {
   const images = typeof content === "string" ? 0 : content.filter(b => b.type === "image").length;
   const originalText = typeof content === "string" ? content : content.filter(b => b.type === "text").map(b => b.text).join("\n");
-  const caption = images && [t("en", "imagePrompt"), t("zh", "imagePrompt")].includes(originalText) ? "" : originalText;
+  const caption = images && [t("en", "imagePrompt"), t("zh", "imagePrompt"), t("zh-TW", "imagePrompt")].includes(originalText) ? "" : originalText;
   const archiveText = options?.archiveText ?? [images ? images === 1 ? "[image]" : `[${images} images]` : "", caption].filter(Boolean).join("\n");
   const command = SLASH_COMMAND.test(originalText.trimStart());
   const archive = options?.archive !== false && (options?.archiveText !== undefined || typeof content !== "string" || !command);

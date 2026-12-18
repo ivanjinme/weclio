@@ -147,6 +147,10 @@ const labels: Record<Locale, Record<SkillAuditCode, string>> = {
     invalid_frontmatter: "Invalid frontmatter", name_mismatch: "Directory/frontmatter name mismatch", unreadable_skill: "Unreadable skill",
     oversized_skill: "SKILL.md exceeds 16 KiB", empty_body: "Empty or very short body", broken_reference: "Missing or unsafe supporting reference",
     never_used: "Never used past grace period", stale: "Not used recently", high_friction: "High turn failure or rollback rate", potential_overlap: "Potential overlap" },
+  "zh-TW": { builtin_outdated: "內建的 skill-manager 已過時", builtin_unsafe: "內建的 skill-manager 不安全或無法讀取",
+    invalid_frontmatter: "frontmatter 無效", name_mismatch: "目錄名稱與 frontmatter 名稱不一致", unreadable_skill: "無法讀取技能",
+    oversized_skill: "SKILL.md 超過 16 KiB", empty_body: "內文空白或過短", broken_reference: "引用的相關檔案不存在或不安全",
+    never_used: "超過寬限期仍未使用", stale: "長期未使用", high_friction: "執行失敗或還原的頻率偏高", potential_overlap: "內容可能重疊" },
   zh: { builtin_outdated: "内置 skill-manager 已过时", builtin_unsafe: "内置 skill-manager 不安全或不可读",
     invalid_frontmatter: "无效的 frontmatter", name_mismatch: "目录名与 frontmatter 名称不一致", unreadable_skill: "技能不可读",
     oversized_skill: "SKILL.md 超过 16 KiB", empty_body: "正文为空或过短", broken_reference: "配套文件引用缺失或不安全",
@@ -154,9 +158,10 @@ const labels: Record<Locale, Record<SkillAuditCode, string>> = {
 };
 export function formatSkillAuditReport(report: SkillAuditReport, locale: Locale, options: { quietIfClean?: boolean } = {}): string {
   if (options.quietIfClean && !report.degraded && !report.findings.length) return "[[NO_NOTIFY]]";
-  const zh = locale === "zh", out = [zh ? `技能体检：${report.skills.length} 个技能，${report.findings.length} 项发现` :
+  const zh = locale !== "en", tw = locale === "zh-TW";
+  const out = [tw ? `技能健檢：${report.skills.length} 個技能，${report.findings.length} 項發現` : zh ? `技能体检：${report.skills.length} 个技能，${report.findings.length} 项发现` :
     `Skill audit: ${report.skills.length} skills, ${report.findings.length} findings`];
-  if (report.degraded) out.push(zh ? "部分数据不可用或只读降级；本报告不完整，未修改任何状态。" : "Some data is unavailable or read-only; report is incomplete. No state was modified.");
+  if (report.degraded) out.push(tw ? "部分資料無法使用或僅供讀取，報告不完整，未變更任何狀態。" : zh ? "部分数据不可用或只读降级；本报告不完整，未修改任何状态。" : "Some data is unavailable or read-only; report is incomplete. No state was modified.");
   for (const severity of ["warning", "info"] as const) {
     const items = report.findings.filter(f => f.severity === severity);
     if (!items.length) continue;
@@ -164,8 +169,9 @@ export function formatSkillAuditReport(report: SkillAuditReport, locale: Locale,
     for (const f of items) out.push(`- ${escapeUnsafeDisplayText(f.skill)}${f.relatedSkill ? " / " + escapeUnsafeDisplayText(f.relatedSkill) : ""}: ${labels[locale][f.code]}` +
       (f.path ? " · " + escapeUnsafeDisplayText(f.path) : "") + (f.similarity !== undefined ? ` (${Math.round(f.similarity * 100)}%)` : ""));
   }
-  out.push(zh ? "活跃度：" : "Activity:");
-  for (const s of report.skills) out.push(zh ?
+  out.push(tw ? "活躍度：" : zh ? "活跃度：" : "Activity:");
+  for (const s of report.skills) out.push(tw ?
+    `- ${escapeUnsafeDisplayText(s.name)}${s.source ? ` [${s.source}]` : ""}：使用 ${s.uses}，指定使用 ${s.explicitUses}，失敗 ${s.turnFailures}，還原 ${s.rollbacks}；最近使用：${s.lastUsedAt ?? "從未使用"}` : zh ?
     `- ${escapeUnsafeDisplayText(s.name)}${s.source ? ` [${s.source}]` : ""}：使用 ${s.uses}，显式 ${s.explicitUses}，失败 ${s.turnFailures}，回滚 ${s.rollbacks}；最近 ${s.lastUsedAt ?? "从未"}` :
     `- ${escapeUnsafeDisplayText(s.name)}${s.source ? ` [${s.source}]` : ""}: uses ${s.uses}, explicit ${s.explicitUses}, failures ${s.turnFailures}, rollbacks ${s.rollbacks}; last ${s.lastUsedAt ?? "never"}`);
   return out.join("\n");

@@ -238,3 +238,19 @@
 - [x] 非 ASCII 上传文件名扩展名保留与受控 Pi MCP 注册（v2.9.2）
   - [x] 修复 `src/bridge/uploads.ts` 中 `sanitizeFilename` 对纯非 ASCII 文件名抹去扩展名点号的问题：保留末尾合法扩展名（1–16 位字母数字，排除隐藏点文件），主文件名为空时回退 `document`，防止截断拼接形成 `..`，保持幂等性与 `sweepUploads` 过期清理兼容。
   - [x] 为 `PiRpcClient`、`createSessionClient` 与 `wanda/core` 新增通用受控 stdio MCP Server 注册能力（`PiMcpServerConfig`、`piMcpServers`，覆盖 `src/backend/pi/{mcp,capabilities,extension,resources,rpc-client}.ts`、`src/session-client.ts`、`src/core-runtime.ts`）：统一校验服务器名（`^[a-z0-9]+(?:-[a-z0-9]+)*$`，禁连续与尾随连字符）、拒绝 `env` 中 `!` 开头或 `$` 模板防止 Pi 启动前命令执行与变量展开、在 `piCapabilityTool` 强制三段唯一归属并全链路纳入 `CapabilityPolicy`／`allowedMcpServers`／`failClosed` 握手与拦截，同步双语权限文档与回归测试（3,754/3,754 主仓测试全绿）。
+- [x] 隔离 Pi Review 新增 `piModelsFile` 支持（v2.9.3）
+  - [x] 为 `ReviewPromptOptions`（`src/backend/review.ts`、`src/backend/pi/resources.ts`，由 `wanda/core` 导出）新增可选 `piModelsFile`：隔离 Pi Review 支持消费私有受控 `models.json` 且不继承宿主 `auth.json` 等其他文件；强制初始化路径校验与自动隔离（拒绝 `isolatedPiAgentDir: false`），通过 `readBoundedFile(noFollow: "all", singleLink: true)` 校验属主与 `0600` 权限，拦截 `providers`／`models`／`modelOverrides` 中 `!command` 凭据与请求头语法，原子写入 `0600` 并清零内存缓冲，失败一律 Fail-Closed 并补齐回归测试（3,759/3,759 主仓测试全绿）。
+- [x] 修复 Pi 空 `/new` 会话休眠／重启恢复与精准不可恢复提示（v2.9.4，修复 #11）
+  - [x] 修复 Pi 后端通过 `/new` 创建但尚未发消息的会话在休眠、重启或子进程崩溃后因 `pi_session_not_found` 失败的问题：`PiRpcClient.newSession`（`src/backend/pi/rpc-client.ts`、`src/backend/pi/sessions.ts`）在经校验的 `pi-sessions` 目录独占创建 `0600` 零字节文件交由 Pi 写入原生会话头（启动或握手失败立即清理种子文件，隔离任务保持无文件），仅新建透传默认 `--model`／`--thinking`，恢复时校验规范化 `cwd`，并在确认无消息的空会话恢复时通过 RPC 精确恢复原生 `{ provider, modelId }` 与 `thinkingLevel`（失败时原子回滚 Pi 追加的默认条目；超过 256 KiB 的首条图片消息会话结合 `messageCount` 正常放行恢复）。
+  - [x] `listPiSessions`（`/sessions`）过滤确认无消息的空会话；保持 `pi_session_not_found` 错误契约向下兼容 headless 与 Wanda Cloud，并在 Telegram 命令、普通消息与记忆回调展示层（`src/i18n.ts`、`src/i18n/messages.ts`、`src/telegram/{delivery,inbound,bot-callbacks}.ts`）精准映射为双语 `sessionUnavailable` 提示，同步更新 `docs/reference*.md`、`tests/fixture-pi.mjs` 与全量回归测试（3,778/3,778 主仓测试全绿）。
+- [x] 隔离 Pi Review 新增 `piDisableRetries` 选项（v2.9.5）
+  - [x] 为 `ReviewPromptOptions`（`src/backend/review.ts`，由 `wanda/core` 导出）新增可选 `piDisableRetries`：启用时自动隔离 Pi 配置目录并以 `0600` 原子写入 `settings.json` 关闭自动重试与空闲缓存预热（拒绝 `isolatedPiAgentDir: false`），与 `piModelsFile` 兼容并补齐回归测试（3,782/3,782 主仓测试全绿）。
+- [x] `wanda/core` 导出无头记忆读写与移除接口（v2.9.6）
+  - [x] 在 `src/bridge/memory/store.ts` 新增通用的 `memoryReplace` 与 `memoryRemove`，复用 `state/memory.lock`、版本冲突校验、`scanMemory()`、16 KiB 与历史超预算严格缩小规则、原生写前备份及 `uncertain` 刷盘语义；通过 `wanda/core`（`src/core-runtime.ts`）统一导出 `memoryRead`、`memoryWrite`、`memoryReplace`、`memoryRemove`、`memoryRestore` 与 `TOPIC_NAME_RE`，补齐完整单测（3,797/3,797 主仓测试全绿）。
+- [x] 分级 `[Knowledge Index]` 知识库首轮渐进加载（v2.9.7）
+  - [x] 新增 `buildKnowledgeIndexContext`（`src/bridge/knowledge/index-context.ts`）并接入 `buildSessionInstructions` 稳定前缀区（紧接 `Knowledge:` 行之后）：复用安全文件读取（`O_NOFOLLOW`、单硬链接、深度 ≤ 2、≤ 256 文件），按最近 UTC `mtime` 倒序输出最多 15 条、总预算 ≤ 1.5 KiB 的活跃笔记标题导航；将 `inbox`/`bookmarks`/`assets`/`attachments`/`archive`/`clips`/`clippings` 折叠为纯目录计数；仅读 2 KiB UTF-8 码点安全头部取标题，并对笔记前缀与候选行做联合脱敏校验，阻断凭据泄漏与间接注入（3,809/3,809 主仓测试全绿）。
+- [x] 三语界面、四层记忆生命周期与两阶段文件快照（v3.0.0）
+  - [x] 在 `en` 和 `zh`（别名 `zh-CN`）基础上新增 `zh-TW`，覆盖 Telegram 命令、审批、进度、异步通知和本机诊断。自动模式识别繁体中文语言及地区标记，按聊天保存语言偏好，本机诊断跟随系统语言。官网与更新日志新增繁中页面、三语互链和站点地图条目。
+  - [x] 在共享资料、核心记忆、主题记忆、知识库四层中补齐主题管理。`wanda/core` 导出 `memorySleepTopic`、`memoryWakeTopic` 和 `listDormantTopics`。移动前校验版本，休眠主题在 `memory/.dormant/` 保留原名，不参与自动加载或复盘。MCP 可通过 `memory_list({includeDormant:true})` 和 `memory_read({topic, dormant:true})` 显式列出和读取休眠主题。
+  - [x] `memoryMergeTopics` 在同一把锁下校验两个活跃主题的版本，备份非空原文，写入已审核的目标内容后再删除或休眠源主题。两个文件并非原子事务，部分成功时返回恢复所需信息，遇到 `stopRetry` 禁止自动重试。
+  - [x] `wanda-fs` 新增可选的 `preWriteSnapshot`。修改符合条件的文件时，先取写锁再取快照锁，将原有 UTF-8 字节及 SHA-256 元数据保存在沙箱不可访问的位置，写入成功后才清理旧快照。写入失败只回滚本次快照，持久化结果不确定时保留快照。默认原文件上限 1 MiB，每个路径保留 10 份，总内容预算 20 MiB，保护各路径最新一份及写入中的快照。

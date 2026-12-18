@@ -8,7 +8,7 @@ import { canonicalPath, within } from "../../core/paths.js";
 import { queryHistory, type QueryMessage } from "../memory/history-query.js";
 import type { MemoryOptions } from "../memory/memory.js";
 import { listTopicMemories } from "../memory/topics.js";
-import { memoryRead, memoryWrite, type MemoryReadResult } from "../memory/store.js";
+import { matchesLockedMemory, memoryRead, memoryWrite, type MemoryReadResult } from "../memory/store.js";
 import { findExpiredMemoryEntries, promptFor } from "./anti-entropy.js";
 import { candidate, stateSchema, fitEvents, parseResponse, dropDuplicateAdds, previewProposals,
   type Candidate, type State, type ReviewResult } from "./planner.js";
@@ -314,8 +314,7 @@ export class ReviewService {
       // entire input snapshot (even a no-op response can consume history).
       memoryLock = acquireLock(resolve(this.dir, "memory.lock"));
       for (const [topic, original] of targets) {
-        const current = memoryRead(this.options, topic || undefined);
-        if (current.kind !== "ok" || current.version !== original.version) return error("conflict");
+        if (!matchesLockedMemory(this.options, topic || undefined, original.version)) return error("conflict");
       }
       state.lastReviewedTs = events.at(-1)?.ts ?? state.lastReviewedTs;
       if (events.length) delete state.failure;

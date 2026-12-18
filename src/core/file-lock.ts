@@ -103,6 +103,17 @@ function serialReclaim(path: string, options: LockOptions, token: string, payloa
   }
 }
 
+/** Non-blocking acquisition. Hold through the callback, including settlement of an async callback. */
+export function withFileLock<T>(path: string, run: (lock: ReturnType<typeof acquireLock>) => T, options?: LockOptions): T {
+  const lock = acquireLock(path, options);
+  let result: T;
+  try { result = run(lock); }
+  catch (error) { lock.release(); throw error; }
+  if (result instanceof Promise) return result.finally(lock.release) as T;
+  lock.release();
+  return result;
+}
+
 export function acquireLock(path: string, options: LockOptions = {}) {
   const io = options.fs ?? fs;
   checkParent(path, io);

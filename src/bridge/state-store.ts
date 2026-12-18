@@ -62,7 +62,7 @@ export function sessionBackend(state: ChatState): AgentBackendKind {
 export interface PersistedState { version: 1; activeProvider?: FrontendProvider; chats: Record<string, ChatState> }
 const chatSchema = z.object({
   activeSessionBackend: z.enum(AGENT_BACKENDS).optional(),
-  locale: z.enum(["zh", "en"]).optional(),
+  locale: z.enum(["zh", "en", "zh-TW"]).optional(),
   footerEnabled: z.boolean().optional(),
   sessionInstructionsPending: z.boolean().optional(),
   lastInteractiveAt: z.iso.datetime({ offset: true }).optional(),

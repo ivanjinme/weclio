@@ -218,7 +218,7 @@ test("topic summaries isolate roots and state policies and cannot substitute for
   opened.mock.resetCalls();
   const current = memoryRead(h.options, "a");
   assert.equal(current.kind, "ok"); assert.notEqual(current.version, first.version);
-  assert.equal(opened.mock.callCount(), 1);
+  assert.equal(opened.mock.calls.filter(c => c.arguments[0] === path).length, 1);
   const write = memoryWrite(h.options, { op: "add", topic: "a", expectedVersion: first.version, text: "stale" });
   assert.equal(write.kind, "error"); assert.equal(write.error, "conflict");
   assert.equal(fs.readFileSync(path, "utf8"), "# Modified");

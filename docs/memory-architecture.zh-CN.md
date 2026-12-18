@@ -30,7 +30,11 @@ Wanda 的长期记忆体系坚持极简纯文本原则：记忆本身不引入�
 
 首轮索引最多列出 32 个主题，上限 2 KiB，例如 `memory/wanda.md (2026-01-02) — Wanda 发布流程`。用文件修改时间（mtime）近似表示活跃时间，最近修改的排在前面，同一时间按主题名升序排列。日期为 UTC。首轮索引在会话中保持不变，没有主题时不注入索引。
 
-长会话中要核对新主题或避免重复建题，可调用无参数的只读工具 `memory_list`，或运行 `wanda memory topics`。两者最多列出最近的 256 个主题，不返回正文。摘要取自首行，有安全警告时显示 `[unsafe reference omitted]`。
+长会话中要核对新主题或避免重复建题，可不带参数调用只读工具 `memory_list`，或运行 `wanda memory topics`。两者最多列出最近的 256 个主题，不返回正文。摘要取自首行，有安全警告时显示 `[unsafe reference omitted]`。
+
+`memory/.dormant/` 中的休眠主题不参与索引、自动加载和 Review。用 `memory_list({includeDormant:true})` 发现休眠主题，用 `memory_read({topic:"wanda",dormant:true})` 只读查阅。休眠期间保留原名，按活跃路径读取、写入和恢复均返回 `topic_dormant`，仍可预览原生备份。若两处同时存在同名文件，须手动解决冲突。
+
+宿主可用 `wanda/core` 的 `listDormantTopics`、`memorySleepTopic` 和 `memoryWakeTopic` 响应用户明确操作，移动时须带当前版本。`memoryMergeTopics` 在同一把锁内校验两个活跃版本，分别备份非空原件，发布已审阅的正文，再删除或休眠源主题。合并不保证双文件原子性：收到 `partial: true` 时，先核对两份文件、返回的 `targetVersion` 和备份 ID，再决定如何恢复。遇到 `stopRetry` 禁止自动重试。
 
 ### L2 按需读取正文
 

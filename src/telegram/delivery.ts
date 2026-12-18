@@ -1,6 +1,6 @@
 import type { Bot, Context, InlineKeyboard } from "grammy";
 import type { SessionManager } from "../bridge/session/manager.js";
-import { backendMessageKeys, t, resolveLocale, UiError, formatUiError, type MessageKey } from "../i18n.js";
+import { backendMessageKeys, t, resolveLocale, UiError, UiErrorCode, formatUiError, type Locale, type MessageKey } from "../i18n.js";
 import { log, logTelegramError, redactSecrets } from "../logger.js";
 import { AttachmentError } from "./attachments.js";
 import { abortable, checkAbort, telegramError, telegramRetry as retry, sendFormatted as formatted, splitText, splitPlainText } from "./formatter.js";
@@ -8,6 +8,11 @@ import type { OutputQueue } from "./output-queue.js";
 import { redactTelegramText } from "./provider-actions.js";
 import { chatKeyFromContext, isThreadNotFoundError, logTopicDeliveryError, parseChatKey, threadOption } from "./topics.js";
 import { DeletedTopicError, MAX_PENDING_DELIVERIES, type TelegramBotConfig } from "./ui-host.js";
+
+// Keep the backend's exact error contract; never display arbitrary error text.
+export function isSessionUnavailable(error: unknown): boolean {
+  return error instanceof Error && error.message === "pi_session_not_found";
+}
 
 export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: SessionManager, output: OutputQueue) {
   const { deliveryError, withShutdownSignal, shutdownSignal, isTopicDeleted, assertTopicOpen, bumpActivity } = output;
@@ -95,7 +100,11 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
   };
   const sendPlainChunks = (chatKey: string, text: string, keyboard?: InlineKeyboard, signal?: AbortSignal) => sendChunks(chatKey, text, keyboard, splitPlainText, signal);
   const reply = (ctx: Context, text: string, keyboard?: InlineKeyboard) => sendChunks(key(ctx), text, keyboard);
-  const genericErrorKey = () => backendMessageKeys(manager.backendKind()).genericError;
+  const errorText = (error: unknown, locale: Locale) => {
+    if (isSessionUnavailable(error)) return t(locale, UiErrorCode.SessionUnavailable);
+    return error instanceof UiError || error instanceof AttachmentError
+      ? formatUiError(error.code, locale, manager.backendKind()) : t(locale, backendMessageKeys(manager.backendKind()).genericError);
+  };
   const noticeKey = (code: MessageKey): MessageKey => code === "authNotice" || code === "resetNotice"
     ? backendMessageKeys(manager.backendKind())[code] : code;
   const safe = (handler: (ctx: Context) => Promise<unknown>) => async (ctx: Context) => {
@@ -104,11 +113,8 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
       if (shutdownSignal.aborted || isTopicDeleted(key(ctx))) return;
       if (isThreadNotFoundError(error)) { log("topic_not_found"); return; }
       logTelegramError(error);
-      // Error messages are never trusted, including ones that resemble former Chinese UI prefixes.
       const locale = resolveLocale(ctx.from?.language_code, config.locale ?? "auto", manager.locale(key(ctx)));
-      const message = error instanceof UiError || error instanceof AttachmentError
-        ? formatUiError(error.code, locale, manager.backendKind()) : t(locale, genericErrorKey());
-      try { await reply(ctx, message); } catch (error) { logTopicDeliveryError(error); }
+      try { await reply(ctx, errorText(error, locale)); } catch (error) { logTopicDeliveryError(error); }
     }
   };
   const removeProviderButtons = async (chatKey: string, messageId: number) => {
@@ -118,7 +124,7 @@ export function createDelivery(bot: Bot, config: TelegramBotConfig, manager: Ses
 
   return {
     key, tr, ct, argument, safe, reply, send, sendText, editText, deleteMessage, sendPlainChunks, sendFormatted,
-    removeProviderButtons, typing, telegramRetry, noticeKey, genericErrorKey,
+    removeProviderButtons, typing, telegramRetry, noticeKey, errorText,
   };
 }
 

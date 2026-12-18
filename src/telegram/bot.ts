@@ -169,12 +169,12 @@ export function createTelegramBot(config: TelegramBotConfig, manager: SessionMan
     deliverAutoReview: reviewUi.deliverAutoReview,
     registerCommands: async () => {
       const preference = config.locale ?? "auto";
-      const primary = await buildMenuCommands(preference === "zh" ? "zh" : "en");
+      const primary = await buildMenuCommands(preference === "auto" ? "en" : preference);
       await telegramRetry(() => bot.api.setMyCommands(primary));
       if (preference === "en") {
         await telegramRetry(() => bot.api.deleteMyCommands({ language_code: "zh" }));
       } else {
-        const zhCommands = await buildMenuCommands("zh");
+        const zhCommands = preference === "auto" ? await buildMenuCommands("zh") : primary;
         await telegramRetry(() => bot.api.setMyCommands(zhCommands, { language_code: "zh" }));
       }
     },

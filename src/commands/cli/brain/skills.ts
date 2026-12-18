@@ -104,12 +104,15 @@ export function formatSkillsCliResult(result: SkillProposalResult, locale: Local
   if (result.kind === "error") return `Error (${result.error}): ${result.message}`;
   const item = result.entry ?? result.proposal;
   if (result.decision && item) {
-    const label = locale === "en" ? result.decision : result.decision === "approved" ? "已批准" : "已拒绝";
+    const label = locale === "en" ? result.decision : {
+      zh: { approved: "已批准", rejected: "已拒绝" },
+      "zh-TW": { approved: "已核准", rejected: "已拒絕" },
+    }[locale][result.decision];
     return label + " · " + summary(item, locale);
   }
   if (item) return details(item, locale);
   const list = result.entries ?? result.proposals ?? [];
   if (list.length) return list.map(row => summary(row, locale)).join("\n");
-  if (result.entries) return locale === "zh" ? "当前没有技能变更记录。" : "No skill change history.";
-  return locale === "zh" ? "当前没有待审技能提案。" : "No pending skill proposals.";
+  if (result.entries) return { en: "No skill change history.", zh: "当前没有技能变更记录。", "zh-TW": "目前沒有技能變更記錄。" }[locale];
+  return { en: "No pending skill proposals.", zh: "当前没有待审技能提案。", "zh-TW": "目前沒有待審技能提案。" }[locale];
 }

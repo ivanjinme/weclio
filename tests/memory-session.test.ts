@@ -41,11 +41,13 @@ test("archives original user input, not first-turn instructions, plus complete a
 test("archive image, file and mixed batch use human-readable markers, never base64/upload templates", async t => {
   const h = setup(t), data = Buffer.from("private binary payload");
   await h.manager.prompt("1", imagePrompt(data, "image/png", "look here")); await idle(h);
-  await h.manager.prompt("1", imagePrompt(data, "image/png")); await idle(h);
+  for (const locale of ["en", "zh", "zh-TW"] as const) {
+    await h.manager.prompt("1", imagePrompt(data, "image/png", undefined, locale)); await idle(h);
+  }
   await h.manager.document("1", data, "nested/report.txt", "text/plain", "read it"); await idle(h);
   await h.manager.submitBatch("1", { text: "review these", images: [{ data, mimeType: "image/png" }, { data, mimeType: "image/png" }], documents: [{ data, name: "another.txt", mimeType: "text/plain" }] }); await idle(h);
   const users = records(h).filter(r => r.role === "user");
-  assert.deepEqual(users.map(r => r.text), ["[image]\nlook here", "[image]", "[file: report.txt]\nread it", "review these\n[2 images]\n[file: another.txt]"]);
+  assert.deepEqual(users.map(r => r.text), ["[image]\nlook here", "[image]", "[image]", "[image]", "[file: report.txt]\nread it", "review these\n[2 images]\n[file: another.txt]"]);
   assert.ok(!JSON.stringify(users).includes(data.toString("base64"))); assert.ok(!JSON.stringify(users).includes(".telegram-uploads"));
 });
 test("plain paths archive on start and steer; steered images use the same markers and suppress stock captions", async t => {

@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
-import { readdirSync, existsSync, appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { readdirSync, existsSync, appendFileSync, chmodSync, linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { BackendRpcError, PI_CAPABILITIES } from "../src/backend/types.js";
-import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, MAX_SESSION_HEADER_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
+import { captureEmptyPiSession, createPiSessionSeed, ensurePiSessionDirectory, findPiSession, findPiSessionFile,
+  listPiSessions, MAX_SESSION_HEADER_BYTES, MAX_SESSION_SCAN_BYTES, piSessionDirectory } from "../src/backend/pi/sessions.js";
 import { formatPiToolTitle } from "../src/backend/pi/protocol.js";
 import { backendCli } from "../src/backend/registry.js";
 import { registerSecret } from "../src/core/secrets.js";
@@ -20,7 +21,8 @@ import { piSetup } from "./pi-helpers.js";
 const restricted = (root: string) => ({
   disableShell: true, disableDynamicToolDiscovery: true, disableUntrustedExtensions: true,
   allowedTools: ["web_search", "fetch_content", "bash", "read", "tool_search"],
-  allowedMcpServers: ["wanda-brain", "wanda-fs"], filesystem: { enforceRoots: true, allowedRoots: [root] },
+  allowedMcpServers: ["wanda-brain", "wanda-fs"], filesystem: { enforceRoots: true, allowedRoots: [root],
+    preWriteSnapshot: { dir: resolve(root, ".history"), relativeTo: root, lockPath: resolve(root, "history.lock"), includePaths: [root] } },
 });
 
 test("Pi copies only bounded private auth and model files into a disposable restricted profile", async t => {
@@ -147,6 +149,7 @@ test("Pi restricts native discovery, enforces both MCP mounts and re-verifies af
     assert.ok(env.WANDA_PI_BRAIN_MCP); assert.ok(!args.includes("--no-mcp"));
     const fs = JSON.parse(env.WANDA_PI_SANDBOXED_FS_MCP!);
     assert.deepEqual(JSON.parse(fs.env.WANDA_FS_POLICY).allowedRoots, [root]);
+    assert.deepEqual(JSON.parse(fs.env.WANDA_FS_POLICY).preWriteSnapshot, JSON.parse(wire!).filesystem.preWriteSnapshot);
     assert.equal(fs.env.STATE_FILE, h.stateFile);
     assert.equal(env.PI_CODING_AGENT_DIR, args[args.indexOf("--agent-dir") + 1]);
     assert.notEqual(env.PI_CODING_AGENT_DIR, "inherited");
@@ -178,6 +181,7 @@ test("Pi rejects missing or mismatched verification, forbidden tools and failed 
     await assert.rejects(h.client.newSession(h.cwd), /pi_capability_policy_mismatch/, mode);
     assert.equal(h.stops.length, 1); assert.equal(h.disconnects.length, 0);
     assert.equal(existsSync(h.launches[0]!.env.PI_CODING_AGENT_DIR!), false);
+    assert.deepEqual(readdirSync(h.client.sessionDir), [], mode);
   }
   const h = piSetup(t, { capabilityPolicy: { filesystem: { enforceRoots: false, allowedRoots: [], deniedPaths: ["/private"] } } });
   await assert.rejects(h.client.newSession(h.cwd), /pi_filesystem_unavailable/);
@@ -399,22 +403,142 @@ test("Pi compact classifies nothing-to-compact and already-compacted without rej
   const h = piSetup(t, { env: { PI_FIXTURE_MODE: "compact-error" } }), { sessionId } = await h.client.newSession(h.cwd);
   await assert.rejects(h.client.compact(sessionId), err => err instanceof Error && err.name === "BackendRpcError");
 });
-test("Pi model/thinking defaults apply to new sessions but never override restored sessions", async t => {
-  const h = piSetup(t, { model: "provider-a/model/one", thinking: "low" });
+test("Pi restores an empty session's original model and thinking before the first prompt, without CLI overrides", async t => {
+  const h = piSetup(t, { model: "provider-b/two", thinking: "high" });
   const { sessionId } = await h.client.newSession(h.cwd);
   const created = h.launches[0]!.args;
-  assert.equal(created[created.indexOf("--model") + 1], "provider-a/model/one");
-  assert.equal(created[created.indexOf("--thinking") + 1], "low");
+  const seed = findPiSessionFile(h.client.sessionDir, sessionId, h.cwd)!;
+  assert.equal(created[created.indexOf("--session") + 1], seed);
+  assert.equal(created[created.indexOf("--session-dir") + 1], h.client.sessionDir);
+  assert.equal(statSync(seed).mode & 0o777, 0o600);
+  const entries = () => readFileSync(seed, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(entries()[0].version, 3);
+  assert.deepEqual(await h.client.listSessions(), []);
+  assert.equal(created[created.indexOf("--model") + 1], "provider-b/two");
+  assert.equal(created[created.indexOf("--thinking") + 1], "high");
   await h.client.closeSession(sessionId);
-  await h.client.resumeSession(sessionId, h.cwd);
+  const { configOptions } = await h.client.resumeSession(sessionId, h.cwd);
+  assert.deepEqual(configOptions.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+  assert.deepEqual(configOptions[1]!.options.map(o => o.value), ["off", "high"]);
+  assert.deepEqual(entries().slice(1).map(e => e.modelId ?? e.thinkingLevel), ["two", "high", "model/one", "medium", "two", "high"]);
   const resumed = h.launches[1]!.args;
-  assert.ok(resumed.includes("--session"));
+  assert.equal(resumed[resumed.indexOf("--session") + 1], seed);
   assert.ok(!resumed.includes("--model")); assert.ok(!resumed.includes("--thinking"));
+});
+test("Pi confirms empty sessions past the listing prefix and refuses an inconclusive byte-limited scan", async t => {
+  const h = piSetup(t), { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.closeSession(sessionId);
+  const dir = h.client.sessionDir, file = findPiSessionFile(dir, sessionId)!;
+  const model = { provider: "provider-b", modelId: "two" };
+  appendFileSync(file, '{"type":"thinking_level_change","thinkingLevel":"low"}\n'.repeat(132) +
+    JSON.stringify({ type: "model_change", ...model }) + '\n{"type":"thinking_level_change","thinkingLevel":"high"}\n');
+  assert.deepEqual(listPiSessions(dir).map(s => s.sessionId), [sessionId]);
+  assert.deepEqual(findPiSession(dir, sessionId), { file, hasMessage: false, model, thinkingLevel: "high" });
+  const resumed = await h.client.resumeSession(sessionId, h.cwd);
+  assert.deepEqual(resumed.configOptions.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+  await h.client.closeSession(sessionId);
+  appendFileSync(file, JSON.stringify({ type: "custom", data: "x".repeat(MAX_SESSION_SCAN_BYTES) }) + "\n");
+  assert.deepEqual(listPiSessions(dir).map(s => s.sessionId), [sessionId]);
+  assert.equal(findPiSession(dir, sessionId)?.unconfirmed, true);
+  await assert.rejects(h.client.resumeSession(sessionId, h.cwd), { message: "pi_resume_failed" });
+  const img = await h.client.newSession(h.cwd);
+  await h.client.setConfigOption(img.sessionId, "model", "provider-b/two");
+  await h.client.setConfigOption(img.sessionId, "thought_level", "high");
+  await h.client.closeSession(img.sessionId);
+  const imgFile = findPiSessionFile(dir, img.sessionId)!;
+  appendFileSync(imgFile, JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "image", data: "x".repeat(MAX_SESSION_SCAN_BYTES) }] } }) + "\n");
+  assert.equal(findPiSession(dir, img.sessionId)?.unconfirmed, true);
+  const restoredImg = await h.client.resumeSession(img.sessionId, h.cwd);
+  assert.deepEqual(restoredImg.configOptions.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+});
+test("Pi leaves sessions with messages to native restore even when the catalog changes", async t => {
+  const h = piSetup(t, { model: "provider-a/model/one", thinking: "low" });
+  const { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.prompt(sessionId, "first").promise;
+  await h.client.setConfigOption(sessionId, "model", "provider-b/two");
+  await h.client.setConfigOption(sessionId, "thought_level", "high");
+  await h.client.closeSession(sessionId);
+  const before = h.sent().length;
+  const restored = await h.client.resumeSession(sessionId, h.cwd);
+  assert.deepEqual(restored.configOptions.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+  assert.ok(!h.launches[1]!.args.some(a => a === "--model" || a === "--thinking"));
+  await h.client.closeSession(sessionId);
+  const changed = piSetup(t, { env: { PI_FIXTURE_MODE: "missing-model" } }, h.root);
+  await changed.client.resumeSession(sessionId, h.cwd);
+  assert.ok(!h.sent().slice(before).some(r => r.type === "set_model" || r.type === "set_thinking_level"));
+});
+test("Pi retains the last valid selection and rejects a colliding provider/model label on empty restore", async t => {
+  const h = piSetup(t, { env: { PI_FIXTURE_MODE: "provider-collision-missing" } });
+  const { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.closeSession(sessionId);
+  const file = findPiSessionFile(h.client.sessionDir, sessionId)!;
+  const model = { provider: "alpha", modelId: "beta/model" };
+  appendFileSync(file, [{ type: "model_change", ...model }, { type: "thinking_level_change", thinkingLevel: "low" },
+    { type: "model_change", provider: "alpha/beta", modelId: 42 }, { type: "thinking_level_change", thinkingLevel: null }]
+    .map(e => JSON.stringify(e) + "\n").join(""));
+  const expected = { file, hasMessage: false, model, thinkingLevel: "low" };
+  assert.deepEqual(findPiSession(h.client.sessionDir, sessionId), expected);
+  await assert.rejects(h.client.resumeSession(sessionId, h.cwd), { message: "pi_resume_failed" });
+  assert.deepEqual(findPiSession(h.client.sessionDir, sessionId), expected);
+  assert.ok(!h.sent().some(r => r.type === "set_model" || r.type === "set_thinking_level"));
+});
+test("Pi rolls back extension metadata and startup defaults before retrying an empty session", async t => {
+  const h = piSetup(t, { model: "provider-b/two", thinking: "high", env: { PI_FIXTURE_MODE: "custom-handshake" } });
+  const { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.closeSession(sessionId);
+  const file = findPiSessionFile(h.client.sessionDir, sessionId)!, before = readFileSync(file);
+  await assert.rejects(h.client.resumeSession(sessionId, h.cwd), { message: "pi_resume_failed" });
+  assert.deepEqual(readFileSync(file), before);
+  const restarted = piSetup(t, {}, h.root);
+  const resumed = await restarted.client.resumeSession(sessionId, h.cwd);
+  assert.deepEqual(resumed.configOptions.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+});
+test("Pi retries the original selection after atomic rollback fails and forgets it after success", async t => {
+  const h = piSetup(t, { model: "provider-b/two", thinking: "high", env: { PI_FIXTURE_MODE: "custom-handshake" } });
+  const { sessionId } = await h.client.newSession(h.cwd);
+  await h.client.closeSession(sessionId);
+  const dir = h.client.sessionDir, file = findPiSessionFile(dir, sessionId)!;
+  const publish = t.mock.method(fs, "renameSync", () => { throw new Error("injected rollback failure"); });
+  await assert.rejects(h.client.resumeSession(sessionId, h.cwd), { message: "pi_resume_failed" });
+  publish.mock.restore();
+  assert.equal(publish.mock.callCount(), 1);
+  assert.match(readFileSync(file, "utf8"), /extension-startup/);
+  assert.deepEqual(findPiSession(dir, sessionId), { file, hasMessage: false,
+    model: { provider: "provider-a", modelId: "model/one" }, thinkingLevel: "medium" });
+  const resumed = await h.client.resumeSession(sessionId, h.cwd);
+  assert.deepEqual(resumed.configOptions.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+  await h.client.setConfigOption(sessionId, "thought_level", "off");
+  await h.client.closeSession(sessionId);
+  const next = await h.client.resumeSession(sessionId, h.cwd);
+  assert.equal(next.configOptions[1]!.currentValue, "off");
+});
+test("Pi rejects matching but unavailable model and thinking values on empty restore", async t => {
+  for (const mode of ["missing-current-model", "missing-current-thinking"]) {
+    const h = piSetup(t, { env: { PI_FIXTURE_MODE: mode } });
+    const { sessionId } = await h.client.newSession(h.cwd);
+    await h.client.closeSession(sessionId);
+    await assert.rejects(h.client.resumeSession(sessionId, h.cwd), { message: "pi_resume_failed" }, mode);
+    assert.ok(!h.sent().some(r => r.type === "set_model" || r.type === "set_thinking_level"));
+  }
+});
+test("Pi rejects ignored selection RPCs and unsupported thinking on empty restore", async t => {
+  for (const mode of ["ignore-model", "ignore-thinking", "unsupported-thinking"]) {
+    const h = piSetup(t, { model: "provider-b/two", thinking: "high", env: { PI_FIXTURE_MODE: mode } });
+    const { sessionId } = await h.client.newSession(h.cwd);
+    await h.client.closeSession(sessionId);
+    if (mode === "unsupported-thinking") appendFileSync(findPiSessionFile(h.client.sessionDir, sessionId)!,
+      '{"type":"thinking_level_change","thinkingLevel":"max"}\n');
+    await assert.rejects(h.client.resumeSession(sessionId, h.cwd), { message: "pi_resume_failed" }, mode);
+    assert.equal(h.sent().some(r => r.type === "set_thinking_level"), mode === "ignore-thinking");
+    assert.equal(h.stops.length, 2);
+    assert.deepEqual(h.disconnects, []);
+  }
 });
 test("Pi lists without spawning, restores exact sessions, closing one process preserves siblings", async t => {
   const h = piSetup(t), a = await h.client.newSession(h.cwd), b = await h.client.newSession(h.cwd);
   await h.client.prompt(a.sessionId, "title secret=PRIVATE").promise;
-  const list = await h.client.listSessions(h.cwd); assert.equal(list.length, 2); assert.equal(h.launches.length, 2);
+  const list = await h.client.listSessions(h.cwd);
+  assert.deepEqual(list.map(s => s.sessionId), [a.sessionId]); assert.equal(h.launches.length, 2);
   assert.doesNotMatch(JSON.stringify(list), /PRIVATE/);
   assert.equal(statSync(h.client.sessionDir).mode & 0o777, 0o700);
   await h.client.closeSession(a.sessionId);
@@ -430,7 +554,9 @@ test("Pi pool caps concurrent openings and ephemeral tasks never persist transcr
   const h = piSetup(t, { maxSessions: 2 });
   const results = await Promise.allSettled(Array.from({ length: 3 }, () => h.client.newSession(h.cwd, { ephemeral: true })));
   assert.equal(results.filter(r => r.status === "fulfilled").length, 2); assert.equal(h.launches.length, 2);
-  assert.ok(h.launches.every(l => l.args.includes("--no-session") && !l.args.includes("--session-dir")));
+  assert.ok(h.launches.every(l => l.args.includes("--no-session") && !l.args.includes("--session-dir") && !l.args.includes("--session")));
+  await assert.rejects(h.client.newSession(h.cwd), { message: "pi_pool_full" });
+  assert.deepEqual(readdirSync(h.client.sessionDir), []);
   assert.deepEqual(await h.client.listSessions(), []);
 });
 test("Pi single-session crash/parser failure never resets a healthy sibling", async t => {
@@ -439,6 +565,14 @@ test("Pi single-session crash/parser failure never resets a healthy sibling", as
   await until(() => h.disconnects.length > 0);
   assert.deepEqual(h.disconnects.map(d => d.id), [a.sessionId]);
   assert.equal((await h.client.prompt(b.sessionId, "healthy").promise).stopReason, "end_turn");
+});
+test("Pi failed launches and handshakes discard only the new seed", async t => {
+  for (const mode of ["hang-state", "crash-state", "bad-state", "invalid-models", "missing-extension", "empty-seed", "wrong-session"]) {
+    const h = piSetup(t, { env: { PI_FIXTURE_MODE: mode }, startupTimeoutMs: mode === "hang-state" ? 100 : 2000 });
+    await assert.rejects(h.client.newSession(h.cwd), { message: "pi_start_failed" }, mode);
+    assert.deepEqual(readdirSync(h.client.sessionDir), [], mode);
+    assert.equal(h.stops.length, 1);
+  }
 });
 test("Pi resume mismatch/startup failure destroys only the failed process; no blank fallback", async t => {
   for (const mode of ["wrong-session", "hang-state", "bad-state", "crash-state", "invalid-models"]) {
@@ -461,10 +595,56 @@ test("Pi shutdown reaps detached stubborn worker groups with the captured finger
   await until(() => { try { process.kill(workerPid, 0); return false; } catch { return true; } });
   assert.equal(h.stops[0]!.options.expectedStartTime, h.captures[0]!.startTime);
 });
+test("Pi lists messages and unscanned tails, but restores even metadata-only sessions by ID", t => {
+  const root = temp(t), dir = ensurePiSessionDirectory(resolve(root, "state.json"));
+  const alias = resolve(root, "alias"); symlinkSync(root, alias);
+  const metadata = JSON.stringify({ type: "model_change" }) + "\n";
+  const write = (id: string, body: string) => {
+    const file = resolve(dir, id + ".jsonl");
+    writeFileSync(file, JSON.stringify({ type: "session", id, cwd: alias, timestamp: new Date().toISOString() }) + "\n" + body);
+    return file;
+  };
+  const empty = write("empty", metadata.repeat(128));
+  assert.equal(findPiSessionFile(dir, "empty", root), empty);
+  const message = JSON.stringify({ type: "message", message: { role: "assistant" } }) + "\n";
+  const assistant = write("assistant", metadata);
+  const rollback = captureEmptyPiSession(assistant);
+  appendFileSync(assistant, metadata + message);
+  const withMessage = readFileSync(assistant);
+  assert.equal(rollback(), false);
+  assert.deepEqual(readFileSync(assistant), withMessage);
+  write("lines", metadata.repeat(128) + metadata + message);
+  assert.equal(findPiSession(dir, "lines")?.hasMessage, true);
+  write("bytes", JSON.stringify({ type: "custom", data: "x".repeat(MAX_SESSION_SCAN_BYTES) }) + "\n" + message);
+  assert.deepEqual(listPiSessions(dir, root).map(s => s.sessionId).sort(), ["assistant", "bytes", "lines"]);
+});
+
+test("Pi refuses missing, corrupt, ambiguous, linked or wrong-cwd restores before launching", async t => {
+  const h = piSetup(t), dir = ensurePiSessionDirectory(h.stateFile);
+  const header = (id: string, cwd = h.cwd) => JSON.stringify({ type: "session", id, cwd, timestamp: new Date().toISOString() }) + "\n";
+  const write = (name: string, data: string) => writeFileSync(resolve(dir, name + ".jsonl"), data);
+  write("empty", "");
+  write("bad", header("bad") + "{broken}\n");
+  write("duplicate", header("duplicate"));
+  write("other", header("duplicate", h.root));
+  write("wrong", header("wrong", h.root));
+  for (const [id, link] of [["symlink", symlinkSync], ["hardlink", linkSync]] as const) {
+    const outside = resolve(h.root, id);
+    writeFileSync(outside, header(id));
+    link(outside, resolve(dir, id + ".jsonl"));
+  }
+  const before = readdirSync(dir);
+  for (const id of ["missing", "empty", "bad", "duplicate", "wrong", "symlink", "hardlink", ""]) {
+    await assert.rejects(h.client.resumeSession(id, h.cwd), e => e instanceof Error && e.message === "pi_session_not_found", id);
+  }
+  assert.equal(h.launches.length, 0);
+  assert.deepEqual(readdirSync(dir), before);
+});
+
 test("Pi scanner rejects symlinks/hardlinks/nonregular/corrupt/oversized headers and ambiguous IDs", t => {
   const root = temp(t), state = resolve(root, "state/state.json"), dir = ensurePiSessionDirectory(state);
   const header = (id: string) => JSON.stringify({ type: "session", id, cwd: root, timestamp: new Date().toISOString() }) + "\n";
-  const valid = resolve(dir, "valid.jsonl"); writeFileSync(valid, header("good") + JSON.stringify({ type: "session_info", name: "secret=PRIVATE title" }) + "\n");
+  const valid = resolve(dir, "valid.jsonl"); writeFileSync(valid, header("good") + JSON.stringify({ type: "session_info", name: "secret=PRIVATE title" }) + '\n{"type":"message"}\n');
   const outside = resolve(root, "outside.jsonl"); writeFileSync(outside, header("outside"));
   symlinkSync(outside, resolve(dir, "link.jsonl")); linkSync(outside, resolve(dir, "hardlink.jsonl")); mkdirSync(resolve(dir, "directory.jsonl"));
   writeFileSync(resolve(dir, "broken.jsonl"), "{broken}\n");
@@ -478,6 +658,9 @@ test("Pi scanner rejects symlinks/hardlinks/nonregular/corrupt/oversized headers
   assert.deepEqual(listPiSessions(dir), []);
   const linkedState = resolve(root, "linked/state.json"); mkdirSync(resolve(root, "linked")); symlinkSync(dir, piSessionDirectory(linkedState));
   assert.throws(() => ensurePiSessionDirectory(linkedState));
+  assert.throws(() => createPiSessionSeed(piSessionDirectory(linkedState)), /unsafe_pi_sessions/);
+  const seed = createPiSessionSeed(dir);
+  assert.equal(statSync(seed).size, 0); assert.equal(statSync(seed).mode & 0o777, 0o600);
   chmodSync(dir, 0o755); ensurePiSessionDirectory(state); assert.equal(statSync(dir).mode & 0o777, 0o700);
   appendFileSync(valid, "x".repeat(300000)); // Transcript bodies are not loaded in full just to list a header.
 });
