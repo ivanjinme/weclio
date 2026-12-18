@@ -243,3 +243,5 @@
 - [x] 修复 Pi 空 `/new` 会话休眠／重启恢复与精准不可恢复提示（v2.9.4，修复 #11）
   - [x] 修复 Pi 后端通过 `/new` 创建但尚未发消息的会话在休眠、重启或子进程崩溃后因 `pi_session_not_found` 失败的问题：`PiRpcClient.newSession`（`src/backend/pi/rpc-client.ts`、`src/backend/pi/sessions.ts`）在经校验的 `pi-sessions` 目录独占创建 `0600` 零字节文件交由 Pi 写入原生会话头（启动或握手失败立即清理种子文件，隔离任务保持无文件），仅新建透传默认 `--model`／`--thinking`，恢复时校验规范化 `cwd`，并在确认无消息的空会话恢复时通过 RPC 精确恢复原生 `{ provider, modelId }` 与 `thinkingLevel`（失败时原子回滚 Pi 追加的默认条目；超过 256 KiB 的首条图片消息会话结合 `messageCount` 正常放行恢复）。
   - [x] `listPiSessions`（`/sessions`）过滤确认无消息的空会话；保持 `pi_session_not_found` 错误契约向下兼容 headless 与 Wanda Cloud，并在 Telegram 命令、普通消息与记忆回调展示层（`src/i18n.ts`、`src/i18n/messages.ts`、`src/telegram/{delivery,inbound,bot-callbacks}.ts`）精准映射为双语 `sessionUnavailable` 提示，同步更新 `docs/reference*.md`、`tests/fixture-pi.mjs` 与全量回归测试（3,778/3,778 主仓测试全绿）。
+- [x] 隔离 Pi Review 新增 `piDisableRetries` 选项（v2.9.5）
+  - [x] 为 `ReviewPromptOptions`（`src/backend/review.ts`，由 `wanda/core` 导出）新增可选 `piDisableRetries`：启用时自动隔离 Pi 配置目录并以 `0600` 原子写入 `settings.json` 关闭自动重试与空闲缓存预热（拒绝 `isolatedPiAgentDir: false`），与 `piModelsFile` 兼容并补齐回归测试（3,782/3,782 主仓测试全绿）。
