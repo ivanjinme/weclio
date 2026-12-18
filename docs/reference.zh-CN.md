@@ -24,7 +24,7 @@
 
 每个 profile 通过 `AGENT_BACKEND=agy|pi|codex|claude` 选择后端，默认 agy。Pi 需要已完成本机认证的 `pi >= 1.8.0`；后台服务建议把 `PI_BINARY` 设为持久绝对路径。可选 `PI_MODEL=provider/modelId` 与 `PI_THINKING=off|minimal|low|medium|high|xhigh|max`，留空使用 Pi 默认值，档位支持依模型而定。
 
-Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi；`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy --exec` 需要外部 ACP 适配器，不转换 Pi RPC。
+Pi 每会话一个 JSONL RPC 进程，进程池有界且故障互相隔离。持久会话位于 `dirname(STATE_FILE)/pi-sessions`，隔离任务使用 `--no-session`。`/sessions` 只读扫描有界元数据，不启动 Pi，并隐藏能确认没有消息的会话。`/new` 后即使还没发消息，休眠或重启后也能在原聊天中继续该会话。`/resume` 严格匹配合法完整 session ID，失败绝不静默新建空会话。会话绑定后端，切换 profile 后端不转换旧会话。`wanda acp-proxy --exec` 需要外部 ACP 适配器，不转换 Pi RPC。
 
 ### Pi 扩展、MCP 与技能
 

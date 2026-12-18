@@ -25,7 +25,7 @@ export enum UiErrorCode {
   CwdNotDirectory = "cwdNotDirectory", CwdNotAllowed = "cwdNotAllowed", CwdContainsState = "cwdContainsState",
   TaskRunning = "taskRunning", ResumeWhileRunning = "resumeWhileRunning", Canceling = "cancelingError",
   InvalidApprovalMode = "invalidApprovalMode", UnsupportedOption = "unsupportedOption", SessionsRequired = "sessionsRequired", SessionNotUnique = "sessionNotUnique",
-  SessionInUse = "sessionInUse", UploadFailed = "uploadFailed", Stopping = "stopping",
+  SessionInUse = "sessionInUse", SessionUnavailable = "sessionUnavailable", UploadFailed = "uploadFailed", Stopping = "stopping",
 }
 export class UiError extends Error {
   constructor(readonly code: UiErrorCode) { super(code); this.name = "UiError"; }

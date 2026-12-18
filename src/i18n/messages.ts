@@ -228,6 +228,7 @@ const translations = {
   unsupportedOption: ["This option is unavailable. Please reopen the menu.", "当前配置不支持该选项，请重新打开菜单"],
   sessionsRequired: ["Use /sessions to get a session list first.", "请先用 /sessions 获取列表"],
   sessionNotUnique: ["The session ID does not exist or its prefix is not unique.", "会话 ID 不存在或前缀不唯一"],
+  sessionUnavailable: ["This session could not be restored. Its record may be missing or damaged. Use /sessions to choose another session, or /new to start a new one.", "无法恢复此会话，记录可能已丢失或损坏。请用 /sessions 选择其他会话，或用 /new 开始新会话。"],
   sessionInUse: ["This session is already in use by another chat or topic.", "该会话已在其他聊天或话题中使用"],
   topicUsage: ["Usage: /topic <name> or /topic new <name>; /topic rename <new name>; /topic delete [force] (rename/delete inside a topic; force cancels a running task after deletion).", "用法：/topic <名称> 或 /topic new <名称>；/topic rename <新名称>；/topic delete [force]（重命名/删除须在话题内使用；force 在删除成功后取消运行中的任务）。"],
   topicMode: ["Topic mode: {mode}\nCurrent thread: {thread}", "话题模式：{mode}\n当前线程：{thread}"],

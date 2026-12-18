@@ -25,7 +25,8 @@ import { isApprovalMode, migrateApprovalMode } from "../../policy/permission-pol
 import { decodePiDialog, encodePiAnswer, type PiDialog } from "./ui.js";
 import { redact } from "../../logger.js";
 import { MAX_FRAME_BYTES, typedJsonl, type TypedFrame } from "../jsonl.js";
-import { ensurePiSessionDirectory, findPiSessionFile, listPiSessions, piSessionDirectory } from "./sessions.js";
+import { captureEmptyPiSession, createPiSessionSeed, ensurePiSessionDirectory, findPiSession, listPiSessions,
+  piSessionDirectory, validPiSessionSeed, type PiSession } from "./sessions.js";
 import { BackendRpcError, PI_CAPABILITIES, type AcpCallOptions, type AgentBackend,
   type CompactResult, type ModelSelectionInput, type SessionUsageStats, type SteerResult } from "../types.js";
 
@@ -35,6 +36,7 @@ interface Turn {
   denies: DenyCircuitBreaker; onPermissionAbort?: () => void;
   buffered: boolean; updates: SessionUpdate[]; bytes: number;
 }
+type EmptySelection = Pick<PiSession, "model" | "thinkingLevel">;
 interface ProcessSession {
   proc: JsonlProcess<TypedFrame>; rpc: RpcChannel; sessionId?: string;
   alive: boolean; closing?: Promise<void>;
@@ -74,6 +76,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
   private sessions = new Map<string, ProcessSession>();
   private processes = new Set<ProcessSession>();
   private restoring = new Set<string>();
+  private retrySelections = new Map<string, EmptySelection>();
   private disposed = false;
   private nextId = 1;
   private brain?: BrainMcpOptions;
@@ -351,11 +354,39 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       throw new Error("pi_capability_policy_mismatch");
     }
   }
+  private async refreshState(p: ProcessSession, options?: AcpCallOptions, refreshLevels = true) {
+    if (refreshLevels) p.levels = levelsSchema.parse(await this.request(p, "get_available_thinking_levels", {}, options).promise).levels;
+    p.state = stateSchema.parse(await this.request(p, "get_state", {}, options).promise);
+    if (p.state.sessionId !== p.sessionId) { this.fail(p, "invalid_protocol"); throw new BackendRpcError(-32603); }
+  }
+  // Pi ignores recorded selections until the first message. Verify the native pair, not its slash-joined label.
+  private async restoreEmptySession(p: ProcessSession, { model, thinkingLevel }: EmptySelection, options: AcpCallOptions) {
+    const matches = (current?: PiModel) => model && current?.provider === model.provider && current.id === model.modelId;
+    if (model) {
+      if (!p.models.some(matches)) throw new Error("pi_model_unavailable");
+      if (!matches(p.state?.model)) {
+        await this.request(p, "set_model", model, options).promise;
+        await this.refreshState(p, options);
+        if (!matches(p.state?.model)) throw new Error("pi_model_mismatch");
+      }
+    }
+    if (thinkingLevel !== undefined) {
+      if (!p.levels.includes(thinkingLevel)) throw new Error("pi_thinking_unavailable");
+      if (p.state?.thinkingLevel !== thinkingLevel) {
+        await this.request(p, "set_thinking_level", { level: thinkingLevel }, options).promise;
+        await this.refreshState(p, options, false);
+        if (p.state?.thinkingLevel !== thinkingLevel || (model && !matches(p.state?.model))) throw new Error("pi_selection_mismatch");
+      }
+    }
+  }
   private async open(cwd: string, sessionId?: string, options: AcpCallOptions & { ephemeral?: boolean; approvalMode?: string; interactive?: boolean } = {}) {
     if (options.signal?.aborted) throw new Error("rpc_aborted");
     await this.ensureConnected();
-    const file = sessionId ? findPiSessionFile(this.sessionDir, sessionId) : undefined;
-    if (sessionId && !file) throw new Error("pi_session_not_found");
+    const found = sessionId !== undefined ? findPiSession(this.sessionDir, sessionId, cwd) : undefined;
+    if (sessionId !== undefined && !found) throw new Error("pi_session_not_found");
+    if (sessionId && found?.hasMessage) this.retrySelections.delete(sessionId);
+    const empty = found && !found.hasMessage && !found.unconfirmed ? found : undefined;
+    const selection = sessionId && empty ? this.retrySelections.get(sessionId) ?? empty : undefined;
     const mode = migrateApprovalMode(options.approvalMode ?? this.options.approvalMode ?? this.options.env?.PI_APPROVAL_MODE ?? "default")?.mode;
     if (!mode) throw new BackendRpcError(-32602);
     const skillPaths = !options.ephemeral && this.brain ? this.options.resolveSkillPaths?.(this.brain) ?? [] : [];
@@ -364,14 +395,19 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       : ["-e", piExtensionPath(), ...this.piExtensions.flatMap(path => ["-e", path])]),
       ...skillPaths.flatMap(path => ["--skill", path]),
       ...(options.ephemeral ? ["--no-session"] : ["--session-dir", this.sessionDir]),
-      ...(file ? ["--session", file] : []), ...(!file && this.options.model ? ["--model", this.options.model] : []),
-      ...(!file && this.options.thinking ? ["--thinking", this.options.thinking] : [])];
-    // Ephemeral storage is independent of unattended approval policy: /bg has a human.
-    const p = this.launch(cwd, args, mode, options.ephemeral === true && options.interactive !== true, sessionId);
+      ...(!sessionId && this.options.model ? ["--model", this.options.model] : []),
+      ...(!sessionId && this.options.thinking ? ["--thinking", this.options.thinking] : [])];
+    const seedFile = !sessionId && !options.ephemeral ? createPiSessionSeed(this.sessionDir) : undefined;
+    const rollback = empty && captureEmptyPiSession(empty.file);
+    let p: ProcessSession | undefined;
     try {
+      const sessionFile = found?.file ?? seedFile;
+      if (sessionFile) args.push("--session", sessionFile);
+      // Ephemeral storage is independent of unattended approval policy: /bg has a human.
+      p = this.launch(cwd, args, mode, options.ephemeral === true && options.interactive !== true, sessionId);
       const [state, models, levels, menu] = await Promise.all(
         ["get_state", "get_available_models", "get_available_thinking_levels", "get_commands"]
-          .map(type => this.request(p, type, {}, options).promise));
+          .map(type => this.request(p!, type, {}, options).promise));
       p.state = stateSchema.parse(state);
       if (sessionId && p.state.sessionId !== sessionId) throw new Error("pi_session_mismatch");
       if (this.sessions.has(p.state.sessionId)) throw new Error("pi_session_in_use");
@@ -379,17 +415,28 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       p.models = modelsSchema.parse(models).models;
       p.levels = levelsSchema.parse(levels).levels;
       const commands = commandsSchema.parse(menu).commands;
+      if (found?.unconfirmed && p.state.messageCount === 0) throw new Error("pi_selection_unconfirmed");
+      if (selection) await this.restoreEmptySession(p, selection, options);
       if (this.capabilityPolicy) {
         if (![INTERNAL_MODE_COMMAND, INTERNAL_POLICY_COMMAND].every(name => commands.filter(c => c.name === name).length === 1))
           throw new Error("pi_capability_policy_mismatch");
         await this.verifyPolicy(p, options);
       } else if (!this.options.noTools && !commands.some(c => c.name === INTERNAL_MODE_COMMAND)) throw new Error("pi_extension_unavailable");
       if (!p.alive || this.disposed || options.signal?.aborted) throw new Error("backend_unavailable");
+      if (seedFile && !validPiSessionSeed(seedFile, p.sessionId, cwd)) throw new Error("pi_session_mismatch");
+      this.retrySelections.delete(p.sessionId);
       this.sessions.set(p.sessionId, p);
       this.emit(p, commandUpdate(commands));
       return { sessionId: p.sessionId, configOptions: configOptions(p) };
     } catch (error) {
-      await this.shutdown(p).catch(() => {});
+      if (p) {
+        const rolledBack = await this.shutdown(p).then(rollback).catch(() => false);
+        // A later rollback can only restore its own prefix, which may already contain Pi's defaults.
+        if (sessionId && selection && !rolledBack)
+          this.retrySelections.set(sessionId, { model: selection.model, thinkingLevel: selection.thinkingLevel });
+      }
+      if (seedFile) rmSync(seedFile, { force: true });
+      if (!p) throw error;
       if (error instanceof Error && error.message === "pi_capability_policy_mismatch") throw error;
       if (options.ephemeral && error instanceof BackendRpcError && error.authenticationRequired) throw error;
       throw new Error(sessionId ? "pi_resume_failed" : "pi_start_failed");
@@ -418,9 +465,7 @@ export class PiRpcClient extends BackendEvents implements AgentBackend {
       await this.request(p, "set_model", { provider: model.provider, modelId: model.id }, options).promise;
     } else if (id === "thought_level") await this.request(p, "set_thinking_level", { level: value }, options).promise;
     else throw new BackendRpcError(-32602);
-    p.levels = levelsSchema.parse(await this.request(p, "get_available_thinking_levels", {}, options).promise).levels;
-    p.state = stateSchema.parse(await this.request(p, "get_state", {}, options).promise);
-    if (p.state.sessionId !== sessionId) { this.fail(p, "invalid_protocol"); throw new BackendRpcError(-32603); }
+    await this.refreshState(p, options);
     return configOptions(p);
   }
   private startTurn(p: ProcessSession, rpcId: number, buffered: boolean, options: AcpCallOptions): Turn {

@@ -8,10 +8,23 @@ const mode = process.env.PI_FIXTURE_MODE ?? "normal";
 const policy = process.env.WANDA_PI_CAPABILITY_POLICY;
 let approvalMode = process.env.WANDA_PI_APPROVAL_MODE, reports = 0;
 const sessionFile = args.includes("--session") ? flag("--session") : undefined;
-const header = sessionFile ? JSON.parse(readFileSync(sessionFile, "utf8").split("\n")[0]) : undefined;
-const sessionId = mode === "wrong-session" ? randomUUID() : header?.id ?? randomUUID();
+const saved = sessionFile ? readFileSync(sessionFile, "utf8") : "";
+const entries = saved.trimEnd().split("\n").filter(Boolean).map(line => JSON.parse(line));
+const header = entries.shift() ?? { type: "session", version: 3, id: randomUUID(), cwd: process.cwd(), timestamp: new Date().toISOString() };
+if (header?.type !== "session" || typeof header.id !== "string" || !header.id || typeof header.cwd !== "string" ||
+    !Number.isFinite(Date.parse(header.timestamp))) process.exit(2);
+const sessionId = mode === "wrong-session" ? randomUUID() : header.id;
 const file = sessionFile ?? (!args.includes("--no-session") ? resolve(flag("--session-dir"), sessionId + ".jsonl") : undefined);
-if (file && !sessionFile) writeFileSync(file, JSON.stringify({ type: "session", version: 3, id: sessionId, cwd: process.cwd(), timestamp: new Date().toISOString() }) + "\n", { mode: 0o600 });
+let flushed = !!saved;
+function append(entry) {
+  if (flushed) appendFileSync(file, JSON.stringify(entry) + "\n");
+  else if (file) entries.push(entry);
+}
+function flushHeader() {
+  if (!file || flushed) return;
+  writeFileSync(file, [header, ...entries].map(e => JSON.stringify(e) + "\n").join(""), { mode: 0o600 });
+  flushed = true;
+}
 const output = frame => process.stdout.write(JSON.stringify(frame) + "\n");
 const response = (req, data) => output({ type: "response", id: req.id, command: req.type, success: true, ...(data === undefined ? {} : { data }) });
 const error = (req, message = "429 secret=FAKE_PRIVATE_BODY") => output({ type: "response", id: req.id, command: req.type, success: false, error: message });
@@ -45,6 +58,24 @@ if (mode === "slash-models") {
   for (let i = 0; i < 23; i++) models.push({ provider: "alpha/beta", id: "family/" + i, name: "Nested " + i });
 }
 if (collision && mode !== "provider-collision-missing") models.push({ provider: "alpha", id: "beta/model", name: "Approved" });
+if (mode === "missing-model") models.pop();
+if (mode === "missing-current-model") models.shift();
+const recordModel = () => append({ type: "model_change", provider: model.provider, modelId: model.id });
+const recordThinking = () => append({ type: "thinking_level_change", thinkingLevel: thinking });
+// Pi only restores the recorded selection once the session contains a message.
+if (entries.some(e => e.type === "message")) {
+  const last = entries.findLast(e => e.type === "model_change");
+  model = models.find(m => m.provider === last?.provider && m.id === last.modelId) ?? model;
+  thinking = entries.findLast(e => e.type === "thinking_level_change")?.thinkingLevel ?? thinking;
+} else if (mode !== "empty-seed") {
+  if (args.includes("--model")) model = models.find(m => `${m.provider}/${m.id}` === flag("--model")) ?? model;
+  recordModel(); recordThinking();
+  if (saved && mode === "custom-handshake" && !entries.some(e => e.type === "custom")) {
+    append({ type: "custom", customType: "extension-startup" });
+    models.pop();
+  }
+  if (sessionFile) flushHeader();
+}
 const delta = (text, type = "text_delta") => output({ type: "message_update", assistantMessageEvent: { type, delta: text } });
 function settled(aborted = false) { active = false; output({ type: "agent_settled", aborted }); }
 function reply(req) {
@@ -54,15 +85,19 @@ function reply(req) {
     if (mode === "crash-state") return process.exit(2);
     if (mode === "bad-state") return response(req, { sessionId });
     if (mode === "catalog-nested-missing" && model.id === "family/4") return response(req, { sessionId, thinkingLevel: thinking });
+    const messageCount = entries.filter(e => e.type === "message").length;
     if (liveRebound && model.id === "beta/family/4")
-      return response(req, { sessionId, model: { ...model, provider: "alpha/beta", id: "family/4" }, thinkingLevel: thinking });
-    return response(req, { sessionId, model, thinkingLevel: thinking });
+      return response(req, { sessionId, model: { ...model, provider: "alpha/beta", id: "family/4" }, thinkingLevel: thinking, messageCount });
+    return response(req, { sessionId, model, thinkingLevel: thinking, messageCount });
   }
   if (req.type === "get_available_models") {
     if (mode === "invalid-models") { process.stdout.write("{broken}\n"); return; }
     return response(req, { models });
   }
-  if (req.type === "get_available_thinking_levels") return response(req, { levels: model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"] });
+  if (req.type === "get_available_thinking_levels") {
+    const levels = model.provider === "provider-b" ? ["off", "high"] : ["off", "low", "medium"];
+    return response(req, { levels: mode === "missing-current-thinking" ? levels.filter(l => l !== thinking) : levels });
+  }
   if (req.type === "get_commands") return response(req, { commands: [{ name: "good-command", description: "secret=HIDDEN help" }, { name: "model" }, { name: "note" }, { name: "FOOTER" }, { name: "compact" }, { name: "../bad" }, ...(mode === "missing-extension" ? [] : [{ name: "wanda-internal-mode" }]), ...(policy && mode !== "missing-policy" ? [{ name: "wanda-internal-policy" }] : [])] });
   if (req.type === "set_model" && (mode === "ignore-model" || mode === "catalog-nested-ignore" && req.modelId === "family/4"))
     return response(req, model);
@@ -71,8 +106,14 @@ function reply(req) {
     if (mode === "provider-collision-wrong-id") model = { ...model, provider: "alpha" };
     return response(req, models.find(m => m.provider === req.provider && m.id === req.modelId));
   }
-  if (req.type === "set_model") { model = models.find(m => m.provider === req.provider && m.id === req.modelId) ?? model; return response(req, model); }
-  if (req.type === "set_thinking_level") { thinking = req.level; return response(req); }
+  if (req.type === "set_model") {
+    model = models.find(m => m.provider === req.provider && m.id === req.modelId) ?? model;
+    recordModel(); return response(req, model);
+  }
+  if (req.type === "set_thinking_level") {
+    if (mode !== "ignore-thinking") { thinking = req.level; recordThinking(); }
+    return response(req);
+  }
   if (req.type === "get_session_stats") {
     if (mode === "compact-stats-failed") return error(req);
     if (mode === "stats-unknown") used = null;
@@ -132,7 +173,8 @@ function reply(req) {
   }
   active = true;
   response(req, { disposition: "started" });
-  if (file) appendFileSync(file, JSON.stringify({ type: "message", message: { role: "user", content: text } }) + "\n");
+  flushHeader();
+  append({ type: "message", message: { role: "user", content: text } });
   if (text.endsWith("denies")) {
     // Keep working after the third denial until a real abort arrives.
     pendingUi.add("hold-open");
@@ -167,7 +209,8 @@ function reply(req) {
     return;
   }
   delta("think", "thinking_delta");
-  if (text === "env") delta(JSON.stringify({ args, agent: process.env.WANDA_AGENT_SUBPROCESS, telegram: process.env.TELEGRAM_BOT_TOKEN ?? null, fallback: process.env.GEMINI_FALLBACK_API_KEY ?? null,
+  if (text === "selection") delta(`${model.provider}/${model.id}:${thinking}`);
+  else if (text === "env") delta(JSON.stringify({ args, agent: process.env.WANDA_AGENT_SUBPROCESS, telegram: process.env.TELEGRAM_BOT_TOKEN ?? null, fallback: process.env.GEMINI_FALLBACK_API_KEY ?? null,
     gemini: process.env.GEMINI_API_KEY ?? null, allowedIds: process.env.TELEGRAM_ALLOWED_USER_IDS ?? null }));
   else delta("reply:" + text + (req.images?.length ? ":images=" + req.images.length : ""));
   if (args.includes("--no-tools") && text === "env") { settled(); return; }

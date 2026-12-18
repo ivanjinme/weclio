@@ -24,7 +24,7 @@ This document holds the full behavioral specifications, security boundaries, env
 
 Each profile selects `AGENT_BACKEND=agy|pi|codex|claude`; agy remains the default. Pi requires a locally authenticated `pi >= 1.8.0`. Set `PI_BINARY` to a persistent absolute path for background services, optionally `PI_MODEL=provider/modelId` and `PI_THINKING=off|minimal|low|medium|high|xhigh|max` (empty keeps Pi defaults; levels depend on the model).
 
-Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi; `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. `wanda acp-proxy --exec` requires an external ACP adapter; it does not translate Pi RPC.
+Pi uses one JSONL RPC process per session, with a bounded pool and failure isolation. Persistent sessions use `dirname(STATE_FILE)/pi-sessions`; isolated tasks use `--no-session`. `/sessions` reads bounded metadata without launching Pi and omits sessions it can confirm have no messages. An empty `/new` session still resumes in the same chat after hibernation or restart. `/resume` requires an exact valid session ID and never silently creates a blank replacement. Session IDs are backend-bound. Changing a profile's backend does not convert its old sessions. `wanda acp-proxy --exec` requires an external ACP adapter; it does not translate Pi RPC.
 
 ### Pi extensions, MCP and skills
 

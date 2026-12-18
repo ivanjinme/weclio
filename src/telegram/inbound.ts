@@ -1,9 +1,8 @@
 import type { Context } from "grammy";
 import type { CronScheduler } from "../bridge/cron/scheduler.js";
 import type { InboundBatch } from "../bridge/session/manager.js";
-import { UiError, formatUiError } from "../i18n.js";
 import { logTelegramError } from "../logger.js";
-import { AttachmentError, downloadAttachment, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
+import { downloadAttachment, IMAGE_MIME_TYPES, MAX_ATTACHMENT_BYTES, MAX_INLINE_IMAGE_BYTES, type AttachmentSource } from "./attachments.js";
 import { InboundBatcher, type InboundEntry } from "./inbound-batcher.js";
 import { applyMessageContext, extractMessageContext } from "./context.js";
 import { cronReferenceBlock, MAX_CRON_REPLY_CONTEXT_BYTES } from "./cron-ui.js";
@@ -23,7 +22,7 @@ interface InboundDeps extends Pick<TelegramUiHost, "bot" | "config" | "manager">
 
 export function createInbound({ bot, config, manager, output, delivery, fetch, hasRenderer, getScheduler }: InboundDeps) {
   const { shutdownSignal, isTopicDeleted, assertTopicOpen, ordered, deliver, deliveryError } = output;
-  const { key, tr, genericErrorKey, typing, send, sendText, telegramRetry, editText, deleteMessage } = delivery;
+  const { key, tr, errorText, typing, send, sendText, telegramRetry, editText, deleteMessage } = delivery;
   interface Flight { chatKey: string; invalidated: boolean; ack?: PendingAck }
   const inboundFlights = new Set<Flight>();
   interface InboundItem extends InboundEntry { text: string; source?: AttachmentSource }
@@ -33,8 +32,7 @@ export function createInbound({ bot, config, manager, output, delivery, fetch, h
   let stopping = false;
   const terminal = (error: unknown) => shutdownSignal.aborted || error instanceof DeletedTopicError ||
     isThreadNotFoundError(error) || (error instanceof Error && error.name === "AbortError");
-  const inboundError = (chatKey: string, error: unknown) => error instanceof UiError || error instanceof AttachmentError
-    ? formatUiError(error.code, manager.locale(chatKey), manager.backendKind()) : tr(chatKey, genericErrorKey());
+  const inboundError = (chatKey: string, error: unknown) => errorText(error, manager.locale(chatKey));
   const inboundOrdered = (chatKey: string, action: () => Promise<void>): Promise<void> => {
     // Even cancelled jobs enter submitInbound so its finally can release the bound ack.
     const job = (inboundJobs.get(chatKey) ?? Promise.resolve()).then(action, action).catch(async error => {

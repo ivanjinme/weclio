@@ -7,6 +7,7 @@ import { logTelegramError } from "../logger.js";
 import type { UiRegistry } from "./ui-registry.js";
 import type { createCwdUi } from "./cwd-ui.js";
 import type { createCronUi } from "./cron-ui.js";
+import { isSessionUnavailable } from "./delivery.js";
 import type { telegramRetry as retryFn } from "./formatter.js";
 import type { createRetryUi } from "./retry-ui.js";
 import type { createReviewUi } from "./review-ui.js";
@@ -99,12 +100,12 @@ export function registerBotCallbacks(deps: BotCallbacksDeps): void {
       try { await ack(ct(ctx, "memoryPreparing")); } catch (error) { deliveryError(error); }
       if (shutdownSignal.aborted || isTopicDeleted(chatKey)) return;
       // Do not claim success before session restore and prompt admission succeed.
-      let result: "started" | "busy" | "expired" | "failed";
+      let result: "started" | "busy" | "expired" | "memoryFailed" | "sessionUnavailable";
       try { result = await manager.promptMemory(chatKey, action.sessionId, prompt); }
-      catch (error) { logTelegramError(error); result = "failed"; }
+      catch (error) { logTelegramError(error); result = isSessionUnavailable(error) ? "sessionUnavailable" : "memoryFailed"; }
       if (shutdownSignal.aborted || isTopicDeleted(chatKey)) return;
       const status = ct(ctx, result === "started" ? "memoryTriggered" : result === "busy" ? "memoryRetry" :
-        result === "failed" ? "memoryFailed" : "memoryExpired");
+        result === "expired" ? "memoryExpired" : result);
       try { await editText(chatKey, action.messageId, action.text + "\n\n" + status, { reply_markup: { inline_keyboard: [] } }); }
       catch (error) { deliveryError(error); }
       if (result !== "started") await reply(ctx, status);

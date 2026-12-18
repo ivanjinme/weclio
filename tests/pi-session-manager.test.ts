@@ -10,6 +10,45 @@ import { piSetup } from "./pi-helpers.js";
 import { until } from "./fixture-helpers.js";
 import { idleClock } from "./hibernation-helpers.js";
 
+for (const event of ["restart", "crash"] as const) test(`Empty Pi /new survives a ${event} before the first message`, async t => {
+  let h = piSetup(t, { model: "provider-b/two", thinking: "high" });
+  await h.manager.newSession("1");
+  const id = h.manager.snapshot("1").state.activeSessionId!;
+  assert.deepEqual(await h.manager.listSessions("1"), []);
+  await assert.rejects(h.manager.resolveSession("1", id), { code: UiErrorCode.SessionNotUnique });
+  if (event === "restart") {
+    await h.manager.dispose();
+    h = piSetup(t, {}, h.root);
+    assert.equal(h.store.get("1")!.activeSessionId, id);
+  } else {
+    process.kill(h.launches[0]!.pid!, "SIGKILL");
+    await until(() => !h.manager.snapshot("1").loaded);
+  }
+  await h.manager.prompt("1", "selection");
+  await until(() => !h.manager.snapshot("1").turn);
+  const end = h.events.find(e => e.kind === "turn-end")!;
+  assert.equal(end.turn.sessionId, id);
+  assert.equal(turnText(end.turn), "provider-b/two:high");
+  assert.deepEqual(h.manager.snapshot("1").options.map(o => o.currentValue), ["provider-b/two", "high", "default"]);
+  assert.ok(!h.launches.at(-1)!.args.some(a => a === "--model" || a === "--thinking"));
+  assert.equal(h.manager.snapshot("1").state.activeSessionId, id);
+  assert.deepEqual((await h.manager.listSessions("1")).map(s => s.sessionId), [id]);
+});
+
+test("Empty Pi /new never sends to a fallback provider when its original model disappears, even on retry", async t => {
+  const h = piSetup(t, { model: "provider-b/two", thinking: "high" });
+  await h.manager.newSession("1");
+  const id = h.manager.snapshot("1").state.activeSessionId;
+  await h.manager.dispose();
+  const restarted = piSetup(t, { env: { PI_FIXTURE_MODE: "missing-model" } }, h.root);
+  for (const message of ["first", "retry"]) {
+    await assert.rejects(restarted.manager.prompt("1", message), { message: "pi_resume_failed" });
+    assert.equal(restarted.manager.snapshot("1").loaded, false);
+    assert.equal(restarted.manager.snapshot("1").state.activeSessionId, id);
+  }
+  assert.ok(!restarted.sent().some(r => r.type === "prompt" || r.type === "set_model"));
+});
+
 test("Pi hibernation stops only its process and resumes the same JSONL with saved preferences", async t => {
   const h = piSetup(t), idle = idleClock(h.manager);
   await h.manager.ensureSession("1");
@@ -41,7 +80,8 @@ test("SessionManager adopts Pi backend and clears legacy agy binding without cro
   await h.manager.ensureSession("1");
   const state = h.manager.snapshot("1").state;
   assert.equal(state.activeSessionBackend, "pi"); assert.notEqual(state.activeSessionId, "legacy-agy");
-  assert.equal(h.launches.length, 1); assert.ok(!h.launches[0]!.args.includes("--session"));
+  assert.equal(h.launches.length, 1); assert.ok(h.launches[0]!.args.includes("--session"));
+  assert.deepEqual(await h.client.listSessions(), []);
   assert.equal(h.store.get("1")!.activeSessionBackend, "pi");
 });
 test("SessionManager refuses explicit cross-backend restore, including another chat's durable binding", async t => {
@@ -53,11 +93,11 @@ test("SessionManager refuses explicit cross-backend restore, including another c
 test("SessionManager same-backend missing/corrupt restore never creates a new blank session", async t => {
   const h = piSetup(t);
   h.store.set("1", { defaultCwd: h.cwd, activeSessionId: "saved", activeSessionBackend: "pi", updatedAt: new Date().toISOString() });
-  await assert.rejects(h.manager.ensureSession("1"), /pi_session_not_found/);
+  await assert.rejects(h.manager.ensureSession("1"), { message: "pi_session_not_found" });
   assert.equal(h.launches.length, 0); assert.equal(h.manager.snapshot("1").state.activeSessionId, "saved");
   ensurePiSessionDirectory(h.stateFile);
   writeFileSync(resolve(h.client.sessionDir, "saved.jsonl"), "{broken}\n");
-  await assert.rejects(h.manager.resumeSession("1", { sessionId: "saved", cwd: h.cwd }), /pi_session_not_found/);
+  await assert.rejects(h.manager.resumeSession("1", { sessionId: "saved", cwd: h.cwd }), { message: "pi_session_not_found" });
   assert.equal(h.launches.length, 0);
 });
 test("SessionManager Pi busy steer queued/handled counts only acknowledged inputs without a second prompt", async t => {
@@ -185,6 +225,8 @@ test("SessionManager Pi Cron uses ephemeral sessions and remains isolated from a
 test("SessionManager Pi lists local-first but supports all cwd sessions and exact lookup", async t => {
   const h = piSetup(t), other = resolve(h.root, "other"); mkdirSync(other);
   const local = await h.client.newSession(h.cwd), remote = await h.client.newSession(other);
+  await h.client.prompt(local.sessionId, "local").promise;
+  await h.client.prompt(remote.sessionId, "remote").promise;
   assert.deepEqual((await h.manager.listSessions("1")).map(s => s.sessionId), [local.sessionId]);
   assert.deepEqual(new Set((await h.manager.listSessions("1", true)).map(s => s.sessionId)), new Set([local.sessionId, remote.sessionId]));
   assert.equal((await h.manager.resolveSession("1", remote.sessionId)).cwd, other);
@@ -207,7 +249,8 @@ for (const operation of ["new", "resume"] as const) for (const failure of ["save
     await h.manager.prompt("2", "hold"); const other = h.manager.snapshot("2"), otherPid = h.launches[0]!.pid;
     if (operation === "resume") {
       await h.manager.ensureSession("1");
-      await h.manager.setConfig("1", "model", "provider-b/two");
+      // Pi now restores the model itself; approval mode still requires preference replay.
+      await h.manager.setConfig("1", "mode", "plan");
     } else h.store.set("1", { defaultCwd: h.cwd, preferredModel: "provider-b/two", updatedAt: new Date().toISOString() });
     const before = h.manager.snapshot("1"), stored = h.store.get("1");
     const set = h.store.set.bind(h.store), configure = h.client.setConfigOption.bind(h.client);
