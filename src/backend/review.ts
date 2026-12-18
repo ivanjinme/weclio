@@ -10,11 +10,14 @@ import { StdioTransport } from "./agy/transport.js";
 import { ClaudeCodeClient } from "./claude/client.js";
 import { CLAUDE_AUTH_KEYS, claudeAuthEnvironment } from "./claude/environment.js";
 import { CodexAppServerClient } from "./codex/client.js";
+import { copyPiReviewModelsFile, isPiFileSource } from "./pi/resources.js";
 import { PiRpcClient } from "./pi/rpc-client.js";
 
 export interface ReviewPromptOptions {
   extraEnv?: Record<string, string>;
   isolatedPiAgentDir?: boolean;
+  /** Private models.json source, read into a fresh isolated Pi profile for each review. */
+  piModelsFile?: string;
   thinking?: string;
   effort?: string;
 }
@@ -62,10 +65,11 @@ function client(config: Partial<BrainConfig>, source: NodeJS.ProcessEnv, root: s
   const env = { ...reviewChildEnvironment(source, root), ...options.extraEnv };
   switch (config.agentBackend) {
     case "pi": {
-      if (options.isolatedPiAgentDir ?? (options.extraEnv !== undefined)) {
+      if (options.isolatedPiAgentDir ?? (options.extraEnv !== undefined || options.piModelsFile !== undefined)) {
         env.HOME = root;
         env.PI_CODING_AGENT_DIR = resolve(root, "pi-agent");
         mkdirSync(env.PI_CODING_AGENT_DIR, { mode: 0o700 });
+        if (options.piModelsFile !== undefined) copyPiReviewModelsFile(options.piModelsFile, env.PI_CODING_AGENT_DIR);
       }
       return new PiRpcClient({ env, binary: config.piBinary, stateFile: resolve(root, "state.json"),
         geminiApiKey: options.extraEnv?.GEMINI_API_KEY, model: config.piModel, thinking: options.thinking ?? config.piThinking, noTools: true });
@@ -113,13 +117,17 @@ apps = false
 }
 
 export function reviewPrompt(config: Partial<BrainConfig>, env: NodeJS.ProcessEnv, options: ReviewPromptOptions = {}) {
-  if (options.thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(options.thinking))
+  const { piModelsFile, isolatedPiAgentDir, extraEnv, thinking, effort } = options;
+  if (piModelsFile !== undefined && (!isPiFileSource(piModelsFile) ||
+      (isolatedPiAgentDir !== undefined && isolatedPiAgentDir !== true)))
+    throw new Error("invalid_review_pi_models_file");
+  if (thinking !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(thinking))
     throw new Error("invalid_review_thinking");
   const { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
     codexBinary, codexModel, codexEffort } = config;
   const backendOptions = { agentBackend, agyBinary, piBinary, piModel, piThinking, claudeBinary, claudeModel, claudeEffort,
     codexBinary, codexModel, codexEffort };
-  const settings = { ...options, extraEnv: options.extraEnv === undefined ? undefined : credentials(options.extraEnv) };
+  const settings = { piModelsFile, isolatedPiAgentDir, thinking, effort, extraEnv: extraEnv === undefined ? undefined : credentials(extraEnv) };
   return async (prompt: string, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (Buffer.byteLength(prompt) > 128 * 1024) throw new Error("review_input_too_large");
