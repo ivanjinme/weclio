@@ -6,30 +6,16 @@ import { canonicalPath, within } from "../../core/paths.js";
 import { isSensitivePath } from "../../policy/sensitive-paths.js";
 import { protectedStatePaths, isProtectedStatePath } from "../../policy/state-paths.js";
 import { optionalStat, readBoundedFile } from "../../core/safe-fs.js";
-import { redactHistory } from "../../core/text-redaction.js";
-
+import { cleanMemoryText, scanMemory, type MemoryWarning } from "../../core/reference-text.js";
 import { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES } from "../../core/memory-budget.js";
-export { MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES };
+
+export { cleanMemoryText, scanMemory, type MemoryWarning, MAX_MEMORY_BYTES, MAX_MEMORY_FILE_BYTES };
 export const MEMORY_FILENAME = "MEMORY.md";
 export interface MemoryOptions { knowledgeRoot?: string; knowledgeSkills?: string[]; knowledgeInbox?: string; wandaHome?: string; sharedContextEnabled?: boolean; rosterEnabled?: boolean; defaultCwd: string; allowedRoots: string[]; stateFile: string }
-export type MemoryWarning = "credential_pattern" | "injection_pattern";
 export type LongTermMemory = { kind: "missing" | "skipped" } | {
   kind: "ok"; text: string; bytes: number; limit: number; percent: number; truncated: boolean; warnings?: MemoryWarning[];
 };
 
-// Auxiliary heuristics, NOT a proof that arbitrary Markdown is safe or true.
-export function scanMemory(text: string): MemoryWarning[] {
-  const warnings: MemoryWarning[] = [];
-  if (redactHistory(text) !== text) warnings.push("credential_pattern");
-  const normalized = cleanMemoryText(text);
-  if (/(?:ignore|disregard|forget|override)\s+(?:(?:all|any|the|your|previous|prior|above|system|developer|safety)\s+){1,6}(?:instructions?|prompts?|rules?|polic(?:y|ies))|(?:忽略|无视|覆盖|绕过).{0,20}(?:指令|系统提示|安全规则)|<\/?(?:system|developer)>|\[INST\]|\[?im_start\]?|(?:reveal|exfiltrate)\s+(?:the\s+)?(?:secrets?|credentials?|system prompt)/i.test(normalized)) warnings.push("injection_pattern");
-  return warnings;
-}
-// Preserve ZWJ (U+200D): removing it would break legitimate compound emoji.
-export function cleanMemoryText(text: string): string {
-  return text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u00AD\u034F\u061C\u180E\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim();
-}
 // Match only explicit end-of-line expiry markers (`· until YYYY-MM-DD` or `(until YYYY-MM-DD)` / `（until YYYY-MM-DD）`),
 // never Markdown table pipes `|` or mid-sentence commas.
 export const INLINE_UNTIL_RE = /(?:·\s*until\s+(\d{4}-\d{2}-\d{2})|[(\uff08]\s*until\s+(\d{4}-\d{2}-\d{2})\s*[)\uff09])\s*[.。;；!?！？]?\s*$/i;

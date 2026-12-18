@@ -120,7 +120,8 @@ export function readBoundedFile(path: string, maxBytes: number, options: ReadOpt
     if (!(stat.mode & 0o444) || (options.singleLink && stat.nlink !== 1) || !sameNode(target, stat) ||
         io.realpathSync(canonical) !== canonical || !sameNode(io.lstatSync(canonical), stat)) throw new FilePolicyError("notAllowed");
     options.checkOpened?.(canonical, stat);
-    const head = options.head && stat.size > maxBytes;
+    // A prefix read must not probe one byte past the cap, even if the file grows after fstat.
+    const head = options.head;
     if (!head && stat.size > maxBytes) throw new FileReadLimitError();
     return { canonical, stat, data: readFdBounded(fd, maxBytes, { io, head, rejectBinary: options.rejectBinary }) };
   } finally { closeQuietly(fd, io); }
