@@ -1,6 +1,6 @@
 {
   "name": "wanda",
-  "version": "2.9.7",
+  "version": "3.0.0",
   "description": "Wanda — radically simple, local-first Personal AI Bot hub bridging native local agent CLIs (agy / claude / codex / pi) to Telegram and Paseo",
   "license": "MIT",
   "private": true,
@@ -14,7 +14,9 @@
   "bin": {
     "wanda": "./dist/cli.js"
   },
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -34,6 +36,13 @@
     "service:logs": "node --import tsx src/cli.ts logs",
     "release:pack": "node scripts/package-release.mjs"
   },
-  "dependencies": { "grammy": "^1.38.4", "zod": "^4.1.13" },
-  "devDependencies": { "@types/node": "^24.10.1", "tsx": "^4.20.6", "typescript": "^5.9.3" }
+  "dependencies": {
+    "grammy": "^1.38.4",
+    "zod": "^4.1.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
 }
