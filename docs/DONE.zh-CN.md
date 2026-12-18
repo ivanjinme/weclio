@@ -247,3 +247,5 @@
   - [x] 为 `ReviewPromptOptions`（`src/backend/review.ts`，由 `wanda/core` 导出）新增可选 `piDisableRetries`：启用时自动隔离 Pi 配置目录并以 `0600` 原子写入 `settings.json` 关闭自动重试与空闲缓存预热（拒绝 `isolatedPiAgentDir: false`），与 `piModelsFile` 兼容并补齐回归测试（3,782/3,782 主仓测试全绿）。
 - [x] `wanda/core` 导出无头记忆读写与移除接口（v2.9.6）
   - [x] 在 `src/bridge/memory/store.ts` 新增通用的 `memoryReplace` 与 `memoryRemove`，复用 `state/memory.lock`、版本冲突校验、`scanMemory()`、16 KiB 与历史超预算严格缩小规则、原生写前备份及 `uncertain` 刷盘语义；通过 `wanda/core`（`src/core-runtime.ts`）统一导出 `memoryRead`、`memoryWrite`、`memoryReplace`、`memoryRemove`、`memoryRestore` 与 `TOPIC_NAME_RE`，补齐完整单测（3,797/3,797 主仓测试全绿）。
+- [x] 分级 `[Knowledge Index]` 知识库首轮渐进加载（v2.9.7）
+  - [x] 新增 `buildKnowledgeIndexContext`（`src/bridge/knowledge/index-context.ts`）并接入 `buildSessionInstructions` 稳定前缀区（紧接 `Knowledge:` 行之后）：复用安全文件读取（`O_NOFOLLOW`、单硬链接、深度 ≤ 2、≤ 256 文件），按最近 UTC `mtime` 倒序输出最多 15 条、总预算 ≤ 1.5 KiB 的活跃笔记标题导航；将 `inbox`/`bookmarks`/`assets`/`attachments`/`archive`/`clips`/`clippings` 折叠为纯目录计数；仅读 2 KiB UTF-8 码点安全头部取标题，并对笔记前缀与候选行做联合脱敏校验，阻断凭据泄漏与间接注入（3,809/3,809 主仓测试全绿）。
